@@ -41,9 +41,11 @@ fn invite_assign_status() {
         String::from_utf8(out.stdout).unwrap()
     };
     let link: InviteLink = run(&["invite", "create", "--label", "Anna", "--assign", "ghost", "--expires", "7d"]).trim().parse().unwrap();
-    assert_eq!(link.host, gm.public());
+    // A new campaign's address is its own host key, not the GM's node.
+    let host = chummer_net::invite::derive_host_key(&gm, link.campaign);
+    assert_eq!(link.host, host.public());
     assert_eq!(link.campaign.0, c.id.0);
-    assert_eq!(link.gm_key, Some(chummer_net::invite::derive_campaign_key(&gm, link.campaign, 0).public()));
+    assert_eq!(link.gm_key, Some(chummer_net::invite::derive_campaign_key(&host, link.campaign, 0).public()));
     let anna_key = link.member.clone().expect("a member key").public();
     let bert: InviteLink = run(&["invite", "create", "--label", "Bert"]).trim().parse().unwrap();
     assert_ne!(bert.member, link.member, "one key per invite");
@@ -65,7 +67,7 @@ fn invite_assign_status() {
     }
     // A host takes the changes in: Anna's re-issued link works, the first
     // one does not, Bert is revoked.
-    let mut auth = chummer_sync::Authority::new(link.campaign, gm.public(), "GM");
+    let mut auth = chummer_sync::Authority::new(link.campaign, host.public(), "GM");
     assert_eq!(chummer_sync::hosted::merge_invites(&mut auth, &dir.join("Seattle.invites")), 4);
     let node = chummer_net::SecretKey::generate().public();
     assert_eq!(auth.admit(node, link.campaign, Some(anna_key), 0), Err(chummer_net::campaign::DenyReason::Superseded));

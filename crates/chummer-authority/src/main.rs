@@ -204,7 +204,8 @@ async fn run(path: &Path, key: SecretKey, name: &str, settings: &OnlineSettings,
         tracing::warn!("member {m}: {e}");
     }
     let cfg = settings.net_config().map_err(anyhow::Error::msg)?;
-    let node = Node::start(key, cfg).await?;
+    // The campaign's own key (its address), not the GM's node key.
+    let node = Node::start(h.secret().clone(), cfg).await?;
     node.serve(&h.host);
     tracing::info!("serving \"{}\" as {}", campaign.name, node.id());
     match node.home_relay() {
@@ -397,8 +398,8 @@ fn sidecar(path: &Path, key: &SecretKey) -> Result<Option<Authority>> {
         return Ok(None);
     }
     let a = Authority::load(&side)?;
-    if a.gm() != key.public() {
-        bail!("{} is hosted with another node key ({}); pass it with --key", path.display(), a.gm().fmt_short());
+    if hosted::host_secret_for(key, a.campaign(), Some(a.gm())).is_err() {
+        bail!("{} is hosted by another GM ({}); pass that GM's node key with --key", path.display(), a.gm().fmt_short());
     }
     Ok(Some(a))
 }
@@ -455,9 +456,13 @@ fn link_relay(relay: Option<String>) -> Result<Option<chummer_net::RelayUrl>> {
     })
 }
 
-fn link_for(campaign: &Campaign, key: &SecretKey, generation: u32, invite: &Invite, relay: Option<chummer_net::RelayUrl>) -> InviteLink {
+/// A player's link. `gm` is the GM's node key; the link names the
+/// campaign's host ([`hosted::host_secret_for`]), whose key also derives
+/// the campaign key.
+fn link_for(campaign: &Campaign, a: Option<&Authority>, gm: &SecretKey, generation: u32, invite: &Invite, relay: Option<chummer_net::RelayUrl>) -> Result<InviteLink> {
     let id = hosted::campaign_id(campaign);
-    InviteLink { host: key.public(), campaign: id, member: Some(invite.secret.clone()), gm_key: Some(derive_campaign_key(key, id, generation).public()), relay }
+    let host = hosted::host_secret_for(gm, id, a.map(Authority::gm))?;
+    Ok(InviteLink { host: host.public(), campaign: id, member: Some(invite.secret.clone()), gm_key: Some(derive_campaign_key(&host, id, generation).public()), relay })
 }
 
 fn invite(cmd: InviteCmd, key: &SecretKey) -> Result<()> {
@@ -479,7 +484,7 @@ fn invite(cmd: InviteCmd, key: &SecretKey) -> Result<()> {
             let invite = Invite::new(role, &label, assign, parse_expiry(&expires)?, now_secs());
             hosted::append_invite_op(&hosted::invites_path(&path), &InviteOp::Create { invite: invite.clone() })?;
             let gen = a.as_ref().map(Authority::key_generation).unwrap_or(0);
-            println!("{}", link_for(&campaign, key, gen, &invite, link_relay(relay)?));
+            println!("{}", link_for(&campaign, a.as_ref(), key, gen, &invite, link_relay(relay)?)?);
             eprintln!("invite {} for {}: send the link to that player only; the first device that joins with it claims it", &invite.id.to_string()[..8], invite.label);
         }
         InviteCmd::List { campaign: path } => {
@@ -534,7 +539,7 @@ fn invite(cmd: InviteCmd, key: &SecretKey) -> Result<()> {
             hosted::append_invite_op(&hosted::invites_path(&path), &InviteOp::Reissue { id: i.id, secret: secret.clone(), expires })?;
             i.secret = secret;
             let gen = a.as_ref().map(Authority::key_generation).unwrap_or(0);
-            println!("{}", link_for(&campaign, key, gen, &i, link_relay(relay)?));
+            println!("{}", link_for(&campaign, a.as_ref(), key, gen, &i, link_relay(relay)?)?);
             eprintln!("new link for {}: the old one and the device that used it no longer work", i.label);
         }
         InviteCmd::Remove { campaign: path, invite } => {

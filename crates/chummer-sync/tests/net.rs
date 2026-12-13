@@ -314,8 +314,10 @@ async fn hosted_campaign_file_with_offline_player_edits() -> Result<()> {
 
     // The GM hosts it.
     let gm_key = SecretKey::generate();
-    let gm = Node::start(gm_key.clone(), relay.client_config()).await?;
     let (h, rec) = HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None)?;
+    // A new campaign is hosted with its own key, not the GM's.
+    assert_ne!(h.secret().public(), gm_key.public());
+    let gm = Node::start(h.secret().clone(), relay.client_config()).await?;
     assert_eq!(rec.added, [pc, npc]);
     assert!(hosted::is_online(&file));
     gm.serve(&h.host);
@@ -426,8 +428,8 @@ async fn player_rolls_reach_the_gm_live_and_by_mail() -> Result<()> {
     let pc = campaign.add(Member::embedded(MemberKind::Player, &munin(10)));
     campaign.save(&file)?;
     let gm_key = SecretKey::generate();
-    let gm = Node::start(gm_key.clone(), relay.client_config()).await?;
     let (h, _) = HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None)?;
+    let gm = Node::start(h.secret().clone(), relay.client_config()).await?;
     gm.serve(&h.host);
     gm.sync_mail(&h.host).await?;
     let (_, link) = h.create_invite("Anna", None, None, Some(&gm));

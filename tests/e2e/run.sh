@@ -110,7 +110,10 @@ world() {
         local id; id=$("$TP" keygen "$D/p$i/node.key")
         if invited "$i"; then owners+=(--owner invite); else owners+=(--owner "$id"); fi
     done
-    LINK=$("$TP" make-campaign --out "$D/gm/campaign.chummercampaign" --character "$FIXTURE" --gm-key "$D/gm/gm.key" --karma "$KARMA" "${owners[@]}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"])')
+    local made; made=$("$TP" make-campaign --out "$D/gm/campaign.chummercampaign" --character "$FIXTURE" --gm-key "$D/gm/gm.key" --karma "$KARMA" "${owners[@]}")
+    LINK=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["link"])' <<<"$made")
+    # The campaign's address (its host key), where the GM's mailbox is.
+    HOST=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["host"])' <<<"$made")
     for i in $(seq 1 "$NPLAYERS"); do
         if invited "$i"; then
             authority invite create /gm/campaign.chummercampaign --label "P$i" --assign "PC $((i - 1))" > "$D/p$i/link"
@@ -414,7 +417,7 @@ sc_mail-expiry() {
 sc_abuse() {
     world abuse 2 'max_messages_per_recipient = 300' 'max_messages_per_sender_per_day = 150'
     relay_up; gm_up
-    local gm; gm=$("$TP" keygen "$D/gm/gm.key")
+    local gm="$HOST"
     wait_for "the GM registered its mailbox" 60 logs_have "$P-gm" "mailbox:"
     mkdir -p "$D/x"
     "$TP" keygen "$D/x/node.key" >/dev/null
@@ -464,7 +467,7 @@ sc_disk-full() {
     docker ps --filter "name=^$P-relay\$" --format '{{.Status}}' | grep -q Up || { log "the relay died on a full disk"; return 1; }
     log "freeing the disk: the mailbox must work again without a restart"
     docker exec "$P-relay" rm -f /data/fill
-    local gm; gm=$("$TP" keygen "$D/gm/gm.key")
+    local gm="$HOST"
     mkdir -p "$D/x"; cp "$D/p1/node.key" "$D/x/member.key"
     SUFFIX=-after-free abuse garbage "$gm" --key /x/member.key
     grep -q stored "$D/abuse-garbage-after-free.json" || { log "the mailbox still fails after the disk was freed: $(cat "$D/abuse-garbage-after-free.json")"; return 1; }
@@ -517,7 +520,7 @@ sc_stranger-flood() {
     world stranger-flood 2
     relay_up; gm_up
     EVERY_MS=1200 players_up 12
-    local gm p1; gm=$("$TP" keygen "$D/gm/gm.key"); p1=$("$TP" keygen "$D/p1/node.key")
+    local gm="$HOST" p1; p1=$("$TP" keygen "$D/p1/node.key")
     gm_away_after_join
     log "a stranger floods the GM's and P1's mailboxes"
     abuse flood "$gm" --key /x/node.key --count 1500 || { log "flood failed"; return 1; }
@@ -598,7 +601,7 @@ sc_leaked-link() {
     log "a third device tries it by mail; a flood with the leaked key"
     intruder_up 2 "$link"
     wait_for "X2 is refused by the relay" 90 status_is "$D/status-x/x2.json" "s['denied'] == 'Claimed'"
-    local gm; gm=$("$TP" keygen "$D/gm/gm.key")
+    local gm="$HOST"
     abuse flood "$gm" --key /x/node.key --signer-link "$link" --count 200 || { log "flood failed"; return 1; }
     grep -q 'only put mail from another device' "$D/abuse-flood.json" || { log "the relay did not refuse the leaked key from another device"; return 1; }
     local stored; stored=$(grep -o '"stored"' "$D/abuse-flood.json" | wc -l || true)

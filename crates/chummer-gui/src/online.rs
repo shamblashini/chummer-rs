@@ -52,6 +52,10 @@ pub struct Online {
     pub settings: OnlineSettings,
     secret: Option<SecretKey>,
     node: Option<Arc<Node>>,
+    /// The node hosting the GM's campaign with the campaign's own key
+    /// (`hosted::host_secret_for`); None while nothing is hosted, or when
+    /// an older campaign is hosted with this machine's key on `node`.
+    host: Option<Arc<Node>>,
     /// The settings the node was started with (a change needs a restart).
     node_settings: Option<OnlineSettings>,
     pub joined: Vec<JoinedCampaign>,
@@ -77,7 +81,7 @@ impl Online {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("chummer-net").enable_all().build().expect("a tokio runtime");
         let dir = chummer_sync::joined::dir();
         let list = dir.as_deref().map(JoinedList::load).unwrap_or_default();
-        Online { rt, settings: OnlineSettings::load(), secret: None, node: None, node_settings: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None }
+        Online { rt, settings: OnlineSettings::load(), secret: None, node: None, host: None, node_settings: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None }
     }
 
     /// The runtime, for entering it on another thread.
@@ -117,8 +121,32 @@ impl Online {
         Ok(node)
     }
 
-    pub fn node_if_started(&self) -> Option<Arc<Node>> {
-        self.node.clone()
+    /// The node that hosts a campaign with `secret`: this machine's own
+    /// node for a campaign made before host keys, else a node of its own
+    /// (started on first use; one hosted campaign at a time).
+    pub fn host_node(&mut self, secret: &SecretKey) -> Result<Arc<Node>, String> {
+        if secret.public() == self.secret()?.public() {
+            return self.node();
+        }
+        if let Some(n) = self.host.as_ref().filter(|n| n.id() == secret.public()) {
+            return Ok(n.clone());
+        }
+        let cfg = self.settings.net_config()?;
+        let node = crate::trace::time("host node bind", || self.rt.block_on(Node::bind(secret.clone(), cfg))).map_err(|e| e.to_string())?;
+        let node = Arc::new(node);
+        if let Some(old) = self.host.replace(node.clone()) {
+            old.stop_serving();
+        }
+        Ok(node)
+    }
+
+    /// The node hosting `secret`'s campaign, if it was started.
+    pub fn host_node_if_started(&self, secret: &SecretKey) -> Option<Arc<Node>> {
+        match &self.host {
+            Some(n) if n.id() == secret.public() => Some(n.clone()),
+            _ if self.secret.as_ref().is_some_and(|s| s.public() == secret.public()) => self.node.clone(),
+            _ => None,
+        }
     }
 
     /// The name the player chose (empty until they pick one; never the
@@ -130,7 +158,7 @@ impl Online {
     /// Whether anything online is running (the UI then repaints now and
     /// then).
     pub fn active(&self) -> bool {
-        self.node.is_some()
+        self.node.is_some() || self.host.is_some()
     }
 
     /// Starts the sessions of the joined campaigns (at app start).
@@ -212,7 +240,7 @@ impl Online {
         for c in self.joined.drain(..) {
             c.session.close();
         }
-        if let Some(n) = self.node.take() {
+        for n in [self.node.take(), self.host.take()].into_iter().flatten() {
             if let Ok(n) = Arc::try_unwrap(n) {
                 let _ = self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), n.shutdown()).await });
             }

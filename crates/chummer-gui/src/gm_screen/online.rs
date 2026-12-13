@@ -363,14 +363,14 @@ impl GmScreen {
     }
 
     pub fn serving(&self, net: &Online) -> bool {
-        self.online.is_some() && net.node_if_started().is_some_and(|n| n.serving())
+        self.online.as_ref().is_some_and(|o| net.host_node_if_started(o.hosted.secret()).is_some_and(|n| n.serving()))
     }
 
     /// Host online on or off.
     pub fn set_hosting(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView], on: bool) -> Result<(), String> {
         if !on {
             self.serve_when_online = false;
-            if let Some(n) = net.node_if_started() {
+            if let Some(n) = self.online.as_ref().and_then(|o| net.host_node_if_started(o.hosted.secret())) {
                 n.stop_serving();
             }
             if let Some(o) = &mut self.online {
@@ -384,7 +384,8 @@ impl GmScreen {
             // Hosting starts once the authority is ready.
             return self.go_online(net, engine, views, true);
         };
-        let node = net.node()?;
+        // The campaign's own node (its key is the campaign's address).
+        let node = net.host_node(o.hosted.secret())?;
         node.serve(&o.hosted.host);
         // A mailbox round now and every few minutes.
         let (host, mail) = (o.hosted.clone(), o.mail.clone());
@@ -411,7 +412,7 @@ impl GmScreen {
 
     fn check_mail(&mut self, net: &mut Online) {
         let Some(o) = &self.online else { return };
-        let node = match net.node() {
+        let node = match net.host_node(o.hosted.secret()) {
             Ok(n) => n,
             Err(e) => {
                 o.mail.lock().expect("poisoned").last = Some((chummer_core::campaign::now_ms(), Err(e)));
@@ -438,10 +439,8 @@ impl GmScreen {
             // (saved, not served).
             let _ = crate::bg::take::<GoneOnline>(&go_online_id(p));
         }
-        if self.online.is_some() {
-            if let Some(n) = net.node_if_started() {
-                n.stop_serving();
-            }
+        if let Some(n) = self.online.as_ref().and_then(|o| net.host_node_if_started(o.hosted.secret())) {
+            n.stop_serving();
         }
         self.online = None;
         self.rolls_seq = 0;
@@ -451,7 +450,7 @@ impl GmScreen {
     pub(crate) fn online_view(&self, net: &Online) -> OnlineView {
         let serving = self.serving(net);
         let Some(o) = &self.online else { return OnlineView { serving, ..Default::default() } };
-        let node = net.node_if_started();
+        let node = net.host_node_if_started(o.hosted.secret());
         let connected: Vec<chummer_net::EndpointId> = o.hosted.host.connected().into_iter().map(|(p, _)| p).collect();
         let relay = match (&node, serving) {
             (Some(n), true) => Some(n.home_relay().map(|r| r.to_string())),
@@ -532,7 +531,8 @@ impl GmScreen {
     /// After an invite changed: the relay learns the new set of keys at
     /// once (a revoked key stops putting mail now).
     fn register_soon(&self, net: &Online) {
-        let (Some(o), Some(node)) = (&self.online, net.node_if_started()) else { return };
+        let Some(o) = &self.online else { return };
+        let Some(node) = net.host_node_if_started(o.hosted.secret()) else { return };
         if node.mailbox_id().is_none() {
             return;
         }
@@ -767,7 +767,7 @@ impl GmScreen {
             ui.label(small(t, muted));
         }
         // Do it.
-        let node = net.node_if_started();
+        let node = self.online.as_ref().and_then(|o| net.host_node_if_started(o.hosted.secret()));
         let Some(o) = self.online.as_mut() else { return };
         o.form = form;
         let mut changed = false;

@@ -174,6 +174,20 @@ pub fn derive_campaign_key(gm: &SecretKey, campaign: CampaignId, generation: u32
     SecretKey::from_bytes(&blake3::derive_key("chummer-rs campaign key v1", &material))
 }
 
+/// The key that hosts campaign `campaign` (its node key, so its public
+/// half is the campaign's address in links, the handshake and the
+/// mailbox). Derived from the GM's node key (BLAKE3 `derive_key`): the
+/// GM's app can always make it again, and handing it to an authority
+/// server does not hand over the GM's own key. Campaigns made before
+/// host keys are hosted with the GM's node key itself (see
+/// `chummer_sync::hosted::host_secret`).
+pub fn derive_host_key(gm: &SecretKey, campaign: CampaignId) -> SecretKey {
+    let mut material = Vec::with_capacity(32 + 16);
+    material.extend_from_slice(&gm.to_bytes());
+    material.extend_from_slice(&campaign.0);
+    SecretKey::from_bytes(&blake3::derive_key("chummer-rs campaign host key v1", &material))
+}
+
 const CLAIM_DOMAIN: &[u8] = b"chummer-rs/mail-claim/2\0";
 
 /// What a member key signs to join by mail (when the GM is offline): the
@@ -325,5 +339,17 @@ mod tests {
         assert_ne!(k, derive_campaign_key(&gm, a, 1).public());
         assert_ne!(k, gm.public());
         assert_ne!(k, derive_campaign_key(&SecretKey::from_bytes(&[4; 32]), a, 0).public());
+    }
+
+    #[test]
+    fn host_keys_are_per_campaign_and_not_the_gm_key() {
+        let gm = SecretKey::from_bytes(&[3; 32]);
+        let (a, b) = (CampaignId([1; 16]), CampaignId([2; 16]));
+        let h = derive_host_key(&gm, a);
+        assert_eq!(h.public(), derive_host_key(&gm, a).public(), "deterministic");
+        assert_ne!(h.public(), derive_host_key(&gm, b).public());
+        assert_ne!(h.public(), gm.public());
+        assert_ne!(h.public(), derive_campaign_key(&gm, a, 0).public());
+        assert_ne!(h.public(), derive_host_key(&SecretKey::from_bytes(&[4; 32]), a).public());
     }
 }

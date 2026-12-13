@@ -112,6 +112,37 @@ pub enum HostedError {
     NoFile,
     #[error("could not write {0}: {1}")]
     Io(PathBuf, std::io::Error),
+    #[error("this campaign was moved to an authority server ({0}); take it back before hosting it here")]
+    Moved(String),
+}
+
+/// The marker saying the campaign at `campaign` was moved to an
+/// authority server: `<name>.moved`, next to the campaign file.
+pub fn moved_path(campaign: &Path) -> PathBuf {
+    campaign.with_extension("moved")
+}
+
+/// Where the campaign at `campaign` was moved (the marker's text), if it
+/// was: it must not be hosted here then, or two authorities would accept
+/// changes.
+pub fn moved_to(campaign: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(moved_path(campaign)).ok()?;
+    let t = text.trim();
+    Some(if t.is_empty() { "an authority server".to_owned() } else { t.to_owned() })
+}
+
+/// Marks the campaign at `campaign` as moved to `to` (a server's name or
+/// address, as the GM wrote it).
+pub fn mark_moved(campaign: &Path, to: &str) -> std::io::Result<()> {
+    std::fs::write(moved_path(campaign), format!("{}\n", to.trim()))
+}
+
+/// Removes the moved marker (the campaign was taken back).
+pub fn clear_moved(campaign: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(moved_path(campaign)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// What [`reconcile`] changed.
@@ -331,17 +362,41 @@ pub fn merge_invites(auth: &mut Authority, file: &Path) -> usize {
     take_invite_ops(file).into_iter().filter(|op| auth.apply_invite_op(op.clone(), now).0).count()
 }
 
-/// The authority for `campaign`: loaded from its sidecar, or new.
-pub fn open_authority(campaign: &Campaign, campaign_path: &Path, gm: EndpointId, gm_name: &str) -> Result<Authority, HostedError> {
+/// The key that hosts the campaign whose sidecar names `host` (None: no
+/// sidecar yet). New campaigns are hosted with their own key
+/// ([`chummer_net::invite::derive_host_key`]); one whose sidecar's host is
+/// the GM's node (made before host keys) keeps the GM's node key, so the
+/// links already sent stay good. Any other host is another GM's campaign.
+pub fn host_secret_for(gm: &SecretKey, campaign: CampaignId, host: Option<EndpointId>) -> Result<SecretKey, HostedError> {
+    let derived = chummer_net::invite::derive_host_key(gm, campaign);
+    match host {
+        None => Ok(derived),
+        Some(h) if h == derived.public() => Ok(derived),
+        Some(h) if h == gm.public() => Ok(gm.clone()),
+        Some(h) => Err(HostedError::OtherGm(h.fmt_short().to_string())),
+    }
+}
+
+/// The key that hosts the campaign saved at `campaign_path` (reads its
+/// sidecar when there is one; see [`host_secret_for`]).
+pub fn host_secret(gm: &SecretKey, campaign: &Campaign, campaign_path: &Path) -> Result<SecretKey, HostedError> {
+    let side = authority_path(campaign_path);
+    let host = if side.exists() { Some(Authority::load(&side)?.gm()) } else { None };
+    host_secret_for(gm, campaign_id(campaign), host)
+}
+
+/// The authority for `campaign`, hosted by `host`: loaded from its
+/// sidecar, or new.
+pub fn open_authority(campaign: &Campaign, campaign_path: &Path, host: EndpointId, gm_name: &str) -> Result<Authority, HostedError> {
     let side = authority_path(campaign_path);
     if !side.exists() {
-        return Ok(Authority::new(campaign_id(campaign), gm, gm_name));
+        return Ok(Authority::new(campaign_id(campaign), host, gm_name));
     }
     let a = Authority::load(&side)?;
     if a.campaign() != campaign_id(campaign) {
         return Err(HostedError::WrongCampaign(side));
     }
-    if a.gm() != gm {
+    if a.gm() != host {
         return Err(HostedError::OtherGm(a.gm().fmt_short().to_string()));
     }
     Ok(a)
@@ -352,6 +407,7 @@ pub fn open_authority(campaign: &Campaign, campaign_path: &Path, gm: EndpointId,
 pub struct HostedCampaign {
     pub host: AuthorityHost,
     campaign_path: PathBuf,
+    secret: SecretKey,
 }
 
 impl HostedCampaign {
@@ -359,16 +415,35 @@ impl HostedCampaign {
     /// saved at `campaign_path`, reconciled with `campaign`; `current`
     /// gives the GM's open characters for members that are new to it.
     /// Must be called inside a tokio runtime.
-    pub fn open(campaign: &Campaign, campaign_path: &Path, engine: Arc<Engine>, secret: SecretKey, gm_name: &str, current: impl FnMut(MemberId) -> Option<Character>) -> Result<(HostedCampaign, Reconciled), HostedError> {
-        let mut auth = open_authority(campaign, campaign_path, secret.public(), gm_name)?;
+    ///
+    /// `gm` is the GM's node key; the campaign is hosted with its host key
+    /// ([`host_secret_for`]), [`HostedCampaign::secret`].
+    pub fn open(campaign: &Campaign, campaign_path: &Path, engine: Arc<Engine>, gm: SecretKey, gm_name: &str, current: impl FnMut(MemberId) -> Option<Character>) -> Result<(HostedCampaign, Reconciled), HostedError> {
+        if let Some(m) = moved_to(campaign_path) {
+            return Err(HostedError::Moved(m));
+        }
+        let side = authority_path(campaign_path);
+        let existing = if side.exists() { Some(Authority::load(&side)?) } else { None };
+        let secret = host_secret_for(&gm, campaign_id(campaign), existing.as_ref().map(Authority::gm))?;
+        let mut auth = match existing {
+            Some(a) if a.campaign() != campaign_id(campaign) => return Err(HostedError::WrongCampaign(side)),
+            Some(a) => a,
+            None => Authority::new(campaign_id(campaign), secret.public(), gm_name),
+        };
         let base = campaign_path.parent();
         merge_invites(&mut auth, &invites_path(campaign_path));
         let rec = reconcile(&mut auth, campaign, base, current);
         let side = authority_path(campaign_path);
-        let host = AuthorityHost::new(auth, engine, secret, Some(side.clone()));
+        let host = AuthorityHost::new(auth, engine, secret.clone(), Some(side.clone()));
         host.save().map_err(|e| HostedError::Io(side, e))?;
         invite_ops_done(&invites_path(campaign_path));
-        Ok((HostedCampaign { host, campaign_path: campaign_path.to_owned() }, rec))
+        Ok((HostedCampaign { host, campaign_path: campaign_path.to_owned(), secret }, rec))
+    }
+
+    /// The key the campaign is hosted with (serve it on a node with this
+    /// key: [`crate::Node::bind`]).
+    pub fn secret(&self) -> &SecretKey {
+        &self.secret
     }
 
     pub fn campaign_path(&self) -> &Path {
@@ -471,5 +546,38 @@ impl HostedCampaign {
 
     pub fn character(&self, m: MemberId) -> Option<Character> {
         self.host.authority().character(&character_id(m)).cloned()
+    }
+}
+
+#[cfg(test)]
+mod host_key_tests {
+    use super::*;
+
+    /// New campaigns get their own key; a sidecar hosted by the GM's node
+    /// (made before host keys) keeps it; another GM's is refused.
+    #[test]
+    fn which_key_hosts_a_campaign() {
+        let gm = SecretKey::from_bytes(&[7; 32]);
+        let c = CampaignId([9; 16]);
+        let new = host_secret_for(&gm, c, None).unwrap();
+        assert_ne!(new.public(), gm.public());
+        assert_eq!(host_secret_for(&gm, c, Some(new.public())).unwrap().public(), new.public());
+        assert_eq!(host_secret_for(&gm, c, Some(gm.public())).unwrap().public(), gm.public(), "older campaigns keep their address");
+        let other = SecretKey::from_bytes(&[8; 32]).public();
+        assert!(matches!(host_secret_for(&gm, c, Some(other)), Err(HostedError::OtherGm(_))));
+    }
+
+    #[test]
+    fn the_moved_marker() {
+        let dir = std::env::temp_dir().join(format!("chummer-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Seattle.chummercampaign");
+        assert_eq!(moved_to(&file), None);
+        mark_moved(&file, "table.example.org").unwrap();
+        assert_eq!(moved_to(&file).as_deref(), Some("table.example.org"));
+        clear_moved(&file).unwrap();
+        assert_eq!(moved_to(&file), None);
+        clear_moved(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

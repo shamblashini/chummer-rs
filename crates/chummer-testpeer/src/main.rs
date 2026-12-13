@@ -246,8 +246,11 @@ fn make_campaign(out: &Path, character: &Path, owners: &[String], gm_key: &Path,
     // Players added by node id join with a link without a member key; it
     // carries the GM's campaign key for their mailbox.
     let campaign = hosted::campaign_id(&c);
-    let link = InviteLink { host: gm, campaign, member: None, gm_key: Some(derive_campaign_key(&gm_secret, campaign, 0).public()), relay: None };
-    println!("{}", serde_json::json!({ "link": link.to_string(), "gm": gm.to_string(), "members": members }));
+    // The campaign is hosted with its own key (its address), derived
+    // from the GM's.
+    let host = chummer_net::invite::derive_host_key(&gm_secret, campaign);
+    let link = InviteLink { host: host.public(), campaign, member: None, gm_key: Some(derive_campaign_key(&host, campaign, 0).public()), relay: None };
+    println!("{}", serde_json::json!({ "link": link.to_string(), "gm": gm.to_string(), "host": host.public().to_string(), "members": members }));
     Ok(())
 }
 
