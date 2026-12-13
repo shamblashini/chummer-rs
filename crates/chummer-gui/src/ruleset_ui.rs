@@ -92,38 +92,7 @@ pub fn take_import_request(ctx: &egui::Context) -> bool {
 /// the Info tab, the preset in use with Chummer's "Change Settings File".
 /// Returns the key of a preset the user picked.
 pub fn banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, show_row: bool) -> Option<String> {
-    if crate::theme::current(ui.ctx()).workspace_layout() {
-        return ws_banner(ui, ch, engine, lang, show_row);
-    }
-    let lib = engine.settings();
-    let mut picked = None;
-    if let Some(missing) = lib.missing_for(ch) {
-        let fallback = lib.fallback().map(CharacterSettings::name).unwrap_or_default();
-        egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0_f32, crate::theme::warn(ui))).show(ui, |ui| {
-            ui.colored_label(crate::theme::warn(ui), RichText::new(lang.tr("Cannot Find Settings File")).strong());
-            ui.label(lang.tr_fmt("The character's settings file ({0}) could not be found.", &[&missing]));
-            ui.label(lang.tr_fmt("Costs and budgets shown use {0}. Saving keeps the character's settings file unless you pick another one.", &[&fallback]));
-            ui.horizontal(|ui| {
-                if ui.button(lang.tr("Import settings file…")).on_hover_text(lang.tr("Install a settings file someone shared, e.g. your GM's house rules.")).clicked() {
-                    request_import(ui.ctx());
-                }
-                picked = picker(ui, ch, engine, lang, None);
-            });
-        });
-        ui.add_space(4.0);
-    } else if show_row {
-        ui.horizontal(|ui| {
-            ui.label(lang.tr("Settings File:"));
-            ui.strong(lib.resolve_for(ch).map(|p| preset_label(p, lang)).unwrap_or_default());
-            picked = picker(ui, ch, engine, lang, lib.find_for(ch));
-        });
-        ui.add_space(4.0);
-    }
-    if let Some(text) = missing_custom_data(ch, engine, lang) {
-        ui.colored_label(crate::theme::warn(ui), text);
-        ui.add_space(4.0);
-    }
-    picked
+    ws_banner(ui, ch, engine, lang, show_row)
 }
 
 /// A preset's name, marked when a campaign shared it.

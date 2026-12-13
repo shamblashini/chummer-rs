@@ -88,12 +88,9 @@ impl LifestyleEditor {
             ui.horizontal(|ui| {
                 if ch.created {
                     // Career: more months are paid for one at a time.
-                    let fewer = if ws_layout(ui) {
+                    let fewer = {
                         ui.label(crate::workspace::widgets::mono(o.months.to_string(), 12.5, crate::theme::ws(ui).text));
                         ui.add_enabled_ui(o.months > 1, |ui| crate::workspace::widgets::icon_button(ui, crate::workspace::icons::MINUS, 22.0)).inner
-                    } else {
-                        ui.label(o.months.to_string());
-                        ui.small_button("−")
                     };
                     if fewer.on_hover_text(lang.tr("No refund")).clicked() && o.months > 1 {
                         o.months -= 1;
@@ -250,16 +247,8 @@ fn same(a: &Options, b: &Options) -> bool {
         && a.style == b.style
 }
 
-/// Whether the Workspace layout is active.
-fn ws_layout(ui: &egui::Ui) -> bool {
-    crate::theme::current(ui.ctx()).workspace_layout()
-}
 
-/// A whole number: a stepper in the Workspace, a drag value in Classic.
+/// A whole number: a stepper.
 fn count(ui: &mut egui::Ui, id: &str, v: &mut i32, min: i32, max: i32, what: &str, lang: &Language) -> egui::Response {
-    if ws_layout(ui) {
-        crate::workspace::widgets::num_stepper(ui, ("lifestyle", id), v, min, max, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]))
-    } else {
-        ui.add(egui::DragValue::new(v).range(min..=max))
-    }
+    crate::workspace::widgets::num_stepper(ui, ("lifestyle", id), v, min, max, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]))
 }

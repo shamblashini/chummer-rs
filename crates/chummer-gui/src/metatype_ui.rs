@@ -112,7 +112,7 @@ impl ChoicePicker {
             }
             dialog::list_frame(ui).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("wiz_meta").max_height(220.0).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = if dialog::ws(ui.ctx()) { 1.0 } else { ui.spacing().item_spacing.y };
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     for h in &heritage {
                         let extra = if karma_build {
                             lang.tr_fmt("{0} karma", &[&h.karma])
@@ -162,7 +162,7 @@ impl ChoicePicker {
                 }
             }
             dialog::list_frame(ui).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = if dialog::ws(ui.ctx()) { 1.0 } else { ui.spacing().item_spacing.y };
+                ui.spacing_mut().item_spacing.y = 1.0;
                 for t in &allowed {
                     if dialog::list_row(ui, self.talent == t.value, &t.display, "", false).clicked() && self.talent != t.value {
                         self.talent = t.value.clone();

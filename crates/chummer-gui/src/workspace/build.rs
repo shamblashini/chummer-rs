@@ -111,7 +111,7 @@ impl CharacterView {
     /// Open an item in the inspector (and drop the attribute or skill).
     pub(crate) fn ws_open_item(&mut self, guid: String) {
         self.ws_build.sel = None;
-        self.item_editor = Some((guid, crate::item_editor::ItemEditor::default()));
+        self.item_editor = Some((guid, crate::item_editor::ItemEditor));
     }
 
     /// A tab's page: the Workspace's own for the build, story and record

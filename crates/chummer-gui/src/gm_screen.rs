@@ -38,14 +38,12 @@ use chummer_core::command::Command;
 use chummer_core::dice::Rng;
 use chummer_core::engine::Engine;
 use chummer_core::lang::Language;
-use chummer_core::play::{matrix, vehicle};
-use chummer_core::tree::Node;
 use eframe::egui::{self, RichText};
 
 use crate::campaign_ui::{self, AwardForm, DamageForm, KitForm};
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
-use crate::view::{cm_track, CharacterView};
+use crate::view::CharacterView;
 
 pub(crate) use rolls::GmRoll;
 
@@ -110,13 +108,6 @@ pub(crate) enum RenameAt {
 
 /// Where the encounter's drop zone leaves its hint for the drag chip.
 const DROP_HINT: &str = "gm_encounter_drop_hint";
-
-/// What a roster row asks for (Classic: its menu and buttons).
-enum RosterDo {
-    Open,
-    Join,
-    Rename(String),
-}
 
 /// The drag payload of a roster member being dragged onto the encounter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,27 +487,7 @@ impl GmScreen {
         Some(InitStats { base: s.initiative, dice: s.initiative_dice.max(1) as u32, edge: s.attr("EDG"), reaction: s.attr("REA"), intuition: s.attr("INT") })
     }
 
-    /// The GM screen. `feed` false leaves out the activity panel (the
-    /// Workspace shows it in its own window, see [`GmScreen::activity`]).
-    #[allow(clippy::too_many_arguments)]
-    pub fn ui(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], status: &mut Status, net: &mut crate::online::Online, feed: bool) -> Option<Action> {
-        self.begin_frame(engine, views, net);
-        self.take_picked(engine, status);
-        let mut action = None;
-        egui::SidePanel::left("gm_roster").resizable(true).default_width(340.0).min_width(260.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("gm_roster_scroll").auto_shrink(false).show(ui, |ui| self.roster(ui, engine, lang, views, status, &mut action));
-        });
-        if feed {
-            egui::SidePanel::right("gm_feed").resizable(true).default_width(320.0).min_width(220.0).max_width(520.0).show(ctx, |ui| self.activity(ui, engine, lang, views, status, net));
-        }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("gm_board_scroll").auto_shrink(false).show(ui, |ui| self.board(ui, engine, lang, views, status, &mut action));
-        });
-        self.windows(ctx, engine, lang, views, status);
-        action
-    }
-
-    /// Start of a frame (both layouts): what arrived online, the mailbox,
+    /// Start of a frame: what arrived online, the mailbox,
     /// sheets and the feed of members that changed.
     pub fn begin_frame(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView], net: &mut crate::online::Online) {
         crate::trace::time("gm online tick", || self.online_tick(net, engine, views));
@@ -524,125 +495,9 @@ impl GmScreen {
         crate::trace::time("gm sheets + feed", || self.sync(engine, views));
     }
 
-    /// The online panel and the activity feed (the right-hand panel).
-    pub fn activity(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], status: &mut Status, net: &mut crate::online::Online) {
-        self.online_panel(ui, net, engine, lang, views, status);
-        self.feed(ui, lang, views, status);
-    }
-
     // ----- roster -----
 
-    #[allow(clippy::too_many_arguments)]
-    fn roster(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], status: &mut Status, action: &mut Option<Action>) {
-        ui.horizontal(|ui| {
-            ui.label(crate::theme::strong(ui, lang.tr("Campaign")));
-            if ui.add(egui::TextEdit::singleline(&mut self.campaign.name).desired_width(f32::INFINITY)).changed() {
-                self.dirty = true;
-            }
-        });
-        if let Some(p) = &self.path {
-            let file = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-            ui.add(egui::Label::new(RichText::new(file).weak()).truncate()).on_hover_text(p.display().to_string());
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.menu_button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add")), |ui| self.add_menu(ui, engine, lang, views, status));
-        });
-        ui.separator();
-
-        let headers = [lang.tr("Name"), lang.tr("Player"), lang.tr("Condition")];
-        let roots: Vec<Node<Option<MemberId>>> = self
-            .campaign
-            .grouped()
-            .into_iter()
-            .map(|(k, ms)| {
-                let mut n = Node::new(format!("kind:{}", k.as_str()), None);
-                n.children = ms.iter().map(|m| Node::new(m.id.to_string(), Some(m.id))).collect();
-                n
-            })
-            .collect();
-        let selected = self.selected.map(|s| s.to_string());
-        let rows: BTreeMap<MemberId, RosterRow> = self.roster_rows(views).into_iter().flat_map(|(_, rs)| rs).map(|r| (r.id, r)).collect();
-        let joinable: Vec<MemberId> = rows.keys().copied().filter(|id| self.can_join(*id)).collect();
-        let loaded: Vec<MemberId> = rows.keys().copied().filter(|id| self.live.contains_key(id)).collect();
-        // What the row menu and the row buttons ask for, done after.
-        let mut from_menu: Option<(MemberId, RosterDo)> = None;
-        let mut from_button: Option<(MemberId, RosterDo)> = None;
-        let mut menu = |ui: &mut egui::Ui, key: &str| {
-            let Ok(id) = key.parse::<MemberId>() else { return };
-            if ui.add_enabled(loaded.contains(&id), egui::Button::new(lang.tr("Open"))).clicked() {
-                from_menu = Some((id, RosterDo::Open));
-                ui.close();
-            }
-            if ui.add_enabled(joinable.contains(&id), egui::Button::new(lang.tr("Add to encounter"))).clicked() {
-                from_menu = Some((id, RosterDo::Join));
-                ui.close();
-            }
-            ui.menu_button(lang.tr("Rename"), |ui| {
-                let buf_id = egui::Id::new(("gm_classic_rename", id));
-                let mut text: String = ui.data(|d| d.get_temp(buf_id)).unwrap_or_else(|| rows.get(&id).map(|r| r.name.clone()).unwrap_or_default());
-                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(180.0));
-                r.request_focus();
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    from_menu = Some((id, RosterDo::Rename(text.clone())));
-                    ui.data_mut(|d| d.remove::<String>(buf_id));
-                    ui.close();
-                } else {
-                    ui.data_mut(|d| d.insert_temp(buf_id, text));
-                }
-            });
-        };
-        let out = {
-            crate::tree_table::TreeTable::new("gm_roster_tree", &headers).selected(selected.as_deref()).drag(true).menu(&mut menu).show(
-                ui,
-                &roots,
-                |n| match n.value.and_then(|id| rows.get(&id)) {
-                    None => {
-                        let kind = MemberKind::from(n.key.trim_start_matches("kind:").to_owned());
-                        crate::tree_table::RowView { cells: vec![format!("{} ({})", lang.tr(kind.plural()), n.children.len())], group: true, ..Default::default() }
-                    }
-                    Some(r) => {
-                        let warning = r.error.clone().map(|e| (e, true));
-                        crate::tree_table::RowView { cells: vec![r.name.clone(), r.who.clone(), r.condition()], clickable: true, hover: r.notes.clone(), warning, ..Default::default() }
-                    }
-                },
-                |ui, n| {
-                    if let Some(id) = n.value {
-                        if joinable.contains(&id) && ui.small_button(crate::workspace::icons::PLUS_CIRCLE).on_hover_text(lang.tr("Add to the encounter (or drag onto it)")).clicked() {
-                            from_button = Some((id, RosterDo::Join));
-                        }
-                        if loaded.contains(&id) && ui.small_button("↗").on_hover_text(lang.tr("Open")).clicked() {
-                            from_button = Some((id, RosterDo::Open));
-                        }
-                    }
-                },
-            )
-        };
-        if let Some(k) = out.clicked {
-            if let Ok(id) = k.parse() {
-                self.select_member(id);
-            }
-        }
-        if let Some(id) = out.drag_started.and_then(|k| k.parse::<MemberId>().ok()) {
-            egui::DragAndDrop::set_payload(ui.ctx(), DragMember(id));
-        }
-        self.drag_chip(ui.ctx());
-        for (id, d) in [from_menu, from_button].into_iter().flatten() {
-            match d {
-                RosterDo::Open => *action = Some(Action::Open(id)),
-                RosterDo::Join => self.add_to_encounter(id, views, true),
-                RosterDo::Rename(name) => {
-                    self.rename_member(id, &name, views, status);
-                }
-            }
-        }
-        if self.campaign.members.is_empty() {
-            ui.weak(lang.tr("No characters yet: use Add to bring in player characters, critters and NPCs."));
-        }
-        ui.add_space(8.0);
-        self.member_fields(ui, engine, lang, views, status, action);
-    }
-
-    /// The roster grouped by kind, as both layouts show it.
+    /// The roster grouped by kind.
     pub(crate) fn roster_rows(&self, views: &[CharacterView]) -> Vec<(MemberKind, Vec<RosterRow>)> {
         self.campaign
             .grouped()
@@ -950,7 +805,7 @@ impl GmScreen {
     }
 
     /// The encounter board (`body`) as the target of a roster member
-    /// being dragged (both layouts): highlighted, with a line saying what
+    /// being dragged: highlighted, with a line saying what
     /// a drop does; a drop adds the member, as Add to encounter does.
     pub(crate) fn encounter_drop_zone(&mut self, ui: &mut egui::Ui, lang: &Language, views: &mut [CharacterView], body: impl FnOnce(&mut GmScreen, &mut egui::Ui, &mut [CharacterView])) {
         let Some(DragMember(id)) = egui::DragAndDrop::payload::<DragMember>(ui.ctx()).map(|p| *p) else {
@@ -958,7 +813,7 @@ impl GmScreen {
             return;
         };
         let th = crate::theme::current(ui.ctx());
-        let (fill, edge, bad, text) = if th.workspace_layout() { (th.ws.selection, th.ws.primary, th.ws.error, th.ws.text) } else { (th.palette.selection, th.palette.accent, th.palette.bad, th.palette.text) };
+        let (fill, edge, bad, text) = (th.ws.selection, th.ws.primary, th.ws.error, th.ws.text);
         let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
         let hint: Result<String, String> = if self.can_join(id) {
             Ok(lang.tr_fmt("Add {0} to the encounter", &[&name]))
@@ -993,7 +848,7 @@ impl GmScreen {
     }
 
     /// The dragged member's chip under the pointer, with what a drop on
-    /// the encounter would do. Drawn by the roster (both layouts).
+    /// the encounter would do. Drawn by the roster.
     pub(crate) fn drag_chip(&self, ctx: &egui::Context) {
         let Some(DragMember(id)) = egui::DragAndDrop::payload::<DragMember>(ctx).map(|p| *p) else { return };
         let Some(pos) = ctx.pointer_hover_pos() else { return };
@@ -1025,58 +880,6 @@ impl GmScreen {
 
     // ----- feed -----
 
-    fn feed(&mut self, ui: &mut egui::Ui, lang: &Language, views: &mut [CharacterView], status: &mut Status) {
-        egui::TopBottomPanel::bottom("gm_notes").resizable(true).default_height(180.0).show_inside(ui, |ui| {
-            ui.label(crate::theme::strong(ui, lang.tr("GM Notes")));
-            egui::ScrollArea::vertical().id_salt("gm_notes_scroll").show(ui, |ui| {
-                if ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).desired_width(f32::INFINITY).desired_rows(6)).changed() {
-                    self.dirty = true;
-                }
-            });
-        });
-        ui.label(crate::theme::strong(ui, lang.tr("Activity")));
-        if let Some((newest, older)) = self.rolls.split_first() {
-            ui.label(RichText::new(lang.tr("Dice rolls")).color(crate::theme::accent(ui)));
-            rolls::classic_roll(ui, lang, newest);
-            for r in older.iter().take(4) {
-                ui.label(RichText::new(r.line(lang)).monospace().size(11.5));
-            }
-            ui.separator();
-        }
-        let rows = self.feed_rows();
-        let mut revert = None;
-        egui::ScrollArea::vertical().id_salt("gm_feed_scroll").auto_shrink(false).show(ui, |ui| {
-            if rows.is_empty() {
-                ui.weak(lang.tr("Changes to the campaign's characters show here."));
-            }
-            for r in &rows {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak(crate::history_ui::short_time(r.at));
-                    if r.note {
-                        ui.label(RichText::new(&r.text).italics());
-                        return;
-                    }
-                    if !r.who.is_empty() {
-                        ui.label(RichText::new(&r.who).strong());
-                    }
-                    if r.refused {
-                        ui.colored_label(ui.visuals().error_fg_color, &r.text);
-                    } else {
-                        ui.label(&r.text);
-                    }
-                    if let Some(v) = &r.revert {
-                        if ui.small_button(lang.tr("Revert")).on_hover_text(lang.tr("Take this change back")).clicked() {
-                            revert = Some(v.clone());
-                        }
-                    }
-                });
-            }
-        });
-        if let Some((c, v)) = revert {
-            self.revert(&c, v, views, status);
-        }
-    }
-
     /// The activity feed, newest first: an online campaign's is the
     /// authority's with the GM's notes; otherwise the campaign's log.
     pub(crate) fn feed_rows(&self) -> Vec<FeedRow> {
@@ -1097,50 +900,6 @@ impl GmScreen {
     }
 
     // ----- encounter board -----
-
-    #[allow(clippy::too_many_arguments)]
-    fn board(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], status: &mut Status, action: &mut Option<Action>) {
-        if self.campaign.encounters.is_empty() {
-            self.campaign.encounters.push(Encounter::new("Encounter 1"));
-        }
-        self.encounter = self.encounter.min(self.campaign.encounters.len() - 1);
-        ui.horizontal(|ui| {
-            ui.label(crate::theme::strong(ui, lang.tr("Encounter")));
-            let names: Vec<String> = self.campaign.encounters.iter().map(|e| e.name.clone()).collect();
-            crate::combo::Combo::from_id_salt("gm_encounter").selected_text(names[self.encounter].clone()).width(180.0).show_ui(ui, |ui| {
-                for (i, n) in names.iter().enumerate() {
-                    crate::combo::selectable_value(ui, &mut self.encounter, i, n);
-                }
-            });
-            let e = &mut self.campaign.encounters[self.encounter];
-            self.dirty |= ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(140.0)).changed();
-            if ui.button(lang.tr("New")).clicked() {
-                let n = self.campaign.encounters.len() + 1;
-                self.campaign.encounters.push(Encounter::new(format!("Encounter {n}")));
-                self.encounter = n - 1;
-                self.dirty = true;
-            }
-            if self.campaign.encounters.len() > 1 && ui.button(lang.tr("Delete")).clicked() {
-                self.campaign.encounters.remove(self.encounter);
-                self.encounter = 0;
-                self.dirty = true;
-            }
-        });
-        ui.add_space(4.0);
-        self.initiative_controls(ui, lang, views);
-        ui.add_space(4.0);
-        self.encounter_drop_zone(ui, lang, views, |gm, ui, views| gm.initiative_table(ui, lang, views));
-        ui.add_space(8.0);
-        ui.separator();
-        // The card: the selected combatant, or the selected member.
-        match self.card() {
-            Card::AdHoc(i) => self.adhoc_card(ui, lang, i),
-            Card::Member(m) => self.member_card(ui, engine, lang, views, status, m, action),
-            Card::None => {
-                ui.weak(lang.tr("Select a combatant or a character to see its condition monitors and dice pools."));
-            }
-        }
-    }
 
     /// What the card shows: the selected combatant, or the selected member.
     pub(crate) fn card(&self) -> Card {
@@ -1248,147 +1007,6 @@ impl GmScreen {
         self.dirty = true;
     }
 
-    fn initiative_controls(&mut self, ui: &mut egui::Ui, lang: &Language, views: &[CharacterView]) {
-        let mut roll = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(crate::theme::primary_button(ui, format!("{} {}", crate::theme::glyph(crate::theme::glyph("🎲")), lang.tr("Roll initiative")))).on_hover_text(lang.tr("Start the next combat round: everyone rolls")).clicked() {
-                roll = true;
-            }
-            let e = &mut self.campaign.encounters[self.encounter];
-            if ui.add_enabled(e.round > 0 && e.has_next_pass(), egui::Button::new(lang.tr("Next pass"))).on_hover_text(lang.tr("Everyone loses 10")).clicked() {
-                e.next_pass();
-                self.dirty = true;
-            }
-            if ui.add_enabled(e.current().is_some(), egui::Button::new(format!("⏭ {}", lang.tr("Next")))).on_hover_text(lang.tr("Mark the current combatant as acted")).clicked() {
-                e.advance();
-                self.dirty = true;
-            }
-            if ui.add_enabled(e.round > 0, egui::Button::new(lang.tr("Reset"))).clicked() {
-                e.reset();
-                self.dirty = true;
-            }
-            if e.round > 0 {
-                ui.label(RichText::new(format!("{}  ·  {}", lang.tr_fmt("Round {0}", &[&e.round]), lang.tr_fmt("Pass {0}", &[&e.pass]))).strong());
-            }
-        });
-        if roll {
-            self.roll_initiative(views);
-        }
-        ui.horizontal_wrapped(|ui| {
-            let players = self.campaign.members.iter().any(|m| m.kind == MemberKind::Player && self.live.contains_key(&m.id));
-            if ui.add_enabled(players, egui::Button::new(lang.tr("Add all players"))).clicked() {
-                self.add_all_players(views);
-            }
-            ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut self.adhoc.0).hint_text(lang.tr("Name")).desired_width(120.0));
-            ui.label(lang.tr("Initiative"));
-            ui.add(egui::DragValue::new(&mut self.adhoc.1).range(0..=40));
-            ui.label("+");
-            ui.add(egui::DragValue::new(&mut self.adhoc.2).range(1..=5).suffix("d6"));
-            if ui.add_enabled(!self.adhoc.0.trim().is_empty(), egui::Button::new(lang.tr("Add"))).on_hover_text(lang.tr("A combatant without a character sheet")).clicked() {
-                self.add_adhoc();
-            }
-        });
-    }
-
-    fn initiative_table(&mut self, ui: &mut egui::Ui, lang: &Language, views: &mut [CharacterView]) {
-        let enc_i = self.encounter;
-        let order = self.campaign.encounters[enc_i].order();
-        if order.is_empty() {
-            ui.weak(lang.tr("Add combatants: characters from the roster, or quick ones by name."));
-            return;
-        }
-        let current = self.campaign.encounters[enc_i].current();
-        let accent = crate::theme::accent(ui);
-        let mut remove = None;
-        let mut select = None;
-        let mut seize = None;
-        let mut blitz = None;
-        let mut adjust = None;
-        let mut unadjust = None;
-        egui::Grid::new("gm_init").striped(true).num_columns(12).spacing([8.0, 4.0]).show(ui, |ui| {
-            for h in lang.tr_all(["", "Score", "Name", "Roll", "Acted", "Delay", "Seize", "Blitz", "Initiative", "", "", ""]) {
-                ui.strong(h);
-            }
-            ui.end_row();
-            for i in order {
-                let e = &mut self.campaign.encounters[enc_i];
-                let pass = e.pass;
-                let c = &mut e.combatants[i];
-                let selected = self.combatant == Some(c.id);
-                ui.label(if current == Some(i) { RichText::new("▶").color(accent) } else { RichText::new("") });
-                self.dirty |= ui.add(egui::DragValue::new(&mut c.score).range(-40..=60)).changed();
-                let text = RichText::new(&c.name);
-                let text = if selected { text } else if !c.in_pass() && pass > 0 { text.weak() } else if current == Some(i) { text.color(accent).strong() } else { text };
-                if crate::combo::selectable_label(ui, selected, text).clicked() {
-                    select = Some((c.id, c.member));
-                }
-                if c.rolled.is_empty() {
-                    ui.weak(format!("{} + {}d6", c.base, c.dice));
-                } else {
-                    let dice: Vec<String> = c.rolled.iter().map(u8::to_string).collect();
-                    ui.weak(format!("{} + [{}]", c.base, dice.join(" ")));
-                }
-                self.dirty |= ui.checkbox(&mut c.acted, "").changed();
-                self.dirty |= ui.checkbox(&mut c.delayed, "").changed();
-                let mut seized = c.seized;
-                if ui.checkbox(&mut seized, "").on_hover_text(lang.tr("Seize the Initiative (spends 1 Edge)")).changed() && seized {
-                    seize = Some(i);
-                }
-                let mut blitzed = c.blitzed;
-                if ui.add_enabled(pass > 0, egui::Checkbox::new(&mut blitzed, "")).on_hover_text(lang.tr("Blitz: roll 5d6 (spends 1 Edge)")).changed() && blitzed {
-                    blitz = Some(i);
-                }
-                let c = &e.combatants[i];
-                ui.horizontal(|ui| {
-                    // A grid cell is as narrow as last frame's: grow it.
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-                    if let Some(k) = crate::init_adjust::chips(ui, lang, &c.adjust) {
-                        unadjust = Some((i, k));
-                    }
-                    let boosts = c.member.and_then(|m| self.live.get(&m)).map_or(&[][..], |l| l.boosts.as_slice());
-                    ui.push_id(("gm_adjust", c.id), |ui| {
-                        if let Some(a) = crate::init_adjust::button(ui, lang, &mut self.adjust_form, boosts, &c.adjust, format!("± {}", lang.tr("Adjust"))) {
-                            adjust = Some((i, a));
-                        }
-                    });
-                });
-                let c = &mut self.campaign.encounters[enc_i].combatants[i];
-                if ui.small_button("−5").on_hover_text(lang.tr("Interrupt action")).clicked() {
-                    c.score -= 5;
-                    self.dirty = true;
-                }
-                if ui.small_button("−10").clicked() {
-                    c.score -= 10;
-                    self.dirty = true;
-                }
-                if ui.small_button("×").on_hover_text(lang.tr("Remove")).clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-            }
-        });
-        if let Some(i) = seize {
-            self.seize(i, views);
-        }
-        if let Some(i) = blitz {
-            self.blitz(i, views);
-        }
-        if let Some((i, a)) = adjust {
-            self.adjust(i, a);
-        }
-        if let Some((i, k)) = unadjust {
-            self.unadjust(i, k);
-        }
-        if let Some((cid, m)) = select {
-            self.select_combatant(cid, m);
-        }
-        if let Some(i) = remove {
-            self.remove_combatant(i);
-        }
-    }
-
     /// Damage to combatant `i` without a character: no soak.
     pub(crate) fn damage_adhoc(&mut self, i: usize, a: Attack) {
         let c = &mut self.campaign.encounters[self.encounter].combatants[i];
@@ -1429,205 +1047,6 @@ impl GmScreen {
         let store = engine.store_for_character(doc);
         self.improvements.open_create(&store, lang, "GM");
         self.improvement_for = Some(id);
-    }
-
-    fn adhoc_card(&mut self, ui: &mut egui::Ui, lang: &Language, i: usize) {
-        let p = crate::theme::palette(ui);
-        let e = &mut self.campaign.encounters[self.encounter];
-        let c = &mut e.combatants[i];
-        ui.heading(RichText::new(&c.name).color(crate::theme::accent(ui)));
-        ui.weak(lang.tr("A combatant without a character sheet"));
-        let t = c.track.get_or_insert_with(Default::default);
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.label(lang.tr("Physical"));
-            changed |= ui.add(egui::DragValue::new(&mut t.physical).range(1..=30)).changed();
-            ui.label(lang.tr("Stun"));
-            changed |= ui.add(egui::DragValue::new(&mut t.stun).range(0..=30)).changed();
-        });
-        ui.columns(2, |cols| {
-            cols[0].label(RichText::new(lang.tr("Physical")).strong());
-            changed |= cm_track(&mut cols[0], "adhoc_p", t.physical, 3, &mut t.physical_filled, p.physical);
-            cols[1].label(RichText::new(lang.tr("Stun")).strong());
-            changed |= cm_track(&mut cols[1], "adhoc_s", t.stun, 3, &mut t.stun_filled, p.stun);
-        });
-        let wm = campaign::damage::wound_modifier(t.physical_filled, t.stun_filled, t.physical, 3);
-        ui.label(format!("{} {wm}", lang.tr("CM Penalty:")));
-        ui.add_space(4.0);
-        ui.label(RichText::new(lang.tr("Damage")).strong());
-        let attack = self.damage.ui(ui, lang);
-        if let Some(a) = attack {
-            self.damage_adhoc(i, a);
-        }
-        ui.label(lang.tr("Notes"));
-        let c = &mut self.campaign.encounters[self.encounter].combatants[i];
-        changed |= ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(2).desired_width(f32::INFINITY)).changed();
-        self.dirty |= changed;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn member_card(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], status: &mut Status, id: MemberId, action: &mut Option<Action>) {
-        let Some(sheet) = self.live.get(&id).map(|l| l.sheet.clone()) else { return };
-        let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
-        let kind = self.campaign.member(id).map(|m| m.kind.clone()).unwrap_or_default();
-        let (edge_left, edge) = self.edge_left(id, views);
-        let mut roll = None;
-        let open = self.open_state();
-        let mut set_open = None;
-        let GmScreen { live, rolls, push, award, damage, improvements, improvement_for, .. } = self;
-        let Some(doc) = doc_mut(live, views, id) else { return };
-        let p = crate::theme::palette(ui);
-        ui.horizontal(|ui| {
-            ui.heading(RichText::new(&name).color(crate::theme::accent(ui)));
-            ui.weak(format!("{} · {}", lang.tr(kind.as_str()), if doc.created { lang.tr("Career Mode") } else { lang.tr("Create Mode") }));
-            if ui.small_button("↗").on_hover_text(lang.tr("Open")).clicked() {
-                *action = Some(Action::Open(id));
-            }
-        });
-        let mut attack = None;
-        ui.columns(2, |cols| {
-            // Left: condition monitors, Edge, matrix and vehicles.
-            let ui = &mut cols[0];
-            let (plabel, slabel) = crate::ai_ui::cm_labels(doc, lang);
-            let pcm = sheet.physical_cm;
-            let thr = sheet.cm_threshold;
-            ui.label(RichText::new(plabel).strong());
-            let mut pf = chummer_core::play::ai::physical_filled(doc);
-            let mut track = pf.min(pcm);
-            if cm_track(ui, &format!("gm_pcm{id}"), pcm, thr, &mut track, p.physical) {
-                doc.run(Command::SetPhysicalDamage { filled: track }, status);
-            }
-            if sheet.cm_overflow > 0 {
-                // Overflow boxes past the track: no wound modifier.
-                let mut over = (pf - pcm).max(0);
-                ui.horizontal(|ui| {
-                    ui.weak(lang.tr("Overflow"));
-                    if cm_track(ui, &format!("gm_ocm{id}"), sheet.cm_overflow, 0, &mut over, p.physical) {
-                        pf = pcm + over;
-                        doc.run(Command::SetPhysicalDamage { filled: pf }, status);
-                    }
-                });
-            }
-            if sheet.stun_cm > 0 {
-                ui.label(RichText::new(slabel).strong());
-                let mut sf = chummer_core::play::ai::stun_filled(doc);
-                if cm_track(ui, &format!("gm_scm{id}"), sheet.stun_cm, if doc.is_ai() { 0 } else { thr }, &mut sf, p.stun) {
-                    doc.run(Command::SetStunDamage { filled: sf }, status);
-                }
-            }
-            ui.horizontal(|ui| {
-                ui.label(lang.tr("CM Penalty:"));
-                let t = RichText::new(sheet.wound_modifier.to_string()).monospace();
-                ui.label(if sheet.wound_modifier != 0 { t.color(crate::theme::warn(ui)) } else { t });
-                ui.separator();
-                ui.label(lang.tr("Armor"));
-                ui.label(RichText::new(sheet.armor.to_string()).monospace());
-            });
-            ui.add_space(4.0);
-            crate::play_ui::edge_track(ui, doc, &sheet, lang);
-            if let Some(dev) = matrix::active_commlink(doc).cloned() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(format!("{}: {}", lang.tr("Matrix"), dev.get("name"))).strong());
-                let mut f = matrix::filled(&dev);
-                if cm_track(ui, &format!("gm_mcm{id}"), matrix::condition_monitor(&dev), 0, &mut f, p.matrix) {
-                    doc.run(Command::SetMatrixDamage { device: dev.get("guid"), filled: f }, status);
-                }
-            }
-            let vehicles: Vec<_> = doc.items("vehicles", "vehicle").into_iter().take(4).cloned().collect();
-            for v in vehicles {
-                ui.add_space(4.0);
-                ui.label(RichText::new(v.get("name")).strong());
-                let mut f = vehicle::filled(&v);
-                if cm_track(ui, &format!("gm_vcm{}", v.get("guid")), vehicle::condition_monitor(&v, &Default::default()), 0, &mut f, p.physical) {
-                    doc.run(Command::SetVehicleDamage { vehicle: v.get("guid"), filled: f }, status);
-                }
-            }
-
-            // Right: dice pools, damage, GM tools.
-            let ui = &mut cols[1];
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(lang.tr("Dice pools")).strong());
-                let mut on = *push == Some(id);
-                let tip = lang.tr_fmt("The next roll adds Edge ({0}) with the Rule of Six, and spends 1 Edge", &[&edge]);
-                if ui.add_enabled(edge_left > 0 || on, egui::Checkbox::new(&mut on, lang.tr("Push the Limit"))).on_hover_text(tip).changed() {
-                    *push = on.then_some(id);
-                }
-                if let Some(o) = open {
-                    set_open = rolls::open_check(ui, lang, false, o);
-                }
-            });
-            egui::Grid::new(("gm_pools", id)).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
-                for (k, p) in campaign_ui::quick_pools(doc, &sheet, lang, 6).into_iter().enumerate() {
-                    if campaign_ui::pool_roll(ui, lang, &p.label, p.pool) {
-                        roll = Some((p.label.clone(), p.pool));
-                    }
-                    if k % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
-            });
-            let weapons: Vec<_> = doc.items("weapons", "weapon").into_iter().take(5).cloned().collect();
-            if !weapons.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(lang.tr("Weapons")).strong());
-                for w in &weapons {
-                    let st = chummer_core::items::weapon::stats(doc, &sheet, w);
-                    let set = chummer_core::play::choke::choke(w);
-                    let note = set.map(|c| crate::play_ui::choke_note(lang, c, None));
-                    ui.horizontal(|ui| {
-                        if campaign_ui::pool_roll_spec(ui, lang, &w.get("name"), st.dice_pool, st.spec.as_deref()) {
-                            // The specialization and the choke's note go with the roll.
-                            let label = campaign_ui::weapon_roll_label(&w.get("name"), st.spec.as_deref());
-                            roll = Some((note.as_ref().map_or_else(|| label.clone(), |n| format!("{label} · {n}")), st.dice_pool));
-                        }
-                        ui.weak(format!("{} AP {}", st.damage, st.ap));
-                        if chummer_core::play::choke::has_choke(w) {
-                            let ranges = crate::play_ui::choke_ranges(&st);
-                            for (i, c) in chummer_core::play::choke::Choke::ALL.into_iter().enumerate() {
-                                if ui.selectable_label(set == Some(c), crate::play_ui::choke_code(c)).on_hover_text(crate::play_ui::choke_tip(lang, c, Some(&ranges))).clicked() {
-                                    doc.run(Command::SetChoke { weapon: w.get("guid"), choke: crate::play_ui::choke_click(set, i) }, status);
-                                }
-                            }
-                        }
-                    });
-                    if let Some(n) = &note {
-                        ui.label(RichText::new(n).small().weak());
-                    }
-                }
-            }
-            // The result, next to the pools it came from.
-            if let Some(r) = rolls.iter().find(|r| r.member == Some(id)) {
-                ui.add_space(4.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    rolls::classic_roll(ui, lang, r);
-                });
-            }
-            ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr("Damage")).strong());
-            attack = damage.ui(ui, lang);
-            ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr("GM award")).strong());
-            if let Some(cmd) = award.ui(ui, lang, doc.created) {
-                if doc.run(cmd, status).is_some() {
-                    award.note.clear();
-                }
-            }
-            if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add Improvement"))).on_hover_text(lang.tr("A custom improvement: the GM allows it")).clicked() {
-                let store = engine.store_for_character(doc);
-                improvements.open_create(&store, lang, "GM");
-                *improvement_for = Some(id);
-            }
-        });
-        if let Some(a) = attack {
-            self.damage_member(id, a, views, status);
-        }
-        if let Some(o) = set_open {
-            self.set_next_open(o);
-        }
-        if let Some((label, pool)) = roll {
-            self.roll_for(Some(id), &name, &label, pool, views);
-        }
     }
 
     // ----- windows -----

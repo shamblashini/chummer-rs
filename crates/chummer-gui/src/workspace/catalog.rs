@@ -1297,7 +1297,7 @@ impl CharacterView {
             self.ws_open_catalog(page, first);
         }
         if self.item_editor.as_ref().is_none_or(|(g, _)| g != guid) {
-            self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor::default()));
+            self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor));
         }
         if let Some(t) = prefer {
             self.ws_remember_into_kind(guid, t);

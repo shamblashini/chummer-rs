@@ -6,7 +6,6 @@
 //!
 //! All changes go through `chummer_core::play`; this file only draws.
 
-use chummer_core::calc::Sheet;
 use chummer_core::command::Command;
 use chummer_core::data::DataStore;
 use chummer_core::items::vehicle::VehicleRules;
@@ -19,29 +18,6 @@ use eframe::egui::{self, RichText};
 use crate::doc::Doc;
 use crate::view::cm_track;
 
-
-/// Sidebar Edge track (career mode): click a box to mark Edge spent up to
-/// it, ⟲ regains it all. Spending and regaining single points and burning
-/// Edge are on the Karma & Nuyen tab (`career_ui`).
-pub fn edge_track(ui: &mut egui::Ui, ch: &mut Doc, sheet: &Sheet, lang: &Language) -> bool {
-    if !ch.created {
-        return false;
-    }
-    let total = sheet.attr("EDG").max(0);
-    let mut spent = ch.doc.get_i32("edgeused").unwrap_or(0).clamp(0, total);
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(lang.tr("Edge")).strong());
-        ui.weak(format!("{} / {}", total - spent, total));
-        if ui.small_button(crate::theme::glyph("⟲")).on_hover_text(lang.tr("Reset")).clicked() {
-            changed |= ch.set(Command::RefreshEdge);
-        }
-    });
-    if cm_track(ui, "edge", total, 0, &mut spent, crate::theme::palette(ui).edge) {
-        changed |= ch.set(Command::SetEdgeUsed { used: spent });
-    }
-    changed
-}
 
 // ----- shotgun choke (SR5 p. 180) -----
 
@@ -128,7 +104,7 @@ pub fn choke_code(c: Choke) -> &'static str {
     }
 }
 
-/// The item pane's choke row (both layouts): one toggle per setting,
+/// The item pane's choke row: one toggle per setting,
 /// each with its tooltip. Returns whether it changed.
 fn choke_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element) -> bool {
     let current = choke::choke(w);

@@ -1,0 +1,57 @@
+//! `cargo test -p chummer-gui shots -- --ignored --nocapture`: PNGs of
+//! every Workspace page for a few fixtures, Home and the tool windows,
+//! in target/shots (or `$CHUMMER_SHOTS`). For looking at the UI while
+//! working on it; it checks nothing. `CHUMMER_SHOT_FIXTURES` (comma
+//! separated file names) and `CHUMMER_SHOT_LIGHT=1` choose what to draw.
+
+use super::*;
+
+fn slug(s: &str) -> String {
+    s.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>().split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots() {
+    let light = std::env::var("CHUMMER_SHOT_LIGHT").is_ok_and(|v| v == "1");
+    let kind = if light { ThemeKind::Light } else { ThemeKind::Dark };
+    let tag = if light { "light" } else { "dark" };
+    let mut h = Harness::new(kind);
+    h.size = Vec2::new(std::env::var("CHUMMER_SHOT_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1600.0), std::env::var("CHUMMER_SHOT_H").ok().and_then(|v| v.parse().ok()).unwrap_or(1000.0));
+    let size = h.size;
+    h.shot(&format!("{tag}-00-home"));
+    h.app.home = Some(Home::MasterIndex);
+    h.shot(&format!("{tag}-01-master-index"));
+    h.app.home = None;
+    let names = std::env::var("CHUMMER_SHOT_FIXTURES").unwrap_or_else(|_| "Munin_Career.chum5,Mittens Chargen.chum5".into());
+    for name in names.split(',') {
+        let i = h.open(&fixture(name.trim()));
+        h.app.active = i;
+        h.app.home = None;
+        let who = slug(name.trim_end_matches(".chum5"));
+        for (n, s) in pages(&h, i).into_iter().enumerate() {
+            match s {
+                Section::Page(_) | Section::Gear(_) | Section::Review => {
+                    let id = h.app.views[i].ws_id();
+                    h.app.ws.leave_special(id);
+                    h.app.views[i].ws_go(s)
+                }
+                Section::Play | Section::History => go_special(&mut h, s),
+                _ => continue,
+            }
+            h.size = size;
+            h.frames(3);
+            h.shot(&format!("{tag}-{who}-{n:02}-{}", slug(s.label())));
+        }
+    }
+    // Tool windows over the last character.
+    for (name, f) in [("dice", (|a: &mut App| a.show_dice = true) as fn(&mut App)), ("settings", |a| a.show_settings = true), ("prefs", |a| a.ux.show_prefs = true), ("print", |a| a.show_print = true), ("sources", |a| a.show_sources = true), ("initiative", |a| a.show_initiative = true)] {
+        f(&mut h.app);
+        h.frames(3);
+        h.shot(&format!("{tag}-win-{name}"));
+        h.reset_windows();
+    }
+    h.app.wizard = Some(crate::wizard::Wizard::new());
+    h.frames(3);
+    h.shot(&format!("{tag}-win-new-character"));
+}

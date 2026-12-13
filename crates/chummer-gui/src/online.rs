@@ -18,7 +18,7 @@ use chummer_net::config::{OnlineSettings, DEFAULT_MAILBOX_ID, DEFAULT_RELAY_URL,
 use chummer_net::invite::InviteLink;
 use chummer_net::SecretKey;
 use chummer_sync::joined::{Joined, JoinedList};
-use chummer_sync::{CharacterId, Node, PlayerConfig, PlayerSession, SyncMode};
+use chummer_sync::{Node, PlayerConfig, PlayerSession};
 use eframe::egui::{self, RichText};
 
 /// The Online Settings window's certificate dialog (`bg`).
@@ -45,12 +45,6 @@ impl JoinedCampaign {
             None => format!("Campaign {}", &self.key[..8.min(self.key.len())]),
         }
     }
-}
-
-/// What the start screen's Campaigns list asks for.
-pub enum CampaignAction {
-    /// Open a player's character as a tab.
-    Open(usize, CharacterId),
 }
 
 pub struct Online {
@@ -223,78 +217,6 @@ impl Online {
                 let _ = self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), n.shutdown()).await });
             }
         }
-    }
-
-    /// The Campaigns list on the start screen.
-    pub fn campaigns_ui(&mut self, ui: &mut egui::Ui, lang: &Language) -> Option<CampaignAction> {
-        let mut out = None;
-        ui.horizontal(|ui| {
-            ui.label(crate::theme::strong(ui, lang.tr("Campaigns")));
-            if ui.small_button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Join Campaign…"))).clicked() {
-                self.join = Some((String::new(), self.display_name()));
-            }
-        });
-        if self.joined.is_empty() {
-            ui.weak(lang.tr("No campaigns joined. Ask your GM for an invite link."));
-        }
-        let mut leave = None;
-        for (i, c) in self.joined.iter().enumerate() {
-            let name = c.name();
-            let r = c.session.replica();
-            let pending = r.outbox_len();
-            let refused = r.refused().len();
-            let status = match c.session.last_mode() {
-                Some(SyncMode::Online) => lang.tr("online"),
-                Some(SyncMode::Mailbox) => lang.tr("via mailbox"),
-                Some(SyncMode::Offline) => lang.tr("offline"),
-                None => lang.tr("connecting…"),
-            };
-            let label = c.session.label();
-            // From `r`: `session.denied()` would find the replica locked (by `r`).
-            let denied = r.denied().cloned();
-            let chars: Vec<(CharacterId, String)> = r.characters().map(|id| (id.clone(), r.name(id).unwrap_or_default().to_owned())).collect();
-            drop(r);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&name).strong());
-                if let Some(l) = &label {
-                    ui.weak(lang.tr_fmt("as {0}", &[l]));
-                }
-                ui.weak(status);
-                if pending > 0 {
-                    ui.weak(lang.tr_fmt("{0} pending", &[&pending]));
-                }
-                if refused > 0 {
-                    ui.colored_label(ui.visuals().error_fg_color, lang.tr_fmt("{0} refused", &[&refused]));
-                }
-                if ui.small_button(crate::theme::glyph("⟳")).on_hover_text(lang.tr("Sync now")).clicked() {
-                    c.session.sync_soon();
-                }
-                ui.menu_button("…", |ui| {
-                    if ui.button(lang.tr("Copy invite link")).on_hover_text(lang.tr("Your own link: it only works on this device")).clicked() {
-                        ui.ctx().copy_text(c.session.link().to_string());
-                        ui.close();
-                    }
-                    if ui.button(lang.tr("Leave campaign")).on_hover_text(lang.tr("Stop syncing it here; your copy file stays")).clicked() {
-                        leave = Some(i);
-                        ui.close();
-                    }
-                });
-            });
-            if let Some(d) = &denied {
-                ui.colored_label(ui.visuals().error_fg_color, format!("   {}", lang.tr(&d.to_string())));
-            } else if chars.is_empty() {
-                ui.weak(format!("   {}", lang.tr("The GM has not given you a character yet.")));
-            }
-            for (id, n) in chars {
-                if ui.link(format!("   {n}")).clicked() {
-                    out = Some(CampaignAction::Open(i, id));
-                }
-            }
-        }
-        if let Some(i) = leave {
-            self.leave(i);
-        }
-        out
     }
 
     /// The Join Campaign and Online Settings windows.

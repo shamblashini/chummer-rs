@@ -97,17 +97,6 @@ pub(crate) const TABS: &[(Tab, &str)] = &[
     (Tab::Relationships, "Relationships"),
 ];
 
-/// Tabs of the right-hand panel (Chummer's `tabInfo`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SideTab {
-    Summary,
-    OtherInfo,
-    Condition,
-    Defense,
-    /// This session's changes (`history_ui`).
-    History,
-}
-
 /// Street Gear sub-tabs: Gear, Clothing & Armor, Weapons, Drugs, Lifestyles.
 const STREET_GEAR: [(&str, Option<Section>); 5] = [
     ("Gear", Some(sections::GEAR)),
@@ -166,7 +155,6 @@ pub struct CharacterView {
     change_metatype: Option<crate::metatype_ui::ChangeDialog>,
     /// Item detail pane: (selected item guid, editor).
     item_editor: Option<(String, crate::item_editor::ItemEditor)>,
-    side_tab: SideTab,
     /// Counterspelling dice added to the spell defense pools; not saved
     /// (Chummer's `CurrentCounterspellingDice`).
     counterspelling: i32,
@@ -361,7 +349,6 @@ impl CharacterView {
             spell_designer: Default::default(),
             change_metatype: None,
             item_editor: None,
-            side_tab: SideTab::Summary,
             counterspelling: 0,
             gear_tab: 0,
             info_text: "description",
@@ -489,11 +476,6 @@ impl CharacterView {
         self.doc.saved(path, revision);
     }
 
-    /// Show the History side tab.
-    pub fn show_history(&mut self) {
-        self.side_tab = SideTab::History;
-    }
-
     /// Re-resolve the character's preset, e.g. after the settings library
     /// was reloaded.
     pub fn refresh_settings(&mut self, engine: &Engine) {
@@ -546,31 +528,6 @@ impl CharacterView {
             Tab::Improvements => ch.created || !chummer_core::custom_improvement::listed(ch).is_empty(),
             _ => true,
         }
-    }
-
-    pub fn ui(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> Option<u32> {
-        // Classic has one window.
-        self.ws_dialogs = Default::default();
-        let mut changed = self.begin_frame();
-        let mut roll: Option<u32> = None;
-        egui::SidePanel::right("sheet_panel").resizable(true).default_width(310.0).min_width(220.0).show(ctx, |ui| {
-            let _s = crate::trace::span("side panel");
-            changed |= self.side_panel(ui, lang, &mut roll);
-        });
-        changed |= crate::trace::time("item editor", || self.item_editor_panel(ctx, engine, lang, status));
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(key) = crate::ruleset_ui::banner(ui, &self.doc, engine, lang, self.tab == Tab::Common) {
-                changed |= self.switch_settings(&key, status);
-            }
-            let tabs: Vec<(Tab, String)> = TABS.iter().filter(|(t, _)| self.visible(*t)).map(|(t, l)| (*t, lang.tr(l))).collect();
-            let tabs = self.decorated_tabs(tabs);
-            crate::theme::tab_strip_with(ui, &mut self.tab, &tabs);
-            crate::trace::time("page hint", || self.page_hint(ui, lang, pdfs, status, self.tab, None, false));
-            let _s = crate::trace::span(TABS.iter().find(|(t, _)| *t == self.tab).map_or("tab", |(_, l)| *l));
-            changed |= self.tab_page(ui, self.tab, engine, lang, pdfs, status, &mut roll);
-        });
-        crate::trace::time("end (dialogs, recompute)", || self.end_frame(ctx, engine, lang, pdfs, status, changed));
-        roll
     }
 
     /// Start of a frame: take what arrived for an online character, and
@@ -645,55 +602,7 @@ impl CharacterView {
         }
     }
 
-    /// Chummer's status strip: karma, essence and nuyen at a glance.
-    pub fn status_items(&self, lang: &Language) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        match &self.budget {
-            Some(b) => {
-                out.push((lang.tr("Karma:"), b.karma.0.to_string()));
-                out.push((lang.tr("Karma Remaining:"), b.karma_left().to_string()));
-            }
-            None => out.push((lang.tr("Karma:"), self.doc.karma.to_string())),
-        }
-        out.push((lang.tr("Essence:"), format::essence(self.sheet.essence, self.rules.essence_decimals)));
-        match &self.budget {
-            Some(b) => out.push((lang.tr("Nuyen Remaining:"), format::nuyen(b.nuyen_left()))),
-            None => out.push((lang.tr("Nuyen:"), format::nuyen(self.doc.nuyen))),
-        }
-        out
-    }
-
     // ----- right-hand panel -----
-
-    /// Chummer's right-hand tabs: Karma Summary (creation), Condition
-    /// Monitor and Other Info.
-    fn side_panel(&mut self, ui: &mut egui::Ui, lang: &Language, roll: &mut Option<u32>) -> bool {
-        // Creation: Karma Summary, Other Info, Spell Defense; career puts
-        // the Condition Monitor first instead.
-        let mut tabs = vec![(SideTab::OtherInfo, lang.tr("Other Info")), (SideTab::Defense, lang.s("String_SpellDefense")), (SideTab::History, lang.tr("History"))];
-        if self.budget.is_some() {
-            tabs.insert(0, (SideTab::Summary, lang.tr("Karma Summary")));
-        } else {
-            tabs.insert(0, (SideTab::Condition, lang.tr("Condition Monitor")));
-        }
-        if !tabs.iter().any(|(t, _)| *t == self.side_tab) {
-            self.side_tab = tabs[0].0;
-        }
-        let summary = self.summary_badge();
-        let tabs: Vec<_> = tabs.into_iter().map(|(t, l)| (t, l, if t == SideTab::Summary { summary } else { Default::default() })).collect();
-        crate::theme::tab_strip_with(ui, &mut self.side_tab, &tabs);
-        let mut changed = false;
-        egui::ScrollArea::vertical().id_salt("side_scroll").auto_shrink(false).show(ui, |ui| {
-            changed = match self.side_tab {
-                SideTab::Summary => self.budget_panel(ui, lang),
-                SideTab::OtherInfo => self.other_info(ui, lang, roll),
-                SideTab::Condition => self.condition_monitor(ui, lang),
-                SideTab::Defense => self.spell_defense(ui, lang),
-                SideTab::History => crate::history_ui::panel(ui, &mut self.doc, lang),
-            };
-        });
-        changed
-    }
 
     /// Resources and derived values (Chummer's "Other Info").
     fn other_info(&mut self, ui: &mut egui::Ui, lang: &Language, roll: &mut Option<u32>) -> bool {
@@ -768,41 +677,6 @@ impl CharacterView {
             }
         });
         false
-    }
-
-    fn condition_monitor(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let mut changed = false;
-        let s = &self.sheet;
-        egui::Grid::new("cm_stats").num_columns(2).show(ui, |ui| {
-            ui.label(lang.tr("CM Penalty:"));
-            let t = RichText::new(s.wound_modifier.to_string()).monospace();
-            ui.label(if s.wound_modifier != 0 { t.color(crate::theme::warn(ui)) } else { t });
-            ui.end_row();
-            ui.label(lang.tr("Armor"));
-            ui.label(RichText::new(s.armor.to_string()).monospace());
-            ui.end_row();
-        });
-        ui.add_space(4.0);
-        let (pcm, scm, thr) = (s.physical_cm, s.stun_cm, s.cm_threshold);
-        let overflow = s.cm_overflow;
-        let (pal_p, pal_s) = (crate::theme::palette(ui).physical, crate::theme::palette(ui).stun);
-        let (plabel, slabel) = crate::ai_ui::cm_labels(&self.doc, lang);
-        ui.columns(2, |cols| {
-            cols[0].label(RichText::new(plabel).strong());
-            let mut pf = chummer_core::play::ai::physical_filled(&self.doc);
-            if cm_track(&mut cols[0], "pcm", pcm, thr, &mut pf, pal_p) {
-                changed |= self.doc.set(Command::SetPhysicalDamage { filled: pf });
-            }
-            cols[1].label(RichText::new(slabel).strong());
-            let mut sf = chummer_core::play::ai::stun_filled(&self.doc);
-            if cm_track(&mut cols[1], "scm", scm, if self.doc.is_ai() { 0 } else { thr }, &mut sf, pal_s) {
-                changed |= self.doc.set(Command::SetStunDamage { filled: sf });
-            }
-        });
-        ui.weak(lang.tr_fmt("Overflow {0} · −1 die per {1} boxes", &[&overflow, &thr]));
-        ui.separator();
-        changed |= crate::play_ui::edge_track(ui, &mut self.doc, &self.sheet, lang);
-        changed
     }
 
     // ----- tabs -----
@@ -1537,50 +1411,9 @@ impl CharacterView {
             self.action = Some(CareerAction::SetQualityLevel(g, l));
         }
         if let Some(g) = out.clicked {
-            self.item_editor = Some((g, crate::item_editor::ItemEditor::default()));
+            self.item_editor = Some((g, crate::item_editor::ItemEditor));
         }
         false
-    }
-
-    /// The item detail pane, when an item is selected (see `item_editor`).
-    fn item_editor_panel(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, status: &mut Status) -> bool {
-        if self.item_editor.is_none() {
-            return false;
-        }
-        let mut changed = false;
-        egui::SidePanel::right("item_editor").resizable(true).default_width(300.0).show(ctx, |ui| {
-            changed = self.item_pane(ui, engine, lang, status, true);
-        });
-        changed
-    }
-
-    /// The item detail pane's contents; `header` adds the "Item ✖" line
-    /// (the Workspace inspector draws its own).
-    fn item_pane(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, status: &mut Status, header: bool) -> bool {
-        let Some((guid, mut ed)) = self.item_editor.take() else { return false };
-        let store = self.store.clone();
-        let mut res = crate::item_editor::EditorResult::default();
-        let mut close = false;
-        if header {
-            ui.horizontal(|ui| {
-                ui.strong(lang.tr("Item"));
-                close = ui.small_button(crate::theme::glyph("✖")).on_hover_text(lang.tr("Close")).clicked();
-            });
-        }
-        egui::ScrollArea::vertical().id_salt("item_pane").show(ui, |ui| res = ed.ui(ui, &mut self.doc, &store, engine, lang, &guid));
-        if let Some(s) = res.status.take() {
-            *status = Some(s);
-        }
-        if let Some((tag, parent)) = res.add_child.take() {
-            self.open_select(&tag, engine);
-            self.select = self.select.take().map(|d| d.with_parent(Some(parent)));
-        }
-        if let Some(g) = res.select.take() {
-            self.item_editor = Some((g, crate::item_editor::ItemEditor::default()));
-        } else if !close && !res.removed {
-            self.item_editor = Some((guid, ed));
-        }
-        res.changed
     }
 
     /// Confirmation dialog for item removal. Returns true if an item went.
@@ -1613,52 +1446,6 @@ impl CharacterView {
             }
             None => false,
         }
-    }
-
-    /// Creation-mode budgets in the sidebar, with Finish creation.
-    fn budget_panel(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let Some(b) = self.budget.clone() else { return false };
-        let changed = false;
-        let row = |ui: &mut egui::Ui, label: &str, total: i32, used: i32| {
-            let left = total - used;
-            ui.label(label);
-            let t = RichText::new(format!("{left} / {total}"));
-            ui.label(if left < 0 { t.color(ui.visuals().error_fg_color) } else if left == 0 { t.weak() } else { t.color(crate::theme::accent(ui)) });
-            ui.end_row();
-        };
-        egui::Grid::new("budget").num_columns(2).striped(true).show(ui, |ui| {
-            row(ui, &lang.tr("Karma"), b.karma.0, b.karma.1);
-            row(ui, &lang.tr("Attribute Points"), b.attribute_points.0, b.attribute_points.1);
-            row(ui, &lang.tr("Special points"), b.special_points.0, b.special_points.1);
-            row(ui, &lang.tr("Skill Points"), b.skill_points.0, b.skill_points.1);
-            row(ui, &lang.tr("Skill Group Points"), b.skill_group_points.0, b.skill_group_points.1);
-            row(ui, &lang.tr("Knowledge Points"), b.knowledge_points.0, b.knowledge_points.1);
-            row(ui, &lang.tr("Contact Points"), b.contact_points.0, b.contact_points.1);
-            if b.free_spells.0 > 0 {
-                row(ui, &lang.tr("Free Spells"), b.free_spells.0, b.free_spells.1);
-            }
-            ui.label(lang.tr("Positive Qualities"));
-            ui.label(format!("{} / {}", b.positive_quality_karma, b.quality_limit));
-            ui.end_row();
-            ui.label(lang.tr("Negative Qualities"));
-            ui.label(format!("{} / {}", b.negative_quality_karma, b.quality_limit));
-            ui.end_row();
-            ui.label(lang.tr("Nuyen left"));
-            let left = b.nuyen_left();
-            let t = RichText::new(chummer_core::format::nuyen(left));
-            ui.label(if left < 0.0 { t.color(ui.visuals().error_fg_color) } else { t });
-            ui.end_row();
-        });
-        ui.add_space(6.0);
-        ui.heading(lang.tr("Issues"));
-        self.issue_list(ui, lang);
-        ui.add_space(6.0);
-        let ok = !self.issues.iter().any(chargen::issues::Issue::is_error);
-        let r = ui.add_enabled(ok, crate::theme::primary_button(ui, lang.tr("Finish creation")));
-        if r.on_disabled_hover_text(lang.tr("Fix the problems above first")).clicked() {
-            self.confirm_finish = true;
-        }
-        changed
     }
 
     fn finish_dialog(&mut self, ctx: &egui::Context, lang: &Language) -> bool {
@@ -2135,16 +1922,12 @@ fn tree_row(sec: &Section, n: &chummer_core::tree::ItemNode, lang: &Language, ma
 }
 
 /// Clickable condition-monitor boxes. Clicking box N sets damage to N, or
-/// clears it if N was the last filled box. Classic lays them out like
-/// Chummer (rows of `threshold` boxes, the penalty in the last box of a
-/// row); Graphite in one wrapped row.
+/// clears it if N was the last filled box, in one wrapped row.
 pub(crate) fn cm_track(ui: &mut egui::Ui, id: &str, boxes: i32, threshold: i32, filled: &mut i32, color: egui::Color32) -> bool {
     let theme = crate::theme::current(ui.ctx());
     let p = theme.palette;
-    let classic = theme.kind == crate::theme::ThemeKind::Classic;
     let radius = theme.widget_radius.min(3);
-    let size = if classic { 20.0 } else { 18.0 };
-    let per_row = if classic && threshold > 0 { threshold } else { boxes.max(1) };
+    let size = 18.0;
     let mut changed = false;
     let mut draw = |ui: &mut egui::Ui, n: i32| {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
@@ -2165,23 +1948,11 @@ pub(crate) fn cm_track(ui: &mut egui::Ui, id: &str, boxes: i32, threshold: i32, 
     };
     ui.push_id(id, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-        if classic {
-            let mut n = 1;
-            while n <= boxes {
-                ui.horizontal(|ui| {
-                    for k in n..(n + per_row).min(boxes + 1) {
-                        draw(ui, k);
-                    }
-                });
-                n += per_row;
+        ui.horizontal_wrapped(|ui| {
+            for n in 1..=boxes.max(0) {
+                draw(ui, n);
             }
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                for n in 1..=boxes.max(0) {
-                    draw(ui, n);
-                }
-            });
-        }
+        });
     });
     changed
 }

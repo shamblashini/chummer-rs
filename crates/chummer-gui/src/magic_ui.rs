@@ -336,7 +336,7 @@ impl MagicEditor {
                 };
                 let cost = career::spell_karma_cost(cx.engine, ch, category);
                 let t = RichText::new(lang.tr_fmt("Cost: {0} karma (you have {1})", &[&cost, &ch.karma]));
-                let short = if ws_layout(ui) { crate::theme::ws(ui).error } else { ui.visuals().error_fg_color };
+                let short = crate::theme::ws(ui).error;
                 ui.label(if cost > ch.karma { t.color(short) } else { t });
             }
             dialog::buttons(ui, |ui| {
@@ -369,14 +369,12 @@ impl MagicEditor {
         }
         let mut changed = false;
         let lang = cx.lang;
-        section(ui, "mentor_ed", &lang.tr("Mentor Spirit"), true, |ui| {
+        section(ui, &lang.tr("Mentor Spirit"), |ui| {
             for m in &mentors {
                 let guid = m.get("guid");
                 let mtype = m.child_text("mentortype").unwrap_or_else(|| "MentorSpirit".into());
                 ui.horizontal(|ui| {
-                    if ws_layout(ui) {
-                        ui.label(icons::icon(icons::SPARKLE, 14.0, crate::theme::ws(ui).accent));
-                    }
+                    ui.label(icons::icon(icons::SPARKLE, 14.0, crate::theme::ws(ui).accent));
                     strong(ui, m.get("name"));
                     weak(ui, format!("({})", if mtype == "Paragon" { lang.tr("Paragon") } else { lang.tr("Mentor Spirit") }));
                 });
@@ -433,13 +431,9 @@ impl MagicEditor {
                 ui.horizontal(|ui| {
                     let kind = if mtype == "Paragon" { lang.tr("Paragon") } else { lang.tr("Mentor Spirit") };
                     let text = lang.tr_fmt("{0} grants a {1} that is not chosen yet.", &[qname, &kind]);
-                    if ws_layout(ui) {
-                        let ws = crate::theme::ws(ui);
-                        ui.label(icons::icon(icons::WARNING, 14.0, ws.warning));
-                        ui.label(RichText::new(text).size(12.0).color(ws.warning));
-                    } else {
-                        ui.colored_label(crate::theme::warn(ui), text);
-                    }
+                    let ws = crate::theme::ws(ui);
+                    ui.label(icons::icon(icons::WARNING, 14.0, ws.warning));
+                    ui.label(RichText::new(text).size(12.0).color(ws.warning));
                     if action_button(ui, Some(icons::SPARKLE), &lang.tr("Choose…"), false).clicked() {
                         let picker = Picker::new(lang.tr_fmt("Choose a {0}", &[&kind]), mentor::data_file(mtype), "mentors", "mentor", cx.books());
                         self.mentor = Some((qguid.clone(), mtype.clone(), picker));
@@ -640,13 +634,8 @@ fn powers_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status)
     let lang = cx.lang;
     ui.horizontal(|ui| {
         let text = lang.tr_fmt("Power points used {0} of {1}", &[&fmt_pp(used), &fmt_pp(total)]);
-        if ws_layout(ui) {
-            let ws = crate::theme::ws(ui);
-            ui.label(RichText::new(text).font(crate::workspace::widgets::bold(12.5)).color(if used > total + 1e-9 { ws.error } else { ws.text }));
-        } else {
-            let t = RichText::new(text).strong();
-            ui.label(if used > total + 1e-9 { t.color(ui.visuals().error_fg_color) } else { t });
-        }
+        let ws = crate::theme::ws(ui);
+        ui.label(RichText::new(text).font(crate::workspace::widgets::bold(12.5)).color(if used > total + 1e-9 { ws.error } else { ws.text }));
         if ch.is_adept() && ch.is_magician() && !second {
             let pp = ch.doc.get_i32("magsplitadept").unwrap_or(0);
             note(ui, lang.tr_fmt("(mystic adept: {0} bought)", &[&pp]));
@@ -661,7 +650,7 @@ fn powers_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status)
     if powers.is_empty() {
         return changed;
     }
-    grid(ui, "power_editor", &lang.tr_all(["Power", "Levels", "Free", "PP / level", "PP"]), &[0.0, 90.0, 50.0, 80.0, 60.0], |ui, w| {
+    grid(ui, &lang.tr_all(["Power", "Levels", "Free", "PP / level", "PP"]), &[0.0, 90.0, 50.0, 80.0, 60.0], |ui, w| {
         for (k, p) in powers.iter().enumerate() {
             let guid = p.get("guid");
             let extra = p.get("extra");
@@ -709,13 +698,9 @@ fn quicken_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, status: &mut Sta
                 crate::combo::selectable_value(ui, &mut pick, g.clone(), n);
             }
         });
-        if ws_layout(ui) {
-            let what = lang.tr("Karma");
-            int_input(ui, "quicken_karma_stepper", &mut karma, 1, 999, lang, &what);
-            note(ui, lang.tr("karma"));
-        } else {
-            ui.add(egui::DragValue::new(&mut karma).range(1..=999).suffix(" karma"));
-        }
+        let what = lang.tr("Karma");
+        int_input(ui, "quicken_karma_stepper", &mut karma, 1, 999, lang, &what);
+        note(ui, lang.tr("karma"));
         let can = !pick.is_empty() && ch.karma >= karma;
         if ui.add_enabled_ui(can, |ui| action_button(ui, Some(icons::LIGHTNING), &lang.tr("Quicken"), false)).inner.clicked() {
             changed = report(status, ch.apply(Command::QuickenSpell { spell: pick.clone(), karma }), |_| lang.tr_fmt("Quickened ({0} karma)", &[&karma]));
@@ -742,7 +727,7 @@ fn spirits_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status
         return false;
     }
     let mut changed = false;
-    grid(ui, "spirit_editor", &lang.tr_all(["Spirit / sprite", "Force", "Services", "Bound", "Fettered"]), &[0.0, 90.0, 90.0, 110.0, 200.0], |ui, w| {
+    grid(ui, &lang.tr_all(["Spirit / sprite", "Force", "Services", "Bound", "Fettered"]), &[0.0, 90.0, 90.0, 110.0, 200.0], |ui, w| {
         for (k, s) in spirits.iter().enumerate() {
             let sprite = s.get("type") == "Sprite";
             let mut force = s.get_i32("force").unwrap_or(1);
@@ -793,10 +778,10 @@ fn foci_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status) -
     let bound: Vec<String> = ch.items("foci", "focus").iter().map(|f| f.get("gearid").to_ascii_lowercase()).collect();
     let mut changed = false;
     let lang = cx.lang;
-    section(ui, "foci_ed", &lang.tr("Foci"), false, |ui| {
+    section(ui, &lang.tr("Foci"), |ui| {
         let total: i32 = foci.iter().filter(|g| bound.contains(&g.get("guid").to_ascii_lowercase())).map(|g| g.get_i32("rating").unwrap_or(0)).sum();
         weak(ui, lang.tr_fmt("Bound force {0} (limit MAG × 5 = {1})", &[&total, &(cx.sheet.attr("MAG") * 5)]));
-        grid(ui, "foci_editor", &lang.tr_all(["Focus", "Force", "Binding karma", "Bound"]), &[0.0, 60.0, 110.0, 60.0], |ui, w| {
+        grid(ui, &lang.tr_all(["Focus", "Force", "Binding karma", "Bound"]), &[0.0, 60.0, 110.0, 60.0], |ui, w| {
             for (k, g) in foci.iter().enumerate() {
                 let guid = g.get("guid");
                 let extra = g.get("extra");
@@ -833,115 +818,66 @@ fn foci_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status) -
     changed
 }
 
-// ----- Workspace or Classic controls -----
+// ----- controls -----
 //
-// The editors draw the same controls in both layouts; these helpers pick
-// the Workspace widgets (`crate::workspace::widgets`, Phosphor icons) when
-// that layout is active, else the Classic egui ones.
+// The editors' controls: the Workspace widgets (`crate::workspace::widgets`,
+// Phosphor icons).
 
-/// Whether the Workspace layout is active.
-fn ws_layout(ui: &egui::Ui) -> bool {
-    crate::theme::current(ui.ctx()).workspace_layout()
-}
 
 /// A muted line of text.
 fn note(ui: &mut egui::Ui, text: String) {
-    if ws_layout(ui) {
-        ui.label(RichText::new(text).size(12.0).color(crate::theme::ws(ui).muted));
-    } else {
-        ui.label(text);
-    }
+    ui.label(RichText::new(text).size(12.0).color(crate::theme::ws(ui).muted));
 }
 
 fn strong(ui: &mut egui::Ui, text: String) {
-    if ws_layout(ui) {
-        ui.label(RichText::new(text).font(widgets::bold(12.5)).color(crate::theme::ws(ui).text));
-    } else {
-        ui.strong(text);
-    }
+    ui.label(RichText::new(text).font(widgets::bold(12.5)).color(crate::theme::ws(ui).text));
 }
 
 fn weak(ui: &mut egui::Ui, text: String) {
-    if ws_layout(ui) {
-        ui.label(RichText::new(text).size(12.0).color(crate::theme::ws(ui).muted));
-    } else {
-        ui.weak(text);
-    }
+    ui.label(RichText::new(text).size(12.0).color(crate::theme::ws(ui).muted));
 }
 
 /// An "Add …" button: a Workspace button with a plus, or "➕ text".
 fn add_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response {
-    if ws_layout(ui) {
-        widgets::button(ui, Some(icons::PLUS), text, if primary { Look::Secondary } else { Look::Ghost }, 24.0)
-    } else {
-        ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), text))
-    }
+    widgets::button(ui, Some(icons::PLUS), text, if primary { Look::Secondary } else { Look::Ghost }, 24.0)
 }
 
 /// An action button ("Learn", "Apply choices"); `primary` fills it in the
 /// Workspace.
 fn action_button(ui: &mut egui::Ui, glyph: Option<&str>, text: &str, primary: bool) -> egui::Response {
-    if ws_layout(ui) {
-        widgets::button(ui, glyph, text, if primary { Look::Primary } else { Look::Secondary }, 24.0)
-    } else {
-        ui.button(text)
-    }
+    widgets::button(ui, glyph, text, if primary { Look::Primary } else { Look::Secondary }, 24.0)
 }
 
 fn check_box(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
-    if ws_layout(ui) {
-        widgets::check(ui, on, label)
-    } else {
-        ui.checkbox(on, label)
-    }
+    widgets::check(ui, on, label)
 }
 
-/// A whole number: a stepper in the Workspace, a drag value in Classic.
+/// A whole number: a stepper.
 fn int_input(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut i32, min: i32, max: i32, lang: &Language, what: &str) -> egui::Response {
-    if ws_layout(ui) {
-        widgets::num_stepper(ui, id, value, min, max, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]))
-    } else {
-        ui.add(egui::DragValue::new(value).range(min..=max))
-    }
+    widgets::num_stepper(ui, id, value, min, max, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]))
 }
 
-/// A part of the page with a title: a heading in the Workspace (always
-/// open), a collapsing header in Classic.
-fn section(ui: &mut egui::Ui, id: &str, title: &str, default_open: bool, add: impl FnOnce(&mut egui::Ui)) {
-    if ws_layout(ui) {
-        let ws = crate::theme::ws(ui);
-        ui.label(widgets::title(title, &ws));
+/// A part of the page with a heading.
+fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let ws = crate::theme::ws(ui);
+    ui.label(widgets::title(title, &ws));
+    ui.add_space(2.0);
+    ui.vertical(add);
+    ui.add_space(6.0);
+}
+
+/// A table of rows (`spec`: column widths, 0 for the one that takes the
+/// rest). `body` gets the column widths for [`grid_row`] and [`col`].
+fn grid(ui: &mut egui::Ui, headers: &[String], spec: &[f32], body: impl FnOnce(&mut egui::Ui, &[f32])) {
+    let ws = crate::theme::ws(ui);
+    widgets::table_frame(&ws).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let widths = widgets::table_columns(ui, spec);
+        let caps: Vec<&str> = headers.iter().map(String::as_str).collect();
+        widgets::table_header(ui, &caps, &widths);
+        body(ui, &widths);
         ui.add_space(2.0);
-        ui.vertical(add);
-        ui.add_space(6.0);
-    } else {
-        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(default_open).show(ui, add);
-    }
-}
-
-/// A table of rows: a Workspace table (`spec`: column widths, 0 for the
-/// one that takes the rest) or a Classic striped grid. `body` gets the
-/// column widths (empty in Classic) for [`grid_row`] and [`col`].
-fn grid(ui: &mut egui::Ui, id: &str, headers: &[String], spec: &[f32], body: impl FnOnce(&mut egui::Ui, &[f32])) {
-    if ws_layout(ui) {
-        let ws = crate::theme::ws(ui);
-        widgets::table_frame(&ws).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, spec);
-            let caps: Vec<&str> = headers.iter().map(String::as_str).collect();
-            widgets::table_header(ui, &caps, &widths);
-            body(ui, &widths);
-            ui.add_space(2.0);
-        });
-    } else {
-        egui::Grid::new(id).striped(true).num_columns(headers.len()).spacing([14.0, 4.0]).show(ui, |ui| {
-            for h in headers {
-                ui.strong(h);
-            }
-            ui.end_row();
-            body(ui, &[]);
-        });
-    }
+    });
 }
 
 /// Row height of the Workspace tables.
@@ -967,18 +903,10 @@ fn col(ui: &mut egui::Ui, widths: &[f32], k: usize, add: impl FnOnce(&mut egui::
 
 /// Text in a cell (truncated in the Workspace).
 fn text_cell(ui: &mut egui::Ui, text: String) {
-    if ws_layout(ui) {
-        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(crate::theme::ws(ui).text)).truncate());
-    } else {
-        ui.label(text);
-    }
+    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(crate::theme::ws(ui).text)).truncate());
 }
 
 /// A number in a cell (monospace accent in the Workspace).
 fn value_cell(ui: &mut egui::Ui, text: String) {
-    if ws_layout(ui) {
-        ui.label(widgets::mono(text, 12.5, crate::theme::ws(ui).accent));
-    } else {
-        ui.label(text);
-    }
+    ui.label(widgets::mono(text, 12.5, crate::theme::ws(ui).accent));
 }

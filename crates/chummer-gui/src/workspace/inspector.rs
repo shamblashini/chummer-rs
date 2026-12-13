@@ -1,12 +1,10 @@
-//! The Workspace inspector's Item panel: the selected item in the
-//! Workspace style (what `item_editor` shows in Classic: rating,
+//! The Workspace inspector's Item panel: the selected item (rating,
 //! quantity, equipped, wireless, custom name, location, cost and the
 //! other values, the play panels, notes, contents with their "Add …"
 //! commands, Sell or Delete), or, while the inline catalog has a record
 //! selected, that record (`ws_catalog`).
 //!
-//! Every change is the same `Command` as in `item_editor`; Classic keeps
-//! its editor unchanged.
+//! Every change is a `Command` (`chummer_core::items::edit`).
 
 use std::sync::Arc;
 
@@ -89,7 +87,7 @@ impl CharacterView {
             // As a click on its row: the catalog adds into it when it can.
             match self.ws_item_page(self.tab) {
                 Some(page) => self.ws_select_item(page, &g),
-                None => self.item_editor = Some((g, crate::item_editor::ItemEditor::default())),
+                None => self.item_editor = Some((g, crate::item_editor::ItemEditor)),
             }
         } else if res.removed {
             self.item_editor = None;

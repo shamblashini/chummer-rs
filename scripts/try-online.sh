@@ -73,10 +73,10 @@ cat <<EOF
 Running: test relay ($entry), the GM app and the player app.
 The GM app has "Demo Run" open; the player app starts empty.
 
-  GM:     tick "Host online" (right-hand panel), then "Invite player" → Copy.
+  GM:     tick "Host online" (inspector), then "Invite player" → Copy.
   Player: File → Join Campaign…, paste the link, enter a name, Join.
   GM:     select Soma in the roster, set "Played by" to the player.
-  Player: Character Roster tab → Campaigns → open Soma.
+  Player: Home → Campaigns → open Soma.
 
 Then edit on either side and watch the other one, the Activity feed and
 History. For play-by-post, untick "Host online" (or close the GM app),

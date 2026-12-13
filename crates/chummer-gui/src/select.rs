@@ -118,13 +118,6 @@ impl SelectDialog {
         self
     }
 
-    /// Preset where the new item goes (an item editor's "Add …" command).
-    pub fn with_parent(mut self, parent: Option<String>) -> Self {
-        self.parent_locked = parent.is_some();
-        self.purchase.parent = parent;
-        self
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -212,10 +205,10 @@ impl SelectDialog {
             dialog::rule(ui);
             let mut confirm: Option<usize> = None;
             ui.columns(2, |colsui| {
-                let row_h = if dialog::ws(colsui[0].ctx()) { 25.0 } else { 20.0 };
+                let row_h = 25.0;
                 let list = dialog::list_frame(&colsui[0]);
                 list.show(&mut colsui[0], |ui| egui::ScrollArea::vertical().id_salt("sel_list").auto_shrink([false; 2]).max_height(470.0).show_rows(ui, row_h, rows.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = if dialog::ws(ui.ctx()) { 1.0 } else { ui.spacing().item_spacing.y };
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     for (i, name, why) in &rows[range] {
                         let r = recs[*i];
                         let extra: Vec<String> = cols.iter().map(|(_, f)| r.get(f)).filter(|v| !v.is_empty()).collect();
@@ -355,11 +348,7 @@ impl SelectDialog {
         let min = (taken + 1).min(limit);
         self.purchase.rating = self.purchase.rating.clamp(min, limit);
         ui.label(lang.tr("Level"));
-        if dialog::ws(ui.ctx()) {
-            crate::workspace::widgets::stepper(ui, ("quality_level", r.id()), &mut self.purchase.rating, min, limit, &lang.tr("Lower level"), &lang.tr("Raise level"));
-        } else {
-            ui.add(egui::DragValue::new(&mut self.purchase.rating).range(min..=limit));
-        }
+        crate::workspace::widgets::stepper(ui, ("quality_level", r.id()), &mut self.purchase.rating, min, limit, &lang.tr("Lower level"), &lang.tr("Raise level"));
         let (karma_quality, double) = self.quality_karma;
         let doubled = ch.created && double && r.el().get("doublecareer") != "False";
         let per = r.el().get_i32("karma").unwrap_or(0) * karma_quality * if doubled { 2 } else { 1 };

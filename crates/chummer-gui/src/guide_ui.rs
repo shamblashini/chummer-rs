@@ -1,5 +1,4 @@
-//! Guided creation without a guide bar: the tabs (Classic) or the
-//! sidebar (Workspace) are the checklist, ticked off per step
+//! Guided creation without a guide bar: the sidebar is the checklist, ticked off per step
 //! (`chummer_core::chargen::guide`), and one slim hint line at the top
 //! of the page says what is left on it and offers the next step:
 //!
@@ -26,7 +25,7 @@ use eframe::egui::{self, Color32, RichText};
 use super::issues_ui::{gear_sub_tab, issue_tab, message, tab_of};
 use super::{CharacterView, Tab};
 use crate::pdf_ui::Status;
-use crate::theme::{self, Layout};
+use crate::theme;
 use crate::workspace::icons;
 use crate::workspace::widgets::{self, Look};
 
@@ -92,24 +91,22 @@ pub fn save_guided_preference(on: bool) {
 
 /// Paint a checklist mark centred in `rect`: a tick when the step is
 /// done, an empty ring when it still waits for a visit. Used by the
-/// Classic tabs and the Workspace sidebar.
+/// sidebar.
 pub fn paint_step_mark(painter: &egui::Painter, rect: egui::Rect, done: bool) {
     let t = theme::current(painter.ctx());
-    let ws = t.kind.layout() == Layout::Workspace;
     let c = rect.center();
     if done {
-        let s = egui::Stroke::new(1.8_f32, if ws { t.ws.accent } else { t.palette.good });
+        let s = egui::Stroke::new(1.8_f32, t.ws.accent);
         painter.line_segment([egui::pos2(c.x - 4.0, c.y), egui::pos2(c.x - 1.0, c.y + 3.0)], s);
         painter.line_segment([egui::pos2(c.x - 1.0, c.y + 3.0), egui::pos2(c.x + 4.5, c.y - 3.5)], s);
     } else {
-        let ink = if ws { t.ws.muted } else { t.palette.weak };
+        let ink = t.ws.muted;
         painter.circle_stroke(c, 4.0, egui::Stroke::new(1.2_f32, ink));
     }
 }
 
 /// Colours and controls of the hint line in the current theme.
 struct Ink {
-    workspace: bool,
     fill: Color32,
     stroke: Color32,
     text: Color32,
@@ -120,32 +117,17 @@ struct Ink {
 impl Ink {
     fn of(ui: &egui::Ui) -> Ink {
         let t = theme::current(ui.ctx());
-        if t.kind.layout() == Layout::Workspace {
-            Ink { workspace: true, fill: t.ws.raised, stroke: t.ws.divider, text: t.ws.text, muted: t.ws.muted, error: t.ws.error }
-        } else {
-            Ink { workspace: false, fill: t.palette.window, stroke: t.palette.stroke, text: t.palette.text, muted: t.palette.weak, error: t.palette.bad }
-        }
+        Ink { fill: t.ws.raised, stroke: t.ws.divider, text: t.ws.text, muted: t.ws.muted, error: t.ws.error }
     }
 
     /// Next (outline) or Finish (primary), with an icon.
     fn button(&self, ui: &mut egui::Ui, glyph: &str, text: &str, primary: bool) -> egui::Response {
-        if self.workspace {
-            return widgets::button(ui, Some(glyph), text, if primary { Look::Primary } else { Look::Outline }, 24.0);
-        }
-        if primary {
-            ui.add(theme::primary_button(ui, format!("{glyph} {text}")))
-        } else {
-            ui.button(format!("{text} {glyph}"))
-        }
+        widgets::button(ui, Some(glyph), text, if primary { Look::Primary } else { Look::Outline }, 24.0)
     }
 
     /// A small icon button; add a tooltip.
     fn icon(&self, ui: &mut egui::Ui, glyph: &str) -> egui::Response {
-        if self.workspace {
-            widgets::icon_button(ui, glyph, 22.0)
-        } else {
-            ui.add(egui::Button::new(RichText::new(glyph).color(self.muted)).frame(false))
-        }
+        widgets::icon_button(ui, glyph, 22.0)
     }
 }
 
@@ -318,16 +300,15 @@ impl CharacterView {
 
     /// Follow the page: the guide's step becomes the one this page is
     /// about, so the sidebar, the tabs and issue links all move freely.
-    /// `review` is the Workspace's review page; `review_here` lets the
-    /// review stay current on its tab (Classic shows it on Common).
-    fn guide_sync(&mut self, tab: Tab, review: bool, review_here: bool) {
+    /// `review` is the review page.
+    fn guide_sync(&mut self, tab: Tab, review: bool) {
         let Some(st) = self.guide_statuses() else { return };
         let Some(g) = self.guide.as_ref() else { return };
         let cur = st[g.current].step;
         let page = issue_tab(tab);
         let target = if review {
             Some(st.len() - 1)
-        } else if page == Some(cur.tab()) && (cur != Step::Review || review_here) {
+        } else if page == Some(cur.tab()) && cur != Step::Review {
             Some(g.current)
         } else {
             page.and_then(|t| guide::focus(&st, t))
@@ -339,25 +320,23 @@ impl CharacterView {
         }
     }
 
-    /// The hint line at the top of a page (both layouts). Classic passes
-    /// its tab; the Workspace its section's tab, the Street Gear sub-tab
-    /// and whether it is the review page.
+    /// The hint line at the top of a page: the section's tab, the Street
+    /// Gear sub-tab and whether it is the review page.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn page_hint(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, tab: Tab, gear: Option<usize>, review: bool) {
         if self.budget.is_none() {
             return;
         }
-        let classic = theme::current(ui.ctx()).kind.layout() != Layout::Workspace;
         if self.guide_shown() {
             self.refresh_steps();
-            self.guide_sync(tab, review, classic);
+            self.guide_sync(tab, review);
         }
         // Street Gear sub-tabs show their own part of the gear step.
         let on_sub = |i: &&Issue| gear.is_none_or(|g| gear_sub_tab(i.area).is_none_or(|s| s == g));
         let step = self.guide_statuses().and_then(|st| {
             let g = self.guide.as_ref()?;
             let s = st[g.current];
-            let here = review || (issue_tab(tab) == Some(s.step.tab()) && (s.step != Step::Review || classic));
+            let here = review || (issue_tab(tab) == Some(s.step.tab()) && s.step != Step::Review);
             here.then(|| HintStep { status: s, next: guide::next(&st, g.current).map(|n| (n, st[n].step)), progress: guide::progress(&st) })
         });
         let mut c = Clicked::default();
@@ -371,12 +350,12 @@ impl CharacterView {
                     egui::Frame::new()
                         .fill(ink.fill)
                         .stroke(egui::Stroke::new(1.0_f32, ink.stroke))
-                        .corner_radius(if ink.workspace { 6 } else { 0 })
+                        .corner_radius(6)
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                            egui::ScrollArea::vertical().id_salt("guide_review").max_height(if classic { 180.0 } else { f32::INFINITY }).show(ui, |ui| self.issue_list(ui, lang));
+                            egui::ScrollArea::vertical().id_salt("guide_review").max_height(f32::INFINITY).show(ui, |ui| self.issue_list(ui, lang));
                         });
                     ui.add_space(4.0);
                 }
@@ -419,7 +398,7 @@ impl CharacterView {
         egui::Frame::new()
             .fill(ink.fill)
             .stroke(egui::Stroke::new(1.0_f32, ink.stroke))
-            .corner_radius(if ink.workspace { 6 } else { 0 })
+            .corner_radius(6)
             .inner_margin(egui::Margin { left: 10, right: 4, top: 3, bottom: 3 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -448,7 +427,7 @@ impl CharacterView {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if let Some(h) = step {
                                 let name = lang.tr(h.status.step.title());
-                                let title = if ink.workspace { RichText::new(name).font(widgets::bold(12.5)).color(ink.text) } else { theme::strong(ui, name) };
+                                let title = RichText::new(name).font(widgets::bold(12.5)).color(ink.text);
                                 ui.label(title).on_hover_text(lang.tr_fmt("{0} of {1} steps done", &[&h.progress.0, &h.progress.1]));
                                 let r = ink.icon(ui, icons::INFO).on_hover_text(lang.tr("How this step works"));
                                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {

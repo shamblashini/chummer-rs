@@ -727,7 +727,7 @@ impl CharacterView {
     /// its search but drops its selection, and adds into the item when
     /// it can hold the catalog's kind.
     pub(crate) fn ws_select_item(&mut self, page: Page, guid: &str) {
-        self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor::default()));
+        self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor));
         self.ws_catalog_target(page, guid);
     }
 

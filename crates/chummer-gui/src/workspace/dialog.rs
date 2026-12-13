@@ -1,20 +1,13 @@
-//! Dialog windows in both layouts. In the Workspace a dialog is a raised
-//! card with its own header (title, close button) and a rule under it,
-//! with Workspace inputs, list rows and buttons; in Classic it is the
-//! plain egui window and widgets it always was. Dialogs call these
-//! helpers instead of `egui::Window` and the plain widgets, so their logic
-//! is written once.
+//! Dialog windows: a raised card with its own header (title, close
+//! button) and a rule under it, with Workspace inputs, list rows and
+//! buttons. Dialogs call these helpers instead of `egui::Window` and the
+//! plain widgets.
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
 
 use super::icons;
 use super::widgets::{self, Look};
 use crate::theme;
-
-/// Whether the current theme is a Workspace one.
-pub fn ws(ctx: &egui::Context) -> bool {
-    theme::current(ctx).workspace_layout()
-}
 
 /// Room a tool window keeps from the app window's edges.
 const SCREEN_MARGIN: f32 = 16.0;
@@ -83,10 +76,6 @@ pub fn window<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, ope
             add(ui)
         }
     };
-    if !ws(ctx) {
-        let w = fitted(egui::Window::new(title.to_owned()).id(id).collapsible(false));
-        return w.open(open).show(ctx, add).and_then(|r| r.inner);
-    }
     let pal = theme::current(ctx).ws;
     let frame = egui::Frame::new()
         .fill(pal.raised)
@@ -119,14 +108,12 @@ pub fn window<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, ope
     r.and_then(|r| r.inner)
 }
 
-/// A modal dialog (it blocks the window behind it) `width` wide: the
-/// plain egui modal in Classic, a raised card in the Workspace.
+/// A modal dialog (it blocks the window behind it) `width` wide, a raised
+/// card.
 pub fn modal<R>(ctx: &egui::Context, id: impl std::hash::Hash, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let mut m = egui::Modal::new(egui::Id::new(id));
-    if ws(ctx) {
-        let pal = theme::current(ctx).ws;
-        m = m.frame(egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0_f32, pal.divider)).corner_radius(CornerRadius::same(9)).inner_margin(egui::Margin::same(16)));
-    }
+    let pal = theme::current(ctx).ws;
+    m = m.frame(egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0_f32, pal.divider)).corner_radius(CornerRadius::same(9)).inner_margin(egui::Margin::same(16)));
     m.show(ctx, |ui| {
         ui.set_width(width);
         add(ui)
@@ -136,63 +123,40 @@ pub fn modal<R>(ctx: &egui::Context, id: impl std::hash::Hash, width: f32, add: 
 
 /// A section heading inside a dialog.
 pub fn heading(ui: &mut Ui, text: &str) -> egui::Response {
-    if ws(ui.ctx()) {
-        let pal = theme::ws(ui);
-        ui.label(RichText::new(text).font(widgets::bold(13.5)).color(pal.text))
-    } else {
-        ui.heading(text)
-    }
+    let pal = theme::ws(ui);
+    ui.label(RichText::new(text).font(widgets::bold(13.5)).color(pal.text))
 }
 
 /// Muted explanatory text.
 pub fn note(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
-    if ws(ui.ctx()) {
-        let pal = theme::ws(ui);
-        ui.label(RichText::new(text.into()).size(12.0).color(pal.muted))
-    } else {
-        ui.weak(text.into())
-    }
+    let pal = theme::ws(ui);
+    ui.label(RichText::new(text.into()).size(12.0).color(pal.muted))
 }
 
 /// A field caption ("Name", "Category").
 pub fn caption(ui: &mut Ui, text: &str) -> egui::Response {
-    if ws(ui.ctx()) {
-        ui.label(widgets::overline(text, &theme::ws(ui)))
-    } else {
-        ui.label(text)
-    }
+    ui.label(widgets::overline(text, &theme::ws(ui)))
 }
 
 /// A form label ("Name:"): muted in the Workspace.
 pub fn label(ui: &mut Ui, text: &str) -> egui::Response {
-    if ws(ui.ctx()) {
-        let pal = theme::ws(ui);
-        ui.label(RichText::new(text).size(12.0).color(pal.muted))
-    } else {
-        ui.label(text)
-    }
+    let pal = theme::ws(ui);
+    ui.label(RichText::new(text).size(12.0).color(pal.muted))
 }
 
 /// A warning line (unmet requirements).
 pub fn warning(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
-    let c = if ws(ui.ctx()) { theme::ws(ui).warning } else { ui.visuals().warn_fg_color };
+    let c = theme::ws(ui).warning;
     ui.colored_label(c, text.into())
 }
 
 /// A one-line text input with a hint.
 pub fn text_input(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    if ws(ui.ctx()) {
-        widgets::text_field(ui, text, hint, width)
-    } else {
-        ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width))
-    }
+    widgets::text_field(ui, text, hint, width)
 }
 
 /// The search field of a picker (with a magnifier in the Workspace).
 pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    if !ws(ui.ctx()) {
-        return ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(width));
-    }
     let pal = theme::ws(ui);
     let mut r = None;
     egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
@@ -207,9 +171,6 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::R
 
 /// A multi-line text input, its text in `color`.
 pub fn text_area(ui: &mut Ui, text: &mut String, rows: usize, color: Color32) -> egui::Response {
-    if !ws(ui.ctx()) {
-        return ui.add(egui::TextEdit::multiline(text).text_color(color).desired_rows(rows).desired_width(f32::INFINITY));
-    }
     let pal = theme::ws(ui);
     let mut r = None;
     egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
@@ -220,9 +181,6 @@ pub fn text_area(ui: &mut Ui, text: &mut String, rows: usize, color: Color32) ->
 
 /// A colour swatch button (opens a colour picker).
 pub fn swatch(ui: &mut Ui, color: Color32) -> egui::Response {
-    if !ws(ui.ctx()) {
-        return ui.button(RichText::new("⏹").color(color));
-    }
     let pal = theme::ws(ui);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -237,13 +195,6 @@ pub fn swatch(ui: &mut Ui, color: Color32) -> egui::Response {
 /// One entry of a picker's list: `text`, a muted `extra` (a cost), dimmed
 /// when it cannot be taken. Click selects, double click takes it.
 pub fn list_row(ui: &mut Ui, selected: bool, text: &str, extra: &str, dimmed: bool) -> egui::Response {
-    if !ws(ui.ctx()) {
-        let mut t = RichText::new(if extra.is_empty() { text.to_owned() } else { format!("{text}   {extra}") });
-        if dimmed {
-            t = t.weak();
-        }
-        return crate::combo::selectable_label(ui, selected, t);
-    }
     let pal = theme::ws(ui);
     let height = 24.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
@@ -272,31 +223,19 @@ pub fn list_row(ui: &mut Ui, selected: bool, text: &str, extra: &str, dimmed: bo
 
 /// A dialog button: filled when `primary` (the main action).
 pub fn button(ui: &mut Ui, text: &str, primary: bool) -> egui::Response {
-    if ws(ui.ctx()) {
-        widgets::button(ui, None, text, if primary { Look::Primary } else { Look::Secondary }, 26.0)
-    } else {
-        ui.button(text)
-    }
+    widgets::button(ui, None, text, if primary { Look::Primary } else { Look::Secondary }, 26.0)
 }
 
 /// A check box.
 pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
-    if ws(ui.ctx()) {
-        widgets::check(ui, on, label)
-    } else {
-        ui.checkbox(on, label)
-    }
+    widgets::check(ui, on, label)
 }
 
 /// The row of buttons at the bottom of a dialog, after a rule.
 pub fn buttons<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    if ws(ui.ctx()) {
-        ui.add_space(6.0);
-        widgets::hline(ui, theme::ws(ui).divider);
-        ui.add_space(6.0);
-    } else {
-        ui.separator();
-    }
+    ui.add_space(6.0);
+    widgets::hline(ui, theme::ws(ui).divider);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         add(ui)
@@ -306,21 +245,13 @@ pub fn buttons<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A rule between parts of a dialog.
 pub fn rule(ui: &mut Ui) {
-    if ws(ui.ctx()) {
-        ui.add_space(4.0);
-        widgets::hline(ui, theme::ws(ui).divider);
-        ui.add_space(4.0);
-    } else {
-        ui.separator();
-    }
+    ui.add_space(4.0);
+    widgets::hline(ui, theme::ws(ui).divider);
+    ui.add_space(4.0);
 }
 
-/// A sunken panel for a list (the Workspace well), or nothing in Classic.
+/// A sunken panel for a list (the Workspace well).
 pub fn list_frame(ui: &Ui) -> egui::Frame {
-    if ws(ui.ctx()) {
-        let pal = theme::ws(ui);
-        egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.divider)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(4))
-    } else {
-        egui::Frame::NONE
-    }
+    let pal = theme::ws(ui);
+    egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.divider)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(4))
 }

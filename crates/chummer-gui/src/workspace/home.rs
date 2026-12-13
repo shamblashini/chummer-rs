@@ -3,9 +3,9 @@
 //! filter, the rulesets, the tools, and on the right the online
 //! campaigns (sync state, characters, Sync now, Leave), the open
 //! campaign, a field for an invite link and the campaigns' recent
-//! activity. Classic keeps its Character Roster tab (`App::welcome`).
+//! activity.
 //!
-//! Everything runs through what Classic uses: `App::open`,
+//! Everything runs through the app's own actions: `App::open`,
 //! `App::open_player`, the wizards, the settings windows and the Join
 //! Campaign window (`online::Online::join`).
 

@@ -46,14 +46,13 @@ pub enum Cmd {
     CrashLogs,
     Dark,
     Light,
-    ClassicLayout,
     GuidedCreation,
     About,
     Exit,
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 30] = [
+    pub const ALL: [Cmd; 29] = [
         Cmd::NewCharacter,
         Cmd::NewCritter,
         Cmd::Open,
@@ -80,7 +79,6 @@ impl Cmd {
         Cmd::CrashLogs,
         Cmd::Dark,
         Cmd::Light,
-        Cmd::ClassicLayout,
         Cmd::GuidedCreation,
         Cmd::About,
         Cmd::Exit,
@@ -115,7 +113,6 @@ impl Cmd {
             Cmd::CrashLogs => "Show crash logs",
             Cmd::Dark => "Dark",
             Cmd::Light => "Light",
-            Cmd::ClassicLayout => "Classic",
             Cmd::GuidedCreation => "Guided creation",
             Cmd::About => "About",
             Cmd::Exit => "Exit",
@@ -127,7 +124,7 @@ impl Cmd {
         match self {
             Cmd::Undo | Cmd::Redo => "Edit",
             Cmd::DiceRoller | Cmd::Initiative | Cmd::MasterIndex | Cmd::Roster | Cmd::CharacterSettings | Cmd::Sourcebooks | Cmd::OnlineSettings | Cmd::Preferences | Cmd::UserFolder => "Tools",
-            Cmd::Dark | Cmd::Light | Cmd::ClassicLayout | Cmd::GuidedCreation => "View",
+            Cmd::Dark | Cmd::Light | Cmd::GuidedCreation => "View",
             Cmd::About | Cmd::CrashLogs => "Help",
             _ => "File",
         }
@@ -171,7 +168,6 @@ impl Cmd {
             Cmd::CrashLogs => icons::BUG,
             Cmd::Dark => icons::MOON,
             Cmd::Light => icons::SUN,
-            Cmd::ClassicLayout => icons::CIRCLE_HALF,
             Cmd::GuidedCreation => icons::LIGHTBULB,
             Cmd::About => icons::INFO,
             Cmd::Exit => icons::SIGN_OUT,

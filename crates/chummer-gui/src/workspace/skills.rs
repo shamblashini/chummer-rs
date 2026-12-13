@@ -269,7 +269,7 @@ impl CharacterView {
         })
     }
 
-    /// The specialization box of an active or knowledge skill, in both layouts. Any
+    /// The specialization box of an active or knowledge skill. Any
     /// text; the list suggests the data's specializations, the character's
     /// martial arts and weapons. Creation: Chummer's one box, showing the
     /// player's specialization; Enter or a pick sets it, Enter on an empty

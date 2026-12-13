@@ -33,7 +33,7 @@ The suites added for robustness, by crate:
 | `chummer-core/tests/chumrs.rs` | Every fixture `.chum5` (and the `.chum5lz` from Chummer) → `.chumrs` → `.chum5`/`.chum5lz` keeps the same `state_hash`, mugshots byte for byte; history and guide state survive; damaged files, hash mismatches and newer schema versions fail with a clear message; campaigns use the container. |
 | `chummer-core/tests/fuzz_*.rs`, `prop_commands.rs`, `roundtrip_saves.rs` | Mutated `.chum5`, `.chum5lz`, `.chumrs`, campaign and settings files never panic; forged `.chumrs` manifests, ZIP bombs and archives with thousands of entries are refused within their limits. All fixtures save and load to the same state. Random command sequences are deterministic and survive postcard and JSON round trips. Undo and redo restore the exact state. |
 | `chummer-cli/tests/cli_robustness.rs` | The CLI on missing, empty, binary, deep, non-UTF-8 and odd inputs: an error and no panic. |
-| `chummer-gui/src/ui_tests.rs` | Headless egui: opens every character fixture in both layouts and draws every section for a few frames. Also the command palette, catalog add, undo/redo, and the GM's Players & invites panel (new invite, new link, revoke, new campaign key through its buttons) in Classic and Workspace; the Workspace dialogs (Add spell, Spell Options, Escape closes), Change Priority Selection in both layouts and the priority swap on the Attributes page, and the contact Sort menu. |
+| `chummer-gui/src/ui_tests.rs` | Headless egui: opens every character fixture in the Workspace layout and draws every section for a few frames. Also the command palette, catalog add, undo/redo, and the GM's Players & invites panel (new invite, new link, revoke, new campaign key through its buttons); the dialogs (Add spell, Spell Options, Escape closes), Change Priority Selection and the priority swap on the Attributes page, and the contact Sort menu. |
 
 Tuning knobs (environment variables):
 
@@ -43,7 +43,7 @@ Tuning knobs (environment variables):
 | `CHUMMER_CHAOS_SEED=s` | Runs only seed s, to reproduce a failure. A failure prints its seed. |
 | `CHUMMER_CHAOS_LOG=file` | On failure, writes the whole step log of the run to `file`. |
 | `CHUMMER_FUZZ_ITERS=n` | Multiplies the fuzz rounds by n. `CHUMMER_FUZZ_SEED` sets the base seed. Failing inputs go to `/tmp/chummer-rs-fuzz-failures/`. |
-| `CHUMMER_UI_FULL=1` | Runs the whole GUI matrix (every fixture × layout × section × size). |
+| `CHUMMER_UI_FULL=1` | Runs the whole GUI matrix (every fixture × section × size). |
 
 Tests marked `#[ignore = "BUG: ..."]` reproduce known bugs that are not
 fixed yet (there are none at the moment; the remaining ignored tests are
@@ -86,7 +86,7 @@ to `target/perf/work`, not to your own folders. The results are in
 | `sync.replica`, `sync.authority` | a player's edit, its submit and ack; a GM edit at the authority |
 | `sync.catchup` | a replica that comes back after 200 changes (replayed, per change) and after 500 (beyond the log window, so a snapshot) |
 | `sync.mail` | sealing and opening 20 offline edits, and a snapshot push |
-| `gui.frame` | the mean, median and p95 frame of every page in Workspace and Classic, and the GM screen with six members |
+| `gui.frame` | the mean, median and p95 frame of every Workspace page, and the GM screen with six members |
 | `gui.switch` | the first frame after going to a page (from a light page, caches built); `first_visits` holds each page's first visit in one record, for the trend |
 | `gui.first` | each page's first visit on its own, Play and History included: the first frame of the page on 3 (quick) or 5 fresh opens of the character, after its game data has loaded in the background (`CharacterView::wait_warm`). Play and History are timed from the click on their sidebar entry |
 | `gui.catalog` | the gear catalog with a search shown, and the frame that takes a typed search |

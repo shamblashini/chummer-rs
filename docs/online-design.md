@@ -362,7 +362,7 @@ log.
 - Settings (`campaign::RollSettings`, in the `.chummercampaign` file and
   copied into the authority by `reconcile`): `show_gm_rolls` (off by
   default) and `players_see_each_other` (on). The GM screen has both
-  (the tray's "Who sees rolls", the Classic Online panel's "Dice rolls")
+  (the tray's "Who sees rolls")
   and "Roll openly" next to the card's dice pools, which flips the
   setting for the next roll only.
 - The GM screen shows the players' rolls like its own (card, tray rows
@@ -543,9 +543,8 @@ The glue the GUI and `chummer-authority` share between a GM's
   reverts instead (History panel and the GM screen's feed).
 - GM screen: Host online (makes the campaign online the first time,
   swaps every member's `Doc` to the authority, including tabs it lent),
-  status and relay, Players & invites (Workspace: an inspector panel
-  that pops out; Classic: a section of the right-hand panel; one drawing
-  function for both): New invite (label, character on claim, expiry) ->
+  status and relay, Players & invites (an inspector panel that pops
+  out): New invite (label, character on claim, expiry) ->
   link with Copy; per invite its state (not used yet / expires, joined
   from device and when, revoked, expired), online or last seen, the
   characters it plays, mail waiting from it, and Copy link, New link,
@@ -557,8 +556,7 @@ The glue the GUI and `chummer-authority` share between a GM's
   campaign that has a sidecar backs it by the authority (not served
   until Host online).
 - Player: File → Join Campaign (also prefilled from a `chummer-rs://`
-  argument), the Campaigns list on the Character Roster tab and the
-  Workspace home (state, the invite's label, why the GM's app refused
+  argument), the Campaigns list on the Workspace home (state, the invite's label, why the GM's app refused
   the link, pending and refused counts, sync now, leave), characters as normal
   tabs with a badge (✔, ⟳N, ⚠N, ⏸), and the character's campaign log
   in History ("GM gave you 100 karma: note", `feed::for_owner`), with

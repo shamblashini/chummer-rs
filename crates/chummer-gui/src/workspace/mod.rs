@@ -1,9 +1,7 @@
-//! The Workspace layout (View → Appearance → Workspace): a top bar with
-//! the open documents and the command palette, a sidebar of sections
-//! grouped by domain, a budget strip, the page, an inspector on the right
-//! and a status bar. Classic (`crate::view`, `crate::main`'s menus and
-//! tab pages) stays as it was; this module draws the same documents a
-//! different way.
+//! The Workspace layout: a top bar with the open documents and the
+//! command palette, a sidebar of sections grouped by domain, a budget
+//! strip, the page, an inspector on the right and a status bar. Pages not
+//! rebuilt yet are the older tab pages of `crate::view`.
 //!
 //! # Adding a screen
 //!

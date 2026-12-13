@@ -99,16 +99,11 @@ fail_pct = 50
 "gui.frame.workspace.serpent.at_the_table" = 12          # 2.8 ms
 "gui.frame.workspace.serpent.attributes_qualities" = 10  # 2.4 ms
 "gui.frame.workspace.serpent.skills" = 10                # 2.2 ms
-"gui.frame.classic.serpent.attributes_qualities" = 8     # 1.8 ms
-"gui.frame.classic.serpent.skills" = 8                   # 1.8 ms
 "gui.frame.workspace.gm_screen" = 8                      # 2.0 ms
-"gui.frame.classic.gm_screen" = 8                        # 1.8 ms
 # The first frame after switching to a page: 0.5-4 ms.
 "gui.switch.*" = 8
 "gui.switch.workspace.serpent.attributes_qualities" = 16 # 4.0 ms
 "gui.switch.workspace.serpent.skills" = 12               # 3.0 ms
-"gui.switch.classic.serpent.attributes_qualities" = 12   # 2.9 ms
-"gui.switch.classic.serpent.skills" = 12                 # 2.7 ms
 # The catalog: frames with a search shown (1.0 ms), typing a search (1.4 ms).
 "gui.catalog.*" = 6
 # Each page's first visit (gui.first, 3 fresh opens in quick mode, the
@@ -121,7 +116,6 @@ fail_pct = 50
 "gui.first.workspace.serpent.vehicles_drones" = 16       # 4.2 ms
 "gui.first.workspace.serpent.gear" = 12                  # 2.9 ms
 "gui.first.workspace.serpent.skills" = 12                # 2.6 ms
-"gui.first.classic.serpent.skills" = 10                  # 2.3 ms
 # The large character's first visits: 0.5-3 ms but for these. Before:
 # Play 967 ms, Gear 28, Weapons 36, Vehicles 30, Cyberware 23 ms.
 "gui.large.first.*" = 10

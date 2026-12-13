@@ -167,38 +167,36 @@ not wait for a pop-up at the end:
 - Warnings are reminders: unspent points of any pool, free spells and
   power points left, more karma or nuyen than carries over, a mentor
   spirit not chosen yet, no technomancer stream.
-- Each tab with issues has a warning badge with the count (Classic: a
-  yellow warning sign; Graphite: a coloured dot). The focused tab shows
-  its first issue in one line at the top, with "+n" for the rest; click
+- Each sidebar entry with issues has a badge with the count. The page
+  shows its first issue in one line at the top, with "+n" for the rest; click
   one to go to the row or item. ✖ hides the line until something
   changes. Rows with a problem have a warning mark.
 - The Karma Summary lists every issue, and Finish creation shows the
   full list before it switches to career mode, carrying over at most 7
   karma and 5,000¥.
 
-**Guided creation.** For new players, the character's own tabs (Classic)
-or sidebar (Workspace) become the build checklist; there is no extra
+**Guided creation.** For new players, the character's sidebar becomes
+the build checklist; there is no extra
 bar. Turn it on in the New Character wizard (checked by default) or with
 View → Guided creation, and off with ✕ (saved in `gui.ini`). A new
 character opens on its first real step, e.g. "Attributes · 24 Attribute
 points left to spend · Next: Special Attributes →".
 
-- **Checklist**: each tab or sidebar entry with steps shows a tick when
+- **Checklist**: each sidebar entry with steps shows a tick when
   they are done (visited, no errors or warnings left), an empty ring when
-  not visited yet, or the usual issue count. The Workspace's Build
+  not visited yet, or the usual issue count. The Build
   heading counts the steps done ("Build · 6/11") and ends with **Review
   & Finish**.
 - **One hint line** at the top of the page, for the step the page is
   about: its name, the first thing left (click to go there) and "+n" for
   the rest, and **Next** to the next unfinished step. The step follows
-  wherever you go (sidebar, tabs, issue links), so nothing is locked.
+  wherever you go (sidebar, issue links), so nothing is locked.
 - **Rules on demand**: ⓘ opens the step's rule in plain words with a 📖
   link to the rulebook page (SR5 or Run Faster); hovering the name shows
   the progress.
 - **Review & Finish** lists everything Finish creation would, grouped by
-  tab, with Finish creation (Classic: on the Common tab, reached with
-  Next). Steps without checks (cyberware, vehicles) count as done once
-  visited.
+  page, with Finish creation. Steps without checks (cyberware,
+  vehicles) count as done once visited.
 
 The steps follow the build method:
 
@@ -216,7 +214,6 @@ not in the .chum5.
 |---|---|---|---|
 | Workspace, dark | ![Guided creation start, Workspace dark](docs/screenshots/guided-creation-dark-start.png) | ![Guided creation mid-way, Workspace dark](docs/screenshots/guided-creation-dark-mid.png) | ![Review & Finish, Workspace dark](docs/screenshots/guided-creation-dark-review.png) |
 | Workspace, light | ![Guided creation start, Workspace light](docs/screenshots/guided-creation-light-start.png) | ![Guided creation mid-way, Workspace light](docs/screenshots/guided-creation-light-mid.png) | ![Review & Finish, Workspace light](docs/screenshots/guided-creation-light-review.png) |
-| Classic | ![Guided creation start, Classic](docs/screenshots/guided-creation-classic-start.png) | ![Guided creation mid-way, Classic](docs/screenshots/guided-creation-classic-mid.png) | ![Review & Finish, Classic](docs/screenshots/guided-creation-classic-review.png) |
 
 **Career mode.**
 - Raise attributes, skills, skill groups and knowledge skills for karma at Chummer's costs.
@@ -367,8 +364,8 @@ Chummer 5.225.
   not the Undo button on Karma & Nuyen entries: that one refunds an
   expense by Chummer's rules, and is itself a step you can undo.
   While a text box has the keyboard, Ctrl+Z undoes typing in the box.
-- **History.** The History tab in the right-hand panel (or View →
-  History) lists this session's changes, newest first, with the time
+- **History.** The History page (sidebar) and the inspector's History
+  panel list this session's changes, newest first, with the time
   and the karma or nuyen they cost. Undone changes stay greyed out until
   a new change replaces them.
 - **Commands.** Every change, in the GUI and in `chummer-cli apply`, is a
@@ -390,13 +387,13 @@ Chummer 5.225.
   - A character whose settings file is not installed shows a warning with an Import button; its budgets use Standard, and its `<settings>` stays as it was until you pick another file with "Change Settings File" (Common tab).
   - Online campaigns carry the settings files their characters use: a player's campaign characters use the GM's presets (listed in Character Settings as "From campaign <name>", read-only, with Duplicate) without importing anything, and the player's own presets of the same name stay untouched. The GM's later changes to a preset reach the players live or by mail.
 - **Tools:**
-  - A data browser (the Master Index tab) that searches every item, quality and spell.
+  - A data browser (the Master Index, on Home) that searches every item, quality and spell.
   - Searchable drop-downs: lists with more than 8 entries filter as you type (words in any order); Enter picks the first match.
   - A dice roller (click any skill pool) and an initiative tracker.
-  - A character roster (the Character Roster tab).
+  - A character roster (on Home).
 - **GM screen** (File → New Campaign / Open Campaign…): a campaign opens
-  as its own tab next to the character tabs.
-  ![GM screen](docs/screenshots/gm-screen-graphite.png)
+  as its own tab next to the character tabs (see the
+  [Workspace's GM screen](#workspace-layout) for the layout).
   - **Roster** (left): players, NPCs, enemies, critters, spirits and drones, grouped by kind, with player, group or faction, notes and each member's damage. Add characters from files: copied into the campaign, or linked so they stay in their own `.chumrs`, `.chum5` or `.chum5lz`. Add critters with the critter builder, NPCs from a PACKS kit (a karma-build character of the chosen metatype with the kit applied, one or several), or an open character tab. Duplicate makes "Halloweener Ganger 1…4": copies with new GUIDs and numbered names.
   - **Open** a member as a full character tab. The tab edits the same character, with the same undo history; closing it hands it back to the GM screen. Saving the campaign (Ctrl+S on the GM screen or on a member's tab) stores copied characters in the campaign file and saves linked ones to their own files.
   - **Encounters** (middle): initiative order from each sheet's initiative (or a score you type), Roll initiative starts the next combat round, Next pass takes 10 from everyone, Next marks the current combatant as acted. Acted, delay, Seize the Initiative and Blitz (5d6) per combatant (Seize and Blitz spend the character's Edge), −5/−10 for interrupts, and quick combatants without a sheet (name, initiative, dice, their own damage tracks). Ties go to Edge, then Reaction, then Intuition.
@@ -422,17 +419,9 @@ Chummer 5.225.
 
 ### Layout and themes
 
-The main window uses Chummer5a's layout: the File, Edit, Tools, Special, View,
-Window and Help menus, a toolbar, and one tab per open character next to
-the Master Index and Character Roster tabs. A character has Chummer's
-tabs in Chummer's order (Common, Skills, Limits, Martial Arts, Spells &
-Spirits, Adept Powers, Complex Forms & Sprites, Advanced Programs, Critter Powers,
-Initiation, Cyberware & Bioware, Street Gear, Vehicles & Drones,
-Character Info, Karma & Nuyen, Calendar, Game Notes, Improvements,
-Relationships). The magic, resonance, Advanced Programs and critter tabs show only when the
-character has them. The right-hand panel has Karma Summary (creation),
-Condition Monitor, Other Info, Spell Defense and History; the status bar shows karma, essence and
-nuyen.
+The main window is the [Workspace layout](#workspace-layout): a top bar
+with the menu and one tab per open document, a sidebar with the
+document's sections, the page, and an inspector on the right.
 
 Item lists are tree tables, grouped and nested the way Chummer5a's tree
 views are: gear, armor, weapons and vehicles under "Selected Gear" (etc.)
@@ -445,45 +434,32 @@ columns stay aligned at every depth. Click ▸ / ▾ (or press Left / Right
 on the selected row) to close or open a node; the window remembers it.
 Skills and attributes stay flat tables.
 
-![Classic theme, gear tree](docs/screenshots/chummer-rs-classic-gear-tree.png)
-![Graphite theme, cyberware tree](docs/screenshots/chummer-rs-graphite-cyberware-tree.png)
-
-View → Appearance selects the layout (Classic, described above, or
-[Workspace](#workspace-layout)) and its theme. The choice is saved in
-`gui.ini` in the config folder; `--layout classic|workspace` and
-`--theme classic|graphite|dark|light` override it. New users start in
-the Workspace layout, dark (the [first-start setup](#first-start-setup)
-offers the choice); a gui.ini from an earlier version without a
-`layout=` line keeps the Classic layout.
-
-| Theme | Look |
-|---|---|
-| Graphite | Classic layout (its default theme). Dark greys with one teal accent, IBM Plex Sans and Plex Mono. |
-| Classic | Classic layout. Chummer5a's Windows look: light grey panels, white fields, square corners, Windows-blue selection, the Selawik font. |
-| Dark, Light | Workspace layout. Colours from the chummer-rs logo, IBM Plex, Phosphor icons. |
-
-![Classic theme](docs/screenshots/chummer-rs-classic-common.png)
-![Graphite theme](docs/screenshots/chummer-rs-graphite-common.png)
-![Graphite theme, Skills tab](docs/screenshots/chummer-rs-graphite-skills.png)
+There are two themes, Dark (the default) and Light, with colours from
+the chummer-rs logo. View → Appearance (in the ☰ menu) and the command
+palette switch between them. The choice is saved in `gui.ini` in the
+config folder as `workspace=dark` or `workspace=light`; `--theme
+dark|light` overrides it. New users pick one in the
+[first-start setup](#first-start-setup). The `layout=` and `theme=`
+lines of older versions are ignored: a gui.ini that used the removed
+Classic layout opens in its saved Workspace theme, or Dark.
 
 For comparison, Chummer5a 5.226 under Wine:
 [creation](docs/screenshots/chummer5a-create-common.png),
 [career](docs/screenshots/chummer5a-career-common.png).
 
-The fonts are in `crates/chummer-gui/assets/fonts/` with their SIL Open
-Font License files (Selawik: Microsoft; IBM Plex: IBM). The Workspace
-icons are [Phosphor](https://phosphoricons.com) (MIT licence), through the
-`egui-phosphor` crate (MIT or Apache-2.0). The app icon is the chummer-rs
-logo (`crates/chummer-gui/assets/logo/`, also `packaging/chummer-rs.svg`).
+The fonts (IBM Plex Sans and Plex Mono) are in
+`crates/chummer-gui/assets/fonts/` with their SIL Open Font License file
+(IBM). The icons are [Phosphor](https://phosphoricons.com) (MIT licence),
+through the `egui-phosphor` crate (MIT or Apache-2.0). The app icon is
+the chummer-rs logo (`crates/chummer-gui/assets/logo/`, also
+`packaging/chummer-rs.svg`).
 
 ### Workspace layout
 
-View → Appearance → Workspace (or `--layout workspace`) is a second
-layout for the same characters, campaigns and data. Classic stays as it
-was.
-
 ![Workspace, dark, a character in creation](docs/screenshots/workspace-dark-creation.png)
 ![Workspace, dark, a career character at the table](docs/screenshots/workspace-play-dark.png)
+
+The parts of the window, for characters, campaigns and data:
 
 - **Top bar**: the logo and the menu (☰: File, Edit, Tools, Special,
   View, Window and Help, with Print), one tab per open document (Home,
@@ -497,8 +473,8 @@ was.
   Index; the campaign has its roster (see the GM screen below). At the bottom:
   Undo and Redo (the tooltip names the change; online characters keep
   Undo off with the usual explanation), Settings (character settings,
-  sourcebooks, online settings, guided creation, back to Classic) and the
-  dark/light switch.
+  sourcebooks, online settings, guided creation) and the dark/light
+  switch.
 - **Budget strip**: creation budgets (attributes, special, skills, skill
   groups, knowledge, contacts, karma, nuyen, essence) with bars, or in
   career karma, nuyen, essence, limits, initiative and armor. When the
@@ -549,7 +525,6 @@ was.
   selected value, the PDF viewer command, a new knowledge skill, whose
   type is set from the preset picked). Typing filters the presets, Up,
   Down and Enter pick one, Esc closes the list; any other text is kept.
-  Classic uses the same field.
 - **At the table** (career): the condition monitor as box grids (rows of
   the wound threshold, the wound modifier in the last box of a row,
   Physical and Stun side by side, overflow under Physical), damage taken
@@ -630,7 +605,7 @@ was.
   ![Weapons: dice pool, damage, ammunition and the equipped toggles](docs/screenshots/workspace-inventory-weapons-dark.png)
   ![Light: full glasses as the target (2/2 capacity), what does not fit dimmed with the reason, a row's ⋯ menu](docs/screenshots/workspace-inventory-light.png)
 - **Catalog beside the inventory**: "Add …" opens the game data next to
-  the inventory (Classic keeps the selection dialog), and the inventory
+  the inventory, and the inventory
   stays in view: side by side, or on a narrow page stacked above it
   with a handle to drag (the page's switch closes it again, as does Esc).
   The catalog has the search with the kind (All, Cyber, Bio), the active
@@ -839,40 +814,35 @@ files go in per-user folders, in the place each system expects:
   `packs/` folder becomes `kits/`. Each move is listed in
   `migration.log` in the user data root.
 
-| Workspace, dark | Classic, Graphite |
-|---|---|
-| ![Preferences → Folders, Workspace dark](docs/screenshots/preferences-folders-dark.png) | ![Preferences → Folders, Classic Graphite](docs/screenshots/preferences-folders-graphite.png) |
+![Preferences → Folders, dark](docs/screenshots/preferences-folders-dark.png)
 
 ### First-start setup
 
 The very first start (no `gui.ini` yet) opens a short setup. Every step
 can be skipped, and Help → First-start setup… (or Tools → Preferences)
 opens it again. Choices apply at once, so the dialog takes on the
-picked layout's look:
+picked theme:
 
 1. Language, from the language files. A language other than English
    shows a notice that chummer-rs's own texts are only partly
    translated (Chummer's data names and sheets are translated).
-2. Layout: Workspace or Classic, with a preview of each.
-3. Theme: Dark or Light (Workspace), Graphite or Classic (Classic).
-4. Sourcebooks: import the PDF links from a Chummer5a Wine or Proton
+2. Theme: Dark or Light.
+3. Sourcebooks: import the PDF links from a Chummer5a Wine or Proton
    prefix, or scan a folder (in the background, with progress).
-5. Online name for campaigns (optional).
-6. Updates: `check_updates=true` in gui.ini, read by the updater.
-7. Shortcuts: New Character, Open, Join Campaign.
+4. Online name for campaigns (optional).
+5. Updates: `check_updates=true` in gui.ini, read by the updater.
+6. Shortcuts: New Character, Open, Join Campaign.
 
-Starting with `--theme` or `--layout` skips the setup;
+Starting with `--theme` skips the setup;
 `setup_done=false` in gui.ini asks for it again.
 
 ![Setup: language, with the translation notice](docs/screenshots/setup-language-dark.png)
-![Setup: layout](docs/screenshots/setup-layout-dark.png)
+![Setup: theme](docs/screenshots/setup-theme-dark.png)
 
-More steps: [theme](docs/screenshots/setup-theme-dark.png),
-[sourcebooks](docs/screenshots/setup-sources-dark.png),
+More steps: [sourcebooks](docs/screenshots/setup-sources-dark.png),
 [online name](docs/screenshots/setup-online-dark.png),
 [updates](docs/screenshots/setup-updates-dark.png),
-[finish](docs/screenshots/setup-finish-dark.png),
-[Classic look](docs/screenshots/setup-layout-classic.png).
+[finish](docs/screenshots/setup-finish-dark.png).
 
 Switching View → Language to a language other than English shows the
 same translation notice in a corner of the window; once dismissed it
@@ -938,15 +908,14 @@ for play-by-post. Each installation's identity is its node key
 **The GM hosts a campaign**
 
 1. Make a campaign (File → New Campaign), add the characters, and save it.
-2. On the GM screen, tick **Host online** (top of the right-hand panel).
+2. On the GM screen, tick **Host online** (in the inspector).
    The first time, the campaign becomes an online campaign: its
    characters move into the campaign's log, kept in
    `<name>.authority` next to `<name>.chummercampaign`. From then on
    every change to them is logged, hosted or not. You still open only
    the `.chummercampaign` file.
-3. **Players & invites** (the inspector panel in Workspace, a section of
-   the right-hand panel in Classic): **New invite…** asks for the
-   player's name ("Anna"), optionally a character to give them when
+3. **Players & invites** (a panel in the inspector): **New invite…**
+   asks for the player's name ("Anna"), optionally a character to give them when
    they join, and how long an unused link works. **Create link** makes
    a link (`chummer-rs://join/…`) for that one player: copy it and send
    it to them only. The first device that joins with it claims it; the
@@ -971,7 +940,6 @@ for play-by-post. Each installation's identity is its node key
 
    ![Players & invites, Workspace dark: a new link for Carla, Anna online, Bert offline, a revoked and an expired invite](docs/screenshots/workspace-gm-invites-dark.png)
    ![Players & invites, Workspace light: revoking Bert asks first](docs/screenshots/workspace-gm-invites-light.png)
-   ![Players & invites in the Classic layout](docs/screenshots/classic-gm-invites.png)
 5. Edit characters as usual. Your changes reach the player at once ("GM
    gave you 100 karma: Good run" in their History). Their changes show in
    the Activity feed with their name.
@@ -994,8 +962,7 @@ campaign log as soon as it is made. Use Revert instead.
    the first argument, `chummer-rs 'chummer-rs://join/…'`). Enter the
    name the GM sees. The link is yours: it works only on the device that
    joins with it first.
-2. The campaign shows under **Campaigns** on the Character Roster tab
-   with its state: online, via mailbox, or offline, the name the GM gave
+2. The campaign shows under **Campaigns** on Home with its state: online, via mailbox, or offline, the name the GM gave
    your invite ("as Anna"), and how many changes wait to be confirmed.
    Your characters appear there when the GM gives them to you; click one
    to open it. If the GM's app refuses the link, the reason shows there
@@ -1141,7 +1108,7 @@ cargo test --workspace
 
 Beyond the oracles: fuzzed and mutated character, `.chum5lz`, `.chumrs`, campaign
 and settings files; random command sequences (determinism, round trips,
-undo/redo); a headless run of the GUI over every fixture, layout and
+undo/redo); a headless run of the GUI over every fixture and
 page; randomised sync with a lossy, reordering network and crashes; and
 `tests/e2e/run.sh`, which runs the relay, a GM and players in Docker
 under packet loss, partitions, kills, a full disk and hostile mail. A
@@ -1205,8 +1172,7 @@ against budgets and the previous run. See
   - Dice rolls (see [docs/online-design.md](docs/online-design.md),
     "Dice rolls"):
     - Not sent to the table: the Tools → Dice Roller window (not tied
-      to a character), rolls in the Classic layout (it has no
-      per-character roller), and the GM's soak rolls from the GM
+      to a character) and the GM's soak rolls from the GM
       screen's damage entry.
     - The GM's rolls made on a member's own tab follow the "Show my
       rolls to players" setting; there is no per-roll "Roll openly"

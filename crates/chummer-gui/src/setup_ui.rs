@@ -1,20 +1,19 @@
 //! The first-start setup: a short dialog on the very first start
 //! (no gui.ini yet), skippable at every step and re-opened from Help →
-//! First-start setup… or Tools → Preferences. Steps: language, layout,
-//! theme, sourcebooks, online name, updates, and a finish page with
-//! shortcuts. Choices apply at once, so the dialog itself turns into the
-//! picked layout's style.
+//! First-start setup… or Tools → Preferences. Steps: language, theme,
+//! sourcebooks, online name, updates, and a finish page with shortcuts.
+//! Choices apply at once, so the dialog itself turns into the picked
+//! theme.
 
 use eframe::egui::{self, RichText};
 
-use crate::theme::{self, Appearance, Layout, ThemeKind};
+use crate::theme::{self, ThemeKind};
 use crate::workspace::widgets::{self, Look};
 use crate::App;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Language,
-    Layout,
     Theme,
     Sourcebooks,
     Online,
@@ -23,7 +22,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 7] = [Step::Language, Step::Layout, Step::Theme, Step::Sourcebooks, Step::Online, Step::Updates, Step::Finish];
+    pub const ALL: [Step; 6] = [Step::Language, Step::Theme, Step::Sourcebooks, Step::Online, Step::Updates, Step::Finish];
 
     pub fn index(self) -> usize {
         Step::ALL.iter().position(|s| *s == self).unwrap_or(0)
@@ -33,7 +32,6 @@ impl Step {
     pub fn title(self) -> &'static str {
         match self {
             Step::Language => "Language",
-            Step::Layout => "Layout",
             Step::Theme => "Theme",
             Step::Sourcebooks => "Sourcebooks",
             Step::Online => "Online campaigns",
@@ -69,12 +67,11 @@ pub struct Setup {
     /// The online name typed so far.
     pub name: String,
     pub check_updates: bool,
-    thumbs: Option<[egui::TextureHandle; 2]>,
 }
 
 impl Setup {
     pub fn new(name: String, check_updates: bool) -> Setup {
-        Setup { step: Step::Language, name, check_updates, thumbs: None }
+        Setup { step: Step::Language, name, check_updates }
     }
 
     /// The next step; false on the last one.
@@ -97,20 +94,9 @@ impl Setup {
     pub fn is_last(&self) -> bool {
         self.step == Step::Finish
     }
-
-    fn thumbs(&mut self, ctx: &egui::Context) -> &[egui::TextureHandle; 2] {
-        self.thumbs.get_or_insert_with(|| {
-            let load = |name: &str, bytes: &[u8]| {
-                let img = image::load_from_memory(bytes).map(|i| i.into_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
-                let size = [img.width() as usize, img.height() as usize];
-                ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
-            };
-            [load("setup-workspace", include_bytes!("../assets/setup/layout-workspace.png")), load("setup-classic", include_bytes!("../assets/setup/layout-classic.png"))]
-        })
-    }
 }
 
-/// Whether the setup opens at start: never with `--theme`/`--layout`,
+/// Whether the setup opens at start: never with `--theme`,
 /// else on the very first start (no gui.ini and nothing saved by an
 /// earlier run), or when gui.ini says `setup_done=false`.
 pub fn should_show(gui_ini: Option<&str>, ran_before: bool, look_from_command_line: bool) -> bool {
@@ -123,37 +109,17 @@ pub fn should_show(gui_ini: Option<&str>, ran_before: bool, look_from_command_li
     }
 }
 
-/// The appearance after picking `layout` in the setup: its last theme.
-pub fn with_layout(a: Appearance, layout: Layout) -> Appearance {
-    a.with_layout(layout)
-}
-
-/// A primary, secondary or ghost button in the current layout's style.
+/// A primary, secondary or ghost button.
 fn button(ui: &mut egui::Ui, text: &str, look: Look) -> egui::Response {
-    if theme::current(ui.ctx()).kind.layout() == Layout::Workspace {
-        widgets::button(ui, None, text, look, 28.0)
-    } else if look == Look::Primary {
-        ui.add(theme::primary_button(ui, text))
-    } else {
-        ui.button(text)
-    }
+    widgets::button(ui, None, text, look, 28.0)
 }
 
-/// A choice card: Workspace-style card or a Classic group box, with a
-/// highlighted border when `selected`.
+/// A choice card, with a highlighted border when `selected`.
 fn choice(ui: &mut egui::Ui, id: &str, selected: bool, width: f32, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     let t = theme::current(ui.ctx());
-    let r = if t.kind.layout() == Layout::Workspace {
-        widgets::click_card(ui, id, width, add).0
-    } else {
-        let inner = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-            ui.set_width(width - 18.0);
-            ui.vertical(add);
-        });
-        ui.interact(inner.response.rect, ui.id().with(id), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)
-    };
+    let r = widgets::click_card(ui, id, width, add).0;
     if selected {
-        let color = if t.kind.layout() == Layout::Workspace { t.ws.primary } else { t.palette.accent };
+        let color = t.ws.primary;
         ui.painter().rect_stroke(r.rect, egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
     }
     r
@@ -216,9 +182,7 @@ impl App {
 
     fn setup_ui(&mut self, ctx: &egui::Context, s: &mut Setup) -> Outcome {
         let t = theme::current(ctx);
-        let workspace = t.kind.layout() == Layout::Workspace;
         let mut outcome = Outcome::Open;
-        let thumbs = s.thumbs(ctx).clone();
         let mut new_language = None;
         let mut open_files = false;
         let mut new_look = None;
@@ -232,7 +196,7 @@ impl App {
             ui.horizontal(|ui| {
                 for (i, step) in Step::ALL.iter().enumerate() {
                     let done = i <= s.step.index();
-                    let color = if workspace { if done { t.ws.primary } else { t.ws.control } } else if done { t.palette.accent } else { t.palette.stroke };
+                    let color = if done { t.ws.primary } else { t.ws.control };
                     let (r, _) = ui.allocate_exact_size(egui::vec2(if *step == s.step { 22.0 } else { 10.0 }, 6.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, egui::CornerRadius::same(3), color);
                 }
@@ -241,11 +205,7 @@ impl App {
             });
             ui.add_space(6.0);
             let title = if s.step == Step::Language { self.lang.tr("Welcome to chummer-rs") } else { self.lang.tr(s.step.title()) };
-            if workspace {
-                ui.label(RichText::new(title).font(widgets::bold(19.0)).color(t.ws.text));
-            } else {
-                ui.heading(title);
-            }
+            ui.label(RichText::new(title).font(widgets::bold(19.0)).color(t.ws.text));
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(body).auto_shrink([false, true]).show(ui, |ui| {
                 ui.set_min_height(body.min(300.0));
@@ -266,53 +226,27 @@ impl App {
                         });
                         if !self.lang.code.starts_with("en") {
                             ui.add_space(10.0);
-                            let frame = if workspace { widgets::card_frame(&t.ws) } else { egui::Frame::group(ui.style()) };
+                            let frame = widgets::card_frame(&t.ws);
                             frame.show(ui, |ui| {
-                                ui.label(theme::strong(ui, self.lang.tr("Translation incomplete")).color(if workspace { t.ws.warning } else { t.palette.warning }));
+                                ui.label(theme::strong(ui, self.lang.tr("Translation incomplete")).color(t.ws.warning));
                                 ui.label(crate::lang_notice::notice_text(&self.lang));
                             });
                         }
                     }
-                    Step::Layout => {
-                        ui.label(self.lang.tr("How should chummer-rs look? You can switch any time in View → Appearance."));
-                        ui.add_space(8.0);
-                        ui.horizontal_top(|ui| {
-                            for (layout, tex, text) in [
-                                (Layout::Workspace, &thumbs[0], self.lang.tr("A modern layout: sections in a sidebar, an inspector and a command palette (Ctrl+K).")),
-                                (Layout::Classic, &thumbs[1], self.lang.tr("Chummer5a's layout: menus, a toolbar and tabs, as in the Windows app.")),
-                            ] {
-                                let r = choice(ui, layout.as_str(), self.appearance.layout == layout, 300.0, |ui| {
-                                    ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(276.0, 172.0)).corner_radius(4));
-                                    ui.add_space(4.0);
-                                    ui.label(theme::strong(ui, self.lang.tr(layout.label())));
-                                    ui.weak(text);
-                                });
-                                if r.clicked() {
-                                    new_look = Some(with_layout(self.appearance, layout));
-                                }
-                            }
-                        });
-                    }
                     Step::Theme => {
                         ui.label(self.lang.tr("Pick the colours."));
                         ui.add_space(8.0);
-                        let kinds = match self.appearance.layout {
-                            Layout::Workspace => ThemeKind::WORKSPACE,
-                            Layout::Classic => [ThemeKind::Graphite, ThemeKind::Classic],
-                        };
                         ui.horizontal_top(|ui| {
-                            for k in kinds {
+                            for k in ThemeKind::ALL {
                                 let p = theme::Theme::of(k);
                                 let note = match k {
-                                    ThemeKind::WorkspaceDark => self.lang.tr("Dark background, easy on the eyes at the table"),
-                                    ThemeKind::WorkspaceLight => self.lang.tr("Light background, for bright rooms"),
-                                    ThemeKind::Graphite => self.lang.tr("Dark grey, flat"),
-                                    ThemeKind::Classic => self.lang.tr("Light, like the Windows app"),
+                                    ThemeKind::Dark => self.lang.tr("Dark background, easy on the eyes at the table"),
+                                    ThemeKind::Light => self.lang.tr("Light background, for bright rooms"),
                                 };
                                 let r = choice(ui, k.as_str(), self.appearance.kind() == k, 220.0, |ui| {
                                     // A swatch of the theme's colours.
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(196.0, 70.0), egui::Sense::hover());
-                                    let (ground, card, ink, accent) = if k.layout() == Layout::Workspace { (p.ws.ground, p.ws.raised, p.ws.text, p.ws.primary) } else { (p.palette.panel, p.palette.window, p.palette.text, p.palette.accent) };
+                                    let (ground, card, ink, accent) = (p.ws.ground, p.ws.raised, p.ws.text, p.ws.primary);
                                     ui.painter().rect_filled(rect, egui::CornerRadius::same(5), ground);
                                     let c = egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 12.0), egui::vec2(120.0, 46.0));
                                     ui.painter().rect_filled(c, egui::CornerRadius::same(4), card);
@@ -343,21 +277,13 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(theme::strong(ui, self.lang.tr("Your name (optional)")));
                         let hint = self.online.display_name();
-                        if workspace {
-                            widgets::text_field(ui, &mut s.name, &hint, 320.0);
-                        } else {
-                            ui.add(egui::TextEdit::singleline(&mut s.name).hint_text(hint).desired_width(320.0));
-                        }
+                        widgets::text_field(ui, &mut s.name, &hint, 320.0);
                         ui.weak(self.lang.tr("Later: Tools → Online Settings."));
                     }
                     Step::Updates => {
                         ui.label(self.lang.tr("chummer-rs can look for a newer version and tell you when there is one."));
                         ui.add_space(8.0);
-                        if workspace {
-                            widgets::check(ui, &mut s.check_updates, &self.lang.tr("Check for updates"));
-                        } else {
-                            ui.checkbox(&mut s.check_updates, self.lang.tr("Check for updates"));
-                        }
+                        widgets::check(ui, &mut s.check_updates, &self.lang.tr("Check for updates"));
                         ui.weak(self.lang.tr("Later: Tools → Preferences."));
                     }
                     Step::Finish => {
@@ -455,22 +381,14 @@ mod tests {
     fn shown_on_the_first_start_only() {
         // Very first start.
         assert!(should_show(None, false, false));
-        // `--theme`/`--layout` given: the user (or a script) chose.
+        // `--theme` given: the user (or a script) chose.
         assert!(!should_show(None, false, true));
         // An earlier run saved its language, but never a gui.ini.
         assert!(!should_show(None, true, false));
         // Existing users: gui.ini without the flag, or done.
-        assert!(!should_show(Some("theme=classic\n"), false, false));
+        assert!(!should_show(Some("workspace=dark\n"), false, false));
         assert!(!should_show(Some("setup_done=true\n"), false, false));
         // Asked for again.
-        assert!(should_show(Some("layout=classic\nsetup_done=false\n"), true, false));
-    }
-
-    #[test]
-    fn layout_keeps_its_theme() {
-        let a = Appearance::default().with_kind(ThemeKind::WorkspaceLight);
-        let c = with_layout(a, Layout::Classic);
-        assert_eq!(c.kind(), ThemeKind::Graphite);
-        assert_eq!(with_layout(c, Layout::Workspace).kind(), ThemeKind::WorkspaceLight);
+        assert!(should_show(Some("workspace=dark\nsetup_done=false\n"), true, false));
     }
 }

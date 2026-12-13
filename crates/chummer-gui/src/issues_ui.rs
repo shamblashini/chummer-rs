@@ -13,7 +13,6 @@ use chummer_core::lang::Language;
 use eframe::egui::{self, RichText};
 
 use super::{CharacterView, Tab};
-use crate::theme::{Badge, TabDeco};
 
 /// The GUI tab for a core tab.
 pub(super) fn tab_of(t: IssueTab) -> Tab {
@@ -67,16 +66,6 @@ pub(super) fn message(lang: &Language, i: &Issue) -> String {
     lang.tr_fmt(i.template(), &args)
 }
 
-/// Badge for a set of issues: errors and warnings count, infos do not.
-fn badge<'a>(issues: impl Iterator<Item = &'a Issue>) -> Option<Badge> {
-    let (mut count, mut error) = (0, false);
-    for i in issues.filter(|i| i.severity != Severity::Info) {
-        count += 1;
-        error |= i.is_error();
-    }
-    (count > 0).then_some(Badge { count, error })
-}
-
 /// Which tabs' issue hints the user closed, by a fingerprint of what they
 /// showed; a panel comes back when its issues change. Not saved.
 #[derive(Default)]
@@ -124,21 +113,6 @@ fn issue_row(ui: &mut egui::Ui, lang: &Language, i: &Issue) -> bool {
 }
 
 impl CharacterView {
-    /// Tabs with their issue badges and, with the guide, their checklist
-    /// mark (done, or not visited yet).
-    pub(super) fn decorated_tabs(&self, tabs: Vec<(Tab, String)>) -> Vec<(Tab, String, TabDeco)> {
-        tabs.into_iter()
-            .map(|(t, l)| {
-                let deco = TabDeco { badge: badge(self.issues.iter().filter(|i| i.tab().map(tab_of) == Some(t))), check: self.tab_check(t) };
-                (t, l, deco)
-            })
-            .collect()
-    }
-
-    /// Badge for the Karma Summary side tab: every issue.
-    pub(super) fn summary_badge(&self) -> TabDeco {
-        TabDeco { badge: badge(self.issues.iter()), check: None }
-    }
 
     /// Guids of rows with problems, with their messages and whether any is
     /// an error, for the marks in tables.
@@ -176,7 +150,7 @@ impl CharacterView {
             }
             Area::Contacts => self.relationships.show_contact(&guid),
             // Items the detail pane edits; others only get their tab.
-            _ if chummer_core::items::edit::find(&self.doc, &guid).is_some_and(chummer_core::items::edit::is_item) => self.item_editor = Some((guid, crate::item_editor::ItemEditor::default())),
+            _ if chummer_core::items::edit::find(&self.doc, &guid).is_some_and(chummer_core::items::edit::is_item) => self.item_editor = Some((guid, crate::item_editor::ItemEditor)),
             _ => {}
         }
     }

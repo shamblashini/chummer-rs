@@ -1235,9 +1235,8 @@ pub fn preset_matches<'a>(presets: &'a [(String, String)], text: &str, filter: b
 /// inside its right edge that opens the list of `presets` (value stored,
 /// label shown). Typing filters the list; any text is still allowed. Up and
 /// Down pick an entry, Enter takes it, Escape closes the list. Returns the
-/// text's response, `changed` on typing and on a pick. Drawn in the
-/// Workspace style or as a Classic field, after the active layout. With no
-/// presets it is a plain text field of the same look.
+/// text's response, `changed` on typing and on a pick. With no presets it
+/// is a plain text field of the same look.
 pub fn preset_input(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, presets: &[(String, String)], hint: &str, width: f32) -> Response {
     preset_input_pick(ui, id, text, presets, hint, width).0
 }
@@ -1248,21 +1247,14 @@ pub fn preset_input(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, pr
 pub fn preset_input_pick(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, presets: &[(String, String)], hint: &str, width: f32) -> (Response, Option<String>) {
     let th = theme::current(ui.ctx());
     let ws = th.ws;
-    let wsl = th.workspace_layout();
     let id = ui.id().with(("preset_input", id));
     let edit_id = id.with("edit");
     let mut state: PresetState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let enabled = ui.is_enabled();
-    let height = if wsl { 24.0 } else { ui.spacing().interact_size.y };
+    let height = 24.0;
     let (rect, frame_resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let focused = ui.memory(|m| m.has_focus(edit_id));
-    let visuals = ui.visuals().clone();
-    let (fill, stroke, radius) = if wsl {
-        (ws.well, Stroke::new(1.0_f32, if focused { ws.primary } else if enabled { ws.control } else { ws.divider }), CornerRadius::same(5))
-    } else {
-        let s = if focused { visuals.selection.stroke } else { visuals.widgets.inactive.bg_stroke };
-        (visuals.text_edit_bg_color(), s, visuals.widgets.inactive.corner_radius)
-    };
+    let (fill, stroke, radius) = (ws.well, Stroke::new(1.0_f32, if focused { ws.primary } else if enabled { ws.control } else { ws.divider }), CornerRadius::same(5));
     ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
     let has_list = !presets.is_empty();
     let chevron_w = if has_list { 18.0 } else { 0.0 };
@@ -1289,11 +1281,11 @@ pub fn preset_input_pick(ui: &mut Ui, id: impl std::hash::Hash, text: &mut Strin
             }
         });
     }
-    let text_rect = egui::Rect::from_min_max(rect.min + egui::vec2(if wsl { 7.0 } else { 4.0 }, 0.0), egui::pos2(chevron.left() - 2.0, rect.bottom()));
+    let text_rect = egui::Rect::from_min_max(rect.min + egui::vec2(7.0, 0.0), egui::pos2(chevron.left() - 2.0, rect.bottom()));
     let mut edit = {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt(id.with("child")));
         let mut te = egui::TextEdit::singleline(text).id(edit_id).frame(false).margin(egui::Margin::ZERO).desired_width(text_rect.width());
-        te = if wsl { te.text_color(ws.text).hint_text(RichText::new(hint).color(ws.muted)) } else { te.hint_text(hint) };
+        te = te.text_color(ws.text).hint_text(RichText::new(hint).color(ws.muted));
         child.add(te)
     };
     if edit.changed() && has_list {
@@ -1305,16 +1297,14 @@ pub fn preset_input_pick(ui: &mut Ui, id: impl std::hash::Hash, text: &mut Strin
         let resp = ui.interact(chevron, id.with("chevron"), if enabled { Sense::click() } else { Sense::hover() });
         let hovered = enabled && resp.hovered();
         if hovered {
-            ui.painter().rect_filled(chevron.shrink(1.0), CornerRadius::same(3), if wsl { ws.hover } else { visuals.widgets.hovered.weak_bg_fill });
+            ui.painter().rect_filled(chevron.shrink(1.0), CornerRadius::same(3), ws.hover);
         }
         let ink = if !enabled {
             ws.muted.gamma_multiply(0.45)
         } else if hovered || state.open {
-            if wsl { ws.text } else { visuals.strong_text_color() }
-        } else if wsl {
-            ws.muted
+            ws.text
         } else {
-            visuals.weak_text_color()
+            ws.muted
         };
         icons::paint(ui.painter(), chevron, icons::CARET_DOWN, 11.0, ink);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

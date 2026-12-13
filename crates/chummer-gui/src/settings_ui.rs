@@ -354,7 +354,6 @@ impl SettingsEditor {
             self.draft = Some(preset.raw.clone());
             self.dirty = false;
         }
-        let ws = crate::workspace::dialog::ws(ui.ctx());
 
         // Footer: always visible.
         let footer_id = egui::Id::new("settings_footer");
@@ -374,7 +373,7 @@ impl SettingsEditor {
                 }
             });
         egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, ..Default::default() })).show_inside(ui, |ui| {
-            self.header(ui, &preset, editable, ws, engine, lang);
+            self.header(ui, &preset, editable, engine, lang);
             if let Some(p) = page_tabs(ui, self.page, lang) {
                 self.page = p;
             }
@@ -439,14 +438,10 @@ impl SettingsEditor {
 
     /// Which preset is shown, whether it can be changed, and whether it has
     /// unsaved changes.
-    fn header(&mut self, ui: &mut egui::Ui, preset: &CharacterSettings, editable: bool, ws: bool, engine: &Engine, lang: &Language) {
+    fn header(&mut self, ui: &mut egui::Ui, preset: &CharacterSettings, editable: bool, engine: &Engine, lang: &Language) {
         let name = self.draft.as_ref().map_or_else(|| preset.name(), |d| d.get("name"));
-        let (text, muted, warn) = if ws {
-            let p = crate::theme::ws(ui);
-            (p.text, p.muted, p.warning)
-        } else {
-            (ui.visuals().strong_text_color(), ui.visuals().weak_text_color(), ui.visuals().warn_fg_color)
-        };
+        let p = crate::theme::ws(ui);
+        let (text, muted, warn) = (p.text, p.muted, p.warning);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(lang.tr("Editing")).color(muted));
             let r = ui.label(RichText::new(&name).font(crate::workspace::widgets::bold(16.0)).color(text));
@@ -584,33 +579,22 @@ fn by_key<'a>(lib: &'a settings::SettingsLibrary, key: &str) -> Option<&'a Chara
 fn page_tabs(ui: &mut egui::Ui, page: Page, lang: &Language) -> Option<Page> {
     let labels: Vec<String> = Page::ALL.iter().map(|p| lang.tr(p.label())).collect();
     let mut picked = None;
-    if crate::workspace::dialog::ws(ui.ctx()) {
-        let font = egui::FontId::proportional(12.5);
-        let need: f32 = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x + 15.0).sum();
-        if need + 4.0 <= ui.available_width() {
-            let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
-            let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
-            return crate::workspace::widgets::segmented(ui, &items, at, 26.0).map(|i| Page::ALL[i]);
-        }
-        // Too narrow for the segmented switch: buttons that wrap.
-        ui.horizontal_wrapped(|ui| {
-            for (p, l) in Page::ALL.iter().zip(&labels) {
-                let look = if *p == page { crate::workspace::widgets::Look::Primary } else { crate::workspace::widgets::Look::Ghost };
-                if crate::workspace::widgets::button(ui, None, l, look, 24.0).clicked() {
-                    picked = Some(*p);
-                }
-            }
-        });
-        return picked;
+    let font = egui::FontId::proportional(12.5);
+    let need: f32 = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x + 15.0).sum();
+    if need + 4.0 <= ui.available_width() {
+        let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
+        let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
+        return crate::workspace::widgets::segmented(ui, &items, at, 26.0).map(|i| Page::ALL[i]);
     }
+    // Too narrow for the segmented switch: buttons that wrap.
     ui.horizontal_wrapped(|ui| {
         for (p, l) in Page::ALL.iter().zip(&labels) {
-            if ui.selectable_label(*p == page, l).clicked() {
+            let look = if *p == page { crate::workspace::widgets::Look::Primary } else { crate::workspace::widgets::Look::Ghost };
+            if crate::workspace::widgets::button(ui, None, l, look, 24.0).clicked() {
                 picked = Some(*p);
             }
         }
     });
-    ui.separator();
     picked
 }
 

@@ -178,33 +178,6 @@ impl AwardForm {
     pub fn command(&self, gain: bool) -> Command {
         Command::ManualExpense { karma: self.karma, gain, expense: ManualExpense { amount: self.amount, reason: self.note.trim().to_owned(), ..Default::default() } }
     }
-
-    /// Draw the form; returns the command to run (give or take).
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, career: bool) -> Option<Command> {
-        let mut out = None;
-        ui.add_enabled_ui(career, |ui| {
-            ui.horizontal(|ui| {
-                crate::combo::selectable_value(ui, &mut self.karma, true, lang.tr("Karma"));
-                crate::combo::selectable_value(ui, &mut self.karma, false, lang.tr("Nuyen"));
-                let (step, max) = if self.karma { (1.0, 1000.0) } else { (100.0, 10_000_000.0) };
-                ui.add(egui::DragValue::new(&mut self.amount).range(0.0..=max).speed(step));
-            });
-            ui.add(egui::TextEdit::singleline(&mut self.note).hint_text(lang.tr("Reason")).desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
-                let ok = self.amount > 0.0;
-                if ui.add_enabled(ok, egui::Button::new(lang.tr("Give"))).clicked() {
-                    out = Some(self.command(true));
-                }
-                if ui.add_enabled(ok, egui::Button::new(lang.tr("Take"))).clicked() {
-                    out = Some(self.command(false));
-                }
-            });
-        });
-        if !career {
-            ui.weak(lang.tr("Awards are for characters in Career Mode."));
-        }
-        out
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -233,23 +206,6 @@ pub struct DamageResult {
 }
 
 impl DamageForm {
-    /// Draw the entry; `Some(attack)` when Apply was clicked with a valid
-    /// code.
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language) -> Option<Attack> {
-        let mut out = None;
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.code).hint_text("8P AP-2").desired_width(90.0));
-            let parsed = Attack::parse(&self.code);
-            if parsed.is_none() && !self.code.trim().is_empty() {
-                r.on_hover_text(lang.tr("Damage code, e.g. 8P AP-2 or 6S"));
-            }
-            ui.checkbox(&mut self.soak_roll, lang.tr("Soak roll"));
-            if ui.add_enabled(parsed.is_some(), egui::Button::new(lang.tr("Apply"))).clicked() {
-                out = parsed;
-            }
-        });
-        out
-    }
 }
 
 /// Resolve an attack against a defender and its tracks: soak (rolled or
@@ -298,24 +254,6 @@ pub fn damage_commands(before: &Tracks, r: &DamageResult) -> Vec<Command> {
         out.push(Command::SetStunDamage { filled: r.stun_filled });
     }
     out
-}
-
-/// A pool as a chip; returns whether a click asked to roll it.
-pub fn pool_roll(ui: &mut egui::Ui, lang: &Language, label: &str, pool: i32) -> bool {
-    pool_roll_spec(ui, lang, label, pool, None)
-}
-
-/// [`pool_roll`] for a weapon: a specialization that adds to the pool
-/// marks it "7*" and is named in the tooltip.
-pub fn pool_roll_spec(ui: &mut egui::Ui, lang: &Language, label: &str, pool: i32, spec: Option<&str>) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        match spec {
-            Some(s) => crate::theme::pool_chip(ui, format!("{pool}*")).on_hover_text(format!("{}\n{}", lang.tr("Roll"), spec_tip(lang, s))).clicked(),
-            None => crate::theme::pool_chip(ui, pool.to_string()).on_hover_text(lang.tr("Roll")).clicked(),
-        }
-    })
-    .inner
 }
 
 /// "With the specialization X", the tooltip of a weapon pool it adds to.

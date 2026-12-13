@@ -56,7 +56,7 @@ use chummer_core::data;
 use chummer_core::engine::Engine;
 use chummer_core::lang::Language;
 use chummer_core::sources::SourcebookLibrary;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use view::CharacterView;
 
@@ -127,7 +127,7 @@ struct App {
     pending: Option<Pending>,
     allow_close: bool,
     updater: update::Updater,
-    /// Layout and theme (View → Appearance).
+    /// The theme (View → Appearance).
     appearance: theme::Appearance,
     /// Online campaigns: the network node, joined campaigns, settings.
     online: online::Online,
@@ -142,13 +142,10 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, engine: Engine, files: Vec<PathBuf>, tab: Option<view::Tab>, look: (Option<theme::ThemeKind>, Option<theme::Layout>), join: Option<String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, engine: Engine, files: Vec<PathBuf>, tab: Option<view::Tab>, theme_arg: Option<theme::ThemeKind>, join: Option<String>) -> Self {
         let mut appearance = theme::load_appearance();
-        if let Some(k) = look.0 {
+        if let Some(k) = theme_arg {
             appearance = appearance.with_kind(k);
-        }
-        if let Some(l) = look.1 {
-            appearance = appearance.with_layout(l);
         }
         theme::apply(&cc.egui_ctx, &theme::Theme::of(appearance.kind()));
         bg::set_context(&cc.egui_ctx);
@@ -221,11 +218,11 @@ impl App {
             app.open(&f);
         }
         app.io.startup = app.io.has_loads();
-        app.ux_start(storage.and_then(|s| s.get_string(LANG_KEY)).is_some(), look.0.is_some() || look.1.is_some());
+        app.ux_start(storage.and_then(|s| s.get_string(LANG_KEY)).is_some(), theme_arg.is_some());
         app
     }
 
-    /// View → Appearance: switch layout and theme, and remember them.
+    /// View → Appearance: switch the theme, and remember it.
     fn set_appearance(&mut self, ctx: &egui::Context, a: theme::Appearance) {
         self.appearance = a;
         theme::apply(ctx, &theme::Theme::of(a.kind()));
@@ -431,13 +428,8 @@ impl App {
         }
     }
 
-    /// Chummer's main menu: File, Edit, Tools, Special, View, Window, Help.
-    fn menu(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| self.menus(ctx, ui));
-    }
-
-    /// The menus themselves; the Workspace shows them under its menu
-    /// button.
+    /// Chummer's main menu (File, Edit, Tools, Special, View, Window,
+    /// Help), shown under the Workspace's menu button.
     fn menus(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let has = self.current().is_some();
         ui.menu_button(self.lang.tr("File"), |ui| {
@@ -586,28 +578,20 @@ impl App {
         ui.menu_button(self.lang.tr("View"), |ui| {
             if ui.add_enabled(has, egui::Button::new(self.lang.tr("History"))).on_hover_text(self.lang.tr("This session's changes to the character")).clicked() {
                 ui.close();
-                self.views[self.active].show_history();
+                let id = self.views[self.active].ws_id();
+                self.ws_go(workspace::DocKey::Character(id), workspace::Section::History);
             }
             let mut guided = view::guided_preference();
             if ui.checkbox(&mut guided, self.lang.tr("Guided creation")).on_hover_text(self.lang.tr("Walk through character creation one step at a time")).changed() {
                 self.set_guided(guided);
             }
             ui.menu_button(self.lang.tr("Appearance"), |ui| {
-                // Each layout with its themes under it.
                 let a = self.appearance;
-                for (layout, kinds) in [(theme::Layout::Classic, theme::ThemeKind::CLASSIC), (theme::Layout::Workspace, theme::ThemeKind::WORKSPACE)] {
-                    if crate::combo::selectable_label(ui, a.layout == layout, crate::theme::strong(ui, self.lang.tr(layout.label()))).clicked() {
+                for k in theme::ThemeKind::ALL {
+                    if crate::combo::selectable_label(ui, a.kind() == k, self.lang.tr(k.label())).clicked() {
                         ui.close();
-                        self.set_appearance(ctx, a.with_layout(layout));
+                        self.set_appearance(ctx, a.with_kind(k));
                     }
-                    ui.indent(layout.as_str(), |ui| {
-                        for k in kinds {
-                            if crate::combo::selectable_label(ui, a.kind() == k, self.lang.tr(k.label())).clicked() {
-                                ui.close();
-                                self.set_appearance(ctx, a.with_kind(k));
-                            }
-                        }
-                    });
                 }
             });
             ui.menu_button(self.lang.tr("Language"), |ui| {
@@ -651,56 +635,6 @@ impl App {
         }
         tabs.extend(self.views.iter().enumerate().map(|(i, v)| (Mdi::Character(i), v.title())));
         tabs
-    }
-
-    /// Toolbar (New, Open, Save, Print) and the MDI tab strip.
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let has = self.current().is_some();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if ui.add(egui::Button::new(RichText::new("✨").size(16.0)).frame(false)).on_hover_text(self.lang.tr("New Character…")).clicked() {
-                self.wizard = Some(wizard::Wizard::new());
-            }
-            if ui.add(egui::Button::new(RichText::new("📂").size(16.0)).frame(false)).on_hover_text(self.lang.tr("Open…")).clicked() {
-                self.open_dialog();
-            }
-            if ui.add_enabled(has, egui::Button::new(RichText::new("💾").size(16.0)).frame(false)).on_hover_text(self.lang.tr("Save")).clicked() {
-                self.save(self.active, false);
-            }
-            if ui.add_enabled(has, egui::Button::new(RichText::new("🖶").size(16.0)).frame(false)).on_hover_text(self.lang.tr("Print…")).clicked() {
-                self.show_print = true;
-            }
-            ui.separator();
-            if ui.add(egui::Button::new(RichText::new("🎲").size(16.0)).frame(false)).on_hover_text(self.lang.tr("Dice Roller")).clicked() {
-                self.show_dice = true;
-            }
-        });
-        let current = self.mdi();
-        let mut pick = None;
-        let mut close = None;
-        let mut close_gm = false;
-        theme::strip_frame(ui, |ui| {
-            for (m, label) in self.mdi_tabs() {
-                let (r, closed) = theme::tab(ui, current == m, &label, matches!(m, Mdi::Character(_) | Mdi::Home(Home::Campaign)));
-                if closed {
-                    match m {
-                        Mdi::Character(i) => close = Some(i),
-                        _ => close_gm = true,
-                    }
-                } else if r.clicked() {
-                    pick = Some(m);
-                }
-            }
-        });
-        if let Some(m) = pick {
-            self.select(m);
-        }
-        if let Some(i) = close {
-            self.close_tab(i, false);
-        }
-        if close_gm {
-            self.close_campaign(false);
-        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -750,87 +684,6 @@ impl App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         for p in dropped {
             self.open(&p);
-        }
-    }
-
-    /// The Character Roster tab: Chummer's list of recent and roster
-    /// characters on the left, getting started on the right.
-    fn welcome(&mut self, ctx: &egui::Context) {
-        let mut open_path = None;
-        let mut open_player = None;
-        egui::SidePanel::left("roster_panel").resizable(true).default_width(460.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("roster").auto_shrink(false).show(ui, |ui| {
-                if let Some(online::CampaignAction::Open(c, id)) = self.online.campaigns_ui(ui, &self.lang) {
-                    open_player = Some((c, id));
-                }
-                ui.add_space(12.0);
-                ui.label(crate::theme::strong(ui, self.lang.tr("Recent Characters")));
-                if self.recent.is_empty() {
-                    ui.weak(self.lang.tr("No recent files"));
-                }
-                for p in &self.recent {
-                    let label = p.file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                    if ui.link(label).on_hover_text(p.display().to_string()).clicked() {
-                        open_path = Some(p.clone());
-                    }
-                }
-                ui.add_space(12.0);
-                ui.label(crate::theme::strong(ui, self.lang.tr("Character Roster")));
-                ui.horizontal(|ui| {
-                    if ui.button(self.lang.tr("Add folder…")).clicked() {
-                        self.add_roster_folder();
-                    }
-                    if !self.roster_folders.is_empty() && ui.button(self.lang.tr("Refresh")).clicked() {
-                        self.rescan_roster();
-                    }
-                    if !self.roster_folders.is_empty() && ui.button(self.lang.tr("Clear folders")).clicked() {
-                        self.roster_folders.clear();
-                        self.roster.clear();
-                    }
-                });
-                egui::Grid::new("roster_grid").striped(true).num_columns(4).show(ui, |ui| {
-                    for e in &self.roster {
-                        if ui.link(e.display_name()).on_hover_text(e.path.display().to_string()).clicked() {
-                            open_path = Some(e.path.clone());
-                        }
-                        ui.label(&e.metatype);
-                        ui.weak(if e.career { self.lang.tr("Career Mode") } else { self.lang.tr("Create Mode") });
-                        ui.weak(e.error.clone().unwrap_or_else(|| format!("{} {}", self.lang.tr("Karma"), e.karma)));
-                        ui.end_row();
-                    }
-                });
-            });
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.2);
-                ui.label(RichText::new("chummer-rs").size(40.0).color(crate::theme::accent(ui)).strong());
-                ui.label(self.lang.tr("Shadowrun 5th Edition character manager"));
-                ui.add_space(20.0);
-                if ui.add(crate::theme::primary_button(ui, format!("{}  {}", crate::theme::glyph(crate::theme::glyph("✨")), self.lang.tr("Create New Character…")))).clicked() {
-                    self.wizard = Some(wizard::Wizard::new());
-                }
-                if ui.button(format!("{}  {}", crate::theme::glyph(crate::theme::glyph("📂")), self.lang.tr("Open Character…"))).clicked() {
-                    self.open_dialog();
-                }
-                ui.weak(self.lang.tr("or drop .chumrs, .chum5 or .chum5lz files onto this window"));
-                ui.add_space(16.0);
-                if self.pdfs.linked_count() == 0 && ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("📖")), self.lang.tr("Link your sourcebook PDFs…"))).clicked() {
-                    self.show_sources = true;
-                }
-                if ui.button(self.lang.tr("Master Index")).clicked() {
-                    self.home = Some(Home::MasterIndex);
-                }
-                if ui.button(self.lang.tr("Dice Roller")).clicked() {
-                    self.show_dice = true;
-                }
-            });
-        });
-        if let Some(p) = open_path {
-            self.open(&p);
-        }
-        if let Some((c, id)) = open_player {
-            self.open_player(c, id);
         }
     }
 
@@ -1015,7 +868,7 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// One frame of either layout.
+    /// One frame.
     fn frame(&mut self, ctx: &egui::Context) {
         self.poll_io();
         self.follow_settings();
@@ -1024,12 +877,9 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Quit);
         }
-        if self.appearance.layout == theme::Layout::Workspace {
+        {
             let _s = trace::span("workspace layout");
             self.workspace_update(ctx);
-        } else {
-            let _s = trace::span("classic layout");
-            self.classic_update(ctx);
         }
         let _s = trace::span("windows");
         self.windows(ctx);
@@ -1039,77 +889,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
-    /// A frame of the Classic layout: menu, toolbar, MDI tabs, status
-    /// strip and the selected tab.
-    fn classic_update(&mut self, ctx: &egui::Context) {
-        self.shortcuts(ctx);
-
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
-            self.menu(ctx, ui);
-            self.toolbar(ui);
-        });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                // Chummer's status strip: the character's karma, essence, nuyen.
-                if let Some(i) = self.current() {
-                    for (label, value) in self.views[i].status_items(&self.lang) {
-                        ui.label(label);
-                        ui.strong(value);
-                        ui.separator();
-                    }
-                }
-                bg::status_ui(ui);
-                match &self.status {
-                    Some((msg, true)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, msg);
-                    }
-                    Some((msg, false)) => {
-                        ui.weak(msg);
-                    }
-                    None => {
-                        ui.weak(self.lang.tr("Ready"));
-                    }
-                }
-            });
-        });
-
-        match self.mdi() {
-            Mdi::Home(Home::Roster) => self.welcome(ctx),
-            Mdi::Home(Home::Campaign) => {
-                let engine = self.engine.clone();
-                let action = match self.gm.as_mut() {
-                    Some(gm) => gm.ui(ctx, &engine, &self.lang, &mut self.views, &mut self.status, &mut self.online, true),
-                    None => {
-                        self.home = Some(Home::Roster);
-                        None
-                    }
-                };
-                if let Some(gm_screen::Action::Open(id)) = action {
-                    self.open_member(id);
-                }
-            }
-            Mdi::Home(Home::MasterIndex) => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    self.browser.ui(ui, &self.engine.store, &self.lang, &self.pdfs, &mut self.status);
-                });
-            }
-            Mdi::Character(idx) => {
-                let engine = self.engine.clone();
-                if let Some(pool) = self.views[idx].ui(ctx, &engine, &self.lang, &self.pdfs, &mut self.status) {
-                    self.dice.set_pool(pool);
-                    self.show_dice = true;
-                }
-                if let Some(p) = relationships_ui::take_open_request(ctx) {
-                    self.open(&p);
-                }
-                if self.views.get_mut(idx).is_some_and(CharacterView::take_guide_hidden) {
-                    self.set_guided(false);
-                }
-            }
-        }
-    }
-
-    /// The tool windows and dialogs of both layouts.
+    /// The tool windows and dialogs.
     fn windows(&mut self, ctx: &egui::Context) {
         let dice = workspace::PanelId::Dice;
         if !self.ws_out(dice) {
@@ -1247,7 +1027,6 @@ fn main() -> anyhow::Result<()> {
     let mut tab = None;
     let mut window: Option<String> = None;
     let mut theme_arg = None;
-    let mut layout_arg = None;
     let mut join = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -1255,10 +1034,13 @@ fn main() -> anyhow::Result<()> {
             "--tab" => tab = args.next().and_then(|t| view::Tab::parse(&t)),
             "--window" => window = args.next(),
             "--theme" => theme_arg = args.next().and_then(|t| theme::ThemeKind::parse(&t)),
-            "--layout" => layout_arg = args.next().and_then(|t| theme::Layout::parse(&t)),
+            // Gone with the Classic layout; ignored so old launchers work.
+            "--layout" => {
+                args.next();
+            }
             "--new" => window = Some("new".into()),
             "-h" | "--help" => {
-                println!("usage: chummer-rs [chummer-rs://join/... invite link] [--tab <common|skills|limits|martial|spells|adept|complex|critter|initiation|cyberware|street|vehicles|character|karma|calendar|game|improvements|relationships>] [--window <sources|browser|dice|settings|prefs>] [--layout <classic|workspace>] [--theme <classic|graphite|dark|light>] [file.chumrs|file.chum5|file.chum5lz|file.chummercampaign ...]");
+                println!("usage: chummer-rs [chummer-rs://join/... invite link] [--tab <common|skills|limits|martial|spells|adept|complex|critter|initiation|cyberware|street|vehicles|character|karma|calendar|game|improvements|relationships>] [--window <sources|browser|dice|settings|prefs>] [--theme <dark|light>] [file.chumrs|file.chum5|file.chum5lz|file.chummercampaign ...]");
                 return Ok(());
             }
             // An invite link (the chummer-rs:// handler passes it as an argument).
@@ -1300,7 +1082,7 @@ fn main() -> anyhow::Result<()> {
         options.viewport = options.viewport.with_icon(icon);
     }
     eframe::run_native("chummer-rs", options, Box::new(move |cc| {
-        let mut app = trace::time("startup (App::new)", || App::new(cc, engine, files, tab, (theme_arg, layout_arg), join));
+        let mut app = trace::time("startup (App::new)", || App::new(cc, engine, files, tab, theme_arg, join));
         match window.as_deref() {
             Some("sources") => app.show_sources = true,
             Some("browser") => app.home = Some(Home::MasterIndex),

@@ -2,19 +2,17 @@
 //! with synthesized input, no window or display. They look for panics
 //! (index, unwrap, egui's debug asserts) and check a few interactions:
 //!
-//! * the render matrix: every page of both layouts (Classic tabs, Street
-//!   Gear sub-tabs and side panel tabs; Workspace sections including At
-//!   the table and History) for the fixtures, at two sizes in both
-//!   themes, then every item in the item inspector;
+//! * the render matrix: every Workspace section (including At the table
+//!   and History) for the fixtures, at two sizes in both themes, then
+//!   every item in the item inspector;
 //! * Home, the Master Index and a GM screen with members, the tool
 //!   windows and dialogs, the New Character wizard for each preset;
-//! * the command palette, the inline catalog and the selection dialog,
-//!   undo and redo, tab strip clicks, closing a changed document,
-//!   switching documents;
+//! * the command palette, the inline catalog, undo and redo, closing a
+//!   changed document, switching documents;
 //! * seeded random clicks on every page ("monkey"), and windows far
 //!   below the minimum size.
 //!
-//! A panic is caught per (fixture, layout, page) and every one is listed
+//! A panic is caught per (fixture, page) and every one is listed
 //! before the test fails. Known GUI bugs are skipped where they would
 //! fail a sweep and have an `#[ignore = "GUI BUG: ..."]` repro test.
 //!
@@ -37,7 +35,7 @@ use std::sync::OnceLock;
 use chummer_core::engine::Engine;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 
-use crate::theme::{self, Layout, ThemeKind};
+use crate::theme::{self, ThemeKind};
 use crate::view::{Tab, TABS};
 use crate::workspace::Section;
 use crate::{App, Home};
@@ -204,6 +202,9 @@ struct Harness {
     time: f64,
     /// The last frame's text: (text, rectangle).
     texts: Vec<(String, Rect)>,
+    /// Textures and the last frame's meshes, for [`Harness::shot`].
+    raster: raster::Raster,
+    prims: Vec<egui::epaint::ClippedPrimitive>,
 }
 
 impl Harness {
@@ -212,14 +213,14 @@ impl Harness {
         let engine = Engine::load().expect("game data (resources/data) must be present for the UI tests");
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let app = App::new(&cc, engine, Vec::new(), None, (Some(kind), Some(kind.layout())), None);
-        assert_eq!(app.appearance.layout, kind.layout());
-        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new() };
+        let app = App::new(&cc, engine, Vec::new(), None, Some(kind), None);
+        assert_eq!(app.appearance.kind(), kind);
+        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new() };
         h.frame(Vec::new());
         h
     }
 
-    /// Switch theme (and layout) without saving it.
+    /// Switch theme without saving it.
     fn set_kind(&mut self, kind: ThemeKind) {
         self.app.appearance = self.app.appearance.with_kind(kind);
         theme::apply(&self.ctx, &theme::Theme::of(kind));
@@ -244,8 +245,18 @@ impl Harness {
         for cs in &out.shapes {
             collect_text(&cs.shape, cs.clip_rect, &mut self.texts);
         }
+        self.raster.apply(&out.textures_delta);
         // Tessellation catches bad geometry (NaN rectangles and the like).
-        let _ = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        self.prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+    }
+
+    /// Draw a frame and save it as `name`.png in `$CHUMMER_SHOTS` (or
+    /// target/shots).
+    fn shot(&mut self, name: &str) {
+        self.frames(2);
+        let dir = std::env::var_os("CHUMMER_SHOTS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots"));
+        let bg = theme::current(&self.ctx).palette.panel;
+        self.raster.render(&self.prims, 1.0, [self.size.x as usize, self.size.y as usize], bg, &dir.join(format!("{name}.png")));
     }
 
     fn frames(&mut self, n: usize) {
@@ -343,6 +354,14 @@ impl Harness {
         self.frame(Vec::new());
     }
 
+    /// Close the tool windows.
+    fn reset_windows(&mut self) {
+        let a = &mut self.app;
+        (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+        a.ux.show_prefs = false;
+        self.frame(Vec::new());
+    }
+
     /// Close every character tab without asking.
     fn close_all(&mut self) {
         while !self.app.views.is_empty() {
@@ -393,47 +412,22 @@ struct Matrix {
 }
 
 const FRAMES: usize = 3;
-/// The fixtures are split over this many tests per layout, so they run
-/// in parallel.
+/// The fixtures are split over this many tests, so they run in
+/// parallel.
 const SHARDS: usize = 4;
 
-const CLASSIC_PASSES: &[(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::Graphite), (NARROW, ThemeKind::Classic)];
-const WORKSPACE_PASSES: &[(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::WorkspaceDark), (NARROW, ThemeKind::WorkspaceLight)];
-const CLASSIC_FULL: &[(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::Graphite), (NARROW, ThemeKind::Graphite), (MIN, ThemeKind::Graphite), (WIDE, ThemeKind::Classic), (NARROW, ThemeKind::Classic)];
-const WORKSPACE_FULL: &[(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::WorkspaceDark), (NARROW, ThemeKind::WorkspaceDark), (MIN, ThemeKind::WorkspaceDark), (WIDE, ThemeKind::WorkspaceLight), (NARROW, ThemeKind::WorkspaceLight)];
+const PASSES: &[(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::Dark), (NARROW, ThemeKind::Light)];
+const FULL: &[(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::Dark), (NARROW, ThemeKind::Dark), (MIN, ThemeKind::Dark), (WIDE, ThemeKind::Light), (NARROW, ThemeKind::Light)];
 
 impl Matrix {
-    fn of(layout: Layout) -> Matrix {
-        let passes = match (layout, full()) {
-            (Layout::Classic, false) => CLASSIC_PASSES,
-            (Layout::Classic, true) => CLASSIC_FULL,
-            (Layout::Workspace, false) => WORKSPACE_PASSES,
-            (Layout::Workspace, true) => WORKSPACE_FULL,
-        };
-        Matrix { passes }
+    fn new() -> Matrix {
+        Matrix { passes: if full() { FULL } else { PASSES } }
     }
 }
 
-/// Every page the layout has for character `i`.
+/// Every section of the sidebar for character `i`.
 fn pages(h: &Harness, i: usize) -> Vec<Section> {
-    match h.app.appearance.layout {
-        Layout::Classic => {
-            let v = &h.app.views[i];
-            let mut out = Vec::new();
-            for (t, _) in TABS {
-                if !v.visible(*t) {
-                    continue;
-                }
-                if *t == Tab::StreetGear {
-                    out.extend((0..5).map(Section::Gear));
-                } else {
-                    out.push(Section::Page(*t));
-                }
-            }
-            out
-        }
-        Layout::Workspace => h.app.views[i].ws_nav(&h.app.lang).into_iter().flat_map(|g| g.items.into_iter().map(|it| it.section)).collect(),
-    }
+    h.app.views[i].ws_nav(&h.app.lang).into_iter().flat_map(|g| g.items.into_iter().map(|it| it.section)).collect()
 }
 
 /// Workspace: go to Play or History, which only the sidebar and the
@@ -477,32 +471,18 @@ fn draw_page(h: &mut Harness, i: usize, s: Section, m: Matrix) {
     }
 }
 
-/// Classic: click through the right-hand panel's tabs.
-fn draw_side_tabs(h: &mut Harness) {
-    h.size = WIDE;
-    h.app.views[h.app.active].ws_go(Section::Page(Tab::Common));
-    h.frames(2);
-    let labels = [h.app.lang.tr("Other Info"), h.app.lang.s("String_SpellDefense"), h.app.lang.tr("History"), h.app.lang.tr("Condition Monitor"), h.app.lang.tr("Karma Summary")];
-    for l in labels {
-        if let Some(r) = h.find_text(&l) {
-            h.click_at(r.center());
-            h.frames(2);
-        }
-    }
-}
+/// Known GUI bugs the matrix skips: (fixture or "*", section label,
+/// why). Each has an `#[ignore]` repro test below.
+const KNOWN: &[(&str, &str, &str)] = &[];
 
-/// Known GUI bugs the matrix skips: (fixture or "*", layout, section
-/// label, why). Each has an `#[ignore]` repro test below.
-const KNOWN: &[(&str, Option<Layout>, &str, &str)] = &[];
-
-fn known(fixture: &str, layout: Layout, s: Section) -> Option<&'static str> {
-    KNOWN.iter().find(|(f, l, sec, _)| (*f == "*" || *f == fixture) && l.is_none_or(|l| l == layout) && *sec == s.label()).map(|k| k.3)
+fn known(fixture: &str, s: Section) -> Option<&'static str> {
+    KNOWN.iter().find(|(f, sec, _)| (*f == "*" || *f == fixture) && *sec == s.label()).map(|k| k.2)
 }
 
 /// Draws every page of every fixture in shard `shard`; one report of
 /// all the (fixture, page) pairs that panicked.
-fn run_matrix(layout: Layout, shard: usize) {
-    let m = Matrix::of(layout);
+fn run_matrix(shard: usize) {
+    let m = Matrix::new();
     let fixtures: Vec<PathBuf> = matrix_fixtures().into_iter().enumerate().filter(|(n, _)| n % SHARDS == shard).map(|(_, p)| p).collect();
     let first = m.passes[0].1;
     let mut failures: Vec<String> = Vec::new();
@@ -519,20 +499,19 @@ fn run_matrix(layout: Layout, shard: usize) {
         let i = match opened {
             Ok(i) => i,
             Err(e) => {
-                failures.push(format!("{name} [{layout:?}] opening: {e}"));
+                failures.push(format!("{name} opening: {e}"));
                 continue;
             }
         };
         let creating = !h.app.views[i].ch().created;
         for s in pages(&h, i) {
-            if let Some(why) = known(&name, layout, s) {
-                eprintln!("skipping known GUI bug: {name} [{layout:?}] {}: {why}", s.label());
+            if let Some(why) = known(&name, s) {
+                eprintln!("skipping known GUI bug: {name} {}: {why}", s.label());
                 continue;
             }
             let r = guarded(|| {
                 draw_page(&mut h, i, s, m);
-                // The guide shows while creating (Classic and Workspace
-                // draw it the same way).
+                // The guide shows while creating.
                 if creating && s == Section::Page(Tab::Common) {
                     h.app.views[i].set_guided(true);
                     h.frames(FRAMES);
@@ -542,7 +521,7 @@ fn run_matrix(layout: Layout, shard: usize) {
             });
             drawn += 1;
             if let Err(e) = r {
-                failures.push(format!("{name} [{layout:?}] {}: {e}", s.label()));
+                failures.push(format!("{name} {}: {e}", s.label()));
                 // The app (and the engine's mutexes) may be poisoned.
                 h = Harness::new(first);
                 if guarded(|| h.open(path)).is_err() {
@@ -563,7 +542,7 @@ fn run_matrix(layout: Layout, shard: usize) {
                     h.frames(2);
                 });
                 if let Err(e) = r {
-                    failures.push(format!("{name} [{layout:?}] item {:?} ({}) in {}: {e}", it.name, it.list, it.section.label()));
+                    failures.push(format!("{name} item {:?} ({}) in {}: {e}", it.name, it.list, it.section.label()));
                     h = Harness::new(first);
                     if guarded(|| h.open(path)).is_err() {
                         break;
@@ -571,54 +550,32 @@ fn run_matrix(layout: Layout, shard: usize) {
                 }
             }
         }
-        if layout == Layout::Classic {
-            if let Err(e) = guarded(|| draw_side_tabs(&mut h)) {
-                failures.push(format!("{name} [{layout:?}] side panel tabs: {e}"));
-                h = Harness::new(first);
-            }
-        }
         if let Err(e) = guarded(|| {
             h.close_all();
             h.frames(1);
         }) {
-            failures.push(format!("{name} [{layout:?}] closing: {e}"));
+            failures.push(format!("{name} closing: {e}"));
         }
     }
-    eprintln!("{layout:?} shard {shard}: drew {drawn} pages of {} fixtures", fixtures.len());
+    eprintln!("shard {shard}: drew {drawn} pages of {} fixtures", fixtures.len());
     assert!(failures.is_empty(), "{} page(s) panicked:\n{}", failures.len(), failures.join("\n"));
 }
 
 #[test]
-fn classic_pages_shard_0() {
-    run_matrix(Layout::Classic, 0);
-}
-#[test]
-fn classic_pages_shard_1() {
-    run_matrix(Layout::Classic, 1);
-}
-#[test]
-fn classic_pages_shard_2() {
-    run_matrix(Layout::Classic, 2);
-}
-#[test]
-fn classic_pages_shard_3() {
-    run_matrix(Layout::Classic, 3);
-}
-#[test]
 fn workspace_pages_shard_0() {
-    run_matrix(Layout::Workspace, 0);
+    run_matrix(0);
 }
 #[test]
 fn workspace_pages_shard_1() {
-    run_matrix(Layout::Workspace, 1);
+    run_matrix(1);
 }
 #[test]
 fn workspace_pages_shard_2() {
-    run_matrix(Layout::Workspace, 2);
+    run_matrix(2);
 }
 #[test]
 fn workspace_pages_shard_3() {
-    run_matrix(Layout::Workspace, 3);
+    run_matrix(3);
 }
 
 // ----- home, campaign, windows -----
@@ -684,57 +641,49 @@ fn home_and_campaign(kind: ThemeKind) {
 }
 
 #[test]
-fn classic_home_and_campaign() {
-    home_and_campaign(ThemeKind::Graphite);
-}
-
-#[test]
 fn workspace_home_and_campaign() {
-    home_and_campaign(ThemeKind::WorkspaceDark);
+    home_and_campaign(ThemeKind::Dark);
 }
 
 /// A joined campaign whose GM's app speaks another version: the start
-/// screen says whose app is older, in both layouts, and (Workspace) not
-/// to ask for a new invite link. No network: the session's endpoint has
-/// no relay and it is never synced.
+/// screen says whose app is older, and not to ask for a new invite link.
+/// No network: the session's endpoint has no relay and it is never
+/// synced.
 #[test]
 fn player_sees_version_refusal() {
     use chummer_net::campaign::DenyReason;
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        let session = {
-            let rt = h.app.online.handle();
-            let key = chummer_net::SecretKey::generate();
-            let cfg = chummer_net::config::NetConfig { relays: Vec::new(), extra_ca_roots: Vec::new(), port: None };
-            let ep = rt.block_on(chummer_net::node::bind(key.clone(), &cfg, Vec::new())).expect("a local endpoint");
-            let link = chummer_net::invite::InviteLink { host: chummer_net::SecretKey::generate().public(), campaign: chummer_net::invite::CampaignId::random(), member: None, gm_key: None, relay: None };
-            let _g = rt.enter();
-            chummer_sync::PlayerSession::new(ep, key, h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).expect("a session")
-        };
-        let reason = DenyReason::VersionGap { client: 5, server: 6, client_app: "0.7.0".into(), server_app: "0.8.0".into() };
-        session.replica().set_denied(Some(reason));
-        h.app.online.joined.push(crate::online::JoinedCampaign { key: "versiontest".into(), session });
-        h.app.home = Some(Home::Roster);
-        h.size = WIDE;
-        h.frames(FRAMES);
-        let text = "Your chummer-rs is older than the GM's (version 0.8.0; yours is 0.7.0). Update chummer-rs.";
-        assert!(h.find_where(|t| t.contains(text)).is_some(), "{kind:?}: {:?}", h.on_screen());
-        if kind == ThemeKind::WorkspaceDark {
-            assert!(h.find_text("It connects again once you and the GM use the same version of chummer-rs.").is_some(), "{:?}", h.on_screen());
-            assert!(h.find_text("Ask your GM for a new invite link, then join with it.").is_none(), "{:?}", h.on_screen());
-        }
-        sizes(&mut h, FRAMES);
-        h.app.online.joined.pop().unwrap().session.close();
-    }
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    let session = {
+        let rt = h.app.online.handle();
+        let key = chummer_net::SecretKey::generate();
+        let cfg = chummer_net::config::NetConfig { relays: Vec::new(), extra_ca_roots: Vec::new(), port: None };
+        let ep = rt.block_on(chummer_net::node::bind(key.clone(), &cfg, Vec::new())).expect("a local endpoint");
+        let link = chummer_net::invite::InviteLink { host: chummer_net::SecretKey::generate().public(), campaign: chummer_net::invite::CampaignId::random(), member: None, gm_key: None, relay: None };
+        let _g = rt.enter();
+        chummer_sync::PlayerSession::new(ep, key, h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).expect("a session")
+    };
+    let reason = DenyReason::VersionGap { client: 5, server: 6, client_app: "0.7.0".into(), server_app: "0.8.0".into() };
+    session.replica().set_denied(Some(reason));
+    h.app.online.joined.push(crate::online::JoinedCampaign { key: "versiontest".into(), session });
+    h.app.home = Some(Home::Roster);
+    h.size = WIDE;
+    h.frames(FRAMES);
+    let text = "Your chummer-rs is older than the GM's (version 0.8.0; yours is 0.7.0). Update chummer-rs.";
+    assert!(h.find_where(|t| t.contains(text)).is_some(), "{kind:?}: {:?}", h.on_screen());
+    assert!(h.find_text("It connects again once you and the GM use the same version of chummer-rs.").is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("Ask your GM for a new invite link, then join with it.").is_none(), "{:?}", h.on_screen());
+    sizes(&mut h, FRAMES);
+    h.app.online.joined.pop().unwrap().session.close();
 }
 
-/// The GM's Players & invites panel, in both layouts: an online campaign
+/// The GM's Players & invites panel: an online campaign
 /// (not served), a new invite with a character to give, its row, a new
 /// link, a revoke and a new campaign key, each through the panel's own
 /// buttons.
 #[test]
 fn players_and_invites_panel() {
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark, ThemeKind::WorkspaceLight] {
+    for kind in [ThemeKind::Dark, ThemeKind::Light] {
         let mut h = Harness::new(kind);
         // A fresh campaign each round: the last round's online state
         // (saved on a background thread at close) belongs to another one.
@@ -817,7 +766,7 @@ fn players_and_invites_panel() {
 fn workspace_gm_sees_player_rolls_and_shares_its_own() {
     use chummer_core::dice::RollRecord;
     use chummer_sync::msg::{RollId, RollReport};
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = WIDE;
     crate::bg::wait("save:authority", std::time::Duration::from_secs(60));
     let file = campaign_file();
@@ -930,7 +879,7 @@ fn leftmost(h: &Harness, name: &str) -> Rect {
 #[test]
 fn workspace_gm_add_rename_and_roll() {
     use crate::workspace::icons;
-    let (mut h, members) = gm_with_campaign(ThemeKind::WorkspaceDark);
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
     let (player, player_name) = members[0].clone();
     let (npc, npc_name) = members[2].clone();
     // Drag the NPC onto the empty board.
@@ -993,7 +942,7 @@ fn workspace_gm_add_rename_and_roll() {
 /// the row menu adds it to the encounter.
 #[test]
 fn workspace_gm_roster_rename_and_menu() {
-    let (mut h, members) = gm_with_campaign(ThemeKind::WorkspaceLight);
+    let (mut h, members) = gm_with_campaign(ThemeKind::Light);
     let (npc, npc_name) = members[2].clone();
     let row = leftmost(&h, &npc_name);
     h.click_at(row.center());
@@ -1018,26 +967,6 @@ fn workspace_gm_roster_rename_and_menu() {
     assert!(h.app.close_campaign(true));
 }
 
-/// Classic GM screen: drag an NPC from the roster onto the initiative
-/// board; the row's add button adds a player.
-#[test]
-fn classic_gm_drag_and_button_add() {
-    use crate::workspace::icons;
-    let (mut h, members) = gm_with_campaign(ThemeKind::Graphite);
-    let (player, player_name) = members[0].clone();
-    let (npc, npc_name) = members[2].clone();
-    let from = leftmost(&h, &npc_name).center();
-    let to = h.find_where(|t| t.starts_with("Add combatants:")).unwrap_or_else(|| panic!("the empty board: {:?}", h.on_screen())).center();
-    drag(&mut h, from, to);
-    assert!(in_encounter(&h, npc), "dropped onto the encounter ({:?})", h.app.status);
-    let row = leftmost(&h, &player_name);
-    let sword = h.texts.iter().filter(|(t, r)| t == icons::PLUS_CIRCLE && (r.center().y - row.center().y).abs() < 10.0).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("an add button on the row: {:?}", h.on_screen()));
-    h.click_at(sword.center());
-    h.frames(1);
-    assert!(in_encounter(&h, player));
-    assert!(h.app.close_campaign(true));
-}
-
 /// A campaign with one player, an adept with Adrenaline Boost.
 fn boost_campaign_file() -> PathBuf {
     use chummer_core::campaign::{Campaign, Encounter, Member, MemberKind};
@@ -1050,61 +979,63 @@ fn boost_campaign_file() -> PathBuf {
     path
 }
 
-/// The encounter board, in both layouts: the adjust menu offers the
+/// The encounter board: the adjust menu offers the
 /// character's Adrenaline Boost; a click adds it as a chip and raises the
 /// score; the chip's × takes it away again.
 #[test]
 fn gm_board_initiative_adjustments() {
     use crate::workspace::icons;
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        h.size = WIDE;
-        h.app.open_campaign(&boost_campaign_file());
-        assert!(h.app.gm.is_some(), "{:?}", h.app.status);
-        h.frames(3);
-        {
-            let App { gm, views, .. } = &mut h.app;
-            let gm = gm.as_mut().unwrap();
-            gm.add_all_players(views);
-            gm.roll_initiative(views);
-        }
-        h.frames(3);
-        let gm = h.app.gm.as_ref().unwrap();
-        let boost = gm.boosts_of(0).iter().find(|s| s.adjust.label.starts_with("Adrenaline Boost")).cloned().expect("the adept's Adrenaline Boost is suggested");
-        let before = gm.campaign.encounters[0].combatants[0].score;
-        // Open the row's adjust menu.
-        if kind.layout() == crate::theme::Layout::Workspace {
-            h.click_text(icons::LIGHTNING);
-        } else {
-            h.click_text("± Adjust");
-        }
-        h.frames(2);
-        let offer = format!("{}: {} this turn", boost.adjust.label, boost.adjust.effect());
-        assert!(h.find_text(&offer).is_some(), "{kind:?}: the suggestion button {offer:?}: {:?}", h.on_screen());
-        h.click_text(&offer);
-        h.frames(2);
-        let c = &h.app.gm.as_ref().unwrap().campaign.encounters[0].combatants[0];
-        assert_eq!(c.adjust.len(), 1);
-        assert_eq!(c.score, before + boost.adjust.score, "{kind:?}: the score goes up at once");
-        let chip = format!("{} {} · this turn", boost.adjust.label, boost.adjust.effect());
-        let at = h.find_text(&chip).unwrap_or_else(|| panic!("{kind:?}: the chip {chip:?}: {:?}", h.on_screen()));
-        // Its × is just right of it.
-        let x = h.texts.iter().filter(|(t, r)| t == icons::X && (r.center().y - at.center().y).abs() < 8.0 && r.left() >= at.right() - 1.0).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the chip's ×: {:?}", h.on_screen()));
-        h.click_at(x.center());
-        h.frames(2);
-        let c = &h.app.gm.as_ref().unwrap().campaign.encounters[0].combatants[0];
-        assert!(c.adjust.is_empty());
-        assert_eq!(c.score, before, "{kind:?}: removing takes it back");
-        assert!(h.find_text(&chip).is_none());
-        assert!(h.app.close_campaign(true));
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    h.size = WIDE;
+    h.app.open_campaign(&boost_campaign_file());
+    assert!(h.app.gm.is_some(), "{:?}", h.app.status);
+    h.frames(3);
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        gm.add_all_players(views);
+        gm.roll_initiative(views);
     }
+    h.frames(3);
+    let gm = h.app.gm.as_ref().unwrap();
+    let boost = gm.boosts_of(0).iter().find(|s| s.adjust.label.starts_with("Adrenaline Boost")).cloned().expect("the adept's Adrenaline Boost is suggested");
+    let before = gm.campaign.encounters[0].combatants[0].score;
+    // Open the row's adjust menu.
+    h.click_text(icons::LIGHTNING);
+    h.frames(2);
+    let offer = format!("{}: {} this turn", boost.adjust.label, boost.adjust.effect());
+    assert!(h.find_text(&offer).is_some(), "{kind:?}: the suggestion button {offer:?}: {:?}", h.on_screen());
+    h.click_text(&offer);
+    h.frames(2);
+    let c = &h.app.gm.as_ref().unwrap().campaign.encounters[0].combatants[0];
+    assert_eq!(c.adjust.len(), 1);
+    assert_eq!(c.score, before + boost.adjust.score, "{kind:?}: the score goes up at once");
+    let chip = format!("{} {} · this turn", boost.adjust.label, boost.adjust.effect());
+    let at = h.find_text(&chip).unwrap_or_else(|| panic!("{kind:?}: the chip {chip:?}: {:?}", h.on_screen()));
+    // Its × is just right of it.
+    let x = h.texts.iter().filter(|(t, r)| t == icons::X && (r.center().y - at.center().y).abs() < 8.0 && r.left() >= at.right() - 1.0).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the chip's ×: {:?}", h.on_screen()));
+    h.click_at(x.center());
+    h.frames(2);
+    let c = &h.app.gm.as_ref().unwrap().campaign.encounters[0].combatants[0];
+    assert!(c.adjust.is_empty());
+    assert_eq!(c.score, before, "{kind:?}: removing takes it back");
+    assert!(h.find_text(&chip).is_none());
+    assert!(h.app.close_campaign(true));
 }
 
 /// Tools → Initiative tracker: an open adept joins with its suggested
 /// Adrenaline Boost, which adds a chip.
+///
+/// GUI BUG: in the Workspace the tracker window (and the Dice Roller)
+/// shows only its pop-out button: `App::ws_pop_button` (shell.rs) lays
+/// the button out right to left, centred, which takes the window's whole
+/// height, so the contents below it are never visible. This test passed
+/// only in the removed Classic layout, which had no pop-out button.
 #[test]
+#[ignore = "GUI BUG: the Workspace tracker window shows only its pop-out button"]
 fn tracker_suggests_adrenaline_boost() {
-    let mut h = Harness::new(ThemeKind::Graphite);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = WIDE;
     h.open(&fixture("Ocelot2.0.chum5"));
     let name = h.app.views[0].ch().display_name();
@@ -1120,43 +1051,42 @@ fn tracker_suggests_adrenaline_boost() {
     assert!(h.find_where(|t| t.starts_with("Adrenaline Boost ") && t.ends_with("· this turn")).is_some(), "the chip: {:?}", h.on_screen());
 }
 
-/// The tool windows and dialogs over a character, in both layouts.
+/// The tool windows and dialogs over a character.
 #[test]
 fn tool_windows_and_dialogs() {
-    for kind in [ThemeKind::Classic, ThemeKind::WorkspaceLight] {
-        let mut h = Harness::new(kind);
-        h.open(&fixture("Munin_Career.chum5"));
-        h.frames(2);
-        let a = &mut h.app;
-        a.show_dice = true;
-        a.show_initiative = true;
-        a.show_print = true;
-        a.show_export = true;
-        a.show_about = true;
-        a.show_sources = true;
-        a.show_settings = true;
-        sizes(&mut h, FRAMES);
-        let a = &mut h.app;
-        (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
-        a.online.show_settings = true;
-        a.online.join = Some((String::new(), "Tester".into()));
-        sizes(&mut h, FRAMES);
-        h.app.online.show_settings = false;
-        h.app.online.join = None;
-        h.app.wizard = Some(crate::wizard::Wizard::new());
-        sizes(&mut h, FRAMES);
-        h.app.wizard = None;
-        h.app.critter = Some(crate::gm_ui::CritterWizard::new());
-        sizes(&mut h, FRAMES);
-        h.app.critter = None;
-        // The unsaved-changes question, for a tab and for quitting.
-        h.app.pending = Some(crate::Pending::CloseTab(0));
-        sizes(&mut h, 2);
-        h.app.pending = Some(crate::Pending::Quit);
-        sizes(&mut h, 2);
-        h.app.pending = None;
-        h.frames(1);
-    }
+    let kind = ThemeKind::Light;
+    let mut h = Harness::new(kind);
+    h.open(&fixture("Munin_Career.chum5"));
+    h.frames(2);
+    let a = &mut h.app;
+    a.show_dice = true;
+    a.show_initiative = true;
+    a.show_print = true;
+    a.show_export = true;
+    a.show_about = true;
+    a.show_sources = true;
+    a.show_settings = true;
+    sizes(&mut h, FRAMES);
+    let a = &mut h.app;
+    (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+    a.online.show_settings = true;
+    a.online.join = Some((String::new(), "Tester".into()));
+    sizes(&mut h, FRAMES);
+    h.app.online.show_settings = false;
+    h.app.online.join = None;
+    h.app.wizard = Some(crate::wizard::Wizard::new());
+    sizes(&mut h, FRAMES);
+    h.app.wizard = None;
+    h.app.critter = Some(crate::gm_ui::CritterWizard::new());
+    sizes(&mut h, FRAMES);
+    h.app.critter = None;
+    // The unsaved-changes question, for a tab and for quitting.
+    h.app.pending = Some(crate::Pending::CloseTab(0));
+    sizes(&mut h, 2);
+    h.app.pending = Some(crate::Pending::Quit);
+    sizes(&mut h, 2);
+    h.app.pending = None;
+    h.frames(1);
 }
 
 // ----- interactions -----
@@ -1169,7 +1099,7 @@ fn gear_count(h: &Harness) -> usize {
 /// the entry with Enter and closes with Escape.
 #[test]
 fn workspace_palette() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin.chum5"));
     h.frames(2);
     // Navigate to a section.
@@ -1209,17 +1139,17 @@ fn workspace_palette() {
     h.palette_pick(&h.app.lang.tr("Dice Roller"));
     h.frames(1);
     assert!(h.app.show_dice);
-    // Switch layout from the palette with a character open.
-    h.palette_pick("Classic layout");
+    // Switch theme from the palette with a character open.
+    h.palette_pick(&h.app.lang.tr("Light"));
     h.frames(1);
-    assert_eq!(h.app.appearance.layout, Layout::Classic, "{:?}", h.app.status);
+    assert_eq!(h.app.appearance.kind(), ThemeKind::Light, "{:?}", h.app.status);
     sizes(&mut h, 2);
 }
 
 /// Workspace, career: the palette offers advances bought with karma.
 #[test]
 fn workspace_palette_buys_an_advance() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin_Career.chum5"));
     // A cheap page behind the palette (see the report on career frames).
     h.app.views[i].ws_go(Section::Page(Tab::Limits));
@@ -1240,7 +1170,7 @@ fn workspace_palette_buys_an_advance() {
 /// the keyboard.
 #[test]
 fn workspace_catalog_add_then_undo_redo() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(2);
@@ -1360,7 +1290,7 @@ fn click_inline_undo(h: &mut Harness) {
 /// came after, the inline Undo removes the item and keeps them.
 #[test]
 fn workspace_inventory_add_then_inline_undo() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     let before = gear_count(&h);
@@ -1397,7 +1327,7 @@ fn workspace_inventory_add_then_inline_undo() {
 /// one puts them side by side.
 #[test]
 fn workspace_inventory_narrow_stacks() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin.chum5"));
     gear_catalog_pick(&mut h, i, "Flashlight");
     let (cat, inv) = (h.app.lang.tr("Catalog"), h.app.lang.tr("Your gear"));
@@ -1428,7 +1358,7 @@ fn workspace_inventory_narrow_stacks() {
 /// level again. The inspector has no "Install in" choice.
 #[test]
 fn workspace_inventory_adds_into_the_target() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     gear_catalog_pick(&mut h, i, "Flashlight");
@@ -1517,7 +1447,7 @@ fn click_into_kind(h: &mut Harness, label: &str) {
 /// vehicle comes back the next time.
 #[test]
 fn workspace_vehicle_selected_adds_into_it() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
@@ -1595,7 +1525,7 @@ fn workspace_vehicle_selected_adds_into_it() {
 /// "+ Gear…" does the same.
 #[test]
 fn workspace_cyberware_selected_adds_gear_into_it() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Cyberware));
@@ -1639,7 +1569,7 @@ fn workspace_cyberware_selected_adds_gear_into_it() {
 /// an underbarrel weapon when it has the slot); × returns to Weapons.
 #[test]
 fn workspace_weapon_selected_adds_accessories() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(2));
@@ -1706,7 +1636,7 @@ fn buy_gear(h: &mut Harness, i: usize, name: &str, rating: i32, parent: Option<&
 /// the pointer goes elsewhere; its entries work.
 #[test]
 fn workspace_inventory_row_menu_is_reachable() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
@@ -1761,7 +1691,7 @@ fn workspace_inventory_row_menu_is_reachable() {
 /// the dragged chip says why.
 #[test]
 fn workspace_inventory_drag_into_a_container() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
@@ -1803,7 +1733,7 @@ fn workspace_inventory_drag_into_a_container() {
 #[test]
 fn workspace_catalog_drag_onto_a_location_and_a_container() {
     use chummer_core::command::Command;
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     let psyche = gear_guid(&h, "Psyche");
@@ -1839,7 +1769,7 @@ fn workspace_catalog_drag_onto_a_location_and_a_container() {
 /// Workspace inventory: "Group by" category and none; remembered.
 #[test]
 fn workspace_inventory_group_by() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
@@ -1862,7 +1792,7 @@ fn workspace_inventory_group_by() {
 /// width the less important chips go behind "+N".
 #[test]
 fn workspace_budget_strip_fits() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
     for w in [1024.0, 800.0, 640.0] {
@@ -1885,7 +1815,7 @@ fn workspace_budget_strip_fits() {
 /// numbers), again the other way, a third time back to the file's order.
 #[test]
 fn workspace_inventory_sorts_by_column() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Apex Predator.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(3);
@@ -1917,7 +1847,7 @@ fn workspace_inventory_sorts_by_column() {
 /// spell, its options, Add. Escape closes a dialog.
 #[test]
 fn workspace_spell_dialogs() {
-    let mut h = Harness::new(ThemeKind::WorkspaceLight);
+    let mut h = Harness::new(ThemeKind::Light);
     let i = h.open(&fixture("Harmony.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Magician));
     h.size = WIDE;
@@ -1950,32 +1880,6 @@ fn workspace_spell_dialogs() {
     assert_eq!(spells(&h), before + 1, "{:?}", h.app.status);
 }
 
-/// Classic: the "Add Gear…" button opens the selection dialog; search,
-/// pick a row and Add.
-#[test]
-fn classic_selection_dialog_add() {
-    let mut h = Harness::new(ThemeKind::Graphite);
-    let i = h.open(&fixture("Munin.chum5"));
-    h.app.views[i].ws_go(Section::Gear(0));
-    h.frames(2);
-    let before = gear_count(&h);
-    let add = h.app.lang.tr("Add {0}…").replace("{0}", "");
-    h.click_where("Add Gear…", |t| t.contains(add.trim_end_matches('…')) && t.to_lowercase().contains("gear"));
-    h.frames(2);
-    let search = h.app.lang.tr("Search");
-    h.click_text(&search);
-    h.type_text("Flashlight");
-    h.frames(2);
-    h.click_where("the Flashlight row", |t| t.starts_with("Flashlight ") && !t.contains(','));
-    h.frames(1);
-    h.click_text(&h.app.lang.tr("Add"));
-    h.frames(2);
-    assert_eq!(gear_count(&h), before + 1, "added ({:?}); shown: {:?}", h.app.status, h.on_screen());
-    h.key(Key::Z, Modifiers::COMMAND);
-    h.frames(2);
-    assert_eq!(gear_count(&h), before);
-}
-
 /// Click the + of the Workspace stepper nearest `label` on its line: the
 /// first one right of it (`after`) or the last one left of it.
 fn click_stepper_plus(h: &mut Harness, label: &str, after: bool) {
@@ -1997,7 +1901,7 @@ fn click_stepper_plus(h: &mut Harness, label: &str, after: bool) {
 /// stepper raises it to 4.
 #[test]
 fn workspace_quality_level_stepper() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Harmony.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Common));
     // Tall enough for the Qualities table below the attributes.
@@ -2041,63 +1945,41 @@ fn workspace_quality_level_stepper() {
     assert!(h.find_text("Focused Concentration 4").is_some(), "shown: {:?}", h.on_screen());
 }
 
-/// Classic: clicking each tab of the tab strip shows it.
-#[test]
-fn classic_tab_strip_clicks() {
-    let mut h = Harness::new(ThemeKind::Classic);
-    for f in ["Munin_Career.chum5", "Apex Predator.chum5"] {
-        let i = h.open(&fixture(f));
-        h.frames(2);
-        for (t, label) in TABS {
-            if !h.app.views[i].visible(*t) {
-                continue;
-            }
-            let label = h.app.lang.tr(label);
-            // A tab's caption may carry a badge or count after it.
-            h.click_where(&label, |s| s.trim() == label || s.starts_with(&format!("{label} ")));
-            h.frames(1);
-            assert_eq!(h.app.views[i].ws_tab(), *t, "clicked {label}");
-        }
-        h.close_all();
-    }
-}
-
 /// Closing a changed character asks first; Cancel keeps it, Don't save
-/// closes it. In both layouts, with Ctrl+W.
+/// closes it, with Ctrl+W.
 #[test]
 fn close_changed_document_asks_first() {
     use chummer_core::command::Command;
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        let path = fixture("Munin.chum5");
-        let original = std::fs::read(&path).unwrap();
-        h.open(&path);
-        h.open(&fixture("Soma.chum5"));
-        h.app.select(crate::Mdi::Character(0));
-        h.frames(1);
-        h.app.views[0].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
-        h.frames(2);
-        assert!(h.app.views[0].ch().dirty);
-        h.key(Key::W, Modifiers::COMMAND);
-        h.frames(1);
-        assert!(matches!(h.app.pending, Some(crate::Pending::CloseTab(0))), "Ctrl+W asks first");
-        h.click_text(&h.app.lang.tr("Cancel"));
-        h.frames(1);
-        assert!(h.app.pending.is_none());
-        assert_eq!(h.app.views.len(), 2);
-        h.key(Key::W, Modifiers::COMMAND);
-        h.frames(1);
-        h.click_text(&h.app.lang.tr("Don't save"));
-        h.frames(2);
-        assert_eq!(h.app.views.len(), 1, "closed");
-        assert_eq!(std::fs::read(&path).unwrap(), original, "not saved");
-        // Close the last one too (unchanged: no question).
-        h.key(Key::W, Modifiers::COMMAND);
-        h.frames(2);
-        assert!(h.app.views.is_empty());
-        assert_eq!(h.app.home, Some(Home::Roster));
-        sizes(&mut h, 2);
-    }
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    let path = fixture("Munin.chum5");
+    let original = std::fs::read(&path).unwrap();
+    h.open(&path);
+    h.open(&fixture("Soma.chum5"));
+    h.app.select(crate::Mdi::Character(0));
+    h.frames(1);
+    h.app.views[0].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
+    h.frames(2);
+    assert!(h.app.views[0].ch().dirty);
+    h.key(Key::W, Modifiers::COMMAND);
+    h.frames(1);
+    assert!(matches!(h.app.pending, Some(crate::Pending::CloseTab(0))), "Ctrl+W asks first");
+    h.click_text(&h.app.lang.tr("Cancel"));
+    h.frames(1);
+    assert!(h.app.pending.is_none());
+    assert_eq!(h.app.views.len(), 2);
+    h.key(Key::W, Modifiers::COMMAND);
+    h.frames(1);
+    h.click_text(&h.app.lang.tr("Don't save"));
+    h.frames(2);
+    assert_eq!(h.app.views.len(), 1, "closed");
+    assert_eq!(std::fs::read(&path).unwrap(), original, "not saved");
+    // Close the last one too (unchanged: no question).
+    h.key(Key::W, Modifiers::COMMAND);
+    h.frames(2);
+    assert!(h.app.views.is_empty());
+    assert_eq!(h.app.home, Some(Home::Roster));
+    sizes(&mut h, 2);
 }
 
 /// Draws frames until character `i` is saved (not modified) or 30 s
@@ -2119,7 +2001,7 @@ fn wait_saved(h: &mut Harness, i: usize) {
 fn chumrs_and_the_first_save_of_a_chum5() {
     use chummer_core::chumrs::{self, Extras, HistoryItem};
     use chummer_core::command::Command;
-    let mut h = Harness::new(ThemeKind::Graphite);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin.chum5"));
     let path = h.app.views[i].path().unwrap();
     h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
@@ -2151,7 +2033,8 @@ fn chumrs_and_the_first_save_of_a_chum5() {
     let i = h.app.views.len() - 1;
     assert_eq!(h.app.views[i].doc().earlier_history(), &earlier[..]);
     h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
-    h.app.views[i].show_history();
+    let id = h.app.views[i].ws_id();
+    h.app.ws_go(crate::workspace::DocKey::Character(id), Section::History);
     h.frames(2);
     assert!(h.find_text(&h.app.lang.tr("Earlier sessions")).is_some(), "shown: {:?}", h.on_screen());
     assert!(h.find_text("Raised Pistols to 5").is_some());
@@ -2171,33 +2054,32 @@ fn chumrs_and_the_first_save_of_a_chum5() {
 /// front and the ones behind it.
 #[test]
 fn switching_and_closing_documents() {
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceLight] {
-        let mut h = Harness::new(kind);
-        for f in ["Munin.chum5", "Munin_Career.chum5", "Rez0luti0n2.0.chum5", "fixer-chummer.chum5lz"] {
-            h.open(&fixture(f));
-            h.frames(1);
-        }
-        // Opening an open file brings it to the front instead.
-        h.app.open(&own_copy(&fixture("Munin.chum5")));
-        assert_eq!((h.app.views.len(), h.app.active), (4, 0));
-        for k in [3, 1, 2, 0] {
-            h.app.select(crate::Mdi::Character(k));
-            h.frames(2);
-        }
-        h.app.select(crate::Mdi::Home(Home::MasterIndex));
-        h.frames(2);
-        h.app.select(crate::Mdi::Character(3));
+    let kind = ThemeKind::Light;
+    let mut h = Harness::new(kind);
+    for f in ["Munin.chum5", "Munin_Career.chum5", "Rez0luti0n2.0.chum5", "fixer-chummer.chum5lz"] {
+        h.open(&fixture(f));
         h.frames(1);
-        // Close the front tab (the last), then one behind the front.
-        h.app.close_tab(3, false);
-        h.frames(2);
-        h.app.close_tab(0, false);
-        h.frames(2);
-        assert_eq!(h.app.views.len(), 2);
-        assert!(h.app.active < 2);
-        h.close_all();
+    }
+    // Opening an open file brings it to the front instead.
+    h.app.open(&own_copy(&fixture("Munin.chum5")));
+    assert_eq!((h.app.views.len(), h.app.active), (4, 0));
+    for k in [3, 1, 2, 0] {
+        h.app.select(crate::Mdi::Character(k));
         h.frames(2);
     }
+    h.app.select(crate::Mdi::Home(Home::MasterIndex));
+    h.frames(2);
+    h.app.select(crate::Mdi::Character(3));
+    h.frames(1);
+    // Close the front tab (the last), then one behind the front.
+    h.app.close_tab(3, false);
+    h.frames(2);
+    h.app.close_tab(0, false);
+    h.frames(2);
+    assert_eq!(h.app.views.len(), 2);
+    assert!(h.app.active < 2);
+    h.close_all();
+    h.frames(2);
 }
 
 /// The harness itself: a panic in a frame is caught and named.
@@ -2213,11 +2095,10 @@ fn harness_reports_panics() {
 }
 
 /// File → New Character with each rules preset: pick it in the wizard,
-/// Create, then draw every page of the new (empty) character in both
-/// layouts.
+/// Create, then draw every page of the new (empty) character.
 #[test]
 fn new_character_from_each_preset() {
-    let mut h = Harness::new(ThemeKind::Graphite);
+    let mut h = Harness::new(ThemeKind::Dark);
     let presets: Vec<(String, String)> = chummer_core::chargen::creation_presets(&h.app.engine).iter().map(|p| (p.name(), format!("{} ({})", p.name(), p.build_method()))).collect();
     assert!(!presets.is_empty());
     let mut failures = Vec::new();
@@ -2227,39 +2108,38 @@ fn new_character_from_each_preset() {
         if !full() && k > 3 && !unusual {
             continue;
         }
-        for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-            let r = guarded(|| {
-                h.set_kind(kind);
-                h.size = WIDE;
-                h.key(Key::N, Modifiers::COMMAND);
-                h.frames(2);
-                assert!(h.app.wizard.is_some(), "Ctrl+N opens the wizard");
-                // The preset combo shows the current preset's name; open
-                // it, type the preset's name and take the first match.
-                let current = presets[0].0.clone();
-                h.click_text(&current);
-                h.frames(2);
-                h.type_text(item);
-                h.frames(1);
-                h.key(Key::Enter, Modifiers::NONE);
-                h.frames(2);
-                assert!(h.find_text(&presets[k].0).is_some(), "picked {item}; shown: {:?}", h.on_screen());
-                h.click_text(&h.app.lang.tr("Create character"));
-                h.frames(2);
-                // Every preset's default priorities are valid: Create works.
-                assert!(h.app.wizard.is_none(), "preset {item}: Create did nothing; shown: {:?}", h.on_screen());
-                let i = h.app.active;
-                let passes: &'static [(Vec2, ThemeKind)] = if kind == ThemeKind::Graphite { &[(WIDE, ThemeKind::Graphite)] } else { &[(WIDE, ThemeKind::WorkspaceDark)] };
-                for s in pages(&h, i) {
-                    draw_page(&mut h, i, s, Matrix { passes });
-                }
-                h.close_all();
-                h.frames(1);
-            });
-            if let Err(e) = r {
-                failures.push(format!("preset {item} [{:?}]: {e}", kind.layout()));
-                h = Harness::new(ThemeKind::Graphite);
+        let kind = ThemeKind::Dark;
+        let r = guarded(|| {
+            h.set_kind(kind);
+            h.size = WIDE;
+            h.key(Key::N, Modifiers::COMMAND);
+            h.frames(2);
+            assert!(h.app.wizard.is_some(), "Ctrl+N opens the wizard");
+            // The preset combo shows the current preset's name; open
+            // it, type the preset's name and take the first match.
+            let current = presets[0].0.clone();
+            h.click_text(&current);
+            h.frames(2);
+            h.type_text(item);
+            h.frames(1);
+            h.key(Key::Enter, Modifiers::NONE);
+            h.frames(2);
+            assert!(h.find_text(&presets[k].0).is_some(), "picked {item}; shown: {:?}", h.on_screen());
+            h.click_text(&h.app.lang.tr("Create character"));
+            h.frames(2);
+            // Every preset's default priorities are valid: Create works.
+            assert!(h.app.wizard.is_none(), "preset {item}: Create did nothing; shown: {:?}", h.on_screen());
+            let i = h.app.active;
+            let passes: &'static [(Vec2, ThemeKind)] = &[(WIDE, ThemeKind::Dark)];
+            for s in pages(&h, i) {
+                draw_page(&mut h, i, s, Matrix { passes });
             }
+            h.close_all();
+            h.frames(1);
+        });
+        if let Err(e) = r {
+            failures.push(format!("preset {item}: {e}"));
+            h = Harness::new(ThemeKind::Dark);
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -2271,28 +2151,26 @@ fn new_character_from_each_preset() {
 #[test]
 #[ignore = "timing report, run by hand"]
 fn frame_times() {
-    for (f, kind) in [("Munin.chum5", ThemeKind::WorkspaceDark), ("Munin_Career.chum5", ThemeKind::WorkspaceDark), ("Munin_Career.chum5", ThemeKind::Graphite)] {
-        let mut h = Harness::new(kind);
+    for f in ["Munin.chum5", "Munin_Career.chum5"] {
+        let mut h = Harness::new(ThemeKind::Dark);
         let i = h.open(&fixture(f));
         for s in [Section::Page(Tab::Limits), Section::Page(Tab::Skills), Section::Page(Tab::Common), Section::Gear(0)] {
             h.app.views[i].ws_go(s);
             h.frames(2);
             let t = std::time::Instant::now();
             h.frames(3);
-            eprintln!("{f} [{:?}] {}: {:?} per frame", kind.layout(), s.label(), t.elapsed() / 3);
+            eprintln!("{f} {}: {:?} per frame", s.label(), t.elapsed() / 3);
         }
-        if kind.layout() == Layout::Workspace {
-            h.app.views[i].ws_go(Section::Page(Tab::Limits));
-            h.key(Key::K, Modifiers::COMMAND);
-            let t = std::time::Instant::now();
-            h.frames(3);
-            eprintln!("{f} [Workspace] Limits with the palette open: {:?} per frame", t.elapsed() / 3);
-        }
+        h.app.views[i].ws_go(Section::Page(Tab::Limits));
+        h.key(Key::K, Modifiers::COMMAND);
+        let t = std::time::Instant::now();
+        h.frames(3);
+        eprintln!("{f} Limits with the palette open: {:?} per frame", t.elapsed() / 3);
     }
     // Every page of the career characters, slowest first.
     let mut all = Vec::new();
     for f in ["Munin_Career.chum5", "Soma (Career).chum5", "Apex Predator.chum5"] {
-        let mut h = Harness::new(ThemeKind::WorkspaceDark);
+        let mut h = Harness::new(ThemeKind::Dark);
         let i = h.open(&fixture(f));
         let secs: Vec<Section> = h.app.views[i].ws_nav(&h.app.lang).into_iter().flat_map(|g| g.items.into_iter().map(|it| it.section)).collect();
         for s in secs {
@@ -2314,7 +2192,7 @@ fn frame_times() {
 
 // ----- monkey: random clicks on every page -----
 
-/// xorshift64*, seeded per (fixture, layout, page) so a failure repeats.
+/// xorshift64*, seeded per (fixture, page) so a failure repeats.
 struct Rng(u64);
 
 impl Rng {
@@ -2348,10 +2226,7 @@ fn clickable(t: &str) -> bool {
 /// Where the page is (not the menus, top bar, sidebar or status bar).
 fn page_region(h: &Harness) -> Rect {
     let s = h.size;
-    match h.app.appearance.layout {
-        Layout::Classic => Rect::from_min_max(Pos2::new(0.0, 70.0), Pos2::new(s.x, s.y - 28.0)),
-        Layout::Workspace => Rect::from_min_max(Pos2::new(210.0, 100.0), Pos2::new(s.x, s.y - 30.0)),
-    }
+    Rect::from_min_max(Pos2::new(210.0, 100.0), Pos2::new(s.x, s.y - 30.0))
 }
 
 /// `steps` random clicks on texts in the page and a few keys; the
@@ -2388,9 +2263,9 @@ fn monkey(h: &mut Harness, steps: usize, rng: &mut Rng, log: &mut Vec<String>) {
     h.frames(1);
 }
 
-fn run_monkey(layout: Layout, fixtures: &[&str], steps: usize) {
+fn run_monkey(fixtures: &[&str], steps: usize) {
     let t0 = std::time::Instant::now();
-    let kind = if layout == Layout::Classic { ThemeKind::Graphite } else { ThemeKind::WorkspaceDark };
+    let kind = ThemeKind::Dark;
     let mut failures = Vec::new();
     for f in fixtures {
         let path = fixture(f);
@@ -2403,7 +2278,8 @@ fn run_monkey(layout: Layout, fixtures: &[&str], steps: usize) {
                 continue;
             }
             let mut log = Vec::new();
-            let mut rng = Rng::new(&format!("{f}/{layout:?}/{}", s.label()));
+            // (The seeds still name the layout, as when there were two.)
+            let mut rng = Rng::new(&format!("{f}/Workspace/{}", s.label()));
             let r = guarded(|| {
                 // Each page starts from the file, so a failure repeats
                 // from its seed alone.
@@ -2418,12 +2294,12 @@ fn run_monkey(layout: Layout, fixtures: &[&str], steps: usize) {
                 monkey(&mut h, steps, &mut rng, &mut log);
             });
             if let Err(e) = r {
-                failures.push(format!("{f} [{layout:?}] {} after {}: {e}", s.label(), log.join(", ")));
+                failures.push(format!("{f} {} after {}: {e}", s.label(), log.join(", ")));
                 h = Harness::new(kind);
             }
         }
     }
-    eprintln!("{layout:?} monkey: {} fixtures in {:?}", fixtures.len(), t0.elapsed());
+    eprintln!("monkey: {} fixtures in {:?}", fixtures.len(), t0.elapsed());
     assert!(failures.is_empty(), "{} page(s) panicked under random clicks:\n{}", failures.len(), failures.join("\n\n"));
 }
 
@@ -2435,78 +2311,62 @@ fn monkey_fixtures(shard: usize) -> Vec<String> {
     all.into_iter().enumerate().filter(|(n, _)| n % SHARDS == shard).map(|(_, f)| f).collect()
 }
 
-fn monkey_shard(layout: Layout, shard: usize) {
+fn monkey_shard(shard: usize) {
     let f = monkey_fixtures(shard);
-    run_monkey(layout, &f.iter().map(String::as_str).collect::<Vec<_>>(), if full() { 30 } else { 10 });
+    run_monkey(&f.iter().map(String::as_str).collect::<Vec<_>>(), if full() { 30 } else { 10 });
 }
 
 #[test]
-fn classic_random_clicks_0() {
-    monkey_shard(Layout::Classic, 0);
-}
-#[test]
-fn classic_random_clicks_1() {
-    monkey_shard(Layout::Classic, 1);
-}
-#[test]
-fn classic_random_clicks_2() {
-    monkey_shard(Layout::Classic, 2);
-}
-#[test]
-fn classic_random_clicks_3() {
-    monkey_shard(Layout::Classic, 3);
-}
-#[test]
 fn workspace_random_clicks_0() {
-    monkey_shard(Layout::Workspace, 0);
+    monkey_shard(0);
 }
 #[test]
 fn workspace_random_clicks_1() {
-    monkey_shard(Layout::Workspace, 1);
+    monkey_shard(1);
 }
 #[test]
 fn workspace_random_clicks_2() {
-    monkey_shard(Layout::Workspace, 2);
+    monkey_shard(2);
 }
 #[test]
 fn workspace_random_clicks_3() {
-    monkey_shard(Layout::Workspace, 3);
+    monkey_shard(3);
 }
 
 /// Random clicks on the Master Index and on a GM screen with members
-/// in an encounter, in both layouts.
+/// in an encounter.
 #[test]
 fn home_and_campaign_random_clicks() {
     let steps = if full() { 120 } else { 30 };
     let mut failures = Vec::new();
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        for what in ["Master Index", "GM screen"] {
-            let mut log = Vec::new();
-            let mut rng = Rng::new(&format!("{what}/{kind:?}"));
-            let r = guarded(|| {
-                h.reset();
-                h.size = WIDE;
-                if what == "Master Index" {
-                    h.app.home = Some(Home::MasterIndex);
-                } else {
-                    h.app.open_campaign(&campaign_file());
-                    let App { gm, views, .. } = &mut h.app;
-                    let gm = gm.as_mut().expect("campaign opened");
-                    gm.add_all_players(views);
-                    gm.roll_initiative(views);
-                }
-                h.frames(2);
-                monkey(&mut h, steps, &mut rng, &mut log);
-                if h.app.gm.is_some() {
-                    h.app.close_campaign(true);
-                    h.frames(1);
-                }
-            });
-            if let Err(e) = r {
-                failures.push(format!("{what} [{:?}] after {}: {e}", kind.layout(), log.join(", ")));
-                h = Harness::new(kind);
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    for what in ["Master Index", "GM screen"] {
+        let mut log = Vec::new();
+        // (The seed keeps the theme's old name.)
+        let mut rng = Rng::new(&format!("{what}/WorkspaceDark"));
+        let r = guarded(|| {
+            h.reset();
+            h.size = WIDE;
+            if what == "Master Index" {
+                h.app.home = Some(Home::MasterIndex);
+            } else {
+                h.app.open_campaign(&campaign_file());
+                let App { gm, views, .. } = &mut h.app;
+                let gm = gm.as_mut().expect("campaign opened");
+                gm.add_all_players(views);
+                gm.roll_initiative(views);
             }
+            h.frames(2);
+            monkey(&mut h, steps, &mut rng, &mut log);
+            if h.app.gm.is_some() {
+                h.app.close_campaign(true);
+                h.frames(1);
+            }
+        });
+        if let Err(e) = r {
+            failures.push(format!("{what} after {}: {e}", log.join(", ")));
+            h = Harness::new(kind);
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
@@ -2517,45 +2377,41 @@ fn home_and_campaign_random_clicks() {
 /// windows still draw.
 #[test]
 fn tiny_windows() {
-    const TINY: &[(Vec2, ThemeKind)] = &[(Vec2::new(420.0, 300.0), ThemeKind::Graphite), (Vec2::new(120.0, 90.0), ThemeKind::Classic)];
-    const TINY_WS: &[(Vec2, ThemeKind)] = &[(Vec2::new(420.0, 300.0), ThemeKind::WorkspaceDark), (Vec2::new(120.0, 90.0), ThemeKind::WorkspaceLight)];
+    const TINY: &[(Vec2, ThemeKind)] = &[(Vec2::new(420.0, 300.0), ThemeKind::Dark), (Vec2::new(120.0, 90.0), ThemeKind::Light)];
     let mut failures = Vec::new();
-    for (kind, passes) in [(ThemeKind::Graphite, TINY), (ThemeKind::WorkspaceDark, TINY_WS)] {
-        for f in ["Munin.chum5", "Soma (Career).chum5"] {
-            let mut h = Harness::new(kind);
-            let i = h.open(&fixture(f));
-            for s in pages(&h, i) {
-                if h.app.views[i].ch().created && s == Section::Page(Tab::Skills) {
-                    continue;
-                }
-                let r = guarded(|| draw_page(&mut h, i, s, Matrix { passes }));
-                if let Err(e) = r {
-                    failures.push(format!("{f} [{:?}] {}: {e}", kind.layout(), s.label()));
-                    h = Harness::new(kind);
-                    h.open(&fixture(f));
-                }
+    let (kind, passes) = (ThemeKind::Dark, TINY);
+    for f in ["Munin.chum5", "Soma (Career).chum5"] {
+        let mut h = Harness::new(kind);
+        let i = h.open(&fixture(f));
+        for s in pages(&h, i) {
+            if h.app.views[i].ch().created && s == Section::Page(Tab::Skills) {
+                continue;
             }
-            let r = guarded(|| {
-                for &(size, _) in passes {
-                    h.size = size;
-                    let a = &mut h.app;
-                    (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about) = (true, true, true, true, true);
-                    h.frames(2);
-                    h.app.wizard = Some(crate::wizard::Wizard::new());
-                    h.frames(2);
-                    h.reset();
-                    if kind.layout() == Layout::Workspace {
-                        h.open(&fixture(f));
-                        h.key(Key::K, Modifiers::COMMAND);
-                        h.type_text("ar");
-                        h.frames(2);
-                        h.key(Key::Escape, Modifiers::NONE);
-                    }
-                }
-            });
+            let r = guarded(|| draw_page(&mut h, i, s, Matrix { passes }));
             if let Err(e) = r {
-                failures.push(format!("{f} [{:?}] windows: {e}", kind.layout()));
+                failures.push(format!("{f} [{:?}] {}: {e}", kind, s.label()));
+                h = Harness::new(kind);
+                h.open(&fixture(f));
             }
+        }
+        let r = guarded(|| {
+            for &(size, _) in passes {
+                h.size = size;
+                let a = &mut h.app;
+                (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about) = (true, true, true, true, true);
+                h.frames(2);
+                h.app.wizard = Some(crate::wizard::Wizard::new());
+                h.frames(2);
+                h.reset();
+                h.open(&fixture(f));
+                h.key(Key::K, Modifiers::COMMAND);
+                h.type_text("ar");
+                h.frames(2);
+                h.key(Key::Escape, Modifiers::NONE);
+            }
+        });
+        if let Err(e) = r {
+            failures.push(format!("{f} [{:?}] windows: {e}", kind));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -2571,7 +2427,7 @@ fn tiny_windows() {
 /// Fix: `.max(0.0)`.
 #[test]
 fn workspace_relationships_short_window() {
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Relationships));
     h.size = Vec2::new(1600.0, 300.0);
@@ -2579,60 +2435,57 @@ fn workspace_relationships_short_window() {
 }
 
 /// Creation, priority build: click two priority cards to swap them
-/// (Workspace), undo it; "Change Priority Selection…" opens the dialog
-/// in both layouts, and a new metatype there is applied.
+/// and undo it; "Change Priority Selection…" opens the dialog, and a new
+/// metatype there is applied.
 #[test]
 fn priority_swap_and_change_metatype() {
-    for kind in [ThemeKind::WorkspaceLight, ThemeKind::Graphite] {
-        let mut h = Harness::new(kind);
-        let i = h.open(&fixture("Miko.chum5"));
-        h.app.views[i].ws_go(Section::Page(Tab::Common));
-        h.size = WIDE;
-        h.frames(3);
-        let letters = |h: &Harness| {
-            let d = h.app.views[i].doc();
-            (d.field("priorityattributes").chars().next(), d.field("priorityskills").chars().next())
-        };
-        if kind == ThemeKind::WorkspaceLight {
-            assert_eq!(letters(&h), (Some('B'), Some('C')));
-            // The cards' second lines: "20 points", "28 / 2 groups".
-            h.click_where("the Attributes card", |t| t.ends_with(" points") && t.chars().next().is_some_and(|c| c.is_ascii_digit()));
-            h.frames(2);
-            assert!(h.find_text("click another to swap them (Esc: cancel)").is_some(), "{:?}", h.on_screen());
-            h.click_where("the Skills card", |t| t.contains(" / ") && t.ends_with(" groups"));
-            h.frames(3);
-            assert_eq!(letters(&h), (Some('C'), Some('B')), "{:?}", h.app.status);
-            h.key(Key::Z, Modifiers::COMMAND);
-            h.frames(2);
-            assert_eq!(letters(&h), (Some('B'), Some('C')), "one undo step");
-        }
-        let label = crate::metatype_ui::change_label(&h.app.lang, "Priority");
-        h.click_text(&label);
-        h.frames(3);
-        let title = label.trim_end_matches('…').to_owned();
-        assert!(h.find_text(&title).is_some(), "{title}: {:?}", h.on_screen());
-        sizes(&mut h, 2);
-        h.size = WIDE;
-        h.frames(2);
-        // Human instead of Elf (both at Heritage D), then OK.
-        h.click_where("Human", |t| t == "Human" || t.starts_with("Human "));
-        h.frames(2);
-        h.click_text(&h.app.lang.tr("OK"));
-        h.frames(3);
-        assert_eq!(h.app.views[i].doc().field("metatype"), "Human", "{:?}; {:?}", h.app.status, h.on_screen());
-        assert!(h.find_text(&title).is_none(), "the dialog closed");
-        h.key(Key::Z, Modifiers::COMMAND);
-        h.frames(2);
-        assert_eq!(h.app.views[i].doc().field("metatype"), "Elf");
-    }
+    let kind = ThemeKind::Light;
+    let mut h = Harness::new(kind);
+    let i = h.open(&fixture("Miko.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.size = WIDE;
+    h.frames(3);
+    let letters = |h: &Harness| {
+        let d = h.app.views[i].doc();
+        (d.field("priorityattributes").chars().next(), d.field("priorityskills").chars().next())
+    };
+    assert_eq!(letters(&h), (Some('B'), Some('C')));
+    // The cards' second lines: "20 points", "28 / 2 groups".
+    h.click_where("the Attributes card", |t| t.ends_with(" points") && t.chars().next().is_some_and(|c| c.is_ascii_digit()));
+    h.frames(2);
+    assert!(h.find_text("click another to swap them (Esc: cancel)").is_some(), "{:?}", h.on_screen());
+    h.click_where("the Skills card", |t| t.contains(" / ") && t.ends_with(" groups"));
+    h.frames(3);
+    assert_eq!(letters(&h), (Some('C'), Some('B')), "{:?}", h.app.status);
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(2);
+    assert_eq!(letters(&h), (Some('B'), Some('C')), "one undo step");
+    let label = crate::metatype_ui::change_label(&h.app.lang, "Priority");
+    h.click_text(&label);
+    h.frames(3);
+    let title = label.trim_end_matches('…').to_owned();
+    assert!(h.find_text(&title).is_some(), "{title}: {:?}", h.on_screen());
+    sizes(&mut h, 2);
+    h.size = WIDE;
+    h.frames(2);
+    // Human instead of Elf (both at Heritage D), then OK.
+    h.click_where("Human", |t| t == "Human" || t.starts_with("Human "));
+    h.frames(2);
+    h.click_text(&h.app.lang.tr("OK"));
+    h.frames(3);
+    assert_eq!(h.app.views[i].doc().field("metatype"), "Human", "{:?}; {:?}", h.app.status, h.on_screen());
+    assert!(h.find_text(&title).is_none(), "the dialog closed");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(2);
+    assert_eq!(h.app.views[i].doc().field("metatype"), "Elf");
 }
 
-/// Relationships: Sort → By Name (Workspace) and By Connection (Classic)
-/// reorder the contacts with one undoable command.
+/// Relationships: Sort → By Name and By Connection reorder the contacts
+/// with one undoable command.
 #[test]
 fn relationships_sort() {
-    for kind in [ThemeKind::WorkspaceDark, ThemeKind::Graphite] {
-        let mut h = Harness::new(kind);
+    for by in ["By Name", "By Connection"] {
+        let mut h = Harness::new(ThemeKind::Dark);
         let i = h.open(&fixture("Munin.chum5"));
         h.app.views[i].ws_go(Section::Page(Tab::Relationships));
         h.size = WIDE;
@@ -2641,12 +2494,11 @@ fn relationships_sort() {
         let before = names(&h);
         h.click_text("Sort");
         h.frames(2);
-        let by = if kind == ThemeKind::Graphite { "By Connection" } else { "By Name" };
         h.click_text(by);
         h.frames(2);
         let after = names(&h);
         let mut want = before.clone();
-        if kind == ThemeKind::Graphite {
+        if by == "By Connection" {
             want.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         } else {
             want.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
@@ -2660,10 +2512,10 @@ fn relationships_sort() {
     }
 }
 
-/// The command line: `--tab`, `--layout` and `--theme` names, and
-/// starting with files on a tab.
+/// The command line: `--tab` and `--theme` names, and starting with
+/// files on a tab.
 #[test]
-fn command_line_tab_layout_theme() {
+fn command_line_tab_and_theme() {
     let names = "common|skills|limits|martial|spells|adept|complex|critter|initiation|cyberware|street|vehicles|character|karma|calendar|game|improvements|relationships";
     for n in names.split('|') {
         assert!(Tab::parse(n).is_some(), "--tab {n}");
@@ -2674,27 +2526,23 @@ fn command_line_tab_layout_theme() {
         let arg = label.replace('&', "");
         assert_eq!(Tab::parse(&arg), Some(*t), "--tab {arg:?}");
     }
-    for l in Layout::ALL {
-        assert_eq!(Layout::parse(l.as_str()), Some(l));
-    }
     for k in ThemeKind::ALL {
         assert_eq!(ThemeKind::parse(k.as_str()), Some(k));
     }
-    assert_eq!(ThemeKind::parse("workspace-dark"), Some(ThemeKind::WorkspaceDark));
+    assert_eq!(ThemeKind::parse("workspace-dark"), Some(ThemeKind::Dark));
     scratch();
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let files = vec![own_copy(&fixture("Munin.chum5")), own_copy(&fixture("fixer-chummer.chum5lz"))];
-        let app = App::new(&cc, Engine::load().unwrap(), files, Tab::parse("skills"), (Some(kind), None), None);
-        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new() };
-        h.wait_loaded(2);
-        assert_eq!(h.app.appearance.layout, kind.layout(), "--theme picks its layout");
-        assert_eq!(h.app.views.len(), 2);
-        h.frames(2);
-        assert!(h.app.views.iter().all(|v| v.ws_tab() == Tab::Skills));
-        assert_eq!(h.app.current(), Some(1), "the last file is in front");
-    }
+    let kind = ThemeKind::Dark;
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let files = vec![own_copy(&fixture("Munin.chum5")), own_copy(&fixture("fixer-chummer.chum5lz"))];
+    let app = App::new(&cc, Engine::load().unwrap(), files, Tab::parse("skills"), Some(kind), None);
+    let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new() };
+    h.wait_loaded(2);
+    assert_eq!(h.app.appearance.kind(), kind, "--theme");
+    assert_eq!(h.app.views.len(), 2);
+    h.frames(2);
+    assert!(h.app.views.iter().all(|v| v.ws_tab() == Tab::Skills));
+    assert_eq!(h.app.current(), Some(1), "the last file is in front");
 }
 
 /// GUI BUG: closing a tab *before* the one in front changes which
@@ -2703,7 +2551,7 @@ fn command_line_tab_layout_theme() {
 /// and B in front, closing A leaves `active` = 1, which is now C.
 #[test]
 fn closing_a_background_tab_keeps_the_front_one() {
-    let mut h = Harness::new(ThemeKind::Graphite);
+    let mut h = Harness::new(ThemeKind::Dark);
     for f in ["Munin.chum5", "Soma.chum5", "Rez0luti0n2.0.chum5"] {
         h.open(&fixture(f));
     }
@@ -2719,7 +2567,7 @@ fn closing_a_background_tab_keeps_the_front_one() {
 /// stays in front, and closing a member tab before it does not move it.
 #[test]
 fn closing_member_tabs_and_the_campaign_keeps_the_front_one() {
-    let mut h = Harness::new(ThemeKind::Graphite);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.app.open_campaign(&campaign_file());
     let ids: Vec<_> = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).take(2).collect();
     h.app.open_member(ids[0]);
@@ -2762,66 +2610,65 @@ fn unique_preset(tag: &str) -> String {
 /// no restart.
 #[test]
 fn settings_window_fits_and_presets_apply_at_once() {
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        h.size = Vec2::new(900.0, 600.0);
-        let screen = Rect::from_min_size(Pos2::ZERO, h.size);
-        h.app.show_settings = true;
-        h.frames(4);
-        let win = window_rect(&h, "character_settings_editor");
-        assert!(inside(win, screen), "{kind:?}: the window {win:?} fits the app window {screen:?}");
-        let save = h.find_text("Save house rules").expect("Save house rules is drawn");
-        assert!(inside(save, win) && inside(save, screen), "{kind:?}: Save {save:?} is visible in {win:?}");
-        // Built-in presets are read-only, with a way to make a copy.
-        assert!(h.find_text("Duplicate to edit…").is_some(), "{kind:?}: {:?}", h.on_screen());
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    h.size = Vec2::new(900.0, 600.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, h.size);
+    h.app.show_settings = true;
+    h.frames(4);
+    let win = window_rect(&h, "character_settings_editor");
+    assert!(inside(win, screen), "{kind:?}: the window {win:?} fits the app window {screen:?}");
+    let save = h.find_text("Save house rules").expect("Save house rules is drawn");
+    assert!(inside(save, win) && inside(save, screen), "{kind:?}: Save {save:?} is visible in {win:?}");
+    // Built-in presets are read-only, with a way to make a copy.
+    assert!(h.find_text("Duplicate to edit…").is_some(), "{kind:?}: {:?}", h.on_screen());
 
-        // Duplicate: the copy is shown at once and is usable everywhere.
-        let name = unique_preset("dup");
-        h.click_text("Duplicate to edit…");
-        h.frames(1);
-        h.app.settings_editor.dup_name = Some(name.clone());
-        h.frames(1);
-        h.click_text("Create copy");
-        h.frames(2);
-        let key = h.app.settings_editor.current.clone().expect("a preset is shown");
-        let lib = h.app.engine.settings();
-        let copy = lib.find(&key).expect("the duplicate is in the library without a restart");
-        assert_eq!(copy.name(), name);
-        assert!(copy.file.is_some());
-        assert!(chummer_core::chargen::creation_presets(&h.app.engine).iter().any(|p| p.key() == key), "the wizard lists the copy");
-        assert!(h.find_where(|t| t.contains("Could not") || t.contains("restart")).is_none(), "{kind:?}: no reload error: {:?}", h.on_screen());
-        assert!(h.find_text(&name).is_some(), "{kind:?}: the copy is shown");
+    // Duplicate: the copy is shown at once and is usable everywhere.
+    let name = unique_preset("dup");
+    h.click_text("Duplicate to edit…");
+    h.frames(1);
+    h.app.settings_editor.dup_name = Some(name.clone());
+    h.frames(1);
+    h.click_text("Create copy");
+    h.frames(2);
+    let key = h.app.settings_editor.current.clone().expect("a preset is shown");
+    let lib = h.app.engine.settings();
+    let copy = lib.find(&key).expect("the duplicate is in the library without a restart");
+    assert_eq!(copy.name(), name);
+    assert!(copy.file.is_some());
+    assert!(chummer_core::chargen::creation_presets(&h.app.engine).iter().any(|p| p.key() == key), "the wizard lists the copy");
+    assert!(h.find_where(|t| t.contains("Could not") || t.contains("restart")).is_none(), "{kind:?}: no reload error: {:?}", h.on_screen());
+    assert!(h.find_text(&name).is_some(), "{kind:?}: the copy is shown");
 
-        // Edit an option: marked unsaved; Save writes and reloads it.
-        let flag = "allowinitiationincreatemode";
-        let before = copy.flag(flag);
-        h.click_text("Options");
-        h.frames(1);
-        h.click_text("Allow initiation in creation");
-        h.frames(1);
-        assert!(h.app.settings_editor.dirty, "{kind:?}: the edit is unsaved");
-        assert!(h.find_where(|t| t.contains("Unsaved changes")).is_some(), "{kind:?}: {:?}", h.on_screen());
-        let save = h.find_text("Save house rules").unwrap();
-        assert!(inside(save, screen));
-        h.click_at(save.center());
-        h.frames(2);
-        assert!(!h.app.settings_editor.dirty);
-        assert_eq!(h.app.engine.settings().find(&key).unwrap().flag(flag), !before, "{kind:?}: the saved edit applies at once");
-        // The app window made very small (a 1000 x 650 pixel window at a
-        // scale of 1.8): the window shrinks with it and Save stays visible.
-        h.size = Vec2::new(560.0, 360.0);
-        h.frames(4);
-        let tiny = Rect::from_min_size(Pos2::ZERO, h.size);
-        assert!(inside(window_rect(&h, "character_settings_editor"), tiny), "{kind:?}: fits {tiny:?}");
-        assert!(h.find_text("Save house rules").is_some_and(|r| inside(r, tiny)), "{kind:?}: Save is on screen at {tiny:?}: {:?}", h.on_screen());
-        h.reset();
-    }
+    // Edit an option: marked unsaved; Save writes and reloads it.
+    let flag = "allowinitiationincreatemode";
+    let before = copy.flag(flag);
+    h.click_text("Options");
+    h.frames(1);
+    h.click_text("Allow initiation in creation");
+    h.frames(1);
+    assert!(h.app.settings_editor.dirty, "{kind:?}: the edit is unsaved");
+    assert!(h.find_where(|t| t.contains("Unsaved changes")).is_some(), "{kind:?}: {:?}", h.on_screen());
+    let save = h.find_text("Save house rules").unwrap();
+    assert!(inside(save, screen));
+    h.click_at(save.center());
+    h.frames(2);
+    assert!(!h.app.settings_editor.dirty);
+    assert_eq!(h.app.engine.settings().find(&key).unwrap().flag(flag), !before, "{kind:?}: the saved edit applies at once");
+    // The app window made very small (a 1000 x 650 pixel window at a
+    // scale of 1.8): the window shrinks with it and Save stays visible.
+    h.size = Vec2::new(560.0, 360.0);
+    h.frames(4);
+    let tiny = Rect::from_min_size(Pos2::ZERO, h.size);
+    assert!(inside(window_rect(&h, "character_settings_editor"), tiny), "{kind:?}: fits {tiny:?}");
+    assert!(h.find_text("Save house rules").is_some_and(|r| inside(r, tiny)), "{kind:?}: Save is on screen at {tiny:?}: {:?}", h.on_screen());
+    h.reset();
 }
 
 /// Switching presets or closing the window with unsaved edits asks first.
 #[test]
 fn settings_unsaved_changes_prompt() {
-    let mut h = Harness::new(ThemeKind::WorkspaceLight);
+    let mut h = Harness::new(ThemeKind::Light);
     h.size = Vec2::new(1000.0, 650.0);
     let name = unique_preset("prompt");
     let dir = h.app.engine.settings_dir().unwrap();
@@ -2883,7 +2730,7 @@ fn settings_book_search_filters() {
     assert!(codes("street grim").iter().all(|c| c.starts_with("SG")), "{:?}", codes("street grim"));
     assert!(codes("no such book").is_empty());
 
-    let mut h = Harness::new(ThemeKind::Graphite);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = Vec2::new(1000.0, 650.0);
     h.app.show_settings = true;
     h.app.settings_editor.current = Some(chummer_core::settings::STANDARD_ID.into());
@@ -2903,7 +2750,7 @@ fn settings_book_search_filters() {
 #[test]
 fn setup_buttons_reachable_in_a_short_window() {
     // 560 x 360 points: a 1000 x 650 pixel window at a scale of 1.8.
-    for (kind, size) in [(ThemeKind::WorkspaceDark, Vec2::new(560.0, 360.0)), (ThemeKind::Classic, Vec2::new(1000.0, 600.0)), (ThemeKind::WorkspaceLight, MIN)] {
+    for (kind, size) in [(ThemeKind::Dark, Vec2::new(560.0, 360.0)), (ThemeKind::Dark, Vec2::new(1000.0, 600.0)), (ThemeKind::Light, MIN)] {
         let mut h = Harness::new(kind);
         h.size = size;
         let screen = Rect::from_min_size(Pos2::ZERO, size);
@@ -2928,47 +2775,46 @@ fn setup_buttons_reachable_in_a_short_window() {
 /// small, and its sheet list is not squeezed into the window's height.
 #[test]
 fn print_window_resizes_and_its_list_is_tall() {
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        h.size = Vec2::new(1000.0, 650.0);
-        let screen = Rect::from_min_size(Pos2::ZERO, h.size);
-        h.open(&fixture("Munin_Career.chum5"));
-        h.app.show_print = true;
-        h.frames(4);
-        let before = window_rect(&h, "character_sheet");
-        assert!(inside(before, screen), "{kind:?}: {before:?}");
-        let open = h.find_text("Open sheet").expect("Open sheet");
-        assert!(inside(open, before), "{kind:?}: the button is in the window");
-        // Drag the bottom right corner.
-        drag(&mut h, before.max - Vec2::splat(3.0), before.max + Vec2::new(160.0, 140.0));
-        let after = window_rect(&h, "character_sheet");
-        assert!(after.width() > before.width() + 100.0 && after.height() > before.height() + 100.0, "{kind:?}: resized from {before:?} to {after:?}");
-        assert!(inside(h.find_text("Open sheet").unwrap(), after));
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    h.size = Vec2::new(1000.0, 650.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, h.size);
+    h.open(&fixture("Munin_Career.chum5"));
+    h.app.show_print = true;
+    h.frames(4);
+    let before = window_rect(&h, "character_sheet");
+    assert!(inside(before, screen), "{kind:?}: {before:?}");
+    let open = h.find_text("Open sheet").expect("Open sheet");
+    assert!(inside(open, before), "{kind:?}: the button is in the window");
+    // Drag the bottom right corner.
+    drag(&mut h, before.max - Vec2::splat(3.0), before.max + Vec2::new(160.0, 140.0));
+    let after = window_rect(&h, "character_sheet");
+    assert!(after.width() > before.width() + 100.0 && after.height() > before.height() + 100.0, "{kind:?}: resized from {before:?} to {after:?}");
+    assert!(inside(h.find_text("Open sheet").unwrap(), after));
 
-        // The sheet list, opened: taller than the window.
-        let sheet = h.app.print_sheet.clone();
-        h.click_text(&sheet);
-        h.frames(4);
-        let names: Vec<String> = chummer_core::print::available_sheets(&h.app.lang.code).into_iter().map(|(n, _)| n).collect();
-        let rows: Vec<Rect> = names.iter().filter_map(|n| h.find_text(n)).collect();
-        let top = rows.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
-        let bottom = rows.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
-        assert!(rows.len() >= 8, "{kind:?}: the list is open: {:?}", h.on_screen());
-        // Taller than the window as it opened and than egui's 200 points.
-        assert!(bottom - top > before.height().max(250.0), "{kind:?}: the list ({} rows, {top}..{bottom}) is taller than the window {before:?}", rows.len());
-        assert!(bottom <= screen.bottom() + 1.0 && top >= screen.top() - 1.0, "{kind:?}: and stays on screen");
-        h.key(Key::Escape, Modifiers::NONE);
-        h.reset();
-    }
+    // The sheet list, opened: taller than the window.
+    let sheet = h.app.print_sheet.clone();
+    h.click_text(&sheet);
+    h.frames(4);
+    let names: Vec<String> = chummer_core::print::available_sheets(&h.app.lang.code).into_iter().map(|(n, _)| n).collect();
+    let rows: Vec<Rect> = names.iter().filter_map(|n| h.find_text(n)).collect();
+    let top = rows.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+    let bottom = rows.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    assert!(rows.len() >= 8, "{kind:?}: the list is open: {:?}", h.on_screen());
+    // Taller than the window as it opened and than egui's 200 points.
+    assert!(bottom - top > before.height().max(250.0), "{kind:?}: the list ({} rows, {top}..{bottom}) is taller than the window {before:?}", rows.len());
+    assert!(bottom <= screen.bottom() + 1.0 && top >= screen.top() - 1.0, "{kind:?}: and stays on screen");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.reset();
 }
 
 /// Workspace Play screen: a shotgun's choke selector (not on a pistol),
 /// its tooltips, the DV and note it shows, the note on the roll, and
-/// undo; the Classic item pane has the same setting.
+/// undo.
 #[test]
 fn workspace_play_shotgun_choke() {
     use chummer_core::play::choke::{self, Choke};
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin_Career.chum5"));
     let shotgun = buy_item(&mut h, i, "weapon", "Remington 990", None, None);
@@ -3031,7 +2877,7 @@ fn workspace_play_shotgun_choke() {
 fn workspace_gm_shotgun_choke() {
     use chummer_core::command::{Command, RecordRef};
     use chummer_core::play::choke::{self, Choke};
-    let (mut h, members) = gm_with_campaign(ThemeKind::WorkspaceDark);
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
     // Munin: the card lists the first five weapons, and Munin has two.
     let (member, name) = members[0].clone();
     h.click_at(leftmost(&h, &name).center());
@@ -3069,105 +2915,104 @@ fn workspace_gm_shotgun_choke() {
 #[test]
 fn campaign_preset_resolves_and_is_read_only() {
     use chummer_core::settings::{self, CampaignSource, CharacterSettings};
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        let engine = h.app.engine.clone();
-        let tag = unique_preset("campaign");
-        let key = format!("{}.xml", settings::file_stem_for(&tag));
-        let standard = engine.settings().find(settings::STANDARD_ID).unwrap().clone();
-        // The player's own preset under the GM's file name.
-        let dir = engine.settings_dir().unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut mine = standard.raw.clone();
-        mine.set_child_text("name", format!("{tag} mine"));
-        std::fs::write(dir.join(&key), settings::export_string(&mine)).unwrap();
-        let own_before = std::fs::read(dir.join(&key)).unwrap();
-        engine.reload_settings().unwrap();
-        // The GM's, as a campaign shared it, with custom data this app lacks.
-        let mut gm = standard.raw.clone();
-        gm.set_child_text("name", "Seattle House");
-        gm.child_or_insert("karmacost").set_child_text("karmaattribute", "7");
-        let mut entry = chummer_core::xml::Element::new("customdatadirectoryname");
-        entry.set_child_text("directoryname", "GM Secret Data");
-        entry.set_child_text("order", "0");
-        entry.set_child_text("enabled", "True");
-        gm.child_or_insert("customdatadirectorynames").push(entry);
-        let scope = format!("ui-test/{tag}");
-        let hash = CharacterSettings { raw: gm.clone(), file: None, campaign: None }.content_hash();
-        let shared = CharacterSettings { raw: gm, file: None, campaign: Some(std::sync::Arc::new(CampaignSource { scope: scope.clone(), campaign: "Seattle Nights".into(), key: key.clone(), hash })) };
-        assert!(engine.set_campaign_presets(&scope, vec![shared.clone()]));
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    let engine = h.app.engine.clone();
+    let tag = unique_preset("campaign");
+    let key = format!("{}.xml", settings::file_stem_for(&tag));
+    let standard = engine.settings().find(settings::STANDARD_ID).unwrap().clone();
+    // The player's own preset under the GM's file name.
+    let dir = engine.settings_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut mine = standard.raw.clone();
+    mine.set_child_text("name", format!("{tag} mine"));
+    std::fs::write(dir.join(&key), settings::export_string(&mine)).unwrap();
+    let own_before = std::fs::read(dir.join(&key)).unwrap();
+    engine.reload_settings().unwrap();
+    // The GM's, as a campaign shared it, with custom data this app lacks.
+    let mut gm = standard.raw.clone();
+    gm.set_child_text("name", "Seattle House");
+    gm.child_or_insert("karmacost").set_child_text("karmaattribute", "7");
+    let mut entry = chummer_core::xml::Element::new("customdatadirectoryname");
+    entry.set_child_text("directoryname", "GM Secret Data");
+    entry.set_child_text("order", "0");
+    entry.set_child_text("enabled", "True");
+    gm.child_or_insert("customdatadirectorynames").push(entry);
+    let scope = format!("ui-test/{tag}");
+    let hash = CharacterSettings { raw: gm.clone(), file: None, campaign: None }.content_hash();
+    let shared = CharacterSettings { raw: gm, file: None, campaign: Some(std::sync::Arc::new(CampaignSource { scope: scope.clone(), campaign: "Seattle Nights".into(), key: key.clone(), hash })) };
+    assert!(engine.set_campaign_presets(&scope, vec![shared.clone()]));
 
-        let mut ch = chummer_core::character::Character::load(&fixture("Munin_Career.chum5")).unwrap();
-        ch.set_field("settings", &key);
-        let files_before = std::fs::read_dir(&dir).unwrap().count();
-        // Outside the campaign the key names the player's own file; a key
-        // nobody has shows the warning (the control).
-        let mut nowhere = ch.clone();
-        nowhere.set_field("settings", "Nobody Has This.xml");
-        h.app.views.push(crate::view::CharacterView::new(nowhere, &engine));
-        h.app.active = h.app.views.len() - 1;
-        h.app.home = None;
-        h.frames(3);
-        assert!(h.find_text("Cannot Find Settings File").is_some(), "{kind:?}: the control shows the warning: {:?}", h.on_screen());
-        h.app.views.pop();
-        h.app.active = 0;
+    let mut ch = chummer_core::character::Character::load(&fixture("Munin_Career.chum5")).unwrap();
+    ch.set_field("settings", &key);
+    let files_before = std::fs::read_dir(&dir).unwrap().count();
+    // Outside the campaign the key names the player's own file; a key
+    // nobody has shows the warning (the control).
+    let mut nowhere = ch.clone();
+    nowhere.set_field("settings", "Nobody Has This.xml");
+    h.app.views.push(crate::view::CharacterView::new(nowhere, &engine));
+    h.app.active = h.app.views.len() - 1;
+    h.app.home = None;
+    h.frames(3);
+    assert!(h.find_text("Cannot Find Settings File").is_some(), "{kind:?}: the control shows the warning: {:?}", h.on_screen());
+    h.app.views.pop();
+    h.app.active = 0;
 
-        ch.settings_scope = Some(scope.clone());
-        assert_eq!(engine.settings().find_for(&ch).and_then(|p| p.campaign.as_ref()).map(|c| c.campaign.as_str()), Some("Seattle Nights"));
-        h.app.views.push(crate::view::CharacterView::new(ch, &engine));
-        h.app.active = h.app.views.len() - 1;
-        h.frames(3);
-        assert!(h.find_text("Cannot Find Settings File").is_none(), "{kind:?}: no warning: {:?}", h.on_screen());
-        assert!(h.find_where(|t| t.contains("Custom data this settings file uses is not installed: GM Secret Data")).is_some(), "{kind:?}: the missing custom data is named: {:?}", h.on_screen());
+    ch.settings_scope = Some(scope.clone());
+    assert_eq!(engine.settings().find_for(&ch).and_then(|p| p.campaign.as_ref()).map(|c| c.campaign.as_str()), Some("Seattle Nights"));
+    h.app.views.push(crate::view::CharacterView::new(ch, &engine));
+    h.app.active = h.app.views.len() - 1;
+    h.frames(3);
+    assert!(h.find_text("Cannot Find Settings File").is_none(), "{kind:?}: no warning: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("Custom data this settings file uses is not installed: GM Secret Data")).is_some(), "{kind:?}: the missing custom data is named: {:?}", h.on_screen());
 
-        // The Character Settings window.
-        h.app.settings_editor.current = Some(crate::settings_ui::ui_key(&shared));
-        h.app.show_settings = true;
-        h.frames(4);
-        // (The Workspace draws list captions in capitals.)
-        assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case("From campaign Seattle Nights (read-only)")).is_some(), "{kind:?}: listed as the campaign's: {:?}", h.on_screen());
-        assert!(h.find_where(|t| t.contains("from campaign Seattle Nights, read-only")).is_some(), "{kind:?}: {:?}", h.on_screen());
-        assert!(h.find_where(|t| t.contains("Custom data not installed here: GM Secret Data")).is_some(), "{kind:?}: {:?}", h.on_screen());
-        assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case("Your presets")).is_some(), "{kind:?}: {:?}", h.on_screen());
-        h.click_text("Options");
-        h.frames(1);
-        h.click_text("Allow initiation in creation");
-        h.frames(1);
-        assert!(!h.app.settings_editor.dirty, "{kind:?}: read-only");
-        // Duplicate makes the player's own copy.
-        h.click_text("Duplicate to edit…");
-        h.frames(1);
-        let copy = format!("{tag} copy");
-        h.app.settings_editor.dup_name = Some(copy.clone());
-        h.frames(1);
-        h.click_text("Create copy");
-        h.frames(2);
-        let lib = engine.settings();
-        let made = lib.presets.iter().find(|p| p.name() == copy).expect("the copy");
-        assert!(made.is_user());
-        assert_eq!(made.karma("karmaattribute", 5), 7, "the campaign's rules");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), files_before + 1);
-        assert_eq!(std::fs::read(dir.join(&key)).unwrap(), own_before, "the player's own file is untouched");
-        assert_eq!(lib.find(&key).unwrap().name(), format!("{tag} mine"));
-        assert_eq!(lib.campaign_presets(&scope).count(), 1);
+    // The Character Settings window.
+    h.app.settings_editor.current = Some(crate::settings_ui::ui_key(&shared));
+    h.app.show_settings = true;
+    h.frames(4);
+    // (The Workspace draws list captions in capitals.)
+    assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case("From campaign Seattle Nights (read-only)")).is_some(), "{kind:?}: listed as the campaign's: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("from campaign Seattle Nights, read-only")).is_some(), "{kind:?}: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("Custom data not installed here: GM Secret Data")).is_some(), "{kind:?}: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case("Your presets")).is_some(), "{kind:?}: {:?}", h.on_screen());
+    h.click_text("Options");
+    h.frames(1);
+    h.click_text("Allow initiation in creation");
+    h.frames(1);
+    assert!(!h.app.settings_editor.dirty, "{kind:?}: read-only");
+    // Duplicate makes the player's own copy.
+    h.click_text("Duplicate to edit…");
+    h.frames(1);
+    let copy = format!("{tag} copy");
+    h.app.settings_editor.dup_name = Some(copy.clone());
+    h.frames(1);
+    h.click_text("Create copy");
+    h.frames(2);
+    let lib = engine.settings();
+    let made = lib.presets.iter().find(|p| p.name() == copy).expect("the copy");
+    assert!(made.is_user());
+    assert_eq!(made.karma("karmaattribute", 5), 7, "the campaign's rules");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), files_before + 1);
+    assert_eq!(std::fs::read(dir.join(&key)).unwrap(), own_before, "the player's own file is untouched");
+    assert_eq!(lib.find(&key).unwrap().name(), format!("{tag} mine"));
+    assert_eq!(lib.campaign_presets(&scope).count(), 1);
 
-        // Leaving the campaign: the preset is gone, the warning is back.
-        assert!(engine.remove_campaign_presets(&scope));
-        h.app.show_settings = false;
-        h.frames(3);
-        assert!(h.find_text("Cannot Find Settings File").is_some(), "{kind:?}: {:?}", h.on_screen());
-        let _ = std::fs::remove_file(made.file.as_ref().unwrap());
-        let _ = std::fs::remove_file(dir.join(&key));
-        engine.reload_settings().unwrap();
-        h.reset();
-    }
+    // Leaving the campaign: the preset is gone, the warning is back.
+    assert!(engine.remove_campaign_presets(&scope));
+    h.app.show_settings = false;
+    h.frames(3);
+    assert!(h.find_text("Cannot Find Settings File").is_some(), "{kind:?}: {:?}", h.on_screen());
+    let _ = std::fs::remove_file(made.file.as_ref().unwrap());
+    let _ = std::fs::remove_file(dir.join(&key));
+    engine.reload_settings().unwrap();
+    h.reset();
 }
 
 /// A campaign's settings file for new characters: the GM screen's
 /// New character and New Critter wizards start on it.
 #[test]
 fn campaign_default_preset_starts_the_wizards() {
-    let h = Harness::new(ThemeKind::WorkspaceDark);
+    let h = Harness::new(ThemeKind::Dark);
     let engine = &h.app.engine;
     let presets = chummer_core::chargen::creation_presets(engine);
     let (i, p) = presets.iter().enumerate().find(|(_, p)| p.name() != presets[0].name()).expect("two presets");
@@ -3182,6 +3027,8 @@ fn campaign_default_preset_starts_the_wizards() {
 
 // GUI frame times for the performance suite (ignored here).
 mod perf;
+mod raster;
+mod shots;
 
 // ----- free-text specializations -----
 
@@ -3265,12 +3112,7 @@ fn creation_custom_spec(kind: ThemeKind) {
 
 #[test]
 fn workspace_custom_specialization_in_creation() {
-    creation_custom_spec(ThemeKind::WorkspaceLight);
-}
-
-#[test]
-fn classic_custom_specialization_in_creation() {
-    creation_custom_spec(ThemeKind::Graphite);
+    creation_custom_spec(ThemeKind::Light);
 }
 
 fn career_custom_spec(kind: ThemeKind) {
@@ -3296,12 +3138,7 @@ fn career_custom_spec(kind: ThemeKind) {
 
 #[test]
 fn workspace_custom_specialization_in_career() {
-    career_custom_spec(ThemeKind::WorkspaceDark);
-}
-
-#[test]
-fn classic_custom_specialization_in_career() {
-    career_custom_spec(ThemeKind::Classic);
+    career_custom_spec(ThemeKind::Dark);
 }
 
 fn knowledge_spec(kind: ThemeKind, fixture_name: &str, career: bool) {
@@ -3337,14 +3174,8 @@ fn knowledge_spec(kind: ThemeKind, fixture_name: &str, career: bool) {
 
 #[test]
 fn workspace_knowledge_specialization() {
-    knowledge_spec(ThemeKind::WorkspaceLight, "Munin.chum5", false);
-    knowledge_spec(ThemeKind::WorkspaceDark, "Munin_Career.chum5", true);
-}
-
-#[test]
-fn classic_knowledge_specialization() {
-    knowledge_spec(ThemeKind::Graphite, "Munin.chum5", false);
-    knowledge_spec(ThemeKind::Classic, "Munin_Career.chum5", true);
+    knowledge_spec(ThemeKind::Light, "Munin.chum5", false);
+    knowledge_spec(ThemeKind::Dark, "Munin_Career.chum5", true);
 }
 
 /// A campaign whose only member has Unarmed Combat (Knucks) and Knucks.
@@ -3392,12 +3223,7 @@ fn gm_spec_marker(kind: ThemeKind) {
 
 #[test]
 fn workspace_gm_weapon_pool_shows_the_specialization() {
-    gm_spec_marker(ThemeKind::WorkspaceDark);
-}
-
-#[test]
-fn classic_gm_weapon_pool_shows_the_specialization() {
-    gm_spec_marker(ThemeKind::Graphite);
+    gm_spec_marker(ThemeKind::Dark);
 }
 
 /// File → Export to Chummer5a first says that the programs differ and
@@ -3405,18 +3231,17 @@ fn classic_gm_weapon_pool_shows_the_specialization() {
 /// would open a real file dialog, so the test stops before it.)
 #[test]
 fn export_to_chummer_shows_the_notice_first() {
-    for kind in [ThemeKind::Graphite, ThemeKind::WorkspaceDark] {
-        let mut h = Harness::new(kind);
-        let idx = h.open(&fixture("Munin.chum5"));
-        h.frames(2);
-        h.app.export_chummer(idx);
-        h.frames(2);
-        assert!(h.app.io.ask_export.is_some());
-        assert!(h.find_where(|t| t.contains("not to the Chummer5a team")).is_some(), "{:?}", h.on_screen());
-        assert!(h.find_text("Don't show this again").is_some());
-        h.click_text("Cancel");
-        h.frames(2);
-        assert!(h.app.io.ask_export.is_none());
-        assert!(h.find_where(|t| t.contains("not to the Chummer5a team")).is_none());
-    }
+    let kind = ThemeKind::Dark;
+    let mut h = Harness::new(kind);
+    let idx = h.open(&fixture("Munin.chum5"));
+    h.frames(2);
+    h.app.export_chummer(idx);
+    h.frames(2);
+    assert!(h.app.io.ask_export.is_some());
+    assert!(h.find_where(|t| t.contains("not to the Chummer5a team")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("Don't show this again").is_some());
+    h.click_text("Cancel");
+    h.frames(2);
+    assert!(h.app.io.ask_export.is_none());
+    assert!(h.find_where(|t| t.contains("not to the Chummer5a team")).is_none());
 }

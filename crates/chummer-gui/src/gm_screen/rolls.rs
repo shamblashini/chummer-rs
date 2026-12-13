@@ -1,5 +1,5 @@
 //! The dice rolls at the table: what a roll was (who, what for, the
-//! dice), the result card both layouts show under the card's dice pools,
+//! dice), the result card shown under the card's dice pools,
 //! the Workspace's Dice rolls tray (`Panel::Rolls`, filtered by who
 //! rolled), the last result on the member's encounter row, and the
 //! Play screen's Table rolls (players).
@@ -274,13 +274,13 @@ impl GmScreen {
 
     /// The campaign's roll settings as two checkboxes (online). Both
     /// layouts.
-    pub(crate) fn roll_settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language, ws_look: bool) {
+    pub(crate) fn roll_settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
         if self.online.is_none() {
             return;
         }
         let mut s = self.campaign.roll_settings;
         let check = |ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str| {
-            let r = if ws_look { widgets::check(ui, on, label) } else { ui.checkbox(on, label) };
+            let r = widgets::check(ui, on, label);
             r.on_hover_text(tip);
         };
         check(ui, &mut s.show_gm_rolls, &lang.tr("Show my rolls to players"), &lang.tr("Off: your rolls are yours alone, unless you roll one openly (the eye next to the dice pools)."));
@@ -302,7 +302,7 @@ impl GmScreen {
         ui.spacing_mut().item_spacing.y = 6.0;
         if self.online.is_some() {
             egui::CollapsingHeader::new(RichText::new(lang.tr("Who sees rolls")).size(11.5).color(ws.muted)).id_salt("ws_gm_roll_settings").show(ui, |ui| {
-                self.roll_settings_ui(ui, lang, true);
+                self.roll_settings_ui(ui, lang);
             });
         }
         if self.rolls.is_empty() {
@@ -361,12 +361,11 @@ pub(crate) fn rolls_list(ui: &mut egui::Ui, lang: &Language, rolls: &[GmRoll]) {
 }
 
 /// Next to the card's dice pools (online): "Roll openly", whether the
-/// next roll is shown to players, from [`GmScreen::open_state`]. `ws_look`:
-/// the Workspace's checkbox. Returns the new choice when it was changed
-/// (for [`GmScreen::set_next_open`]).
-pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, ws_look: bool, (mut open, setting): (bool, bool)) -> Option<bool> {
+/// next roll is shown to players, from [`GmScreen::open_state`]. Returns
+/// the new choice when it was changed (for [`GmScreen::set_next_open`]).
+pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (mut open, setting): (bool, bool)) -> Option<bool> {
     let label = format!("{} {}", icons::EYE, lang.tr("Roll openly"));
-    let r = if ws_look { widgets::check(ui, &mut open, &label) } else { ui.checkbox(&mut open, label) };
+    let r = widgets::check(ui, &mut open, &label);
     let tip = if setting { lang.tr("Your rolls are shown to players. Untick to keep the next one to yourself.") } else { lang.tr("Your rolls are yours alone. Tick to show the next one to players.") };
     r.on_hover_text(tip).changed().then_some(open)
 }
@@ -513,50 +512,6 @@ pub(crate) fn roll_chip(ui: &mut egui::Ui, lang: &Language, r: &GmRoll) {
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     }
     resp.on_hover_text(r.line(lang));
-}
-
-/// A roll in the Classic layout: the dice in colour (hits green, ones
-/// red), the hits and the glitch.
-pub(crate) fn classic_roll(ui: &mut egui::Ui, lang: &Language, r: &GmRoll) {
-    let p = theme::palette(ui);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(r.label(lang)).strong());
-        ui.label(r.who_text());
-        ui.weak(format!("{}d6", r.rec.dice_count()));
-        if let Some(l) = r.rec.limit {
-            ui.weak(lang.tr_fmt("Limit {0}", &[&l]));
-        }
-        if let Some(e) = r.rec.edge {
-            ui.label(RichText::new(lang.tr_fmt("Push the Limit +{0}", &[&e])).color(p.accent));
-        }
-        if r.player.is_some() {
-            ui.weak(crate::theme::glyph("👤")).on_hover_text(lang.tr(PLAYER_DICE));
-        }
-        if r.open {
-            ui.weak(lang.tr("shown to players"));
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        for d in &r.roll.dice {
-            let color = match d {
-                5 | 6 => p.good,
-                1 => p.bad,
-                _ => ui.visuals().weak_text_color(),
-            };
-            ui.label(RichText::new(d.to_string()).monospace().size(17.0).color(color));
-        }
-    });
-    let text = match r.rec.score() {
-        Some(s) => lang.tr_fmt("initiative {0}", &[&s]),
-        None => crate::dice_ui::hits_text(lang, r.roll.hits, r.roll.glitch),
-    };
-    let color = match r.roll.glitch {
-        _ if r.rec.initiative.is_some() => p.text,
-        Glitch::None => p.text,
-        Glitch::Glitch => p.warning,
-        Glitch::Critical => p.bad,
-    };
-    ui.label(RichText::new(text).size(16.0).strong().color(color)).on_hover_text(r.line(lang));
 }
 
 #[cfg(test)]

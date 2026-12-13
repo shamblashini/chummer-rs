@@ -88,68 +88,7 @@ impl ImprovementsPanel {
 
     /// The custom improvements part of the tab. Returns true on a change.
     pub fn tab(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language) -> bool {
-        if ws_layout(ui) {
-            return self.ws_tab(ui, ch, store, lang);
-        }
-        let mut changed = false;
-        let groups = custom::groups(ch);
-        ui.horizontal(|ui| {
-            if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add Improvement"))).clicked() {
-                self.dialog = Some(Dialog::new(store, lang, ""));
-            }
-            ui.add(egui::TextEdit::singleline(&mut self.new_group).hint_text(lang.tr("Group")).desired_width(160.0));
-            if ui.add_enabled(!self.new_group.trim().is_empty(), egui::Button::new(lang.tr("Add Group"))).clicked() && ch.set(Command::AddImprovementGroup { name: self.new_group.clone() }) {
-                self.new_group.clear();
-                changed = true;
-            }
-        });
-        let listed = custom::listed(ch);
-        // Each group's rows, sorted by name; unknown groups go to the root.
-        let rows_of = |g: &str| -> Vec<usize> {
-            let mut v: Vec<usize> = listed
-                .iter()
-                .copied()
-                .filter(|&n| {
-                    let cg = &ch.improvements.list[n].custom_group;
-                    if g.is_empty() {
-                        cg.is_empty() || !groups.contains(cg)
-                    } else {
-                        cg == g
-                    }
-                })
-                .collect();
-            v.sort_by_cached_key(|&n| display_name(&ch.improvements.list[n]).to_lowercase());
-            v
-        };
-        let sections: Vec<(String, Vec<usize>)> = std::iter::once(String::new()).chain(groups.iter().cloned()).map(|g| { let r = rows_of(&g); (g, r) }).collect();
-        egui::ScrollArea::vertical().id_salt("custom_imps").max_height(ui.available_height() * 0.55).show(ui, |ui| {
-            for (g, rows) in &sections {
-                let title = if g.is_empty() { lang.tr("Selected Improvements") } else { g.clone() };
-                egui::CollapsingHeader::new(RichText::new(format!("{title} ({})", rows.len())).strong()).id_salt(("imp_group", g.as_str())).default_open(true).show(ui, |ui| {
-                    changed |= self.group_bar(ui, ch, store, lang, g);
-                    egui::Grid::new(("imp_rows", g.as_str())).striped(true).num_columns(5).spacing([10.0, 3.0]).show(ui, |ui| {
-                        for &n in rows {
-                            changed |= self.row(ui, ch, store, lang, n, &groups);
-                        }
-                    });
-                    if let Some(src) = self.notes.clone() {
-                        if let Some(n) = rows.iter().copied().find(|&n| ch.improvements.list[n].source_name == src && is_head(ch, n)) {
-                            ui.horizontal(|ui| {
-                                ui.label(lang.tr("Notes:"));
-                                let mut text = ch.improvements.list[n].notes.clone();
-                                if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(480.0)).changed() {
-                                    changed |= ch.set(Command::SetImprovementNotes { at: at(ch, n), notes: text });
-                                }
-                                if ui.small_button(crate::theme::glyph("✔")).clicked() {
-                                    self.notes = None;
-                                }
-                            });
-                        }
-                    }
-                });
-            }
-        });
-        changed
+        self.ws_tab(ui, ch, store, lang)
     }
 
     /// The Edit Improvement dialog for `i` (of type `t`).
@@ -359,95 +298,6 @@ impl ImprovementsPanel {
         changed
     }
 
-    /// Buttons for one group: add into it, enable/disable all, rename, delete.
-    fn group_bar(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, g: &str) -> bool {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            if !g.is_empty() && ui.small_button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add Improvement"))).clicked() {
-                self.dialog = Some(Dialog::new(store, lang, g));
-            }
-            if ui.small_button(lang.tr("Enable All")).clicked() {
-                changed |= ch.set(Command::SetImprovementGroupEnabled { group: g.to_owned(), on: true });
-            }
-            if ui.small_button(lang.tr("Disable All")).clicked() {
-                changed |= ch.set(Command::SetImprovementGroupEnabled { group: g.to_owned(), on: false });
-            }
-            if g.is_empty() {
-                return;
-            }
-            match &mut self.renaming {
-                Some((old, new)) if old == g => {
-                    ui.add(egui::TextEdit::singleline(new).desired_width(140.0));
-                    if ui.small_button(crate::theme::glyph("✔")).clicked() {
-                        let (old, new) = (old.clone(), new.clone());
-                        changed |= ch.set(Command::RenameImprovementGroup { old, new });
-                        self.renaming = None;
-                    }
-                    if ui.small_button(crate::theme::glyph("✖")).clicked() {
-                        self.renaming = None;
-                    }
-                }
-                _ => {
-                    if ui.small_button(lang.tr("Rename Location")).clicked() {
-                        self.renaming = Some((g.to_owned(), g.to_owned()));
-                    }
-                }
-            }
-            if ui.small_button(crate::theme::glyph("🗑")).on_hover_text(lang.tr("Remove")).clicked() {
-                self.confirm = Some(Confirm::Group(g.to_owned()));
-            }
-        });
-        changed
-    }
-
-    fn row(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, n: usize, groups: &[String]) -> bool {
-        let mut changed = false;
-        let i = ch.improvements.list[n].clone();
-        let mut on = i.enabled;
-        if ui.checkbox(&mut on, "").on_hover_text(lang.tr("Active")).changed() {
-            changed |= ch.set(Command::SetImprovementEnabled { at: at(ch, n), on });
-        }
-        let name = display_name(&i);
-        let label = if i.enabled { RichText::new(&name) } else { RichText::new(&name).weak() };
-        let resp = ui.label(label);
-        if !i.notes.is_empty() {
-            resp.on_hover_text(&i.notes);
-        }
-        let t = (!i.custom_id.is_empty()).then(|| custom::find_type(store, &i.custom_id)).flatten();
-        match &t {
-            Some(t) => ui.weak(type_name(lang, t)),
-            None => ui.weak(&i.source),
-        };
-        ui.label(summary(lang, &i));
-        ui.horizontal(|ui| {
-            let head = is_head(ch, n);
-            if head && i.custom && i.source == custom::SOURCE && t.is_some() && ui.small_button(crate::theme::glyph("✏")).on_hover_text(lang.tr("Edit Improvement")).clicked() {
-                self.open_edit(store, lang, &i, t.as_ref());
-            }
-            if head && ui.small_button(crate::theme::glyph("📝")).on_hover_text(lang.tr("Notes")).clicked() {
-                self.notes = if self.notes.as_deref() == Some(i.source_name.as_str()) { None } else { Some(i.source_name.clone()) };
-            }
-            if i.custom && !groups.is_empty() {
-                ui.menu_button(crate::theme::glyph("📁"), |ui| {
-                    for g in std::iter::once(String::new()).chain(groups.iter().cloned()) {
-                        let label = if g.is_empty() { lang.tr("Selected Improvements") } else { g.clone() };
-                        if crate::combo::selectable_label(ui, i.custom_group == g, label).clicked() {
-                            changed |= ch.set(Command::SetImprovementGroup { at: at(ch, n), group: g.clone() });
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(lang.tr("Group"));
-            }
-            if ui.small_button(crate::theme::glyph("🗑")).on_hover_text(lang.tr("Remove")).clicked() {
-                self.confirm = Some(Confirm::Improvement(i.source_name.clone(), name.clone()));
-            }
-        });
-        ui.end_row();
-        changed
-    }
-
     /// Whether the Create Improvement dialog or a confirmation is open.
     pub fn is_open(&self) -> bool {
         self.dialog.is_some() || self.confirm.is_some()
@@ -622,8 +472,4 @@ fn is_head(ch: &Character, n: usize) -> bool {
     ch.improvements.list.iter().position(|i| &i.source_name == src && (i.custom || !ch.improvements.list.iter().any(|j| &j.source_name == src && j.custom))) == Some(n)
 }
 
-/// Whether the Workspace layout is active (its widgets replace Classic's).
-fn ws_layout(ui: &egui::Ui) -> bool {
-    crate::theme::current(ui.ctx()).workspace_layout()
-}
 

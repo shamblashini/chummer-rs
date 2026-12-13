@@ -2,7 +2,7 @@
 //! sync state), sidebar (sections, undo/redo, settings, dark/light),
 //! budget strip, page, inspector, status bar, pop-out windows and the
 //! command palette. `App::workspace_update` draws a frame; the tool
-//! windows and dialogs are shared with Classic (`App::windows`).
+//! windows and dialogs are `App::windows`.
 
 use chummer_core::campaign::MemberKind;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke};
@@ -11,7 +11,7 @@ use super::palette::{self, Cmd, Entry, Kind, Target};
 use super::popout::{self, Panel, PopKey};
 use super::widgets::{self, Look};
 use super::{icons, DocKey, NavGroup, NavItem, PanelId, Section};
-use crate::theme::{self, Layout, ThemeKind};
+use crate::theme::{self, ThemeKind};
 use crate::view::CharacterView;
 use crate::{App, Home, Mdi};
 
@@ -166,7 +166,7 @@ impl App {
     }
 
     /// Go to a section of a document.
-    pub(super) fn ws_go(&mut self, doc: DocKey, s: Section) {
+    pub(crate) fn ws_go(&mut self, doc: DocKey, s: Section) {
         match doc {
             DocKey::Home => {
                 self.home = Some(if s == Section::DataBrowser { Home::MasterIndex } else { Home::Roster });
@@ -496,12 +496,9 @@ impl App {
                     if widgets::check(ui, &mut guided, &self.lang.tr("Guided creation")).changed() {
                         run = Some(Cmd::GuidedCreation);
                     }
-                    if ui.button(format!("{}  {}", icons::CIRCLE_HALF, self.lang.tr("Classic layout"))).on_hover_text(self.lang.tr("View → Appearance")).clicked() {
-                        run = Some(Cmd::ClassicLayout);
-                    }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let light = self.appearance.kind() == ThemeKind::WorkspaceLight;
+                    let light = self.appearance.kind() == ThemeKind::Light;
                     let dark_tip = self.lang.tr("Dark");
                     let light_tip = self.lang.tr("Light");
                     if let Some(i) = widgets::segmented(ui, &[(icons::MOON, &dark_tip), (icons::SUN, &light_tip)], usize::from(light), 26.0) {
@@ -996,14 +993,11 @@ impl App {
     /// Whether an app-wide tool panel (dice, initiative) is in its own
     /// window.
     pub(crate) fn ws_out(&self, panel: PanelId) -> bool {
-        self.appearance.layout == Layout::Workspace && self.ws.pops.is_out(PopKey::new(DocKey::Home, panel))
+        self.ws.pops.is_out(PopKey::new(DocKey::Home, panel))
     }
 
-    /// The pop-out button at the top of a tool window (Workspace only).
+    /// The pop-out button at the top of a tool window.
     pub(crate) fn ws_pop_button(&self, ui: &mut egui::Ui) -> bool {
-        if self.appearance.layout != Layout::Workspace {
-            return false;
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(self.lang.tr("Pop out into its own window")).clicked()).inner
     }
 
@@ -1054,8 +1048,8 @@ impl App {
                 Cmd::SaveAs | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => has,
                 Cmd::Undo => undo.is_some(),
                 Cmd::Redo => redo.is_some(),
-                Cmd::Dark => kind != ThemeKind::WorkspaceDark,
-                Cmd::Light => kind != ThemeKind::WorkspaceLight,
+                Cmd::Dark => kind != ThemeKind::Dark,
+                Cmd::Light => kind != ThemeKind::Light,
                 _ => true,
             };
             let title = match (c, undo, redo) {
@@ -1065,7 +1059,6 @@ impl App {
             };
             let (detail, keywords) = match c {
                 Cmd::Dark | Cmd::Light => (format!("{} · {}", lang.tr("View"), lang.tr("Appearance")), "theme workspace"),
-                Cmd::ClassicLayout => (format!("{} · {}", lang.tr("View"), lang.tr("Appearance")), "layout theme chummer"),
                 _ => (lang.tr(c.menu()), ""),
             };
             out.push(Entry { kind: Kind::Command, icon: c.icon(), title, detail, hint: c.shortcut().to_owned(), keywords: keywords.to_owned(), enabled, target: Target::Command(c) });
@@ -1156,9 +1149,8 @@ impl App {
             Cmd::Preferences => self.ux.show_prefs = true,
             Cmd::UserFolder => self.open_user_data_folder(),
             Cmd::CrashLogs => self.show_crash_logs(),
-            Cmd::Dark => self.set_appearance(ctx, self.appearance.with_kind(ThemeKind::WorkspaceDark)),
-            Cmd::Light => self.set_appearance(ctx, self.appearance.with_kind(ThemeKind::WorkspaceLight)),
-            Cmd::ClassicLayout => self.set_appearance(ctx, self.appearance.with_layout(Layout::Classic)),
+            Cmd::Dark => self.set_appearance(ctx, self.appearance.with_kind(ThemeKind::Dark)),
+            Cmd::Light => self.set_appearance(ctx, self.appearance.with_kind(ThemeKind::Light)),
             Cmd::GuidedCreation => self.set_guided(!crate::view::guided_preference()),
             Cmd::About => self.show_about = true,
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

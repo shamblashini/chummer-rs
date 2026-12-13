@@ -292,8 +292,7 @@ pub fn parse_panel(code: &str) -> Option<PanelId> {
 /// no dialog is open the last one wins. An open dialog stays put. The
 /// shell checks the window still exists with [`DialogHome::resolve`];
 /// dialogs draw only in the window for which [`DialogHome::here`] holds.
-/// The default (`None`) is the main window, so the Classic layout draws
-/// them where it always did.
+/// The default (`None`) is the main window.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DialogHome(Option<egui::ViewportId>);
 
@@ -624,7 +623,7 @@ mod tests {
         let main = egui::ViewportId::ROOT;
         let pop = viewport_id(PopKey::new(DocKey::Character(1), PanelId::Item));
         let mut h = DialogHome::default();
-        assert_eq!(h.viewport(), main, "the main window by default (Classic)");
+        assert_eq!(h.viewport(), main, "the main window by default");
         // A click in the pop-out: the next dialog opens there...
         h.press(pop, false);
         assert_eq!(h.viewport(), pop);

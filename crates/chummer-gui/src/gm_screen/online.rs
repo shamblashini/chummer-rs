@@ -544,21 +544,16 @@ impl GmScreen {
     }
 
     /// Players & invites: one invite (link) per player, with its state and
-    /// actions, and the members added by node id. Both layouts; `ws` picks
-    /// the Workspace look.
-    pub(crate) fn invites_ui(&mut self, ui: &mut egui::Ui, net: &mut Online, lang: &Language, status: &mut crate::pdf_ui::Status, ws: bool) {
+    /// actions, and the members added by node id.
+    pub(crate) fn invites_ui(&mut self, ui: &mut egui::Ui, net: &mut Online, lang: &Language, status: &mut crate::pdf_ui::Status) {
         let Some(o) = &self.online else { return };
         let v = self.online_view(net);
         let (form, shown, confirm) = (o.form.clone(), o.shown.clone(), o.confirm);
         let pal = crate::theme::ws(ui);
-        let (muted, accent, error, text) = if ws { (pal.muted, pal.accent, pal.error, pal.text) } else { (ui.visuals().weak_text_color(), crate::theme::accent(ui), ui.visuals().error_fg_color, ui.visuals().text_color()) };
+        let (muted, accent, error, text) = (pal.muted, pal.accent, pal.error, pal.text);
         let small = |t: String, c: Color32| RichText::new(t).size(11.5).color(c);
         let button = |ui: &mut egui::Ui, glyph: &str, label: &str| -> egui::Response {
-            if ws {
-                crate::workspace::widgets::button(ui, Some(glyph), label, crate::workspace::widgets::Look::Ghost, 22.0)
-            } else {
-                ui.small_button(label)
-            }
+            crate::workspace::widgets::button(ui, Some(glyph), label, crate::workspace::widgets::Look::Ghost, 22.0)
         };
         let mut todo: Option<InviteDo> = None;
         let mut form = form;
@@ -587,7 +582,7 @@ impl GmScreen {
             ));
             ui.horizontal(|ui| {
                 let yes = lang.tr("New campaign key");
-                let go = if ws { crate::workspace::widgets::button(ui, None, &yes, crate::workspace::widgets::Look::Primary, 22.0) } else { ui.button(RichText::new(&yes).color(error)) };
+                let go = crate::workspace::widgets::button(ui, None, &yes, crate::workspace::widgets::Look::Primary, 22.0);
                 if go.clicked() {
                     todo = Some(InviteDo::Do(Confirm::RotateKey));
                 }
@@ -597,7 +592,7 @@ impl GmScreen {
             });
         }
         if let Some(f) = form.as_mut() {
-            let frame = if ws { crate::workspace::widgets::card_frame(&pal) } else { egui::Frame::group(ui.style()) };
+            let frame = crate::workspace::widgets::card_frame(&pal);
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("gm_invite_form").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -635,11 +630,7 @@ impl GmScreen {
                 });
                 ui.horizontal(|ui| {
                     let ok = !f.label.trim().is_empty();
-                    let create = if ws {
-                        ui.add_enabled_ui(ok, |ui| crate::workspace::widgets::button(ui, Some(crate::workspace::icons::LINK), &lang.tr("Create link"), crate::workspace::widgets::Look::Primary, 24.0)).inner
-                    } else {
-                        ui.add_enabled(ok, egui::Button::new(lang.tr("Create link")))
-                    };
+                    let create = ui.add_enabled_ui(ok, |ui| crate::workspace::widgets::button(ui, Some(crate::workspace::icons::LINK), &lang.tr("Create link"), crate::workspace::widgets::Look::Primary, 24.0)).inner;
                     if create.clicked() {
                         todo = Some(InviteDo::Create);
                     }
@@ -733,7 +724,7 @@ impl GmScreen {
                     }
                     RowKey::Member(_) => {}
                 }
-                let remove = if ws { crate::workspace::widgets::icon_button(ui, crate::workspace::icons::TRASH, 22.0) } else { ui.small_button(lang.tr("Remove")) };
+                let remove = crate::workspace::widgets::icon_button(ui, crate::workspace::icons::TRASH, 22.0);
                 if remove.on_hover_text(lang.tr("Remove: take this player out of the campaign and the list")).clicked() {
                     todo = Some(InviteDo::Ask(Confirm::Remove(row.key)));
                 }
@@ -750,9 +741,9 @@ impl GmScreen {
                 };
                 ui.label(small(q, error));
                 ui.horizontal(|ui| {
-                    let go = if ws { crate::workspace::widgets::button(ui, None, &yes, crate::workspace::widgets::Look::Primary, 22.0) } else { ui.button(RichText::new(&yes).color(error)) };
+                    let go = crate::workspace::widgets::button(ui, None, &yes, crate::workspace::widgets::Look::Primary, 22.0);
                     // Asked just now: bring the question into view (the
-                    // Classic list scrolls).
+                    // list may scroll).
                     let id = egui::Id::new("gm_invite_confirm_shown");
                     if ui.ctx().data(|d| d.get_temp::<Confirm>(id)) != Some(c) {
                         ui.ctx().data_mut(|d| d.insert_temp(id, c));
@@ -849,62 +840,6 @@ impl GmScreen {
             Ok(()) => self.online_error = None,
             Err(e) => *status = Some((e, true)),
         }
-    }
-
-    /// The Online section at the top of the feed panel.
-    pub(super) fn online_panel(&mut self, ui: &mut egui::Ui, net: &mut Online, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], status: &mut crate::pdf_ui::Status) {
-        let v = self.online_view(net);
-        ui.horizontal(|ui| {
-            ui.label(crate::theme::strong(ui, lang.tr("Online")));
-            let mut on = v.serving;
-            let saved = self.path.is_some();
-            let r = ui.add_enabled(saved, egui::Checkbox::new(&mut on, lang.tr("Host online")));
-            let r = if saved { r.on_hover_text(lang.tr("Players connect to this app; changes sync live")) } else { r.on_disabled_hover_text(lang.tr("Save the campaign to a file first")) };
-            if r.changed() {
-                self.toggle_hosting(net, engine, views, on, status);
-            }
-        });
-        if let Some(e) = &self.online_error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
-        if !v.online {
-            ui.weak(lang.tr("Host the campaign to invite players. Their characters then sync with yours; every change is logged here."));
-            return;
-        }
-        match &v.relay {
-            Some(relay) => {
-                let relay = relay.clone().unwrap_or_else(|| lang.tr("connecting to the relay…"));
-                ui.label(RichText::new(lang.tr("Online: players can connect")).color(crate::theme::accent(ui)));
-                ui.weak(format!("{} {relay}", lang.tr("Relay:")));
-            }
-            None => {
-                ui.weak(lang.tr("Offline: changes for players wait in the mailbox"));
-            }
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!v.mail_busy, egui::Button::new(lang.tr("Check mail"))).on_hover_text(lang.tr("Collect changes players mailed while you were offline, and mail them yours")).clicked() {
-                self.ask_mail();
-            }
-        });
-        if v.mail_busy {
-            ui.weak(lang.tr("Checking mail…"));
-        } else if let Some((when, r)) = &v.mail {
-            match r {
-                Ok((f, h, s)) => ui.weak(lang.tr_fmt("Mail at {0}: {1} read, {2} applied, {3} sent", &[when, f, h, s])),
-                Err(e) => ui.colored_label(ui.visuals().error_fg_color, format!("{when}: {e}")),
-            };
-        }
-        egui::CollapsingHeader::new(RichText::new(lang.tr("Dice rolls")).strong()).id_salt("gm_roll_settings").show(ui, |ui| {
-            self.roll_settings_ui(ui, lang, false);
-            ui.weak(lang.tr(super::rolls::PLAYER_DICE));
-        });
-        egui::CollapsingHeader::new(RichText::new(lang.tr("Players & invites")).strong()).id_salt("gm_players_invites").default_open(true).show(ui, |ui| {
-            // Its own scroll area: the activity feed below keeps its room.
-            egui::ScrollArea::vertical().id_salt("gm_players_invites_scroll").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-                self.invites_ui(ui, net, lang, status, false);
-            });
-        });
-        ui.separator();
     }
 
     /// The "Played by" row of the member fields (online campaigns).

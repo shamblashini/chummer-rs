@@ -94,7 +94,7 @@ impl Wizard {
             dialog::check(ui, &mut self.guided, &lang.tr("Guided creation")).on_hover_text(lang.tr("Walk through character creation one step at a time"));
             dialog::buttons(ui, |ui| {
                 let ok = self.picker.ready(&settings);
-                let create = if dialog::ws(ui.ctx()) { ui.add_enabled_ui(ok, |ui| dialog::button(ui, &lang.tr("Create character"), true)).inner } else { ui.add_enabled(ok, crate::theme::primary_button(ui, lang.tr("Create character"))) };
+                let create = ui.add_enabled_ui(ok, |ui| dialog::button(ui, &lang.tr("Create character"), true)).inner;
                 if create.clicked() {
                     let p = &self.picker;
                     let spec = NewCharacter {

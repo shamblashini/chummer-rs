@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use chummer_core::paths;
 use eframe::egui;
 
-use crate::theme::{self, Layout};
+use crate::theme;
 
 pub const SETUP_DONE: &str = "setup_done";
 pub const CHECK_UPDATES: &str = "check_updates";
@@ -142,20 +142,12 @@ pub fn folder_list(lang: &chummer_core::lang::Language) -> Vec<(String, PathBuf)
 
 /// An "Open folder" button (a Workspace button in the Workspace layout).
 pub fn open_button(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, text: &str) -> egui::Response {
-    if theme::current(ui.ctx()).kind.layout() == Layout::Workspace {
-        crate::workspace::widgets::button(ui, Some(crate::workspace::icons::FOLDER_OPEN), &lang.tr(text), crate::workspace::widgets::Look::Secondary, 24.0)
-    } else {
-        ui.button(lang.tr(text))
-    }
+    crate::workspace::widgets::button(ui, Some(crate::workspace::icons::FOLDER_OPEN), &lang.tr(text), crate::workspace::widgets::Look::Secondary, 24.0)
 }
 
 /// A "Copy path" button; copies `dir` to the clipboard.
 fn copy_button(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, dir: &Path) {
-    let r = if theme::current(ui.ctx()).kind.layout() == Layout::Workspace {
-        crate::workspace::widgets::button(ui, Some(crate::workspace::icons::COPY), &lang.tr("Copy path"), crate::workspace::widgets::Look::Ghost, 24.0)
-    } else {
-        ui.button(lang.tr("Copy path"))
-    };
+    let r = crate::workspace::widgets::button(ui, Some(crate::workspace::icons::COPY), &lang.tr("Copy path"), crate::workspace::widgets::Look::Ghost, 24.0);
     if r.clicked() {
         ui.ctx().copy_text(dir.display().to_string());
     }
@@ -188,7 +180,6 @@ fn folders_ui(ui: &mut egui::Ui, lang: &chummer_core::lang::Language) -> Option<
 pub fn prefs_ui(ui: &mut egui::Ui, p: &mut Prefs, lang: &chummer_core::lang::Language) -> (Option<PrefsAction>, bool) {
     let mut changed = false;
     let mut action = None;
-    let workspace = theme::current(ui.ctx()).kind.layout() == Layout::Workspace;
     egui::Grid::new("prefs_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
         ui.label(lang.tr("Autosave every"));
         ui.horizontal(|ui| {
@@ -206,7 +197,7 @@ pub fn prefs_ui(ui: &mut egui::Ui, p: &mut Prefs, lang: &chummer_core::lang::Lan
         ui.weak(lang.tr("Saving over a file keeps its previous version; File → Restore backup… lists them."));
         ui.end_row();
         ui.label(lang.tr("Updates"));
-        changed |= if workspace { crate::workspace::widgets::check(ui, &mut p.check_updates, &lang.tr("Check for updates")).changed() } else { ui.checkbox(&mut p.check_updates, lang.tr("Check for updates")).changed() };
+        changed |= crate::workspace::widgets::check(ui, &mut p.check_updates, &lang.tr("Check for updates")).changed();
         ui.end_row();
     });
     ui.add_space(8.0);

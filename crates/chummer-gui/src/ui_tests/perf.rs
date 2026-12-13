@@ -1,7 +1,6 @@
 //! GUI frame times for the performance suite (docs/testing.md,
-//! "Performance tests"): every page of the heavy character in both
-//! layouts (steady frames, and the first frame after switching to the
-//! page), the catalog with a search typed, the GM screen with a campaign
+//! "Performance tests"): every page of the heavy character (steady
+//! frames, and the first frame after switching to the page), the catalog with a search typed, the GM screen with a campaign
 //! of six members, and the item tables of a large synthetic character
 //! (`chummer_bench::synth`). Headless, as the other UI tests.
 //!
@@ -23,7 +22,7 @@ use chummer_bench::{Record, Runner};
 use eframe::egui::{Event, Key, Modifiers, PointerButton};
 
 use super::{catalog_search, fixture, go_special, pages, scratch, Harness, WIDE};
-use crate::theme::{Layout, ThemeKind};
+use crate::theme::ThemeKind;
 use crate::view::Tab;
 use crate::workspace::Section;
 
@@ -40,13 +39,6 @@ fn slug(s: &str) -> String {
         }
     }
     out.trim_matches('_').to_owned()
-}
-
-fn layout_name(l: Layout) -> &'static str {
-    match l {
-        Layout::Workspace => "workspace",
-        Layout::Classic => "classic",
-    }
 }
 
 /// Times `n` frames one by one, after `warm` untimed ones.
@@ -170,15 +162,13 @@ fn perf_frames() {
     crate::trace::init();
     let mut r = Runner::new(quick, only);
     let heavy = slug(HEAVY.trim_end_matches(".chum5"));
-    for kind in [ThemeKind::WorkspaceDark, ThemeKind::Graphite] {
-        let layout = kind.layout();
-        let ln = layout_name(layout);
-        let prefix = format!("gui.frame.{ln}.");
-        let switch_prefix = format!("gui.switch.{ln}.");
-        if !(r.wants(&prefix) || r.wants(&switch_prefix) || r.wants(&format!("gui.first.{ln}.")) || (layout == Layout::Workspace && r.wants("gui.catalog."))) {
-            continue;
-        }
-        let mut h = Harness::new(kind);
+    // Names keep their "workspace" part from when there was a second
+    // layout, so earlier reports compare.
+    let ln = "workspace";
+    let prefix = format!("gui.frame.{ln}.");
+    let switch_prefix = format!("gui.switch.{ln}.");
+    if r.wants(&prefix) || r.wants(&switch_prefix) || r.wants(&format!("gui.first.{ln}.")) || r.wants("gui.catalog.") {
+        let mut h = Harness::new(ThemeKind::Dark);
         h.size = WIDE;
         let mut i = open_warm(&mut h, &fixture(HEAVY));
         let (mut all, mut first) = (Vec::new(), Vec::new());
@@ -228,7 +218,7 @@ fn perf_frames() {
             first_visits(&mut r, &mut h, &fixture(HEAVY), &first_prefix, if quick { 3 } else { 5 }, note);
             i = open_warm(&mut h, &fixture(HEAVY));
         }
-        if layout == Layout::Workspace && r.wants("gui.catalog.") {
+        if r.wants("gui.catalog.") {
             catalog(&mut r, &mut h, i, &heavy, warm, n);
         }
         // The GM screen with six members in the encounter, initiative rolled.
@@ -295,7 +285,7 @@ fn large(r: &mut Runner, warm: usize, n: usize) {
     let (mut ch, added) = chummer_bench::synth::large(&engine, ch);
     let path = scratch().join("perf-large.chum5");
     engine.save(&mut ch, &path).expect("save the large character");
-    let mut h = Harness::new(ThemeKind::WorkspaceDark);
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = WIDE;
     let about = format!("Serpent with {added} items added (chummer_bench::synth)");
     if r.wants("gui.large.first.") {

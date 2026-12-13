@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chummer_core::character::Character;
 use eframe::egui;
 
-use crate::theme::{self, Layout};
+use crate::theme;
 use crate::view::CharacterView;
 use crate::App;
 
@@ -641,7 +641,6 @@ impl App {
 
     /// "chummer-rs closed unexpectedly": reopen or discard the copies.
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
-        let workspace = theme::current(ctx).kind.layout() == Layout::Workspace;
         let crashed = self.ux.safety.crashed.clone();
         let log = crashed.iter().find_map(|c| c.crash_log.clone());
         let any_docs = crashed.iter().any(|c| !c.docs.is_empty());
@@ -657,12 +656,8 @@ impl App {
         let lang = &self.lang;
         egui::Modal::new(egui::Id::new("crash_recovery")).show(ctx, |ui| {
             ui.set_width(520.0);
-            if workspace {
-                let ws = theme::ws(ui);
-                ui.label(egui::RichText::new(lang.tr("chummer-rs closed unexpectedly")).font(crate::workspace::widgets::bold(17.0)).color(ws.text));
-            } else {
-                ui.heading(lang.tr("chummer-rs closed unexpectedly"));
-            }
+            let ws = theme::ws(ui);
+            ui.label(egui::RichText::new(lang.tr("chummer-rs closed unexpectedly")).font(crate::workspace::widgets::bold(17.0)).color(ws.text));
             ui.add_space(4.0);
             ui.label(if log.is_some() { lang.tr("It ran into an error and had to close. A crash log was written.") } else { lang.tr("It did not shut down normally last time.") });
             ui.add_space(8.0);
@@ -674,11 +669,7 @@ impl App {
                     for (c, t) in crashed.iter().zip(ticks.iter_mut()) {
                         for (d, on) in c.docs.iter().zip(t.iter_mut()) {
                             ui.horizontal(|ui| {
-                                if workspace {
-                                    crate::workspace::widgets::check(ui, on, &d.name);
-                                } else {
-                                    ui.checkbox(on, &d.name);
-                                }
+                                crate::workspace::widgets::check(ui, on, &d.name);
                                 ui.weak(crate::backups::age(d.saved, now, lang));
                             });
                             let where_ = d.original.as_ref().map_or_else(|| lang.tr("never saved"), |p| p.display().to_string());
@@ -694,16 +685,16 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let primary = if any_docs { lang.tr("Reopen selected") } else { lang.tr("OK") };
-                let reopen = if workspace { crate::workspace::widgets::button(ui, None, &primary, crate::workspace::widgets::Look::Primary, 28.0) } else { ui.add(crate::theme::primary_button(ui, primary)) };
+                let reopen = crate::workspace::widgets::button(ui, None, &primary, crate::workspace::widgets::Look::Primary, 28.0);
                 if reopen.clicked() {
                     choice = Some(Choice::Reopen);
                 }
                 if any_docs {
-                    let discard = if workspace { crate::workspace::widgets::button(ui, None, &lang.tr("Discard"), crate::workspace::widgets::Look::Secondary, 28.0) } else { ui.button(lang.tr("Discard")) };
+                    let discard = crate::workspace::widgets::button(ui, None, &lang.tr("Discard"), crate::workspace::widgets::Look::Secondary, 28.0);
                     if discard.clicked() {
                         choice = Some(Choice::Discard);
                     }
-                    let later = if workspace { crate::workspace::widgets::button(ui, None, &lang.tr("Decide later"), crate::workspace::widgets::Look::Ghost, 28.0) } else { ui.button(lang.tr("Decide later")) };
+                    let later = crate::workspace::widgets::button(ui, None, &lang.tr("Decide later"), crate::workspace::widgets::Look::Ghost, 28.0);
                     if later.on_hover_text(lang.tr("Keep the copies and ask again next time")).clicked() {
                         choice = Some(Choice::Later);
                     }

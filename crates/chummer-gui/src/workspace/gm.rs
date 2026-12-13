@@ -289,7 +289,7 @@ impl GmScreen {
         action
     }
 
-    /// The Add menu (both layouts): character files, a critter, PACKS
+    /// The Add menu: character files, a critter, PACKS
     /// NPCs, open characters.
     pub(super) fn add_menu(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, views: &mut [CharacterView], _status: &mut Status) {
         if ui.button(lang.tr("Character file (copy into the campaign)…")).clicked() {
@@ -930,7 +930,7 @@ impl GmScreen {
                 if r.changed() {
                     todo.push(CardDo::Push(on));
                 }
-                if let Some(o) = open.and_then(|o| super::rolls::open_check(ui, lang, true, o)) {
+                if let Some(o) = open.and_then(|o| super::rolls::open_check(ui, lang, o)) {
                     todo.push(CardDo::RollOpenly(o));
                 }
             });
@@ -1132,7 +1132,7 @@ impl GmScreen {
         }
         ui.add_space(4.0);
         ui.separator();
-        self.invites_ui(ui, env.net, lang, env.status, true);
+        self.invites_ui(ui, env.net, lang, env.status);
     }
 
     fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {
