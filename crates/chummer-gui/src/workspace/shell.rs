@@ -710,10 +710,12 @@ impl App {
                 v.ws_clear_selected();
             }
         }
-        if !v.ws_creating() {
+        // The Karma & Nuyen page shows the same, larger.
+        let on_karma_page = v.ws_tab() == crate::view::Tab::Karma;
+        if !v.ws_creating() && !on_karma_page {
             Panel::inspector(key(PanelId::Ledger), &lang.tr("Karma & Nuyen")).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_ledger_panel(ui, &engine, lang));
         }
-        let title = if v.ws_creating() { lang.tr("Karma Summary") } else { lang.tr("Other Info") };
+        let title = if v.ws_creating() { lang.tr("Karma Summary") } else { lang.tr("Stats") };
         Panel::inspector(key(PanelId::Summary), &title).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_summary(ui, lang, roll));
         let undo = v.doc().undo_label().map(str::to_owned);
         let mut do_undo = false;

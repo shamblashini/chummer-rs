@@ -17,6 +17,9 @@ use crate::workspace::icons;
 use crate::workspace::palette::{Entry, Kind, Raise, Target};
 use crate::workspace::widgets::{self, Look};
 
+/// Ledger rows the inspector shows; the Karma & Nuyen page has them all.
+const INSPECTOR_LEDGER_ROWS: usize = 8;
+
 /// The date part of a ledger entry's ISO date.
 fn day(date: &str) -> &str {
     date.split('T').next().unwrap_or(date)
@@ -101,7 +104,8 @@ impl CharacterView {
     /// The ledger, newest first, filtered All / Karma / Nuyen; entries
     /// that can be undone have an Undo button (it refunds by the rules).
     /// `compact` leaves out the date column (the inspector).
-    pub(crate) fn ws_ledger(&mut self, ui: &mut egui::Ui, lang: &Language, compact: bool) -> bool {
+    pub(crate) fn ws_ledger(&mut self, ui: &mut egui::Ui, lang: &Language, limit: Option<usize>) -> bool {
+        let compact = limit.is_some();
         let ws = theme::ws(ui);
         let entries = career::entries(&self.doc);
         let all = lang.tr("All");
@@ -125,6 +129,10 @@ impl CharacterView {
             ui.label(RichText::new(lang.tr("No entries yet. Career-mode spending and income appear here.")).size(12.0).color(ws.muted));
             return false;
         }
+        let total = shown.len();
+        let shown: Vec<&career::ExpenseEntry> = shown.into_iter().take(limit.unwrap_or(usize::MAX)).collect();
+        let mut show_all = false;
+        let shown_count = shown.len();
         let can_undo = self.doc.created;
         let mut undo = None;
         widgets::table_frame(&ws).show(ui, |ui| {
@@ -176,7 +184,19 @@ impl CharacterView {
         if let Some(g) = undo {
             self.action = Some(CareerAction::Undo(g));
         }
-        ui.label(RichText::new(lang.tr("Undo refunds by the rules; it is written to the ledger.")).size(11.0).color(ws.muted));
+        if total > shown_count {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(lang.tr_fmt("Latest {0} of {1}", &[&shown_count, &total])).size(11.0).color(ws.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    show_all = widgets::button(ui, Some(icons::ARROW_RIGHT), &lang.tr("Full ledger"), Look::Ghost, 22.0).clicked();
+                });
+            });
+        } else {
+            ui.label(RichText::new(lang.tr("Undo refunds by the rules; it is written to the ledger.")).size(11.0).color(ws.muted));
+        }
+        if show_all {
+            self.ws_go(crate::workspace::Section::Page(crate::view::Tab::Karma));
+        }
         false
     }
 
@@ -188,20 +208,38 @@ impl CharacterView {
     }
 
     fn ledger_panel_inner(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) -> bool {
+        let ws = theme::ws(ui);
         let mut changed = false;
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        self.ws_karma_tiles(ui, engine, lang, 2);
+        // What there is to spend, large; the rest as aligned rows.
+        let gap = 6.0;
+        let w = (ui.available_width() - gap) / 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            widgets::tile(ui, &lang.tr("Karma"), &self.doc.karma.to_string(), true, w);
+            widgets::tile(ui, &lang.tr("Nuyen"), &format::nuyen(self.doc.nuyen), true, w);
+        });
         ui.add_space(4.0);
+        let rep = career::reputation_for(engine, &self.doc);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::stat_row(ui, &lang.tr("Career Karma"), &career::career_karma(&self.doc).to_string(), false);
+        widgets::stat_row(ui, &lang.tr("Street Cred"), &rep.street_cred.to_string(), false);
+        widgets::stat_row(ui, &lang.tr("Notoriety"), &rep.notoriety.to_string(), false);
+        widgets::stat_row(ui, &lang.tr("Public Awareness"), &rep.public_awareness.to_string(), false);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_space(6.0);
         let mut open = self.ws_build.adding;
-        if widgets::button(ui, Some(if open { icons::CARET_DOWN } else { icons::PLUS }), &lang.tr("Add entry"), Look::Secondary, 24.0).clicked() {
+        let label = if open { lang.tr("Close entry") } else { lang.tr("Add karma or nuyen…") };
+        if widgets::wide_button(ui, Some(if open { icons::CARET_UP } else { icons::PLUS }), &label, Look::Secondary, 26.0).clicked() {
             open = !open;
         }
         self.ws_build.adding = open;
         if open {
             changed |= self.ws_manual_entry(ui, lang, true);
         }
-        ui.add_space(4.0);
-        changed |= self.ws_ledger(ui, lang, true);
+        ui.add_space(6.0);
+        changed |= self.ws_ledger(ui, lang, Some(INSPECTOR_LEDGER_ROWS));
+        let _ = ws;
         changed
     }
 

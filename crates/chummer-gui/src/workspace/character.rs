@@ -393,33 +393,93 @@ impl CharacterView {
         let mut changed = false;
         match self.budget.clone() {
             Some(b) => {
+                // Spent / available, as in the budget strip; red when over.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let row = |ui: &mut egui::Ui, label: &str, (total, used): (i32, i32)| {
-                    let left = total - used;
-                    widgets::stat_row(ui, &lang.tr(label), &format!("{left} / {total}"), left > 0);
+                    let ws = theme::ws(ui);
+                    let color = if used > total { ws.error } else if used < total { ws.accent } else { ws.text };
+                    widgets::stat_row_color(ui, &lang.tr(label), &format!("{used} / {total}"), color);
                 };
                 row(ui, "Karma", b.karma);
                 row(ui, "Attribute Points", b.attribute_points);
                 row(ui, "Special points", b.special_points);
                 row(ui, "Skill Points", b.skill_points);
-                row(ui, "Skill Group Points", b.skill_group_points);
+                if b.skill_group_points.0 > 0 || b.skill_group_points.1 > 0 {
+                    row(ui, "Skill Group Points", b.skill_group_points);
+                }
                 row(ui, "Knowledge Points", b.knowledge_points);
                 row(ui, "Contact Points", b.contact_points);
                 if b.free_spells.0 > 0 {
                     row(ui, "Free Spells", b.free_spells);
                 }
-                widgets::stat_row(ui, &lang.tr("Positive Qualities"), &format!("{} / {}", b.positive_quality_karma, b.quality_limit), false);
-                widgets::stat_row(ui, &lang.tr("Negative Qualities"), &format!("{} / {}", b.negative_quality_karma, b.quality_limit), false);
-                widgets::stat_row(ui, &lang.tr("Nuyen left"), &format::nuyen(b.nuyen_left()), false);
+                ui.add_space(6.0);
+                row(ui, "Positive Qualities", (b.quality_limit, b.positive_quality_karma));
+                row(ui, "Negative Qualities", (b.quality_limit, b.negative_quality_karma));
+                ui.add_space(6.0);
+                widgets::stat_row(ui, &lang.tr("Nuyen left"), &format::nuyen(b.nuyen_left()), b.nuyen_left() > 0.0);
             }
             None => {
-                changed |= self.other_info(ui, lang, roll);
-                ui.add_space(4.0);
+                self.ws_stats(ui, lang);
+                ui.add_space(6.0);
                 egui::CollapsingHeader::new(lang.s("String_SpellDefense")).id_salt("ws_spell_defense").show(ui, |ui| {
                     changed |= self.spell_defense(ui, lang);
                 });
+                let _ = roll;
             }
         }
         changed
+    }
+
+    /// Inspector, career: the derived values in labelled groups, labels
+    /// left and values right-aligned on the panel's full width.
+    fn ws_stats(&self, ui: &mut egui::Ui, lang: &Language) {
+        let ws = theme::ws(ui);
+        let s = &self.sheet;
+        let dice = |base: i32, d: i32| format!("{base} + {d}d6");
+        let mut groups: Vec<(String, Vec<(String, String)>)> = vec![
+            (
+                lang.tr("Condition"),
+                vec![
+                    (lang.tr("Physical CM"), s.physical_cm.to_string()),
+                    (lang.tr("Stun CM"), s.stun_cm.to_string()),
+                    (lang.tr("Armor"), s.armor.to_string()),
+                    (lang.tr("Essence"), format::essence(s.essence, self.rules.essence_decimals)),
+                ],
+            ),
+            (
+                lang.tr("Initiative"),
+                vec![
+                    (lang.tr("Physical"), dice(s.initiative, s.initiative_dice)),
+                    (lang.tr("Matrix cold-sim"), dice(s.matrix_cold_initiative, s.matrix_cold_dice)),
+                    (lang.tr("Matrix hot-sim"), dice(s.matrix_hot_initiative, s.matrix_hot_dice)),
+                ],
+            ),
+            (lang.tr("Limits"), vec![(lang.tr("Physical"), s.limit_physical.to_string()), (lang.tr("Mental"), s.limit_mental.to_string()), (lang.tr("Social"), s.limit_social.to_string())]),
+            (
+                lang.tr("Other"),
+                vec![
+                    (lang.tr("Composure"), s.composure.to_string()),
+                    (lang.tr("Judge Intentions"), s.judge_intentions.to_string()),
+                    (lang.tr("Lift and Carry"), s.lift_carry.to_string()),
+                    (lang.tr("Memory"), s.memory.to_string()),
+                ],
+            ),
+        ];
+        if self.doc.mag_enabled() {
+            groups[1].1.insert(1, (lang.tr("Astral"), dice(s.astral_initiative, s.astral_initiative_dice)));
+            groups[2].1.push((lang.tr("Astral"), s.limit_astral.to_string()));
+        }
+        for (n, (caption, rows)) in groups.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(8.0);
+            }
+            ui.label(widgets::overline(caption, &ws));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (label, value) in rows {
+                widgets::stat_row(ui, label, value, false);
+            }
+            ui.spacing_mut().item_spacing.y = 4.0;
+        }
     }
 
     /// Inspector: this session's changes (the inspector scrolls; a

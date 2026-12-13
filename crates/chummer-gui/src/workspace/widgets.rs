@@ -86,13 +86,16 @@ pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: 
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let hovered = enabled && resp.hovered();
+        // Disabled: a flat button with muted text, readable (a faded
+        // primary fill hides its own label).
         let (fill, stroke, color) = match look {
+            _ if !enabled => (if look == Look::Ghost { Color32::TRANSPARENT } else { ws.raised }, if look == Look::Ghost { Stroke::NONE } else { Stroke::new(1.0_f32, ws.divider) }, ws.muted),
             Look::Primary => (if hovered { ws.primary.gamma_multiply(0.9) } else { ws.primary }, Stroke::new(1.0_f32, ws.primary), ws.on_primary),
             Look::Secondary => (if hovered { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if hovered { ws.control } else { ws.divider }), ws.text),
             Look::Ghost => (if hovered { ws.hover } else { Color32::TRANSPARENT }, Stroke::NONE, if hovered { ws.text } else { ws.muted }),
             Look::Outline => (if hovered { ws.selection } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, ws.primary), ws.accent),
         };
-        let alpha = if enabled { 1.0 } else { 0.5 };
+        let alpha = 1.0;
         let painter = ui.painter();
         painter.rect(rect, CornerRadius::same(5), fill.gamma_multiply(alpha), Stroke::new(stroke.width, stroke.color.gamma_multiply(alpha)), StrokeKind::Inside);
         let mut x = rect.left() + pad;
@@ -368,11 +371,17 @@ pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// A label and a monospace value on one 20px line.
 pub fn stat_row(ui: &mut Ui, label: &str, value: &str, accent: bool) {
     let ws = theme::ws(ui);
+    stat_row_color(ui, label, value, if accent { ws.accent } else { ws.text });
+}
+
+/// [`stat_row`] with the value in `color`.
+pub fn stat_row_color(ui: &mut Ui, label: &str, value: &str, color: Color32) {
+    let ws = theme::ws(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(20.0);
         ui.label(RichText::new(label).size(12.0).color(ws.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(mono(value, 12.5, if accent { ws.accent } else { ws.text }));
+            ui.label(mono(value, 12.5, color));
         });
     });
 }

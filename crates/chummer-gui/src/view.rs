@@ -604,78 +604,22 @@ impl CharacterView {
 
     // ----- right-hand panel -----
 
-    /// Resources and derived values (Chummer's "Other Info").
-    fn other_info(&mut self, ui: &mut egui::Ui, lang: &Language, roll: &mut Option<u32>) -> bool {
-        let mut changed = false;
-        let s = &self.sheet;
-        egui::Grid::new("resources").num_columns(2).show(ui, |ui| {
-            ui.label(lang.tr("Karma"));
-            let mut karma = self.doc.karma;
-            if ui.add(egui::DragValue::new(&mut karma).speed(0.2)).changed() {
-                changed |= self.doc.set(Command::SetKarma { value: karma });
-            }
-            ui.end_row();
-            ui.label(lang.tr("Nuyen"));
-            let mut nuyen = self.doc.nuyen;
-            if ui.add(egui::DragValue::new(&mut nuyen).speed(10.0).max_decimals(2).suffix("¥")).changed() {
-                changed |= self.doc.set(Command::SetNuyen { value: nuyen });
-            }
-            ui.end_row();
-            ui.label(lang.tr("Essence"));
-            ui.strong(format::essence(s.essence, self.rules.essence_decimals));
-            ui.end_row();
-        });
-        ui.separator();
-        let stat = |ui: &mut egui::Ui, label: &str, value: String| {
-            ui.label(label);
-            ui.label(RichText::new(value).monospace());
-            ui.end_row();
-        };
-        egui::Grid::new("derived").num_columns(2).striped(true).show(ui, |ui| {
-            stat(ui, &lang.tr("Physical CM"), s.physical_cm.to_string());
-            stat(ui, &lang.tr("Stun CM"), s.stun_cm.to_string());
-            stat(ui, &lang.tr("Initiative"), format!("{} + {}d6", s.initiative, s.initiative_dice));
-            stat(ui, &lang.tr("Astral"), format!("{} + {}d6", s.astral_initiative, s.astral_initiative_dice));
-            stat(ui, &lang.tr("Matrix cold-sim"), format!("{} + {}d6", s.matrix_cold_initiative, s.matrix_cold_dice));
-            stat(ui, &lang.tr("Matrix hot-sim"), format!("{} + {}d6", s.matrix_hot_initiative, s.matrix_hot_dice));
-            stat(ui, &lang.tr("Physical limit"), s.limit_physical.to_string());
-            stat(ui, &lang.tr("Mental limit"), s.limit_mental.to_string());
-            stat(ui, &lang.tr("Social limit"), s.limit_social.to_string());
-            if self.doc.mag_enabled() {
-                stat(ui, &lang.tr("Astral limit"), s.limit_astral.to_string());
-            }
-            stat(ui, &lang.tr("Armor"), s.armor.to_string());
-            if self.doc.created {
-                stat(ui, &lang.tr("Career Karma"), career::career_karma(&self.doc).to_string());
-            }
-            stat(ui, &lang.tr("Composure"), s.composure.to_string());
-            stat(ui, &lang.tr("Judge Intentions"), s.judge_intentions.to_string());
-            stat(ui, &lang.tr("Lift and Carry"), s.lift_carry.to_string());
-            stat(ui, &lang.tr("Memory"), s.memory.to_string());
-        });
-        ui.add_space(6.0);
-        if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("🎲")), lang.tr("Open Dice Roller"))).clicked() {
-            *roll = Some(6);
-        }
-        changed
-    }
-
-    /// Damage tracks side by side, the wound penalty and Edge (Chummer's
-    /// "Condition Monitor").
-    /// Chummer's Spell Defense tab: each pool with the counterspelling dice
-    /// added in parentheses.
+    /// Chummer's Spell Defense: each pool, with the counterspelling dice
+    /// added after an arrow.
     fn spell_defense(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        egui::Grid::new("spell_defense").num_columns(2).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-            ui.label(lang.s("Label_CounterspellingDice"));
-            ui.add(egui::DragValue::new(&mut self.counterspelling).range(0..=100));
-            ui.end_row();
-            for (key, pool) in chummer_core::calc::spell_defense(&self.doc, &self.sheet) {
-                ui.label(lang.s(key));
-                let text = if self.counterspelling == 0 { pool.to_string() } else { format!("{pool} ({})", pool + self.counterspelling) };
-                ui.label(RichText::new(text).monospace());
-                ui.end_row();
-            }
+        let ws = crate::theme::ws(ui);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(lang.s("Label_CounterspellingDice")).size(12.0).color(ws.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::workspace::widgets::num_stepper(ui, "counterspelling", &mut self.counterspelling, 0, 100, &lang.tr("Fewer dice"), &lang.tr("More dice"));
+            });
         });
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (key, pool) in chummer_core::calc::spell_defense(&self.doc, &self.sheet) {
+            let text = if self.counterspelling == 0 { pool.to_string() } else { format!("{pool} → {}", pool + self.counterspelling) };
+            crate::workspace::widgets::stat_row(ui, &lang.s(key), &text, self.counterspelling > 0);
+        }
         false
     }
 

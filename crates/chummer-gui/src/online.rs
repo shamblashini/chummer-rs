@@ -245,7 +245,7 @@ impl Online {
                 ui.weak(lang.tr("An invite link is for one player: the first device that joins with it keeps it."));
                 ui.horizontal(|ui| {
                     let ready = parsed.is_ok() && !name.trim().is_empty();
-                    if ui.add_enabled(ready, crate::theme::primary_button(ui, lang.tr("Join"))).on_disabled_hover_text(lang.tr("Paste an invite link and enter your name")).clicked() {
+                    if crate::theme::primary_button_enabled(ui, ready, lang.tr("Join")).on_disabled_hover_text(lang.tr("Paste an invite link and enter your name")).clicked() {
                         match self.join(&link, &name, engine) {
                             Ok(_) => {
                                 *status = Some((lang.tr("Joined. Your characters appear on the start screen once the GM gives them to you."), false));

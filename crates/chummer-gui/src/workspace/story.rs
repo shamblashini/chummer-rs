@@ -24,6 +24,52 @@ fn text_area(ui: &mut egui::Ui, id: &str, text: &mut String, rows: usize) -> egu
     r.expect("drawn")
 }
 
+/// The name of the character's element with this guid ("Hawk Eye",
+/// "Perception (Hearing)"), for tables that would otherwise show the
+/// guid itself.
+fn guid_name(ch: &chummer_core::character::Character, guid: &str) -> Option<String> {
+    let looks_like_guid = guid.len() == 36 && guid.chars().filter(|c| *c == '-').count() == 4;
+    if !looks_like_guid {
+        return None;
+    }
+    let e = find_any(ch, guid)?;
+    let name = e.get("name");
+    let extra = e.get("extra");
+    Some(match (name.is_empty(), extra.is_empty()) {
+        (true, _) => return None,
+        (false, true) => name,
+        (false, false) => format!("{name} ({extra})"),
+    })
+}
+
+/// The element with this guid: an item (indexed), or anything else that
+/// has one (limit modifiers, mentor spirits, metamagics...).
+fn find_any<'a>(ch: &'a chummer_core::character::Character, guid: &str) -> Option<&'a chummer_core::xml::Element> {
+    fn walk<'a>(e: &'a chummer_core::xml::Element, guid: &str) -> Option<&'a chummer_core::xml::Element> {
+        if e.get_eq_ignore_case("guid", guid) {
+            return Some(e);
+        }
+        e.elements().find_map(|c| walk(c, guid))
+    }
+    if guid.is_empty() {
+        return None;
+    }
+    chummer_core::items::edit::find(ch, guid).or_else(|| walk(&ch.doc, guid))
+}
+
+/// An improvement's target, by name when it is a guid.
+fn improvement_target(ch: &chummer_core::character::Character, i: &chummer_core::improvement::Improvement) -> String {
+    guid_name(ch, &i.improved_name).unwrap_or_else(|| i.improved_name.clone())
+}
+
+/// Where an improvement comes from: "Quality · Hawk Eye".
+fn improvement_source(ch: &chummer_core::character::Character, i: &chummer_core::improvement::Improvement) -> String {
+    match guid_name(ch, &i.source_name) {
+        Some(n) => format!("{} · {n}", i.source),
+        None => i.source.clone(),
+    }
+}
+
 impl CharacterView {
     /// Limits and the improvements that modify them.
     pub(super) fn ws_limits(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
@@ -49,16 +95,29 @@ impl CharacterView {
         }
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &[140.0, 0.0, 60.0, 110.0, 140.0]);
-            let caps = lang.tr_all(["Type", "Target", "Value", "Source", "Condition"]);
+            let widths = widgets::table_columns(ui, &[90.0, 0.0, 60.0, 220.0, 220.0]);
+            let caps = lang.tr_all(["Limit", "Modifier", "Bonus", "From", "Condition"]);
             let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
             widgets::table_header(ui, &caps, &widths);
             for (n, i) in mods.into_iter().enumerate() {
                 let ink = if imps.applies(i) { ws.text } else { ws.muted };
-                let cells = [(i.kind.clone(), ink), (i.improved_name.clone(), ink), (chummer_core::improvement::fmt_num(i.val), ws.accent), (i.source.clone(), ws.muted), (i.condition.clone(), ws.muted)];
+                // A LimitModifier names its <limitmodifier> element; the
+                // others (PhysicalLimit, ...) say the limit in their type.
+                let el = find_any(&self.doc, &i.improved_name);
+                let limit = match el.map(|e| e.get("limit")).filter(|l| !l.is_empty()) {
+                    Some(l) => lang.tr(&l),
+                    None => lang.tr(i.kind.trim_end_matches("Limit")),
+                };
+                let what = el.map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| lang.tr("Limit bonus"));
+                let condition = if i.condition.is_empty() { el.map(|e| e.get("condition")).unwrap_or_default() } else { i.condition.clone() };
+                let bonus = format!("{}{}", if i.val > 0.0 { "+" } else { "" }, chummer_core::improvement::fmt_num(i.val));
+                let cells = [(limit, ink), (what, ink), (bonus, ws.accent), (improvement_source(&self.doc, i), ws.muted), (condition, ws.muted)];
                 widgets::table_row(ui, ("limit", n), false, 26.0, |ui| {
                     for ((t, c), w) in cells.into_iter().zip(&widths) {
-                        widgets::cell(ui, *w, 26.0, |ui| ui.add(egui::Label::new(RichText::new(t).size(12.0).color(c)).truncate()));
+                        widgets::cell(ui, *w, 26.0, |ui| {
+                            let tip = t.clone();
+                            ui.add(egui::Label::new(RichText::new(t).size(12.0).color(c)).truncate()).on_hover_text(tip)
+                        });
                     }
                 });
             }
@@ -219,7 +278,7 @@ impl CharacterView {
         }
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &[150.0, 0.0, 56.0, 56.0, 70.0, 100.0, 120.0]);
+            let widths = widgets::table_columns(ui, &[190.0, 0.0, 52.0, 44.0, 64.0, 230.0, 110.0]);
             let caps = lang.tr_all(["Type", "Target", "Value", "Aug", "Min/Max", "Source", "Condition"]);
             let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
             widgets::table_header(ui, &caps, &widths);
@@ -227,10 +286,16 @@ impl CharacterView {
             for (n, i) in imps.list.iter().enumerate() {
                 let ink = if imps.applies(i) { ws.text } else { ws.muted };
                 let minmax = if i.min != 0.0 || i.max != 0.0 { format!("{}/{}", i.min, i.max) } else { String::new() };
-                let cells = [(i.kind.clone(), ink), (i.improved_name.clone(), ink), (num(i.val), ws.accent), (num(i.aug), ws.accent), (minmax, ws.muted), (i.source.clone(), ws.muted), (i.condition.clone(), ws.muted)];
+                let cells = [(i.kind.clone(), ink), (improvement_target(&self.doc, i), ink), (num(i.val), ws.accent), (num(i.aug), ws.accent), (minmax, ws.muted), (improvement_source(&self.doc, i), ws.muted), (i.condition.clone(), ws.muted)];
                 widgets::table_row(ui, ("imp", n), false, 24.0, |ui| {
                     for ((t, c), w) in cells.into_iter().zip(&widths) {
-                        widgets::cell(ui, *w, 24.0, |ui| ui.add(egui::Label::new(RichText::new(t).size(12.0).color(c)).truncate()));
+                        widgets::cell(ui, *w, 24.0, |ui| {
+                            let tip = t.clone();
+                            let r = ui.add(egui::Label::new(RichText::new(t).size(12.0).color(c)).truncate());
+                            if !tip.is_empty() {
+                                r.on_hover_text(tip);
+                            }
+                        });
                     }
                 });
             }
@@ -266,7 +331,7 @@ impl CharacterView {
             changed |= self.ws_manual_entry(ui, lang, false);
         }
         ui.add_space(4.0);
-        changed |= self.ws_ledger(ui, lang, false);
+        changed |= self.ws_ledger(ui, lang, None);
         changed
     }
 }

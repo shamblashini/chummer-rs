@@ -40,7 +40,15 @@ impl LifestyleEditor {
         let guid = self.selected.clone().unwrap_or_default();
         let Some(l) = lifestyles.iter().find(|l| l.get("guid") == guid) else { return false };
         let mut changed = false;
-        egui::CollapsingHeader::new(RichText::new(cx.lang.tr("Edit Lifestyle")).strong()).id_salt("lifestyle_ed").default_open(true).show(ui, |ui| {
+        {
+            let ws = crate::theme::ws(ui);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(cx.lang.tr("Edit lifestyle")).font(crate::workspace::widgets::bold(13.0)).color(ws.text));
+                if lifestyles.len() == 1 {
+                    ui.label(RichText::new(l.get("name")).size(12.0).color(ws.muted));
+                }
+            });
+            ui.add_space(2.0);
             if lifestyles.len() > 1 {
                 crate::combo::Combo::from_id_salt("lifestyle_pick").selected_text(l.get("name")).width(260.0).show_ui(ui, |ui| {
                     for x in &lifestyles {
@@ -54,7 +62,7 @@ impl LifestyleEditor {
             changed |= self.options_ui(ui, ch, l, cx.lang, status);
             ui.add_space(6.0);
             changed |= self.qualities_ui(ui, ch, cx, l, status);
-        });
+        }
         changed
     }
 
@@ -66,13 +74,15 @@ impl LifestyleEditor {
         let advanced = o.style != "Standard";
         let mut pay_month = false;
         egui::Grid::new(("lifestyle_opts", &guid)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(lang.tr("Name"));
-            ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(240.0));
+            let muted = crate::theme::ws(ui).muted;
+            let label = |ui: &mut egui::Ui, t: String| ui.label(RichText::new(t).size(12.0).color(muted));
+            label(ui, lang.tr("Name"));
+            crate::workspace::widgets::text_field(ui, &mut o.name, "", 260.0);
             ui.end_row();
-            ui.label(lang.tr("Base lifestyle"));
+            label(ui, lang.tr("Base lifestyle"));
             ui.label(l.get("baselifestyle"));
             ui.end_row();
-            ui.label(lang.tr("Type"));
+            label(ui, lang.tr("Type"));
             crate::combo::Combo::from_id_salt(("lifestyle_type", &guid)).selected_text(lang.tr(&o.style)).show_ui(ui, |ui| {
                 for s in STYLES {
                     crate::combo::selectable_value(ui, &mut o.style, (*s).to_owned(), lang.tr(s));
@@ -84,7 +94,7 @@ impl LifestyleEditor {
                 "Week" => (lang.tr("Weeks"), lang.tr("week")),
                 _ => (lang.tr("Months"), lang.tr("month")),
             };
-            ui.label(&unit);
+            label(ui, unit.clone());
             ui.horizontal(|ui| {
                 if ch.created {
                     // Career: more months are paid for one at a time.
@@ -104,16 +114,17 @@ impl LifestyleEditor {
                 }
             });
             ui.end_row();
-            ui.label(lang.tr("Roommates"));
+            label(ui, lang.tr("Roommates"));
             ui.add_enabled_ui(!o.trust_fund, |ui| count(ui, "roommates", &mut o.roommates, 0, 20, &lang.tr("Roommates"), lang));
             ui.end_row();
-            ui.label(lang.tr("Percentage paid"));
+            label(ui, lang.tr("Percentage paid"));
             ui.add(egui::DragValue::new(&mut o.percentage).range(0.0..=100.0).suffix(" %"));
             ui.end_row();
             ui.label("");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut o.split_cost_with_roommates, lang.tr("Split cost with roommates"));
-                ui.checkbox(&mut o.trust_fund, lang.tr("Trust Fund"));
+                ui.spacing_mut().item_spacing.x = 14.0;
+                crate::workspace::widgets::check(ui, &mut o.split_cost_with_roommates, &lang.tr("Split cost with roommates"));
+                crate::workspace::widgets::check(ui, &mut o.trust_fund, &lang.tr("Trust Fund"));
             });
             ui.end_row();
             for (label, v, max, base) in [
@@ -121,7 +132,7 @@ impl LifestyleEditor {
                 (lang.tr("Neighborhood"), &mut o.area, max_area, l.get_i32("basearea").unwrap_or(0)),
                 (lang.tr("Security"), &mut o.security, max_security, l.get_i32("basesecurity").unwrap_or(0)),
             ] {
-                ui.label(&label);
+                ui.label(RichText::new(&label).size(12.0).color(muted));
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(advanced && max > 0, |ui| count(ui, &label, v, 0, max, &label, lang)).response.on_disabled_hover_text(if advanced { lang.tr("At the base lifestyle's limit") } else { lang.tr("Only advanced lifestyles buy points") });
                     ui.weak(lang.tr_fmt("base {0}, up to +{1}", &[&base, &max]));
@@ -129,11 +140,11 @@ impl LifestyleEditor {
                 ui.end_row();
             }
             if l.get_bool("allowbonuslp").unwrap_or(false) {
-                ui.label(lang.tr("Bonus LP"));
+                ui.label(RichText::new(lang.tr("Bonus LP")).size(12.0).color(muted));
                 ui.add_enabled_ui(advanced, |ui| count(ui, "bonus_lp", &mut o.bonus_lp, 0, 20, &lang.tr("Bonus LP"), lang));
                 ui.end_row();
             }
-            ui.label(lang.tr("Cost"));
+            ui.label(RichText::new(lang.tr("Cost")).size(12.0).color(muted));
             let monthly = lifestyle::monthly_cost(ch, l);
             ui.strong(lang.tr_fmt("{0} per {1} · {2} total", &[&format::nuyen(monthly), &per, &format::nuyen(lifestyle::total_cost(ch, l))]));
             ui.end_row();

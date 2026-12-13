@@ -138,7 +138,7 @@ impl KitForm {
             }
             ui.horizontal(|ui| {
                 let kit = self.kit.as_ref().and_then(|(n, c)| packs::find_kit(&self.doc, n, c));
-                if ui.add_enabled(kit.is_some(), crate::theme::primary_button(ui, lang.tr("Add"))).clicked() {
+                if crate::theme::primary_button_enabled(ui, kit.is_some(), lang.tr("Add")).clicked() {
                     let kit = kit.expect("enabled");
                     let name = if self.name.trim().is_empty() { self.kit.as_ref().map(|k| k.0.clone()).unwrap_or_default() } else { self.name.trim().to_owned() };
                     out = Some(Some(KitRequest { kit_xml: kit.to_xml_string(), metatype: self.metatype.clone(), name, count: self.count }));

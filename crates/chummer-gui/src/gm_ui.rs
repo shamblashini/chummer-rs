@@ -183,7 +183,7 @@ impl CritterWizard {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(self.selected.is_some(), crate::theme::primary_button(ui, lang.tr("Create Critter"))).clicked() {
+                if crate::theme::primary_button_enabled(ui, self.selected.is_some(), lang.tr("Create Critter")).clicked() {
                     let o = options.iter().find(|o| Some(&o.id) == self.selected.as_ref());
                     let spec = NewCritter {
                         settings_id: settings.key(),
@@ -518,7 +518,7 @@ impl SpellDesigner {
             }
             ui.horizontal(|ui| {
                 let label = if ch.created { lang.tr_fmt("Create Spell ({0} karma)", &[&chummer_core::career::spell_karma_cost(engine, ch, "Spells")]) } else { lang.tr("Create Spell") };
-                if ui.add_enabled(custom_spell::problems(d).is_empty(), crate::theme::primary_button(ui, label)).clicked() {
+                if crate::theme::primary_button_enabled(ui, custom_spell::problems(d).is_empty(), label).clicked() {
                     add = true;
                 }
                 if ui.button(lang.tr("Cancel")).clicked() {

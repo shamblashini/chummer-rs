@@ -2954,7 +2954,7 @@ fn campaign_preset_resolves_and_is_read_only() {
     h.app.active = h.app.views.len() - 1;
     h.app.home = None;
     h.frames(3);
-    assert!(h.find_text("Cannot Find Settings File").is_some(), "{kind:?}: the control shows the warning: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Settings file “") && t.ends_with("not found")).is_some(), "{kind:?}: the control shows the warning: {:?}", h.on_screen());
     h.app.views.pop();
     h.app.active = 0;
 
@@ -2963,7 +2963,7 @@ fn campaign_preset_resolves_and_is_read_only() {
     h.app.views.push(crate::view::CharacterView::new(ch, &engine));
     h.app.active = h.app.views.len() - 1;
     h.frames(3);
-    assert!(h.find_text("Cannot Find Settings File").is_none(), "{kind:?}: no warning: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Settings file “") && t.ends_with("not found")).is_none(), "{kind:?}: no warning: {:?}", h.on_screen());
     assert!(h.find_where(|t| t.contains("Custom data this settings file uses is not installed: GM Secret Data")).is_some(), "{kind:?}: the missing custom data is named: {:?}", h.on_screen());
 
     // The Character Settings window.
@@ -3001,7 +3001,7 @@ fn campaign_preset_resolves_and_is_read_only() {
     assert!(engine.remove_campaign_presets(&scope));
     h.app.show_settings = false;
     h.frames(3);
-    assert!(h.find_text("Cannot Find Settings File").is_some(), "{kind:?}: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Settings file “") && t.ends_with("not found")).is_some(), "{kind:?}: {:?}", h.on_screen());
     let _ = std::fs::remove_file(made.file.as_ref().unwrap());
     let _ = std::fs::remove_file(dir.join(&key));
     engine.reload_settings().unwrap();

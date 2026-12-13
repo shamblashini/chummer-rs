@@ -296,8 +296,8 @@ impl CharacterView {
         let cost = if career_mode { self.career_costs(engine).specialization(&self.doc, &s.guid) } else { None };
         let can = s.total_base > 0 && own.is_none() && (!career_mode || cost.is_some_and(|c| self.doc.karma >= c));
         let hint = match cost {
-            Some(c) => lang.tr_fmt("Add a specialization ({0} karma)", &[&c]),
-            None => lang.tr("Add a specialization"),
+            Some(c) => lang.tr_fmt("Specialization · {0} k", &[&c]),
+            None => lang.tr("Specialization"),
         };
         let id = egui::Id::new(("spec_box", &s.guid));
         let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();

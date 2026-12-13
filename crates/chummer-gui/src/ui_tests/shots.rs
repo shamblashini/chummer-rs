@@ -19,17 +19,23 @@ fn shots() {
     let mut h = Harness::new(kind);
     h.size = Vec2::new(std::env::var("CHUMMER_SHOT_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1600.0), std::env::var("CHUMMER_SHOT_H").ok().and_then(|v| v.parse().ok()).unwrap_or(1000.0));
     let size = h.size;
-    h.shot(&format!("{tag}-00-home"));
-    h.app.home = Some(Home::MasterIndex);
-    h.shot(&format!("{tag}-01-master-index"));
-    h.app.home = None;
+    if std::env::var_os("CHUMMER_SHOT_ONLY").is_none() {
+        h.shot(&format!("{tag}-00-home"));
+        h.app.home = Some(Home::MasterIndex);
+        h.shot(&format!("{tag}-01-master-index"));
+        h.app.home = None;
+    }
     let names = std::env::var("CHUMMER_SHOT_FIXTURES").unwrap_or_else(|_| "Munin_Career.chum5,Mittens Chargen.chum5".into());
     for name in names.split(',') {
         let i = h.open(&fixture(name.trim()));
         h.app.active = i;
         h.app.home = None;
         let who = slug(name.trim_end_matches(".chum5"));
+        let only: Vec<String> = std::env::var("CHUMMER_SHOT_ONLY").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
         for (n, s) in pages(&h, i).into_iter().enumerate() {
+            if !only.is_empty() && !only.iter().any(|o| slug(s.label()).contains(o.as_str())) {
+                continue;
+            }
             match s {
                 Section::Page(_) | Section::Gear(_) | Section::Review => {
                     let id = h.app.views[i].ws_id();
@@ -43,6 +49,9 @@ fn shots() {
             h.frames(3);
             h.shot(&format!("{tag}-{who}-{n:02}-{}", slug(s.label())));
         }
+    }
+    if std::env::var_os("CHUMMER_SHOT_ONLY").is_some() {
+        return;
     }
     // Tool windows over the last character.
     for (name, f) in [("dice", (|a: &mut App| a.show_dice = true) as fn(&mut App)), ("settings", |a| a.show_settings = true), ("prefs", |a| a.ux.show_prefs = true), ("print", |a| a.show_print = true), ("sources", |a| a.show_sources = true), ("initiative", |a| a.show_initiative = true)] {

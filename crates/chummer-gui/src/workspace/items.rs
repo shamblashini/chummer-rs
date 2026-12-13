@@ -266,15 +266,14 @@ impl CharacterView {
         }
     }
 
-    /// "3 items · Essence 5.45" and the like, in the toolbar.
+    /// The money there is to spend, in the toolbar ("Nuyen left 2,290¥").
+    /// The table counts the items; the essence card shows the essence.
     fn ws_page_note(&self, sec: &Sec, lang: &Language) -> String {
-        let count = self.doc.doc.child(sec.container).map_or(0, |c| c.children_named(sec.item).count());
-        let items = lang.tr_fmt("{0} items", &[&count]);
         match sec.container {
-            "cyberwares" => format!("{items} · {} {}", lang.tr("Essence"), format::essence(self.sheet.essence, self.rules.essence_decimals)),
+            "cyberwares" => String::new(),
             _ => match &self.budget {
-                Some(b) => format!("{items} · {} {}", lang.tr("Nuyen left"), format::nuyen(b.nuyen_left())),
-                None => format!("{items} · {}", format::nuyen(self.doc.nuyen)),
+                Some(b) => format!("{} {}", lang.tr("Nuyen left"), format::nuyen(b.nuyen_left())),
+                None => format!("{} {}", lang.tr("Nuyen available"), format::nuyen(self.doc.nuyen)),
             },
         }
     }

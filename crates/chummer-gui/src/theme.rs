@@ -285,6 +285,10 @@ impl Theme {
         let wr = CornerRadius::same(self.widget_radius);
         let sw = self.stroke_width;
         v.override_text_color = None;
+        // Disabled widgets stay readable (egui's 0.5 makes muted text
+        // nearly invisible on the dark ground); they are told apart by
+        // their muted ink and flat look.
+        v.disabled_alpha = 0.7;
         v.weak_text_color = Some(p.weak);
         v.hyperlink_color = p.accent;
         v.faint_bg_color = p.stripe;
@@ -483,6 +487,17 @@ pub fn strong(ui: &egui::Ui, text: impl Into<String>) -> egui::RichText {
 pub fn primary_button(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'static> {
     let p = current(ui.ctx()).palette;
     egui::Button::new(strong(ui, text).color(p.on_primary)).fill(p.primary).stroke(Stroke::new(1.0_f32, p.primary))
+}
+
+/// [`primary_button`] when `enabled`; otherwise a plain button, so the
+/// disabled main action keeps readable text instead of a faded fill.
+pub fn primary_button_enabled(ui: &mut egui::Ui, enabled: bool, text: impl Into<String>) -> egui::Response {
+    if enabled {
+        let b = primary_button(ui, text);
+        ui.add(b)
+    } else {
+        ui.add_enabled(false, egui::Button::new(strong(ui, text)))
+    }
 }
 
 /// A dice pool as a clickable chip.
