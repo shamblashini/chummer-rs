@@ -3244,3 +3244,29 @@ fn export_to_chummer_shows_the_notice_first() {
     assert!(h.app.io.ask_export.is_none());
     assert!(h.find_where(|t| t.contains("not to the Chummer5a team")).is_none());
 }
+
+/// Relationships: Move Up and Move Down are on the drag handle's
+/// right-click menu, and Move Up moves the contact (the handle found is
+/// the last contact's).
+#[test]
+fn contact_handle_menu_moves() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Relationships));
+    h.frames(3);
+    let names = |h: &Harness| chummer_core::contacts::of_type(h.app.views[h.app.active].ch(), chummer_core::contacts::ContactType::Contact).iter().map(|c| c.get("name")).collect::<Vec<_>>();
+    let before = names(&h);
+    let handle = h.find_text(crate::workspace::icons::DOTS_SIX_VERTICAL).expect("a drag handle");
+    let pos = handle.center();
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![Event::PointerMoved(pos)]);
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    h.frames(2);
+    assert!(h.find_text("Move Up").is_some() && h.find_text("Move Down").is_some(), "the menu: {:?}", h.on_screen());
+    h.click_text("Move Up");
+    h.frames(2);
+    let after = names(&h);
+    let n = before.len();
+    assert_eq!((after[n - 2].clone(), after[n - 1].clone()), (before[n - 1].clone(), before[n - 2].clone()), "the last contact moved up");
+}

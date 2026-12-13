@@ -603,7 +603,11 @@ impl App {
         let folded = self.views[i].ws_inspector_folded(width);
         // Narrow windows: hidden until something is picked that it shows
         // (an item, a stat), so a click on a row never seems to do nothing.
-        let picked = self.views[i].ws_has_item() || self.views[i].ws_selected().is_some();
+        // Also kept: At the table rolls into it, and creation without the
+        // guide has its Issues and Finish creation only there.
+        let v = &self.views[i];
+        let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
+        let picked = v.ws_has_item() || v.ws_selected().is_some() || at_table || (v.ws_creating() && !v.guided());
         let shown = self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked);
         if !folded && shown {
         egui::SidePanel::right("ws_inspector").default_width(320.0).min_width(240.0).max_width(560.0).resizable(true).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {

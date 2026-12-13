@@ -415,12 +415,16 @@ impl RelationshipsPanel {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let id = egui::Id::new(("contact_drag", guid));
-            ui.dnd_drag_source(id, DragContact(guid.to_owned()), |ui| {
-                ui.add_sized([18.0, 16.0], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
-            })
-            .response
-            .on_hover_text(lang.tr("Drag to reorder; right-click to move up or down"))
-            .context_menu(|ui| {
+            let handle = ui
+                .dnd_drag_source(id, DragContact(guid.to_owned()), |ui| {
+                    ui.add_sized([18.0, 16.0], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
+                })
+                .response;
+            // The drag source only senses drags: a click area on top of it
+            // takes the right-click (egui finds click and drag targets
+            // separately, so dragging still works).
+            let menu = ui.interact(handle.rect, id.with("menu"), egui::Sense::click());
+            menu.on_hover_text(lang.tr("Drag to reorder; right-click to move up or down")).context_menu(|ui| {
                 if ui.add_enabled(index > 0, egui::Button::new(lang.tr("Move Up"))).clicked() {
                     changed |= ch.set(Command::MoveContactStep { contact: guid.to_owned(), up: true });
                     ui.close();
