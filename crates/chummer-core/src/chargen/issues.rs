@@ -155,7 +155,7 @@ impl IssueKind {
             KnowledgePointsLeft => "{0} Knowledge Skill points left to spend",
             MultipleSpecializations => "{0} has more than one specialization",
             TooManyNativeLanguages => "Too many Language Knowledge Skills listed as Native. Current: {0} Maximum: {1}",
-            NativeLanguagesLeft => "{0} more native language(s) can be chosen",
+            NativeLanguagesLeft => "Native languages you can still add: {0}",
             KarmaOver => "{0} Karma overspent",
             KarmaCarryOver => "{0} Karma left, only {1} carries over to career mode",
             NuyenOver => "{0} over your Nuyen total",

@@ -39,23 +39,28 @@ pub fn panel(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
 }
 
 fn local(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
+    use crate::workspace::{icons, widgets};
     let mut changed = false;
-    ui.horizontal(|ui| {
-        if ui.add_enabled(doc.can_undo(), egui::Button::new(lang.tr("Undo"))).on_hover_text(doc.undo_label().unwrap_or_default()).clicked() {
-            changed |= doc.undo().is_some();
-        }
-        if ui.add_enabled(doc.can_redo(), egui::Button::new(lang.tr("Redo"))).on_hover_text(doc.redo_label().unwrap_or_default()).clicked() {
-            changed |= doc.redo().is_some();
-        }
-    });
     let Some(session): Option<&Session> = doc.session() else { return changed };
-    ui.weak(lang.tr_fmt("Changes this session: {0}", &[&session.version()]));
-    ui.separator();
     if session.log().is_empty() && !session.can_redo() {
-        ui.weak(lang.tr("No changes yet."));
+        // Nothing to undo or redo: one line, no buttons that do nothing.
+        ui.weak(lang.tr("No changes yet this session."));
         earlier(ui, doc, lang);
         return changed;
     }
+    let count = session.version();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if doc.can_undo() && widgets::button(ui, Some(icons::ARROW_U_UP_LEFT), &lang.tr("Undo"), widgets::Look::Secondary, 24.0).on_hover_text(doc.undo_label().unwrap_or_default()).clicked() {
+            changed |= doc.undo().is_some();
+        }
+        if doc.can_redo() && widgets::button(ui, Some(icons::ARROW_U_UP_RIGHT), &lang.tr("Redo"), widgets::Look::Secondary, 24.0).on_hover_text(doc.redo_label().unwrap_or_default()).clicked() {
+            changed |= doc.redo().is_some();
+        }
+        ui.weak(lang.tr_fmt("Changes this session: {0}", &[&count]));
+    });
+    let Some(session): Option<&Session> = doc.session() else { return changed };
+    ui.add_space(4.0);
     egui::Grid::new("history").num_columns(2).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
         // Undone entries first (the next Redo nearest the live ones).
         for e in session.redo_entries() {

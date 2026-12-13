@@ -141,7 +141,8 @@ impl CharacterView {
             let widths = widgets::table_columns(ui, &spec);
             let caps: Vec<String> = if compact { vec![lang.tr("Reason"), lang.tr("Amount"), String::new()] } else { lang.tr_all(["Date", "Reason", "Karma", "Nuyen", ""]).into_iter().collect() };
             let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
-            widgets::table_header(ui, &caps, &widths);
+            let right: &[bool] = if compact { &[false, true, false] } else { &[false, false, true, true, false] };
+            widgets::table_header_aligned(ui, &caps, &widths, right);
             for e in shown {
                 let is_karma = e.kind == ExpenseType::Karma;
                 let amount = if is_karma { format!("{}{}", if e.amount > 0.0 { "+" } else { "" }, improvement::fmt_num(e.amount).replace('-', "−")) } else { format!("{}{}", if e.amount > 0.0 { "+" } else { "" }, format::nuyen(e.amount).replace('-', "−")) };
@@ -153,22 +154,23 @@ impl CharacterView {
                         widgets::cell(ui, next(), 26.0, |ui| ui.label(RichText::new(day(&e.date)).size(11.5).color(ws.muted)));
                     }
                     widgets::cell(ui, next(), 26.0, |ui| {
-                        let r = ui.add(egui::Label::new(RichText::new(&e.reason).size(12.0).color(ws.text)).truncate());
+                        let reason = e.reason.replace(" -> ", " → ");
+                        let r = ui.add(egui::Label::new(RichText::new(&reason).size(12.0).color(ws.text)).truncate()).on_hover_text(&reason);
                         if compact {
                             r.on_hover_text(day(&e.date));
                         }
                     });
                     if compact {
-                        widgets::cell(ui, next(), 26.0, |ui| ui.label(widgets::mono(amount.clone(), 12.0, color)));
+                        widgets::cell(ui, next(), 26.0, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(widgets::mono(amount.clone(), 12.0, color))));
                     } else {
                         widgets::cell(ui, next(), 26.0, |ui| {
                             if is_karma {
-                                ui.label(widgets::mono(amount.clone(), 12.0, color));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(widgets::mono(amount.clone(), 12.0, color)));
                             }
                         });
                         widgets::cell(ui, next(), 26.0, |ui| {
                             if !is_karma {
-                                ui.label(widgets::mono(amount.clone(), 12.0, color));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(widgets::mono(amount.clone(), 12.0, color)));
                             }
                         });
                     }

@@ -240,7 +240,15 @@ impl CharacterView {
         let mode = if self.doc.created {
             format!("{} · {}", lang.tr("Career"), lang.tr_fmt("{0} karma", &[&career::career_karma(&self.doc)]))
         } else {
-            let method = self.settings.as_ref().map(|s| s.build_method()).unwrap_or_else(|| self.doc.field("buildmethod"));
+            // The character's own build method (as the Attributes page
+            // says); its settings file's only when the save has none.
+            let saved = self.doc.field("buildmethod");
+            let method = if saved.is_empty() { self.settings.as_ref().map(|s| s.build_method()).unwrap_or_default() } else { saved };
+            let method = match method.as_str() {
+                "SumtoTen" => lang.tr("Sum-to-Ten"),
+                "" => lang.tr("Priority"),
+                m => lang.tr(m),
+            };
             format!("{} · {}", lang.tr("Creation"), method)
         };
         Header { initials: initials(&name), name, about, mode }
@@ -402,7 +410,7 @@ impl CharacterView {
                 };
                 row(ui, "Karma", b.karma);
                 row(ui, "Attribute Points", b.attribute_points);
-                row(ui, "Special points", b.special_points);
+                row(ui, "Special Points", b.special_points);
                 row(ui, "Skill Points", b.skill_points);
                 if b.skill_group_points.0 > 0 || b.skill_group_points.1 > 0 {
                     row(ui, "Skill Group Points", b.skill_group_points);

@@ -870,12 +870,22 @@ pub fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -
 
 /// A table's header row: small uppercase captions, a line under it.
 pub fn table_header(ui: &mut Ui, captions: &[&str], widths: &[f32]) {
+    table_header_aligned(ui, captions, widths, &[]);
+}
+
+/// [`table_header`] with the captions of number columns (`right[i]`)
+/// right-aligned over their values.
+pub fn table_header_aligned(ui: &mut Ui, captions: &[&str], widths: &[f32], right: &[bool]) {
     let ws = theme::ws(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
         ui.add_space(ROW_PAD);
-        for (c, w) in captions.iter().zip(widths) {
-            cell(ui, *w, 24.0, |ui| ui.label(overline(c, &ws)));
+        for (i, (c, w)) in captions.iter().zip(widths).enumerate() {
+            if right.get(i).copied().unwrap_or(false) {
+                cell(ui, *w, 24.0, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(overline(c, &ws))));
+            } else {
+                cell(ui, *w, 24.0, |ui| ui.label(overline(c, &ws)));
+            }
         }
     });
     hline(ui, ws.divider);

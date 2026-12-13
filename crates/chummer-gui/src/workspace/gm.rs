@@ -316,7 +316,7 @@ impl GmScreen {
         let open: Vec<usize> = (0..views.len()).filter(|&i| views[i].campaign_member.is_none()).collect();
         if !open.is_empty() {
             ui.separator();
-            ui.weak(lang.tr("Open characters:"));
+            ui.weak(lang.tr("Add an open character"));
             for i in open {
                 if ui.button(views[i].ch().display_name()).clicked() {
                     ui.close();

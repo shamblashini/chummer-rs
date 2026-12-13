@@ -734,7 +734,7 @@ impl App {
         // The button stays visible below the scrolling options.
         workspace::dialog::with_footer(ui, "character_sheet", |ui| go = workspace::dialog::button(ui, &self.lang.tr("Open sheet"), true).clicked(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(self.lang.tr("Character Sheet:"));
+                ui.label(self.lang.tr("Sheet"));
                 crate::combo::Combo::from_id_salt("sheet").selected_text(self.print_sheet.clone()).width(320.0).show_ui(ui, |ui| {
                     for (name, _) in &sheets {
                         crate::combo::selectable_value(ui, &mut self.print_sheet, name.clone(), name);

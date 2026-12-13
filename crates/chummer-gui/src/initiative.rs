@@ -79,7 +79,7 @@ impl Tracker {
         });
         if !open_characters.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.weak(lang.tr("Open characters:"));
+                ui.weak(lang.tr("Add an open character"));
                 for c in open_characters {
                     if ui.small_button(format!("+ {}", c.name)).clicked() {
                         self.add(c.name.clone(), c.base, c.dice, c.boosts.clone());

@@ -180,7 +180,7 @@ impl CharacterView {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(lang.tr("Alias:")).size(12.0).color(ws.muted));
+            ui.label(RichText::new(lang.tr("Alias")).size(12.0).color(ws.muted));
             let mut alias = self.doc.field("alias");
             if widgets::text_field(ui, &mut alias, "", 180.0).changed() {
                 changed |= self.doc.set(Command::SetField { key: "alias".into(), value: alias });
@@ -206,7 +206,7 @@ impl CharacterView {
             if let Some(b) = &self.budget {
                 let nuyen = b.nuyen.0;
                 ui.add_space(6.0);
-                ui.label(RichText::new(lang.tr("Nuyen:")).size(12.0).color(ws.muted));
+                ui.label(RichText::new(lang.tr("Karma for nuyen")).size(12.0).color(ws.muted));
                 let mut bp = self.doc.doc.get_i32("nuyenbp").unwrap_or(0);
                 let max = self.settings.as_ref().map_or(10, |s| s.int("nuyenmaxbp", 10));
                 if widgets::stepper(ui, "nuyenbp", &mut bp, 0, max, &lang.tr("Lower"), &lang.tr("Raise")) {
@@ -538,7 +538,7 @@ impl CharacterView {
         let other = vec![
             row("Armor", s.armor.to_string(), false),
             row("Essence", format::essence(s.essence, self.rules.essence_decimals), false),
-            row("CM Penalty:", s.wound_modifier.to_string(), s.wound_modifier != 0),
+            row("CM Penalty", s.wound_modifier.to_string(), s.wound_modifier != 0),
         ];
         let cards = [(lang.tr("Limits"), limits), (lang.tr("Initiative"), init), (lang.tr("Condition Monitor"), condition), (lang.tr("Pools"), pools), (lang.tr("Other"), other)];
         let gap = 8.0;
