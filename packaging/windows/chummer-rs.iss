@@ -9,6 +9,10 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+; Windows file versions are numbers only: 0.8.0 for 0.8.0-delta.1.
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist\chummer-rs"
 #endif
@@ -43,7 +47,7 @@ AppPublisher=chummer-rs
 AppPublisherURL=https://github.com/shamblashini/chummer-rs
 AppSupportURL=https://github.com/shamblashini/chummer-rs/issues
 AppUpdatesURL=https://github.com/shamblashini/chummer-rs/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 DefaultDirName={autopf}\{#ChannelDir}
 DefaultGroupName={#ChannelName}
 DisableProgramGroupPage=yes

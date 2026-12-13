@@ -233,9 +233,12 @@ impl GmScreen {
         let url: ServerUrl = s.url.parse().map_err(|e| format!("The campaign's server address is not valid: {e}"))?;
         let public: ServerUrl = if s.public_url.trim().is_empty() { url.clone() } else { s.public_url.parse().map_err(|e| format!("{e}"))? };
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
-        // The server in this app: running again before the GM connects.
-        if net.local.is_none() && url.host().starts_with("127.0.0.1") {
-            let _ = net.start_local_server(engine);
+        // The server in this app hosts it: running again before the GM
+        // connects.
+        if net.local.is_none() && url.host().starts_with("127.0.0.1") && net.local_server_has(&campaign) {
+            if let Err(e) = net.start_local_server(engine) {
+                self.notice = Some((e, true));
+            }
         }
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
@@ -274,7 +277,12 @@ impl GmScreen {
                 if !c.is_admin() {
                     return Err(format!("This device is not an admin of {}: add the server in Online Settings with its setup key.", url.host()));
                 }
-                c.server_request(chummer_net::wire::ServerRequest::CreateCampaign { id, name: name.clone() }).await.map_err(|e| e.to_string())?;
+                // Made on an earlier try that broke off: go on with it.
+                match c.server_request(chummer_net::wire::ServerRequest::CreateCampaign { id, name: name.clone() }).await {
+                    Ok(_) => {}
+                    Err(chummer_net::NetError::Remote(e)) if e == chummer_sync::server::ALREADY_ON_SERVER => {}
+                    Err(e) => return Err(e.to_string()),
+                }
                 // Join as GM, then upload the characters and the presets.
                 let ask = |m: ClientMessage| {
                     let c = &c;
@@ -294,7 +302,12 @@ impl GmScreen {
                 ask(ClientMessage::Admin(AdminRequest::SetRollSettings(roll_settings))).await?;
                 for (m, ch) in chars {
                     let snapshot = tokio::task::spawn_blocking(move || chummer_core::command::snapshot(&ch)).await.map_err(|e| e.to_string())?;
-                    ask(ClientMessage::Admin(AdminRequest::AddCharacter { id: character_id(m), owner: None, snapshot })).await?;
+                    match ask(ClientMessage::Admin(AdminRequest::AddCharacter { id: character_id(m), owner: None, snapshot })).await {
+                        Err(e) if e.starts_with(chummer_sync::hub::ALREADY) => {}
+                        other => {
+                            other?;
+                        }
+                    }
                 }
                 Ok(ServerLink { url: url.to_string(), public_url: if public == url { String::new() } else { public.to_string() }, campaign: id.to_string() })
             })
@@ -309,6 +322,7 @@ impl GmScreen {
         Some(r.and_then(|link| {
             self.campaign.server = Some(link);
             self.dirty = true;
+            self.save_now = true;
             self.go_online(net, engine, views)
         }))
     }
@@ -380,6 +394,30 @@ impl GmScreen {
                 Event::Denied(d) => *status = Some((format!("The campaign's server refused: {d}"), true)),
                 Event::Membership | Event::Updated(_) | Event::Removed(_) => docs = true,
                 _ => {}
+            }
+        }
+        // Who plays what, as the server says (a claimed invite, a change
+        // from another GM device): into the campaign file, unless a change
+        // made here is still on its way (that one wins).
+        {
+            let GmScreen { online, campaign, dirty, .. } = &mut *self;
+            let o = online.as_mut().expect("online");
+            if let Some(r) = o.session.try_replica() {
+                if let Some(ms) = r.membership() {
+                    for info in &ms.characters {
+                        let Some(mid) = member_id(&info.id) else { continue };
+                        let server = info.owner.map(|p| p.to_string());
+                        let Some(slot) = o.signature.iter_mut().find(|(x, _)| *x == mid) else { continue };
+                        let Some(m) = campaign.member_mut(mid) else { continue };
+                        if m.owner == slot.1 && server != slot.1 {
+                            m.owner = server.clone();
+                            m.player = info.owner.and_then(|p| ms.members.iter().find(|x| x.id == p)).map(|x| x.name.clone()).unwrap_or_default();
+                            slot.1 = server;
+                            *dirty = true;
+                            docs = true;
+                        }
+                    }
+                }
             }
         }
         // The roster changed here: tell the server.

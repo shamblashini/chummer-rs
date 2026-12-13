@@ -175,19 +175,12 @@ impl DiceRoller {
         if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("🎲")), lang.tr("Roll"))).clicked() {
             self.roll_as("", self.pool, self.use_limit.then_some(self.limit));
         }
-        if let Some(Entry { outcome: Outcome::Hits(r), .. }) = self.history.first() {
+        if let Some(Entry { outcome: Outcome::Hits(r), at, .. }) = self.history.first() {
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for d in &r.dice {
-                    let color = match d {
-                        5 | 6 => crate::theme::palette(ui).good,
-                        1 => crate::theme::palette(ui).bad,
-                        _ => ui.visuals().weak_text_color(),
-                    };
-                    ui.label(egui::RichText::new(d.to_string()).monospace().size(18.0).color(color));
-                }
-            });
-            ui.heading(hits_text(lang, r.hits, r.glitch));
+            let key = ("dice-roller", *at, r.dice.len());
+            crate::dice_anim::sr_dice(ui, key, &r.dice, 26.0, *at);
+            let color = if r.glitch == Glitch::None { crate::theme::palette(ui).good } else { crate::theme::palette(ui).bad };
+            crate::dice_anim::result(ui, key, r.dice.len(), &hits_text(lang, r.hits, r.glitch), 20.0, color, *at);
         }
         if !self.history.is_empty() {
             ui.separator();

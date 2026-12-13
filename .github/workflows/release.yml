@@ -196,7 +196,7 @@ jobs:
           fi
           name="chummer-rs$SUFFIX-$LABEL-${{ matrix.name }}-setup"
           # Git Bash would turn the /D... switches into paths.
-          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DAppVersion=$VERSION" "/DSourceDir=$(cygpath -w "$PWD/$PKGDIR")" "/DOutputDir=$(cygpath -w "$PWD")" "/DOutputName=$name" "/DChannelName=$CHANNEL_NAME" "/DChannelDir=chummer-rs$SUFFIX" packaging/windows/chummer-rs.iss
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DAppVersion=$VERSION" "/DFileVersion=${VERSION%%-*}" "/DSourceDir=$(cygpath -w "$PWD/$PKGDIR")" "/DOutputDir=$(cygpath -w "$PWD")" "/DOutputName=$name" "/DChannelName=$CHANNEL_NAME" "/DChannelDir=chummer-rs$SUFFIX" packaging/windows/chummer-rs.iss
           echo "SETUP=$name.exe" >> "$GITHUB_ENV"
       - name: Test the installer
         if: runner.os == 'Windows'

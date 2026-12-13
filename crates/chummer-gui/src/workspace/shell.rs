@@ -54,6 +54,10 @@ impl App {
                 let _s = crate::trace::span("gm screen begin_frame");
                 gm.begin_frame(&engine, &mut self.views, &mut self.online);
             }
+            // Put online: the file keeps where the campaign now runs.
+            if self.gm.as_mut().is_some_and(|g| std::mem::take(&mut g.save_now)) {
+                self.save_campaign(false);
+            }
         }
         crate::trace::time("top bar", || self.ws_top_bar(ctx, doc));
         crate::trace::time("status bar", || self.ws_status_bar(ctx, doc));

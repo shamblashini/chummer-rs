@@ -32,6 +32,10 @@ use crate::journal::Journal;
 use crate::lockwatch::{self, Guard};
 use crate::msg::{self, AdminReply, AdminRequest, CharacterId, ClientMessage, DecodeError, HistoryEntry, HistoryPage, ServerMessage, TableRoll, VersionNotice};
 
+/// The start of the refusal of a character that is in the campaign
+/// already (an upload resumed after a break skips those).
+pub const ALREADY: &str = "the character is in the campaign already";
+
 /// Where a connection's pushes go.
 pub type Outbox = mpsc::UnboundedSender<Frame>;
 
@@ -67,6 +71,11 @@ pub struct CampaignHub {
     history: History,
     journal: Mutex<Journal>,
     saving: Mutex<()>,
+    /// Held from applying a change until it is in the journal and the
+    /// history (requests and saves take it in that order before the
+    /// authority's lock): changes reach the disk in version order, and
+    /// none is answered before it is there.
+    commit: Mutex<()>,
     dirty: AtomicBool,
     /// Connected devices that joined: their connections' outboxes.
     sessions: Mutex<BTreeMap<EndpointId, Vec<(u64, Outbox)>>>,
@@ -127,6 +136,7 @@ impl CampaignHub {
             history: History::new(dir.join("history")),
             path,
             saving: Mutex::new(()),
+            commit: Mutex::new(()),
             dirty: AtomicBool::new(dirty),
             sessions: Mutex::default(),
             last_change: AtomicI64::new(0),
@@ -211,6 +221,7 @@ impl CampaignHub {
         let jobs = self.authority().save_snapshot_work();
         self.warm(jobs);
         let (bytes, due) = {
+            let _commit = self.commit.lock().unwrap_or_else(|e| e.into_inner());
             let mut a = self.authority();
             let (applied, rolled) = (a.take_applied(), a.take_rolled());
             self.record(applied, rolled);
@@ -316,11 +327,13 @@ impl CampaignHub {
             Err(e) => return msg::encode(&ServerMessage::Error(e.to_string())),
         };
         self.refresh_presets();
+        let commit = self.commit.lock().unwrap_or_else(|e| e.into_inner());
         let (reply, notify) = self.handle(caller, msg);
         let mut a = self.authority();
         let (applied, rolled) = (a.take_applied(), a.take_rolled());
         drop(a);
         self.record(applied, rolled);
+        drop(commit);
         // The caller is up to date with what its answer carries.
         if let Some(r) = &reply {
             self.authority().mark_sent(caller.device, r);
@@ -507,6 +520,9 @@ impl CampaignHub {
                 AdminRequest::AddCharacter { id, owner, snapshot } => {
                     if owner.is_some_and(|o| a.role(&o).is_none()) {
                         return Err("the owner is not a member of the campaign".into());
+                    }
+                    if a.version(&id).is_some() {
+                        return Err(format!("{ALREADY} ({id})"));
                     }
                     let ch = command::restore(&snapshot).map_err(|e| format!("the character could not be read: {e}"))?;
                     let notify = a.add_character(id.clone(), owner, ch).map_err(|e| e.to_string())?;

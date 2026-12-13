@@ -44,7 +44,11 @@ The image is `ghcr.io/shamblashini/chummer-authority`:
 | `delta`, `0.8.0-delta.1`... | chummer-rs (delta) |
 
 The server's version must match the apps' (before 1.0, versions do not
-mix); when they differ, the app says whose is older.
+mix); when they differ, the app says whose is older. For chummer-rs
+(delta) use `:delta` in the compose file. Until the first delta release
+is published there is no image to pull: build it from a checkout of the
+`delta` branch with
+`docker build -f packaging/authority/Dockerfile --build-arg CHUMMER_CHANNEL=delta -t ghcr.io/shamblashini/chummer-authority:delta .`
 
 ### Put it behind TLS
 

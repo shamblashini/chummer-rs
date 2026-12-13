@@ -36,6 +36,10 @@ use tokio::sync::mpsc;
 
 use crate::hub::{self, Caller, CampaignHub};
 
+/// The refusal of a campaign that is on the server already (putting it
+/// online again resumes).
+pub const ALREADY_ON_SERVER: &str = "a campaign with this id is already on the server";
+
 /// How often unsaved changes are written.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
@@ -226,7 +230,7 @@ impl Server {
             ServerRequest::CreateCampaign { id, name } => {
                 let mut list = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner());
                 if list.contains_key(&id) {
-                    return Err("a campaign with this id is already on the server".into());
+                    return Err(ALREADY_ON_SERVER.into());
                 }
                 let hub = CampaignHub::create(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), &name).map_err(|e| e.to_string())?;
                 list.insert(id, Arc::new(hub));

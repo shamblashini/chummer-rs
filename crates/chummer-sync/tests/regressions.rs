@@ -241,3 +241,43 @@ fn journal_records_written_out_of_order_replay_in_order() {
     assert_eq!(back.hash(&c), auth.hash(&c));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Two members editing one character at once on a server: every change
+/// is in the history, in version order (a change journaled late used to
+/// be appended after a newer one and dropped).
+#[test]
+fn concurrent_changes_reach_the_history_in_order() {
+    use chummer_sync::hub::{Caller, CampaignHub, AUTHORITY_FILE};
+    use chummer_sync::msg;
+    let dir = std::env::temp_dir().join(format!("chummer-sync-history-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut auth, p, c, r) = setup();
+    let g = id(3);
+    auth.add_member(g, Role::Gm, "GM device");
+    let mut rg = Replica::new();
+    let ClientMessage::Join { have, .. } = rg.join_message(engine(), "GM", None) else { unreachable!() };
+    let (membership, pushes) = auth.join(g, "GM", &have).unwrap();
+    rg.handle(engine(), ServerMessage::Joined { membership, pushes });
+    auth.save(&dir.join(AUTHORITY_FILE)).unwrap();
+    let hub = std::sync::Arc::new(CampaignHub::open(&dir, engine().clone()).unwrap());
+    let run = |who: EndpointId, mut rep: Replica| {
+        let (hub, c) = (hub.clone(), c.clone());
+        std::thread::spawn(move || {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let caller = Caller { device: who, admin: false, admin_name: String::new(), conn: who.as_bytes()[0] as u64, outbox: tx };
+            for i in 0..15 {
+                rep.edit(engine(), &c, gain(1.0 + i as f64)).unwrap();
+                let bytes = hub.request(&caller, &msg::encode(&ClientMessage::Submit(rep.batch(&c).unwrap())));
+                rep.handle(engine(), msg::decode(&bytes).unwrap());
+            }
+        })
+    };
+    let (a, b) = (run(p, r), run(g, rg));
+    a.join().unwrap();
+    b.join().unwrap();
+    let v = hub.authority().version(&c).unwrap();
+    assert_eq!(v, 30);
+    assert_eq!(hub.history().entries(&c).iter().map(|e| e.version).collect::<Vec<_>>(), (1..=v).collect::<Vec<_>>());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

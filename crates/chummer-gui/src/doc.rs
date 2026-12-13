@@ -70,6 +70,9 @@ struct Online {
     /// version, hash and outbox length (player).
     seen: (u64, Hash, usize),
     revision: u64,
+    /// Versions this app's Undo took back already (Undo goes on to the
+    /// change before).
+    undone: std::cell::RefCell<Vec<u64>>,
     /// The last sync state read (shown while a network task holds the
     /// replica).
     last_sync: std::cell::RefCell<Option<SyncState>>,
@@ -185,7 +188,7 @@ impl Doc {
     /// have it.
     pub fn online(backend: Backend, engine: Arc<Engine>) -> Option<Doc> {
         let (ch, seen) = pull(&backend)?;
-        Some(Doc::of(Kind::Online(Box::new(Online { backend, ch, seen, revision: 0, last_sync: Default::default() })), engine))
+        Some(Doc::of(Kind::Online(Box::new(Online { backend, ch, seen, revision: 0, undone: Default::default(), last_sync: Default::default() })), engine))
     }
 
     pub fn ch(&self) -> &Character {
@@ -310,7 +313,8 @@ impl Doc {
         let Backend::Player { session, id } = &o.backend;
         let r = session.try_replica()?;
         let me = r.me()?;
-        r.feed().iter().rev().filter(|f| f.character == *id && f.author == me && f.rejected.is_none()).find_map(|f| f.version)
+        let undone = o.undone.borrow();
+        r.feed().iter().rev().filter(|f| f.character == *id && f.author == me && f.rejected.is_none() && !f.revert).filter_map(|f| f.version).find(|v| !undone.contains(v))
     }
 
     pub fn can_redo(&self) -> bool {
@@ -334,7 +338,9 @@ impl Doc {
             Kind::Local(s) => s.undo(),
             Kind::Online(o) => {
                 let Backend::Player { session, id } = &o.backend;
-                session.admin_now(AdminRequest::Revert { id: id.clone(), version: v? });
+                let v = v?;
+                o.undone.borrow_mut().push(v);
+                session.admin_now(AdminRequest::Revert { id: id.clone(), version: v });
                 Some("Taking back your last change…".into())
             }
         }

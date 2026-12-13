@@ -211,6 +211,8 @@ pub struct GmScreen {
     /// Defense" prompt above the chat.
     pub(crate) counter: Option<(String, String, i32)>,
     pub(crate) chat_focus: bool,
+    /// Save the campaign file at the next frame (it now names a server).
+    pub(crate) save_now: bool,
     /// The encounter's typed-in initiative adjustment.
     adjust_form: crate::init_adjust::AdjustForm,
 }
@@ -272,6 +274,7 @@ impl GmScreen {
             chat_cache: (u64::MAX, Vec::new(), 0),
             counter: None,
             chat_focus: false,
+            save_now: false,
             adjust_form: Default::default(),
         }
     }

@@ -776,6 +776,22 @@ fn gm_puts_a_campaign_online_and_invites() {
         h.frames(2);
         assert!(h.app.views.iter().any(|v| v.campaign_member == Some(first) && v.doc().is_online()), "backed by the server");
         assert!(h.find_text("Live").is_some(), "the tab says so: {:?}", h.on_screen());
+        // Two changes, then Undo twice: each takes back the one before
+        // (not the revert just made).
+        let vi = h.app.views.iter().position(|v| v.campaign_member == Some(first)).unwrap();
+        let karma = |h: &Harness| h.app.views[vi].doc().karma;
+        let base = karma(&h);
+        let gain = |n: f64| chummer_core::command::Command::ManualExpense { karma: true, gain: true, expense: chummer_core::career::ManualExpense { amount: n, reason: "test".into(), ..Default::default() } };
+        h.app.views[vi].doc_mut().apply(gain(5.0)).unwrap();
+        h.app.views[vi].doc_mut().apply(gain(7.0)).unwrap();
+        frames_until(&mut h, "both changes on the server", |h| h.app.views[vi].doc().sync_state().is_some_and(|s| s.pending == 0) && h.app.views[vi].doc().can_undo());
+        assert!(h.app.views[vi].doc_mut().undo().is_some());
+        frames_until(&mut h, "the first undo", |h| karma(h) == base + 5);
+        frames_until(&mut h, "undo again possible", |h| h.app.views[vi].doc().can_undo());
+        assert!(h.app.views[vi].doc_mut().undo().is_some());
+        frames_until(&mut h, "the second undo", |h| karma(h) == base);
+        h.frames(5);
+        assert!(!h.app.views[vi].doc().can_undo(), "nothing of mine left to undo (reverts are not undone)");
         sizes(&mut h, FRAMES);
         assert!(h.app.close_campaign(true));
         h.frames(1);
@@ -808,8 +824,9 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     };
     assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
     // The GM screen learns who plays it (the server gave it to Anna).
-    let anna_id = anna.replica().me().unwrap();
-    h.app.gm.as_mut().unwrap().campaign.member_mut(pc).unwrap().owner = Some(anna_id.to_string());
+    let anna_id = anna.replica().me().unwrap().to_string();
+    frames_until(&mut h, "the owner in the campaign file", |h| h.app.gm.as_ref().unwrap().campaign.member(pc).unwrap().owner.as_deref() == Some(anna_id.as_str()));
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.member(pc).unwrap().player, "Anna");
     frames_until(&mut h, "Anna's character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
     // Anna rolls on her Play screen.
     let roll = RollRecord { at: chummer_core::campaign::now_ms(), label: "Longarms + Agility".into(), pool: 6, limit: Some(5), dice: vec![6, 5, 5, 2, 1, 3], ..Default::default() };
@@ -830,10 +847,23 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     h.key(Key::Enter, Modifiers::NONE);
     frames_until(&mut h, "the request card", |h| h.find_text("Agility roll requested").is_some());
     frames_until(&mut h, "Anna's request", |_| anna.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Request(_)))));
-    let seq = anna.replica().chat().iter().find(|l| matches!(l.body, ChatBody::Request(_))).unwrap().seq;
-    anna.roll_as(Some(c.clone()), None, RollRecord { at: chummer_core::campaign::now_ms(), label: "Agility".into(), pool: 4, dice: vec![6, 6, 2, 3], ..Default::default() }, false, Some(seq));
-    let answer = format!("{pc_name}: 2 hits");
+    // Anna's app: her character's At the table page has the campaign
+    // chat with the GM's request and a Roll button.
+    let mut hp = Harness::new(ThemeKind::Dark);
+    hp.size = WIDE;
+    hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+    hp.app.open_player(0, c.clone());
+    let ws_id = hp.app.views.last().expect("her tab").ws_id();
+    hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), crate::workspace::Section::Play);
+    let roll_for = format!("Roll for {pc_name}");
+    frames_until(&mut hp, "the Roll button", |hp| hp.find_text(&roll_for).is_some());
+    assert!(hp.find_text("Agility roll requested").is_some(), "{:?}", hp.on_screen());
+    hp.click_text(&roll_for);
+    frames_until(&mut hp, "the roll sent", |_| anna.try_replica().is_some_and(|r| r.table_rolls().iter().any(|t| t.request.is_some())));
+    frames_until(&mut h, "the answer on the GM's card", |h| h.app.gm.as_ref().unwrap().rolls().iter().any(|r| r.request.is_some()));
+    let answer = h.app.gm.as_ref().unwrap().rolls().iter().find(|r| r.request.is_some()).map(|r| format!("{}: {} hits", r.who, r.roll.hits)).unwrap();
     frames_until(&mut h, "the answer on the card", |h| h.find_text(&answer).is_some());
+    hp.app.online.joined.clear();
     sizes(&mut h, FRAMES);
     anna.close();
     assert!(h.app.close_campaign(true));

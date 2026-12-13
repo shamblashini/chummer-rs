@@ -635,22 +635,6 @@ pub fn ammo_pips(ui: &mut Ui, left: i32, total: i32) -> Response {
     resp
 }
 
-/// One die of a roll: hits filled `primary`, ones outlined in `error`.
-pub fn die_face(ui: &mut Ui, value: u8) -> Response {
-    let ws = theme::ws(ui);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let (fill, edge, ink) = match value {
-            5 | 6 => (ws.primary, ws.primary, ws.on_primary),
-            1 => (Color32::TRANSPARENT, ws.error, ws.error),
-            _ => (Color32::TRANSPARENT, ws.control, ws.muted),
-        };
-        ui.painter().rect(rect, CornerRadius::same(4), fill, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, value.to_string(), FontId::monospace(12.0), ink);
-    }
-    resp
-}
-
 /// A filter chip: a small rounded toggle.
 pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
     let ws = theme::ws(ui);

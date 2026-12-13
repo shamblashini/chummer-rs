@@ -1118,15 +1118,11 @@ impl CharacterView {
             });
             match &e.outcome {
                 Outcome::Hits(r) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                        for d in &r.dice {
-                            widgets::die_face(ui, *d);
-                        }
-                    });
+                    let key = ("play-roller", e.at, r.dice.len());
+                    crate::dice_anim::sr_dice(ui, key, &r.dice, 24.0, e.at);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(widgets::mono(r.hits.to_string(), 22.0, ws.accent));
+                        crate::dice_anim::result(ui, key, r.dice.len(), &r.hits.to_string(), 24.0, ws.accent, e.at);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(RichText::new(lang.tr("hits")).font(widgets::bold(12.5)).color(ws.text));
@@ -1141,13 +1137,9 @@ impl CharacterView {
                     });
                 }
                 Outcome::Initiative { score, dice } => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                        for d in dice {
-                            widgets::die_face(ui, *d);
-                        }
-                    });
-                    ui.label(widgets::mono(score.to_string(), 22.0, ws.accent));
+                    let key = ("play-init", e.at, dice.len());
+                    crate::dice_anim::sr_dice(ui, key, dice, 24.0, e.at);
+                    crate::dice_anim::result(ui, key, dice.len(), &score.to_string(), 24.0, ws.accent, e.at);
                 }
                 Outcome::Note(t) => {
                     ui.label(RichText::new(t).size(12.0).color(ws.text));

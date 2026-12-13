@@ -81,6 +81,8 @@ struct Inner {
     roll_log: Mutex<OutboxLog>,
     /// One sync at a time.
     syncing: tokio::sync::Mutex<()>,
+    /// [`PlayerSession::sync_soon`] was asked: try even after a refusal.
+    forced: std::sync::atomic::AtomicBool,
 }
 
 /// `<replica>.outbox`: every command made, appended as it is made, until
@@ -195,6 +197,7 @@ impl PlayerSession {
                 outbox_log: Mutex::default(),
                 roll_log: Mutex::default(),
                 syncing: tokio::sync::Mutex::new(()),
+                forced: std::sync::atomic::AtomicBool::new(false),
             }),
             events: Arc::new(tokio::sync::Mutex::new(rx)),
         };
@@ -244,7 +247,16 @@ impl PlayerSession {
 
     /// Asks [`PlayerSession::keep_synced`] to sync now.
     pub fn sync_soon(&self) {
+        self.inner.forced.store(true, std::sync::atomic::Ordering::Release);
         self.inner.wake.notify_one();
+    }
+
+    /// Refused for a reason only the GM can change (revoked, claimed on
+    /// another device...): [`PlayerSession::keep_synced`] stops dialing
+    /// until [`PlayerSession::sync_soon`]. (Another app version is tried
+    /// again: the server may have been updated.)
+    fn refused_for_good(&self) -> bool {
+        self.try_replica().is_some_and(|r| r.denied().is_some_and(|d| d.is_final() && !d.is_version()))
     }
 
     /// Syncs on start, then again whenever the connection is gone: after
@@ -255,7 +267,8 @@ impl PlayerSession {
         drop(self);
         loop {
             let Some(s) = PlayerSession::from_weak(&inner, &events) else { return };
-            let mode = s.sync().await;
+            let forced = s.inner.forced.swap(false, std::sync::atomic::Ordering::AcqRel);
+            let mode = if s.refused_for_good() && !forced { SyncMode::Offline } else { s.sync().await };
             let conn = s.conn();
             let wake = s.inner.clone();
             drop(s);
@@ -730,10 +743,6 @@ impl PlayerSession {
                     self.drop_conn(&c);
                 }
             }
-        }
-        if self.replica().denied().is_some_and(|d| d.is_final()) {
-            // Refused: trying again does not help until the GM or an
-            // update changes something; the app's sync button tries anyway.
         }
         match self.connect().await {
             Ok(_) => SyncMode::Online,

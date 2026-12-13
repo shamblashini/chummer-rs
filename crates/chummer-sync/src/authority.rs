@@ -374,7 +374,7 @@ pub struct Authority {
     /// Counts changes to what [`GmState`] shows; `gm_sent` is what each GM
     /// device has been sent. Not saved: a restart sends it again.
     gm_rev: u64,
-    gm_sent: BTreeMap<EndpointId, u64>,
+    gm_sent: BTreeMap<EndpointId, (u64, u64)>,
 }
 
 impl std::fmt::Debug for Authority {
@@ -881,6 +881,7 @@ impl Authority {
                     Some(prev) if feed::coalesces(&prev.entry, &entry) => feed::merge(&mut self.feed, line, prev.entry.version),
                     _ => feed::push(&mut self.feed, line),
                 }
+                self.gm_rev += 1;
                 c.push_log(engine, LogItem { entry, hash: c.hash });
                 if let Some(name) = Some(c.ch.display_name()).filter(|n| *n != c.name) {
                     c.name = name;
@@ -890,6 +891,7 @@ impl Authority {
             }
             Ok(_) => Outcome::Accepted(Accepted { op: op.id, version: c.version, hash: c.hash, changed: false, rebased, description: String::new() }),
             Err(Rejected { reason, confirm }) => {
+                self.gm_rev += 1;
                 feed::push(
                     &mut self.feed,
                     FeedEntry {
@@ -902,6 +904,7 @@ impl Authority {
                         text: describe_intent(&env),
                         version: None,
                         rejected: Some(reason.clone()),
+                        revert: false,
                     },
                 );
                 Outcome::Rejected(RejectedOp { op: op.id, reason, confirm })
@@ -1398,17 +1401,12 @@ impl Authority {
     /// Whether `peer` is a GM device that was not sent the latest
     /// [`GmState`].
     pub fn gm_state_stale(&self, peer: &EndpointId) -> bool {
-        *peer != self.me && self.role(peer) == Some(Role::Gm) && self.gm_sent.get(peer).is_none_or(|v| *v < self.gm_rev + self.membership_rev + self.feed_rev())
-    }
-
-    fn feed_rev(&self) -> u64 {
-        self.feed.back().map_or(0, |f| f.at as u64 & 0xffff_ffff)
+        *peer != self.me && self.role(peer) == Some(Role::Gm) && self.gm_sent.get(peer) != Some(&(self.gm_rev, self.membership_rev))
     }
 
     /// Marks [`GmState`] as sent to `peer`.
     pub fn mark_gm_state_sent(&mut self, peer: EndpointId) {
-        let v = self.gm_rev + self.membership_rev + self.feed_rev();
-        self.gm_sent.insert(peer, v);
+        self.gm_sent.insert(peer, (self.gm_rev, self.membership_rev));
     }
 
     /// The GM's view of the campaign; `online` are the connected devices.
@@ -1571,7 +1569,7 @@ impl Authority {
                 }
             }
             ServerMessage::GmState(_) => {
-                self.gm_sent.insert(peer, self.gm_rev);
+                self.gm_sent.insert(peer, (self.gm_rev, self.membership_rev));
             }
             ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) => {}
         }

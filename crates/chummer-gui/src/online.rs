@@ -295,8 +295,9 @@ impl Online {
         let me = self.secret()?.public();
         server.add_admin(me, &self.name_or("GM")).map_err(|e| e.to_string())?;
         let port = self.settings.local_port.unwrap_or(chummer_net::config::DEFAULT_PORT);
-        let listener = self.rt.block_on(tokio::net::TcpListener::bind(("0.0.0.0", port))).or_else(|_| self.rt.block_on(tokio::net::TcpListener::bind(("0.0.0.0", 0)))).map_err(|e| format!("Could not listen for players: {e}"))?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        // The port stays the same (it is in the links players have):
+        // another program on it is an error, not a reason to move.
+        let listener = self.rt.block_on(tokio::net::TcpListener::bind(("0.0.0.0", port))).map_err(|e| format!("Could not listen for players on port {port} ({e}). Is another server running on this computer? Choose another port in Online Settings."))?;
         let (stop, rx) = tokio::sync::oneshot::channel::<()>();
         self.rt.spawn(server.clone().serve(listener, async move {
             let _ = rx.await;
@@ -307,6 +308,12 @@ impl Online {
         let local_url: ServerUrl = format!("http://127.0.0.1:{port}").parse().map_err(|e| format!("{e}"))?;
         self.local = Some(LocalServer { server, url: url.clone(), local_url: local_url.clone(), stop: Some(stop) });
         Ok(local_url)
+    }
+
+    /// Whether the server in this app hosts campaign `id` (its folder is
+    /// in the app's server folder).
+    pub fn local_server_has(&self, id: &chummer_net::invite::CampaignId) -> bool {
+        chummer_core::paths::data_root().is_some_and(|d| d.join("server").join("campaigns").join(id.to_string()).is_dir())
     }
 
     pub fn stop_local_server(&mut self) {
@@ -500,6 +507,14 @@ impl Online {
                 }
             }
             None => {
+                ui.horizontal(|ui| {
+                    ui.label(lang.tr("Port"));
+                    let mut port = self.settings.local_port.unwrap_or(chummer_net::config::DEFAULT_PORT);
+                    if ui.add(egui::DragValue::new(&mut port).range(1024..=65535)).changed() {
+                        self.settings.local_port = Some(port);
+                        let _ = self.settings.save();
+                    }
+                });
                 if ui.button(lang.tr("Start the server")).clicked() {
                     self.form.message = Some(match self.start_local_server(engine) {
                         Ok(_) => (lang.tr("The server runs. Put a campaign on it from the GM screen (This computer)."), false),

@@ -47,6 +47,7 @@ pub fn from_entry(members: &[MemberInfo], character: &CharacterId, character_nam
         text: text(&e.env, &e.description),
         version: Some(e.version),
         rejected: None,
+        revert: matches!(e.env.cmd, chummer_core::command::Command::Revert { .. }),
     }
 }
 

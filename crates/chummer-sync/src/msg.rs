@@ -356,6 +356,8 @@ pub struct FeedEntry {
     pub version: Option<u64>,
     /// Set for a refused command: the reason.
     pub rejected: Option<String>,
+    /// A revert or a restore (Undo skips these).
+    pub revert: bool,
 }
 
 impl fmt::Display for FeedEntry {

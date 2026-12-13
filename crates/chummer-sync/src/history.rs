@@ -82,14 +82,15 @@ impl History {
             at += 4;
             let Some(chunk) = bytes.get(at..at + len) else { break };
             match postcard::from_bytes::<Entry>(chunk) {
-                // A version written twice (a journal replayed after a crash)
-                // is kept once.
-                Ok(e) if out.last().is_none_or(|l: &Entry| l.version < e.version) => out.push(e),
-                Ok(_) => {}
+                Ok(e) => out.push(e),
                 Err(_) => break,
             }
             at += len;
         }
+        // In version order; a version written twice (a journal replayed
+        // after a crash) is kept once.
+        out.sort_by_key(|e| e.version);
+        out.dedup_by_key(|e| e.version);
         out
     }
 
