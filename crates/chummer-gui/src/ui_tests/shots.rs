@@ -19,9 +19,11 @@ fn shots() {
     let mut h = Harness::new(kind);
     h.size = Vec2::new(std::env::var("CHUMMER_SHOT_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1600.0), std::env::var("CHUMMER_SHOT_H").ok().and_then(|v| v.parse().ok()).unwrap_or(1000.0));
     let size = h.size;
-    if std::env::var_os("CHUMMER_SHOT_ONLY").is_none() {
+    if std::env::var("CHUMMER_SHOT_ONLY").map_or(true, |o| o.contains("home")) {
         h.shot(&format!("{tag}-00-home"));
         h.app.home = Some(Home::MasterIndex);
+        let engine = h.app.engine.clone();
+        h.app.browser.show_record(&engine.store, 18, 3);
         h.shot(&format!("{tag}-01-master-index"));
         h.app.home = None;
     }

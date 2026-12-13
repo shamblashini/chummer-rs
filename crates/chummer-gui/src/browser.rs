@@ -57,14 +57,16 @@ impl DataBrowser {
         let (label, file, container, item) = data::BROWSABLE[self.kind];
         self.load(store);
 
+        let ws = crate::theme::ws(ui);
         ui.horizontal(|ui| {
-            crate::combo::Combo::from_id_salt("browser_kind").selected_text(lang.tr(label)).width(180.0).show_ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            crate::combo::Combo::from_id_salt("browser_kind").selected_text(lang.tr(label)).width(200.0).show_ui(ui, |ui| {
                 for (i, (l, ..)) in data::BROWSABLE.iter().enumerate() {
                     crate::combo::selectable_value(ui, &mut self.kind, i, lang.tr(l));
                 }
             });
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(lang.tr("Search name, category or source")).desired_width(280.0));
-            if ui.button(lang.tr("Clear")).clicked() {
+            crate::workspace::widgets::text_field(ui, &mut self.search, &lang.tr("Search name, category or source"), 320.0);
+            if !self.search.is_empty() && crate::workspace::widgets::button(ui, Some(crate::workspace::icons::X), &lang.tr("Clear"), crate::workspace::widgets::Look::Ghost, 24.0).clicked() {
                 self.search.clear();
             }
         });
@@ -87,35 +89,44 @@ impl DataBrowser {
             })
             .collect();
         drop(_s);
-        ui.label(lang.tr_fmt("{0} of {1} records", &[&shown.len(), &recs.len()]));
-        ui.separator();
+        ui.label(egui::RichText::new(lang.tr_fmt("{0} of {1} records", &[&shown.len(), &recs.len()])).size(11.5).color(ws.muted));
+        ui.add_space(2.0);
 
-        ui.columns(2, |cols| {
-            egui::ScrollArea::vertical().id_salt("browser_list").auto_shrink([false; 2]).show_rows(
-                &mut cols[0],
-                18.0,
-                shown.len(),
-                |ui, range| {
+        // The list and the record side by side, each in a card.
+        let gap = 12.0;
+        let h = ui.available_height();
+        let list_w = (ui.available_width() * 0.4).clamp(280.0, 520.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            crate::workspace::widgets::card_frame(&ws).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                ui.set_width(list_w - 10.0);
+                ui.set_height(h - 10.0);
+                egui::ScrollArea::vertical().id_salt("browser_list").auto_shrink([false; 2]).show_rows(ui, 24.0, shown.len(), |ui, range| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for (i, name, cat) in &shown[range] {
-                        let text = if cat.is_empty() { name.clone() } else { format!("{name}  ·  {}", lang.data_name(file, "", cat)) };
-                        if crate::combo::selectable_label(ui, self.selected == Some(*i), text).clicked() {
+                        let extra = if cat.is_empty() { String::new() } else { lang.data_name(file, "", cat) };
+                        if crate::workspace::dialog::list_row(ui, self.selected == Some(*i), name, &extra, false).clicked() {
                             self.selected = Some(*i);
                         }
                     }
-                },
-            );
-            egui::ScrollArea::vertical().id_salt("browser_detail").auto_shrink([false; 2]).show(&mut cols[1], |ui| {
-                match self.selected.and_then(|i| recs.get(i)) {
+                    });
+                });
+            });
+            crate::workspace::widgets::card_frame(&ws).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(h - 30.0);
+                egui::ScrollArea::vertical().id_salt("browser_detail").auto_shrink([false; 2]).show(ui, |ui| ui.vertical(|ui| match self.selected.and_then(|i| recs.get(i)) {
                     Some(r) => {
-                        ui.heading(lang.data_name(file, &r.id(), &r.name()));
+                        ui.label(egui::RichText::new(lang.data_name(file, &r.id(), &r.name())).font(crate::workspace::widgets::bold(16.0)).color(ws.text));
                         pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), status);
-                        ui.separator();
+                        ui.add_space(6.0);
                         record_fields(ui, r.el(), 0);
                     }
                     None => {
-                        ui.weak(lang.tr("Select a record to see its details."));
+                        crate::workspace::widgets::empty_state(ui, crate::workspace::icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Select a record on the left to see its details."));
                     }
-                }
+                }));
             });
         });
     }
@@ -128,7 +139,7 @@ pub fn record_fields(ui: &mut egui::Ui, el: &Element, depth: usize) {
             if depth == 0 && matches!(c.name.as_str(), "id" | "name" | "source" | "page") {
                 continue;
             }
-            ui.strong(&c.name);
+            ui.label(egui::RichText::new(&c.name).size(12.0).color(crate::theme::ws(ui).muted));
             if c.elements().next().is_some() {
                 ui.vertical(|ui| record_fields(ui, c, depth + 1));
             } else {

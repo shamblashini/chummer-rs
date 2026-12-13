@@ -211,12 +211,18 @@ pub fn list_row(ui: &mut Ui, selected: bool, text: &str, extra: &str, dimmed: bo
             ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, height)), CornerRadius::same(1), pal.primary);
         }
         let ink = if dimmed { pal.muted.gamma_multiply(0.7) } else { pal.text };
-        let left = egui::pos2(rect.left() + 10.0, rect.center().y);
         let painter = ui.painter().with_clip_rect(rect);
-        painter.text(left, egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.5), ink);
+        // The extra text on the right first; the name is cut with "…"
+        // before it instead of running under it.
+        let mut right = rect.right() - 8.0;
         if !extra.is_empty() {
-            painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, extra, egui::FontId::monospace(11.0), pal.muted);
+            let r = painter.text(egui::pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, extra, egui::FontId::monospace(11.0), pal.muted);
+            right = r.left() - 10.0;
         }
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(12.5), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - rect.left() - 10.0).max(10.0));
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        painter.galley(egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, ink);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
