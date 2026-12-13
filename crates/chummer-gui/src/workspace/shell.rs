@@ -599,8 +599,13 @@ impl App {
         });
         // Inspector (folded into the catalog's details strip on narrow
         // windows while the catalog is open).
-        let folded = self.views[i].ws_inspector_folded(ctx.content_rect().width());
-        if !folded {
+        let width = ctx.content_rect().width();
+        let folded = self.views[i].ws_inspector_folded(width);
+        // Narrow windows: hidden until something is picked that it shows
+        // (an item, a stat), so a click on a row never seems to do nothing.
+        let picked = self.views[i].ws_has_item() || self.views[i].ws_selected().is_some();
+        let shown = self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked);
+        if !folded && shown {
         egui::SidePanel::right("ws_inspector").default_width(320.0).min_width(240.0).max_width(560.0).resizable(true).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
             egui::ScrollArea::vertical().id_salt("ws_inspector_scroll").auto_shrink(false).show(ui, |ui| {
                 changed |= crate::trace::time("inspector", || self.ws_inspector(ui, i, &mut roll));
@@ -618,6 +623,13 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, self.lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, self.lang.tr("Pop out into its own window")) };
                     toggle = widgets::icon_button(ui, glyph, 24.0).on_hover_text(tip).clicked();
+                    if !folded {
+                        let tip = if shown { self.lang.tr("Hide the side panel") } else { self.lang.tr("Show the side panel (karma, issues, the selected item)") };
+                        let r = widgets::icon_button(ui, icons::SIDEBAR_SIMPLE, 24.0).on_hover_text(tip);
+                        if r.clicked() {
+                            self.ws.inspector = Some(!shown);
+                        }
+                    }
                 });
             });
             ui.add_space(8.0);

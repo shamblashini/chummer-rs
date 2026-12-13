@@ -404,9 +404,11 @@ impl App {
             (icons::DICE_FIVE, lang.tr("Dice Roller"), lang.tr("Quick pools, glitches and Edge"), Do::Run(Cmd::DiceRoller)),
             (icons::TIMER, lang.tr("Initiative tracker"), lang.tr("Combat turns and passes"), Do::Initiative),
         ];
-        let w = ((ui.available_width() - 3.0 * 8.0) / 4.0).floor() - 1.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        // Four to a row when there is room, else two.
+        let per_row = if ui.available_width() >= 4.0 * 190.0 { 4.0 } else { 2.0 };
+        let w = ((ui.available_width() - (per_row - 1.0) * 8.0) / per_row).floor() - 1.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             for (glyph, title, note, action) in tools {
                 let (r, _) = widgets::click_card(ui, ("tool", &title), w, |ui| {
                     ui.horizontal(|ui| {

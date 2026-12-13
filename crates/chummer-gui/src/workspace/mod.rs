@@ -218,7 +218,15 @@ pub struct Workspace {
     home: Option<Section>,
     /// The Home page's filters and cached file summaries (`home`).
     home_page: home::HomeState,
+    /// The character inspector shown (true) or hidden (false) by the
+    /// user; None: shown when the window is wide enough
+    /// ([`INSPECTOR_AUTO_WIDTH`]).
+    pub inspector: Option<bool>,
 }
+
+/// Below this window width the inspector starts hidden, so the page keeps
+/// room for its tables; the page header's button brings it back.
+pub const INSPECTOR_AUTO_WIDTH: f32 = 1180.0;
 
 impl Workspace {
     /// Leave Play or History for character `id` (as going to a tab page

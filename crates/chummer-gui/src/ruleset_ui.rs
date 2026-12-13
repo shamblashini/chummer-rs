@@ -136,20 +136,37 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
         );
         widgets::card_frame(&ws).stroke(egui::Stroke::new(1.0_f32, ws.warning.gamma_multiply(0.6))).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
+            let message = |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(icons::icon(icons::WARNING, 15.0, ws.warning)).on_hover_text(&details);
                 ui.label(RichText::new(lang.tr_fmt("Settings file “{0}” not found", &[&missing])).font(widgets::bold(12.5)).color(ws.warning)).on_hover_text(&details);
                 ui.label(RichText::new(lang.tr_fmt("using {0}", &[&fallback])).size(12.0).color(ws.muted)).on_hover_text(&details);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    picked = picker(ui, ch, engine, lang, None);
-                    let r = widgets::button(ui, Some(icons::FILE_ARROW_DOWN), &lang.tr("Import…"), widgets::Look::Secondary, 24.0);
-                    if r.on_hover_text(lang.tr("Install a settings file someone shared, e.g. your GM's house rules.")).clicked() {
-                        request_import(ui.ctx());
-                    }
+            };
+            let import = |ui: &mut egui::Ui| {
+                let r = widgets::button(ui, Some(icons::FILE_ARROW_DOWN), &lang.tr("Import…"), widgets::Look::Secondary, 24.0);
+                if r.on_hover_text(lang.tr("Install a settings file someone shared, e.g. your GM's house rules.")).clicked() {
+                    request_import(ui.ctx());
+                }
+            };
+            // One line when it fits; else the fixes under the message.
+            if ui.available_width() >= 720.0 {
+                ui.horizontal(|ui| {
+                    message(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        // Right to left: the picker rightmost, Import before it.
+                        picked = picker(ui, ch, engine, lang, None);
+                        import(ui);
+                    });
                 });
-            });
+            } else {
+                ui.horizontal_wrapped(|ui| message(ui));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    import(ui);
+                    picked = picker(ui, ch, engine, lang, None);
+                });
+            }
         });
         ui.add_space(6.0);
     } else if show_row {
