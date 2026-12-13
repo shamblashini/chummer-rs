@@ -202,7 +202,8 @@ impl CharacterView {
         let mut changed = false;
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(widgets::title(&lang.tr("Game Notes"), &ws));
+            // The page title says what this is; a hint says what it is for.
+            ui.label(RichText::new(lang.tr("Notes for the table: runs, debts, rumours, who owes whom. They stay with the character.")).size(12.0).color(ws.muted));
             ui.add_space(4.0);
             let mut v = self.doc.field("gamenotes");
             if text_area(ui, "gamenotes", &mut v, 24).changed() {

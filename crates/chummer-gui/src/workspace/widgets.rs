@@ -698,13 +698,15 @@ pub fn wide_button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, hei
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let hovered = enabled && resp.hovered();
+        // Disabled: flat with muted text, as [`button`].
         let (fill, stroke, color) = match look {
+            _ if !enabled => (if look == Look::Ghost { Color32::TRANSPARENT } else { ws.raised }, if look == Look::Ghost { Color32::TRANSPARENT } else { ws.divider }, ws.muted),
             Look::Primary => (if hovered { ws.primary.gamma_multiply(0.9) } else { ws.primary }, ws.primary, ws.on_primary),
             Look::Secondary => (if hovered { ws.hover } else { ws.raised }, if hovered { ws.control } else { ws.divider }, ws.text),
             Look::Ghost => (if hovered { ws.hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hovered { ws.text } else { ws.muted }),
             Look::Outline => (if hovered { ws.selection } else { Color32::TRANSPARENT }, ws.primary, ws.accent),
         };
-        let alpha = if enabled { 1.0 } else { 0.5 };
+        let alpha = 1.0;
         let painter = ui.painter();
         painter.rect(rect, CornerRadius::same(5), fill.gamma_multiply(alpha), Stroke::new(1.0_f32, stroke.gamma_multiply(alpha)), StrokeKind::Inside);
         let galley = painter.layout_no_wrap(text.to_owned(), font, color.gamma_multiply(alpha));

@@ -66,3 +66,16 @@ fn shots() {
     h.frames(3);
     h.shot(&format!("{tag}-win-new-character"));
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_gm() {
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.app.home = Some(Home::Campaign);
+    h.frames(5);
+    h.shot("dark-gm-screen");
+    // Every Campaign section of the sidebar.
+    let labels: Vec<String> = h.texts.iter().map(|(t, _)| t.clone()).collect();
+    let _ = labels;
+}

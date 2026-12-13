@@ -717,7 +717,8 @@ impl GmScreen {
             }
             Card::Member(id) => self.ws_member(ui, id, env, header),
             Card::None => {
-                ui.label(RichText::new(lang.tr("Select a combatant or a character to see its condition monitors and dice pools.")).size(12.0).color(ws.muted));
+                widgets::empty_state(ui, icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Select a combatant or a character to see its condition monitors and dice pools."));
+                let _ = ws;
                 None
             }
         }
