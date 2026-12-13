@@ -1453,3 +1453,54 @@ pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, hint: &str) {
         });
     });
 }
+
+/// A data name for people: "SkillCategoryKarmaCost" → "Skill category
+/// karma cost", "skillgroup" → "Skillgroup", "CMThresholdOffset" → "CM
+/// threshold offset" (runs of capitals stay together).
+pub fn humanize(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1).copied();
+        let boundary = c.is_uppercase() && prev.is_some_and(|p| p.is_lowercase() || (p.is_uppercase() && next.is_some_and(char::is_lowercase)));
+        if c == '_' {
+            out.push(' ');
+            continue;
+        }
+        if boundary {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    // Sentence case, keeping acronyms ("CM", "AP").
+    let words: Vec<String> = out
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .map(|(i, w)| {
+            let acronym = w.len() > 1 && w.chars().all(|c| c.is_uppercase() || c.is_ascii_digit());
+            if acronym {
+                w.to_owned()
+            } else if i == 0 {
+                let mut cs = w.chars();
+                cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
+            } else {
+                w.to_lowercase()
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+#[cfg(test)]
+mod humanize_tests {
+    #[test]
+    fn data_names_read_as_words() {
+        assert_eq!(super::humanize("SkillCategoryKarmaCostMultiplier"), "Skill category karma cost multiplier");
+        assert_eq!(super::humanize("CMThresholdOffset"), "CM threshold offset");
+        assert_eq!(super::humanize("skillgroup"), "Skillgroup");
+        assert_eq!(super::humanize("MentorSpirit"), "Mentor spirit");
+        assert_eq!(super::humanize("bonus_lp"), "Bonus lp");
+    }
+}

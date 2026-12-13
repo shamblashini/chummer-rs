@@ -132,27 +132,50 @@ impl DataBrowser {
     }
 }
 
-/// Show a record's fields as a nested key/value grid.
+/// Show a record's fields as a nested key/value grid: readable field
+/// names, Yes/No for booleans, and a list (one name over its values) for
+/// repeated children such as `<specs><spec>…`.
 pub fn record_fields(ui: &mut egui::Ui, el: &Element, depth: usize) {
-    egui::Grid::new(ui.next_auto_id()).num_columns(2).striped(depth == 0).show(ui, |ui| {
+    let ws = crate::theme::ws(ui);
+    egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
         for c in el.elements() {
             if depth == 0 && matches!(c.name.as_str(), "id" | "name" | "source" | "page") {
                 continue;
             }
-            ui.label(egui::RichText::new(&c.name).size(12.0).color(crate::theme::ws(ui).muted));
-            if c.elements().next().is_some() {
+            ui.label(egui::RichText::new(crate::workspace::widgets::humanize(&c.name)).size(12.0).color(ws.muted));
+            let kids: Vec<&Element> = c.elements().collect();
+            let leaves = !kids.is_empty() && kids.iter().all(|k| k.elements().next().is_none()) && kids.iter().all(|k| k.name == kids[0].name);
+            if leaves {
+                // <specs><spec>A</spec><spec>B</spec></specs>: the values.
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for k in kids {
+                        ui.label(value_text(k));
+                    }
+                });
+            } else if !kids.is_empty() {
                 ui.vertical(|ui| record_fields(ui, c, depth + 1));
             } else {
-                let mut t = c.text();
-                for (k, v) in &c.attrs {
-                    t.push_str(&format!("  [{k}={v}]"));
-                }
-                if t.is_empty() {
-                    t = "✓".into();
-                }
-                ui.label(t);
+                ui.label(value_text(c));
             }
             ui.end_row();
         }
     });
+}
+
+/// A leaf's value: Yes / No for booleans, ✓ for an empty flag.
+fn value_text(c: &Element) -> String {
+    let mut t = c.text();
+    match t.trim() {
+        "True" | "true" => t = "Yes".into(),
+        "False" | "false" => t = "No".into(),
+        _ => {}
+    }
+    for (k, v) in &c.attrs {
+        t.push_str(&format!("  [{k}={v}]"));
+    }
+    if t.is_empty() {
+        t = "✓".into();
+    }
+    t
 }

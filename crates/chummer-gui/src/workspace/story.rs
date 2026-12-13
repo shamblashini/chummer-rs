@@ -65,8 +65,8 @@ fn improvement_target(ch: &chummer_core::character::Character, i: &chummer_core:
 /// Where an improvement comes from: "Quality · Hawk Eye".
 fn improvement_source(ch: &chummer_core::character::Character, i: &chummer_core::improvement::Improvement) -> String {
     match guid_name(ch, &i.source_name) {
-        Some(n) => format!("{} · {n}", i.source),
-        None => i.source.clone(),
+        Some(n) => format!("{} · {n}", crate::workspace::widgets::humanize(&i.source)),
+        None => crate::workspace::widgets::humanize(&i.source),
     }
 }
 
@@ -107,6 +107,7 @@ impl CharacterView {
                 let limit = match el.map(|e| e.get("limit")).filter(|l| !l.is_empty()) {
                     Some(l) => lang.tr(&l),
                     None => lang.tr(i.kind.trim_end_matches("Limit")),
+                    // (PhysicalLimit → Physical)
                 };
                 let what = el.map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| lang.tr("Limit bonus"));
                 let condition = if i.condition.is_empty() { el.map(|e| e.get("condition")).unwrap_or_default() } else { i.condition.clone() };
@@ -287,7 +288,7 @@ impl CharacterView {
             for (n, i) in imps.list.iter().enumerate() {
                 let ink = if imps.applies(i) { ws.text } else { ws.muted };
                 let minmax = if i.min != 0.0 || i.max != 0.0 { format!("{}/{}", i.min, i.max) } else { String::new() };
-                let cells = [(i.kind.clone(), ink), (improvement_target(&self.doc, i), ink), (num(i.val), ws.accent), (num(i.aug), ws.accent), (minmax, ws.muted), (improvement_source(&self.doc, i), ws.muted), (i.condition.clone(), ws.muted)];
+                let cells = [(widgets::humanize(&i.kind), ink), (improvement_target(&self.doc, i), ink), (num(i.val), ws.accent), (num(i.aug), ws.accent), (minmax, ws.muted), (improvement_source(&self.doc, i), ws.muted), (i.condition.clone(), ws.muted)];
                 widgets::table_row(ui, ("imp", n), false, 24.0, |ui| {
                     for ((t, c), w) in cells.into_iter().zip(&widths) {
                         widgets::cell(ui, *w, 24.0, |ui| {

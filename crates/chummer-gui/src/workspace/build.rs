@@ -74,9 +74,10 @@ pub(crate) fn attr_long(lang: &Language, name: &str) -> String {
     }
 }
 
-/// "14 k": a karma cost in a button.
+/// "14 karma": a karma cost in a button (spelled out: "14 k" read as
+/// 14,000).
 pub(crate) fn k(cost: i32) -> String {
-    format!("{cost} k")
+    format!("{cost} karma")
 }
 
 /// A vertical scroll area for a page, by tab.
