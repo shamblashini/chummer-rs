@@ -66,6 +66,9 @@ struct Live {
 pub enum Action {
     /// Open the member as a character tab.
     Open(MemberId),
+    /// The campaign moved to an authority server: close its members'
+    /// character tabs (they were backed by the authority that moved).
+    Moved,
 }
 
 /// A member as the roster shows it.
@@ -149,6 +152,17 @@ pub type SavedLinked = Vec<(MemberId, PathBuf, u64)>;
 /// The file writing of a campaign save ([`GmScreen::save_job`]).
 pub type SaveJob = Box<dyn FnOnce() -> Result<SavedLinked, String> + Send>;
 
+/// The "Move to a server" dialog: where the server's files go, what to
+/// call the server, and the result.
+#[derive(Debug, Default)]
+pub(crate) struct MoveForm {
+    pub to: String,
+    pub out: String,
+    pub error: Option<String>,
+    /// Moved: the server's files and the link the GM's app connects with.
+    pub done: Option<chummer_sync::server::Exported>,
+}
+
 pub struct GmScreen {
     pub campaign: Campaign,
     pub path: Option<PathBuf>,
@@ -196,6 +210,8 @@ pub struct GmScreen {
     online: Option<online::GmOnline>,
     /// Why an online campaign opened without its online state.
     online_error: Option<String>,
+    /// The "Move to a server" dialog, while open.
+    pub(crate) move_form: Option<MoveForm>,
     check_mail_later: bool,
     /// Start hosting once going online is done (`go_online`).
     serve_when_online: bool,
@@ -254,6 +270,7 @@ impl GmScreen {
             filter: String::new(),
             online: None,
             online_error: None,
+            move_form: None,
             check_mail_later: false,
             serve_when_online: false,
             adjust_form: Default::default(),

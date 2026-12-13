@@ -382,6 +382,11 @@ impl App {
 
     /// Open a campaign member as a character tab (or bring its tab front).
     fn open_member(&mut self, id: chummer_core::campaign::MemberId) {
+        if let Some(to) = self.gm.as_ref().and_then(|g| g.moved_to()) {
+            // Its characters live on the server; the roster's are old.
+            self.status = Some((self.lang.tr_fmt("This campaign runs on {0}: open its characters from Home → Campaigns (Open it as GM in the GM screen).", &[&to]), true));
+            return;
+        }
         if let Some(i) = self.views.iter().position(|v| v.campaign_member == Some(id)) {
             self.select(Mdi::Character(i));
             return;

@@ -3270,3 +3270,70 @@ fn contact_handle_menu_moves() {
     let n = before.len();
     assert_eq!((after[n - 2].clone(), after[n - 1].clone()), (before[n - 1].clone(), before[n - 2].clone()), "the last contact moved up");
 }
+
+/// GM screen: a campaign that was online moves to an authority server
+/// (its files written, member tabs closed, the moved view in place of the
+/// GM screen, members not opened from the old roster), and comes back.
+#[test]
+fn campaign_moves_to_a_server_and_back() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let file = campaign_file();
+    for ext in ["authority", "authority.journal", "invites", "moved"] {
+        let _ = std::fs::remove_file(file.with_extension(ext));
+    }
+    h.app.open_campaign(&file);
+    {
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        assert!(!gm.as_ref().unwrap().can_move(), "never online: nothing to move yet");
+        gm.as_mut().unwrap().go_online(online, engine, views, false).unwrap();
+    }
+    crate::bg::wait("gm-go-online", std::time::Duration::from_secs(120));
+    for _ in 0..200 {
+        h.frames(1);
+        if h.app.gm.as_ref().unwrap().is_online() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.app.gm.as_ref().unwrap().can_move(), "{:?}", h.app.status);
+    let first = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+    h.app.open_member(first);
+    h.frames(2);
+    assert!(h.app.views.iter().any(|v| v.campaign_member == Some(first)));
+
+    // Move it, through the dialog's button.
+    h.app.home = Some(Home::Campaign);
+    h.frames(2);
+    h.click_text("Move to a server…");
+    let out = file.with_extension("server");
+    let _ = std::fs::remove_dir_all(&out);
+    {
+        let f = h.app.gm.as_mut().unwrap().move_form.as_mut().expect("the dialog opened");
+        f.to = "table.example.org".into();
+        f.out = out.display().to_string();
+    }
+    h.frames(2);
+    h.click_text("Move");
+    h.frames(3);
+    assert_eq!(chummer_sync::hosted::moved_to(&file).as_deref(), Some("table.example.org"), "{:?}", h.app.status);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2, "the authority and its host key");
+    assert!(h.app.views.iter().all(|v| v.campaign_member.is_none()), "member tabs closed");
+    assert!(h.find_where(|t| t.starts_with("Moved.")).is_some(), "the result: {:?}", h.on_screen());
+    h.click_text("Done");
+    h.frames(2);
+    assert!(h.find_text("Open it as GM").is_some() && h.find_text("Take back…").is_some(), "{:?}", h.on_screen());
+    h.app.open_member(first);
+    assert!(h.app.views.iter().all(|v| v.campaign_member.is_none()), "not from the old roster");
+
+    // Back.
+    let copy = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "authority")).unwrap();
+    {
+        let App { gm, online, engine, .. } = &mut h.app;
+        gm.as_mut().unwrap().take_back(online, engine, &copy).unwrap();
+    }
+    h.frames(2);
+    assert_eq!(chummer_sync::hosted::moved_to(&file), None);
+    assert!(h.find_text("Open it as GM").is_none(), "the GM screen again");
+    let _ = std::fs::remove_dir_all(&out);
+}

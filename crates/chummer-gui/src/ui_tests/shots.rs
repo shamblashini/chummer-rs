@@ -75,6 +75,16 @@ fn shots_gm() {
     h.app.home = Some(Home::Campaign);
     h.frames(5);
     h.shot("dark-gm-screen");
+    // Moving to a server: the dialog, then the moved view.
+    h.app.gm.as_mut().unwrap().move_form = Some(crate::gm_screen::MoveForm { to: "table.example.org".into(), out: "/home/gm/for-server".into(), ..Default::default() });
+    h.frames(3);
+    h.shot("dark-gm-move-dialog");
+    h.app.gm.as_mut().unwrap().move_form = None;
+    let file = h.app.gm.as_ref().unwrap().path.clone().unwrap();
+    chummer_sync::hosted::mark_moved(&file, "table.example.org").unwrap();
+    h.frames(3);
+    h.shot("dark-gm-moved");
+    chummer_sync::hosted::clear_moved(&file).unwrap();
     // Every Campaign section of the sidebar.
     let labels: Vec<String> = h.texts.iter().map(|(t, _)| t.clone()).collect();
     let _ = labels;

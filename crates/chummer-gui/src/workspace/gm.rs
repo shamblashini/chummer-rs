@@ -351,7 +351,15 @@ impl GmScreen {
     /// [`GmScreen::ws_sidebar`]), and its dialogs.
     pub fn ws_ui(&mut self, ctx: &egui::Context, env: &mut Env) -> Option<Action> {
         let ws = theme::current(ctx).ws;
+        if let Some(to) = self.moved_to() {
+            // The campaign runs on an authority server: nothing here may
+            // change it (the roster's copies are old).
+            return self.ws_moved(ctx, env, &to);
+        }
         let mut action = None;
+        if self.move_dialog(ctx, env) {
+            action = Some(Action::Moved);
+        }
         self.take_picked(env.engine, env.status);
         if self.campaign.encounters.is_empty() {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));
@@ -1086,6 +1094,144 @@ impl GmScreen {
 
     // ----- inspector -----
 
+    /// "Authority server": move the campaign to a machine that is always
+    /// on (`chummer-authority serve`).
+    fn server_section(&mut self, ui: &mut egui::Ui, env: &mut Env) {
+        let ws = theme::ws(ui);
+        let lang = env.lang;
+        ui.add_space(4.0);
+        ui.separator();
+        ui.label(RichText::new(lang.tr("Authority server")).font(widgets::bold(12.5)).color(ws.text));
+        ui.label(RichText::new(lang.tr("Run the campaign on a machine that is always on, so players can sync while this app is closed. Players keep their links.")).size(11.5).color(ws.muted));
+        let can = self.can_move();
+        let r = ui.add_enabled_ui(can, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Move to a server…"), Look::Secondary, 24.0)).inner;
+        if r.on_disabled_hover_text(lang.tr("Host the campaign online once first")).clicked() {
+            let out = self.path.as_deref().and_then(|p| p.parent()).map(|d| d.join("for-server").display().to_string()).unwrap_or_default();
+            self.move_form = Some(crate::gm_screen::MoveForm { out, ..Default::default() });
+        }
+    }
+
+    /// The "Move to a server" dialog. Returns true when the campaign moved.
+    fn move_dialog(&mut self, ctx: &egui::Context, env: &mut Env) -> bool {
+        const PICK: &str = "gm-move-out";
+        if let Some(Some(dir)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK) {
+            if let Some(f) = self.move_form.as_mut() {
+                f.out = dir.display().to_string();
+            }
+        }
+        let Some(mut f) = self.move_form.take() else { return false };
+        let lang = env.lang;
+        let ws = theme::current(ctx).ws;
+        let mut keep = true;
+        let mut go = false;
+        crate::workspace::dialog::modal(ctx, "gm_move_server", 520.0, |ui| {
+            crate::workspace::dialog::heading(ui, &lang.tr("Move to a server"));
+            let muted = |t: String| RichText::new(t).size(12.0).color(ws.muted);
+            match &f.done {
+                None => {
+                    ui.label(muted(lang.tr("This writes the campaign's online state and its key into a folder. Copy both files into a directory on the server and run `chummer-authority serve <directory>` there. Your app then connects to it like a player, and sees and edits every character.")));
+                    ui.add_space(6.0);
+                    ui.label(muted(lang.tr("Server (a name to remember it by)")));
+                    widgets::text_field(ui, &mut f.to, "table.example.org", 480.0);
+                    ui.label(muted(lang.tr("Folder for the server's files")));
+                    ui.horizontal(|ui| {
+                        widgets::text_field(ui, &mut f.out, "", 380.0);
+                        if widgets::button(ui, Some(icons::FOLDER_OPEN), &lang.tr("Choose…"), Look::Secondary, 26.0).clicked() {
+                            crate::bg::dialog(ui.ctx(), PICK, || rfd::FileDialog::new().pick_folder());
+                        }
+                    });
+                    ui.label(muted(lang.tr("Hosting here stops. The roster, encounters and notes stay in your campaign file; until you take the campaign back, change it through the server.")));
+                    if let Some(e) = &f.error {
+                        ui.label(RichText::new(e).size(12.0).color(ws.error));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let ready = !f.to.trim().is_empty() && !f.out.trim().is_empty();
+                        if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Move"), Look::Primary, 28.0)).inner.clicked() {
+                            go = true;
+                        }
+                        if widgets::button(ui, None, &lang.tr("Cancel"), Look::Ghost, 28.0).clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Some(e) => {
+                    ui.label(RichText::new(lang.tr("Moved. Copy these two files into the server's directory:")).size(12.5).color(ws.text));
+                    for p in [&e.authority, &e.hostkey] {
+                        ui.label(widgets::mono(p.display().to_string(), 11.5, ws.accent));
+                    }
+                    ui.label(muted(lang.tr("Then run `chummer-authority serve <directory>` on the server, and connect to the campaign from this screen (Open it as GM).")));
+                    ui.add_space(6.0);
+                    if widgets::button(ui, None, &lang.tr("Done"), Look::Primary, 28.0).clicked() {
+                        keep = false;
+                    }
+                }
+            }
+        });
+        let mut moved = false;
+        if go {
+            match self.move_to_server(env.net, env.engine, env.views, std::path::Path::new(f.out.trim()), &f.to) {
+                Ok(e) => {
+                    f.done = Some(e);
+                    f.error = None;
+                    moved = true;
+                }
+                Err(e) => f.error = Some(e),
+            }
+        }
+        if keep {
+            self.move_form = Some(f);
+        }
+        moved
+    }
+
+    /// The campaign runs on a server: where, connecting to it as GM, and
+    /// taking it back.
+    fn ws_moved(&mut self, ctx: &egui::Context, env: &mut Env, to: &str) -> Option<Action> {
+        const PICK: &str = "gm-take-back";
+        let ws = theme::current(ctx).ws;
+        let lang = env.lang;
+        if let Some(Some(file)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK) {
+            match self.take_back(env.net, env.engine, &file) {
+                Ok(()) => *env.status = Some((lang.tr("The campaign is back: turn on Host online to host it here again."), false)),
+                Err(e) => *env.status = Some((e, true)),
+            }
+        }
+        // The dialog's result page, right after moving.
+        self.move_dialog(ctx, env);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+            widgets::card_frame(&ws).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
+                ui.set_max_width(640.0);
+                ui.horizontal(|ui| {
+                    ui.label(icons::icon(icons::CLOUD_CHECK, 26.0, ws.accent));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(lang.tr_fmt("{0} runs on {1}", &[&self.campaign.name, &to.to_owned()])).font(widgets::bold(16.0)).color(ws.text));
+                        ui.label(RichText::new(lang.tr("Players sync with the server, also while this app is closed. Your app connects to it like a player, as the GM: it sees and edits every character.")).size(12.0).color(ws.muted));
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if widgets::button(ui, Some(icons::PLUGS_CONNECTED), &lang.tr("Open it as GM"), Look::Primary, 28.0).on_hover_text(lang.tr("Join the campaign on the server; its characters then show under Home → Campaigns")).clicked() {
+                        let name = env.net.display_name();
+                        let name = if name.is_empty() { lang.tr("GM") } else { name };
+                        let r = self.gm_link(env.net).and_then(|l| env.net.join(&l.to_string(), &name, env.engine));
+                        *env.status = Some(match r {
+                            Ok(_) => (lang.tr("Connected to the server: the characters are under Home → Campaigns."), false),
+                            Err(e) => (e, true),
+                        });
+                    }
+                    if widgets::button(ui, Some(icons::CLOUD_ARROW_DOWN), &lang.tr("Take back…"), Look::Secondary, 28.0).on_hover_text(lang.tr("Stop the server, then pick its copy of the campaign (<id>.authority) to host it here again")).clicked() {
+                        crate::bg::dialog(ui.ctx(), PICK, || rfd::FileDialog::new().add_filter("Campaign on a server", &[chummer_sync::server::AUTHORITY_EXT]).pick_file());
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new(lang.tr("The roster, encounters and notes here are as they were when it moved; they come back up to date when you take the campaign back.")).size(11.5).color(ws.muted));
+            });
+        });
+        None
+    }
+
     fn ws_players(&mut self, ui: &mut egui::Ui, env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
@@ -1104,6 +1250,7 @@ impl GmScreen {
         let small = |t: String, c| RichText::new(t).size(11.5).color(c);
         if !v.online {
             ui.label(small(lang.tr("Host the campaign to invite players. Their characters then sync with yours; every change is logged here."), ws.muted));
+            self.server_section(ui, env);
             return;
         }
         match &v.relay {
@@ -1134,6 +1281,7 @@ impl GmScreen {
         ui.add_space(4.0);
         ui.separator();
         self.invites_ui(ui, env.net, lang, env.status);
+        self.server_section(ui, env);
     }
 
     fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {

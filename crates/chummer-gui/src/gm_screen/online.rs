@@ -8,6 +8,7 @@
 //! backed by the authority ([`Backend::Gm`]), hosted or not: the GM's
 //! edits are logged and reach players live or through the mailbox.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chummer_core::campaign::MemberId;
@@ -832,6 +833,54 @@ impl GmScreen {
     /// Check the mailbox on the next frame.
     pub(crate) fn ask_mail(&mut self) {
         self.check_mail_later = true;
+    }
+
+    /// Where the campaign was moved, if it runs on an authority server.
+    pub(crate) fn moved_to(&self) -> Option<String> {
+        self.path.as_deref().and_then(hosted::moved_to)
+    }
+
+    /// Whether it can move to a server: saved, and online once (it has
+    /// the authority to move).
+    pub(crate) fn can_move(&self) -> bool {
+        self.path.as_deref().is_some_and(|p| hosted::authority_path(p).exists())
+    }
+
+    /// Moves the campaign to an authority server ([`chummer_sync::server::export`]):
+    /// stops hosting, saves the authority, writes the server's files into
+    /// `out` and marks the campaign as moved to `to`.
+    pub(crate) fn move_to_server(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView], out: &Path, to: &str) -> Result<chummer_sync::server::Exported, String> {
+        let path = self.path.clone().ok_or_else(|| hosted::HostedError::NoFile.to_string())?;
+        if to.trim().is_empty() {
+            return Err("Name the server (for example its address), so you know where the campaign went.".into());
+        }
+        self.set_hosting(net, engine, views, false)?;
+        if let Some(o) = &self.online {
+            o.hosted.host.save().map_err(|e| e.to_string())?;
+        }
+        self.close_online(net);
+        let gm = net.secret()?;
+        let name = net.display_name();
+        let name = if name.is_empty() { AUTHOR.to_owned() } else { name };
+        chummer_sync::server::export(&path, &self.campaign, &gm, &name, engine, out, to).map_err(|e| e.to_string())
+    }
+
+    /// The link the GM's app connects to the moved campaign with: its
+    /// address and no member key (the GM's node is a member).
+    pub(crate) fn gm_link(&self, net: &mut Online) -> Result<chummer_net::invite::InviteLink, String> {
+        let gm = net.secret()?;
+        let id = hosted::campaign_id(&self.campaign);
+        let host = chummer_net::invite::derive_host_key(&gm, id);
+        let gm_key = chummer_net::invite::derive_campaign_key(&host, id, 0).public();
+        Ok(chummer_net::invite::InviteLink { host: host.public(), campaign: id, member: None, gm_key: Some(gm_key), relay: None })
+    }
+
+    /// Takes the campaign back from the server: `server_copy` is the
+    /// server's `<id>.authority` ([`chummer_sync::server::take_back`]).
+    pub(crate) fn take_back(&mut self, net: &mut Online, engine: &Arc<Engine>, server_copy: &Path) -> Result<(), String> {
+        let path = self.path.clone().ok_or_else(|| hosted::HostedError::NoFile.to_string())?;
+        let gm = net.secret()?;
+        chummer_sync::server::take_back(&path, &self.campaign, &gm, engine, server_copy).map_err(|e| e.to_string())
     }
 
     /// Host online on or off; an error goes to the status line.

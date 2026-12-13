@@ -400,9 +400,7 @@ impl App {
         if let Some(id) = open_member {
             self.open_member(id);
         }
-        if let Some(crate::gm_screen::Action::Open(id)) = gm_action {
-            self.open_member(id);
-        }
+        self.gm_action(gm_action);
         if sources {
             self.show_sources = true;
         }
@@ -768,8 +766,20 @@ impl App {
                 None
             }
         };
-        if let Some(crate::gm_screen::Action::Open(id)) = action {
-            self.open_member(id);
+        self.gm_action(action);
+    }
+
+    /// What the GM screen asked for.
+    fn gm_action(&mut self, action: Option<crate::gm_screen::Action>) {
+        match action {
+            Some(crate::gm_screen::Action::Open(id)) => self.open_member(id),
+            // Its members' tabs were backed by the authority that moved.
+            Some(crate::gm_screen::Action::Moved) => {
+                let front = self.views.get(self.active).map(|v| v.ws_id());
+                self.views.retain(|v| v.campaign_member.is_none());
+                self.active = front.and_then(|id| self.views.iter().position(|v| v.ws_id() == id)).unwrap_or(0).min(self.views.len().saturating_sub(1));
+            }
+            None => {}
         }
     }
 
@@ -995,9 +1005,7 @@ impl App {
                     scroll(ui, &mut |ui| action = gm.ws_panel(ui, panel, &mut env));
                     gm.ws_dialogs_in(vctx, &mut env);
                 }
-                if let Some(crate::gm_screen::Action::Open(id)) = action {
-                    self.open_member(id);
-                }
+                self.gm_action(action);
             }
             DocKey::Home => match key.panel {
                 PanelId::Dice => scroll(ui, &mut |ui| self.dice.ui(ui, &self.lang)),
