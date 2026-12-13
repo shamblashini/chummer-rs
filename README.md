@@ -684,11 +684,15 @@ The parts of the window, for characters, campaigns and data:
   "Add …" commands, which open the catalog adding into the item on that
   kind (weapon mounts included), Sell or Delete), the selected attribute (range, what modifies it, the
   skills and limits that use it, the raise button), skill (pool,
-  specializations, rule) or skill group, in career Karma & Nuyen (karma,
-  career karma, nuyen and street cred, Add entry, and the ledger
-  filtered All / Karma / Nuyen with Undo on the entries that can be
-  undone), the Karma Summary (creation) or Other Info and Spell Defense
-  (career), and this session's history.
+  specializations, rule) or skill group, in career Karma & Nuyen (karma
+  and nuyen, career karma and reputation, Add karma or nuyen, and the
+  latest ledger entries filtered All / Karma / Nuyen with Undo on the
+  entries that can be undone; not shown on the Karma & Nuyen page), the
+  Karma Summary (creation, spent / available) or Stats and Spell Defense
+  (career), and this session's history. In windows narrower than
+  1180px the inspector starts hidden (it shows when an item or stat is
+  picked, at the table and in creation); the page header's side-panel
+  button shows or hides it.
 - **Home**: Continue cards for the recent characters (mode, karma or
   build method, when the file changed), every character of the roster
   folders with a filter and a status filter, the tools (Master Index,
