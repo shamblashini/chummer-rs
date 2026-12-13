@@ -1,215 +1,237 @@
-//! Authority servers (`chummer_sync::server`): a campaign hosted in the
-//! GM's app moves to a server; the player's link keeps working, the GM's
-//! app connects to it as a GM-role member and edits every character; the
-//! campaign comes back.
+//! The authority server end to end, in-process over real WebSockets:
+//! claiming the server, making a campaign, adding characters, invites,
+//! live edits both ways, the chat (private lines, roll requests), the
+//! history and going back to an older version, revoking, refusing another
+//! protocol version, and coming back after a restart.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use chummer_core::campaign::{Campaign, Member, MemberKind};
+use anyhow::{bail, Result};
 use chummer_core::career::ManualExpense;
 use chummer_core::character::Character;
-use chummer_core::command::Command;
+use chummer_core::command::{self, Command};
+use chummer_core::dice::RollRecord;
 use chummer_core::engine::Engine;
-use chummer_net::invite::InviteLink;
-use chummer_net::node::bind;
-use chummer_net::{Endpoint, SecretKey};
-use chummer_relay::{CertMode, Config, ManualClock, RelayNode};
-use chummer_sync::{hosted, server, Event, HostedCampaign, Node, PlayerConfig, PlayerSession, SyncMode};
+use chummer_net::client::Connection;
+use chummer_net::invite::{CampaignId, InviteLink, Role, ServerUrl};
+use chummer_net::wire::{DenyReason, ServerReply, ServerRequest};
+use chummer_net::{NetError, SecretKey};
+use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody, RollAsk};
+use chummer_sync::server::Server;
+use chummer_sync::{CharacterId, Event, PlayerConfig, PlayerSession, SyncMode};
 
-const T0: u64 = 1_800_000_000;
 const WAIT: Duration = Duration::from_secs(30);
 
-fn engine() -> Arc<Engine> {
-    static E: OnceLock<Arc<Engine>> = OnceLock::new();
-    E.get_or_init(|| Arc::new(Engine::load().expect("game data"))).clone()
+fn engine(dir: &Path) -> Arc<Engine> {
+    static BASE: OnceLock<()> = OnceLock::new();
+    BASE.get_or_init(|| ());
+    Arc::new(Engine::load().expect("game data").with_settings_dir(Some(Server::settings_dir(dir))).expect("settings"))
 }
 
-fn munin(karma: i32) -> Character {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Munin_Career.chum5");
-    let mut ch = Character::load(&p).unwrap();
-    ch.karma = karma;
-    ch
+fn munin() -> Character {
+    Character::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Munin_Career.chum5")).unwrap()
 }
 
 fn gain(amount: f64, reason: &str) -> Command {
     Command::ManualExpense { karma: true, gain: true, expense: ManualExpense { amount, reason: reason.into(), ..Default::default() } }
 }
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("chummer-sync-it-{}-{name}", std::process::id()));
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("chummer-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-async fn relay(name: &str, tweak: impl FnOnce(&mut Config)) -> Result<RelayNode> {
-    let mut cfg = Config {
-        hostname: "127.0.0.1".into(),
-        data_dir: tmp(&format!("relay-{name}")),
-        http_bind: "127.0.0.1:0".parse()?,
-        https_bind: "127.0.0.1:0".parse()?,
-        qad_bind: "127.0.0.1:0".parse()?,
-        mailbox_port: 0,
-        ..Config::default()
-    };
-    cfg.tls.cert_mode = CertMode::SelfSigned;
-    tweak(&mut cfg);
-    let node = RelayNode::spawn(cfg, Arc::new(ManualClock::new(T0))).await?;
-    node.wait_online(WAIT).await?;
-    Ok(node)
+struct Running {
+    url: ServerUrl,
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+    server: Server,
 }
 
-#[allow(dead_code)]
-async fn endpoint(relay: &RelayNode, key: SecretKey, alpns: Vec<Vec<u8>>) -> Result<Endpoint> {
-    let ep = bind(key, &relay.client_config(), alpns).await?;
-    tokio::time::timeout(WAIT, ep.online()).await?;
-    Ok(ep)
+async fn start(dir: &Path) -> Result<Running> {
+    let server = Server::open(dir, engine(dir), Some("let-me-in".into()))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url: ServerUrl = format!("http://{}", listener.local_addr()?).parse()?;
+    let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(server.clone().serve(listener, async move {
+        let _ = rx.await;
+    }));
+    Ok(Running { url, stop, task, server })
 }
 
-async fn until(what: impl Fn() -> bool) -> Result<()> {
-    tokio::time::timeout(WAIT, async {
-        while !what() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await?;
-    Ok(())
-}
-
-async fn wait_for(s: &PlayerSession, what: impl Fn(&Event) -> bool) -> Result<Event> {
-    tokio::time::timeout(WAIT, async {
-        loop {
-            match s.next_event().await {
-                Some(e) if what(&e) => return Ok(e),
-                Some(_) => {}
-                None => anyhow::bail!("session ended"),
-            }
-        }
-    })
-    .await?
-}
-
-
-fn session(node: &Node, key: &SecretKey, name: &str, link: InviteLink, file: std::path::PathBuf) -> Result<PlayerSession> {
+fn session(key: &SecretKey, dir: &Path, name: &str, link: InviteLink) -> Result<PlayerSession> {
     let mut cfg = PlayerConfig::new(name, link);
-    cfg.mailbox = node.mailbox_id();
-    cfg.path = Some(file);
-    cfg.connect_timeout = Duration::from_secs(5);
-    Ok(PlayerSession::new(node.endpoint().clone(), key.clone(), engine(), cfg)?)
+    cfg.path = Some(dir.join(format!("{name}.replica")));
+    Ok(PlayerSession::new(key.clone(), engine(dir), cfg)?)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn campaign_moves_to_a_server_and_back() -> Result<()> {
-    let relay = relay("server", |_| {}).await?;
-    let engine = engine();
-    let dir = tmp("server-gm");
-    std::fs::create_dir_all(&dir)?;
-    let file = dir.join("Seattle.chummercampaign");
-    let mut campaign = Campaign::new("Seattle");
-    let pc = campaign.add(Member::embedded(MemberKind::Player, &munin(10)));
-    let npc = campaign.add(Member::embedded(MemberKind::Npc, &munin(0)));
-    campaign.save(&file)?;
-    let (pc, npc) = (hosted::character_id(pc), hosted::character_id(npc));
-
-    // The GM's app hosts it and invites Alice, who gets the player character.
-    let gm_key = SecretKey::generate();
-    let (h, _) = HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None)?;
-    let host_id = h.secret().public();
-    let app = Node::start(h.secret().clone(), relay.client_config()).await?;
-    app.serve(&h.host);
-    let (_, link) = h.create_invite("Alice", Some(pc.clone()), None, Some(&app));
-    let link: InviteLink = link.to_string().parse()?;
-    assert_eq!(link.host, host_id);
-    let p_key = SecretKey::generate();
-    let p_node = Node::start(p_key.clone(), relay.client_config()).await?;
-    let alice = session(&p_node, &p_key, "Alice", link, tmp("server-p").join("campaign.replica"))?;
-    assert_eq!(alice.sync().await, SyncMode::Online);
-    wait_for(&alice, |e| *e == Event::Updated(pc.clone())).await?;
-
-    // Moving it while the app hosts would leave two authorities: the app
-    // stops first. The server gets the authority and the host key only.
-    app.stop_serving();
-    h.host.save()?;
-    drop(h);
-    let server_dir = tmp("server-dir");
-    let moved = server::export(&file, &campaign, &gm_key, "The GM", &engine, &server_dir, "table.example.org")?;
-    assert_eq!(moved.host, host_id, "the address does not change");
-    assert_eq!(hosted::moved_to(&file).as_deref(), Some("table.example.org"));
-    assert!(matches!(HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None), Err(hosted::HostedError::Moved(_))), "the app may not host it now");
-    // A copy of what left, to take back by mistake later.
-    let stale = tmp("server-stale").join("old.authority");
-    std::fs::create_dir_all(stale.parent().unwrap())?;
-    std::fs::copy(&moved.authority, &stale)?;
-    let found: Vec<server::Found> = server::scan(&server_dir).into_iter().collect::<Result<_, _>>().map_err(|(p, e)| anyhow::anyhow!("{}: {e}", p.display()))?;
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].key.public(), host_id);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&moved.hostkey)?.permissions().mode() & 0o777, 0o600, "the host key is private");
+async fn until(what: &str, mut f: impl FnMut() -> bool) -> Result<()> {
+    let end = Instant::now() + WAIT;
+    while !f() {
+        if Instant::now() > end {
+            bail!("timed out waiting for {what}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    drop(app);
-
-    // The server serves it; Alice reconnects with the link she has.
-    let srv = server::Served::start(&found[0], engine.clone(), relay.client_config()).await.map_err(anyhow::Error::msg)?;
-    assert_eq!(srv.node.id(), host_id);
-    // Her app tries again now and then; here, now.
-    assert_eq!(alice.sync().await, SyncMode::Online, "the same link reaches the server");
-    alice.edit_now(&pc, Command::SetField { key: "alias".into(), value: "Raven".into() })?;
-    until(|| srv.host.authority().character(&pc).is_some_and(|c| c.field("alias") == "Raven")).await?;
-
-    // The GM's app connects like a member and gets every character.
-    let gm_node = Node::start(gm_key.clone(), relay.client_config()).await?;
-    let gm = session(&gm_node, &gm_key, "The GM", moved.gm_link.clone(), tmp("server-gm-app").join("campaign.replica"))?;
-    assert_eq!(gm.sync().await, SyncMode::Online);
-    until(|| gm.replica().characters().count() == 2).await?;
-    assert!(gm.replica().character(&npc).is_some(), "the GM sees the NPC");
-    // The GM edits Alice's character and the NPC through the server.
-    gm.edit_now(&pc, gain(100.0, "Good run"))?;
-    gm.edit_now(&npc, Command::SetField { key: "alias".into(), value: "Fixer".into() })?;
-    until(|| alice.replica().character(&pc).is_some_and(|c| c.karma == 110)).await?;
-    until(|| srv.host.authority().character(&npc).is_some_and(|c| c.field("alias") == "Fixer")).await?;
-    assert!(alice.replica().character(&npc).is_none(), "the NPC stays the GM's");
-    assert!(gm.is_online());
-
-    // Back home: the server stops, the GM takes its copy back and hosts again.
-    srv.host.save()?;
-    srv.node.stop_serving();
-    let server_copy = srv.path.clone();
-    drop(srv);
-    // The copy that left has nothing newer: refused unless anyway.
-    assert!(matches!(server::take_back(&file, &campaign, &gm_key, &engine, &stale, false), Err(server::MoveError::Unchanged)));
-    server::take_back(&file, &campaign, &gm_key, &engine, &server_copy, false)?;
-    assert_eq!(hosted::moved_to(&file), None);
-    let (h, _) = HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None)?;
-    assert_eq!(h.secret().public(), host_id);
-    let a = h.host.authority();
-    assert_eq!(a.character(&pc).unwrap().karma, 110);
-    assert_eq!(a.character(&npc).unwrap().field("alias"), "Fixer");
-    assert!(!a.members().contains_key(&gm_key.public()), "the GM's node is no member while the app hosts");
     Ok(())
 }
 
-/// A campaign whose address is the GM's own node key (made before host
-/// keys) cannot move: that key must not leave the GM's machine.
+async fn admin(s: &PlayerSession, req: AdminRequest) -> Result<AdminReply> {
+    s.admin(req).await.map_err(anyhow::Error::msg)
+}
+
+fn karma(s: &PlayerSession, c: &CharacterId) -> Option<i32> {
+    s.replica().character(c).map(|ch| ch.karma)
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_campaign_on_the_gms_own_key_stays() -> Result<()> {
-    let engine = engine();
-    let dir = tmp("server-legacy");
-    std::fs::create_dir_all(&dir)?;
-    let file = dir.join("Old.chummercampaign");
-    let campaign = Campaign::new("Old");
-    campaign.save(&file)?;
+async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
+    let dir = tmp("e2e");
+    let srv_dir = dir.join("server");
+    let run = start(&srv_dir).await?;
+    let tls = chummer_net::config::tls_config(&[]).map_err(anyhow::Error::msg)?;
+
+    // ----- the GM claims the server -----
     let gm_key = SecretKey::generate();
-    let mut a = chummer_sync::Authority::new(hosted::campaign_id(&campaign), gm_key.public(), "GM");
-    a.save(&hosted::authority_path(&file))?;
-    let (h, _) = HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None)?;
-    assert_eq!(h.secret().public(), gm_key.public(), "it keeps its address");
-    drop(h);
-    let r = server::export(&file, &campaign, &gm_key, "GM", &engine, &tmp("server-legacy-out"), "x");
-    assert!(matches!(r, Err(server::MoveError::OwnAddress)), "{r:?}");
-    assert_eq!(hosted::moved_to(&file), None);
+    let (c, _) = Connection::connect(&run.url, &gm_key, tls.clone()).await?;
+    assert!(!c.is_admin());
+    assert!(matches!(c.server_request(ServerRequest::Campaigns).await, Err(NetError::Remote(_))), "not an admin yet");
+    assert!(c.server_request(ServerRequest::Claim { setup_key: "wrong".into(), name: "GM".into() }).await.is_err());
+    assert_eq!(c.server_request(ServerRequest::Claim { setup_key: " let-me-in ".into(), name: "Gamemaster".into() }).await?, ServerReply::Done);
+    let campaign = CampaignId::random();
+    c.server_request(ServerRequest::CreateCampaign { id: campaign, name: "Seattle 2080".into() }).await?;
+    let ServerReply::Campaigns(list) = c.server_request(ServerRequest::Campaigns).await? else { bail!("a list") };
+    assert_eq!((list.len(), list[0].name.as_str()), (1, "Seattle 2080"));
+    drop(c);
+    let (c, _) = Connection::connect(&run.url, &gm_key, tls.clone()).await?;
+    assert!(c.is_admin(), "remembered");
+    drop(c);
+
+    // ----- the GM joins as GM and adds characters -----
+    let gm = session(&gm_key, &dir, "GM", InviteLink { server: run.url.clone(), campaign, member: None })?;
+    assert_eq!(gm.sync().await, SyncMode::Online);
+    assert_eq!(gm.role(), Some(Role::Gm));
+    let (pc, npc) = (CharacterId::new("pc-munin"), CharacterId::new("npc-ganger"));
+    for id in [&pc, &npc] {
+        admin(&gm, AdminRequest::AddCharacter { id: id.clone(), owner: None, snapshot: command::snapshot(&munin()) }).await?;
+    }
+    until("the GM's copies", || gm.replica().characters().count() == 2).await?;
+    let base_karma = karma(&gm, &pc).unwrap();
+
+    // ----- invites -----
+    let AdminReply::Invite { member, .. } = admin(&gm, AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(pc.clone()), expires: None }).await? else { bail!("an invite") };
+    let anna_link = InviteLink { server: run.url.clone(), campaign, member: Some(member) };
+    let AdminReply::Invite { id: bob_invite, member } = admin(&gm, AdminRequest::CreateInvite { label: "Bob".into(), assign: None, expires: None }).await? else { bail!("an invite") };
+    let bob_link = InviteLink { server: run.url.clone(), campaign, member: Some(member) };
+    // The link a player pastes round-trips.
+    assert_eq!(anna_link.to_string().parse::<InviteLink>()?, anna_link);
+
+    let anna_key = SecretKey::generate();
+    let anna = session(&anna_key, &dir, "Anna", anna_link.clone())?;
+    assert_eq!(anna.sync().await, SyncMode::Online);
+    assert_eq!(anna.role(), Some(Role::Player));
+    until("Anna's character", || anna.replica().character(&pc).is_some()).await?;
+    assert!(anna.replica().character(&npc).is_none(), "players never see the GM's NPCs");
+    let bob = session(&SecretKey::generate(), &dir, "Bob", bob_link.clone())?;
+    assert_eq!(bob.sync().await, SyncMode::Online);
+    // The link on another device is refused.
+    let thief = session(&SecretKey::generate(), &dir, "Thief", anna_link.clone())?;
+    assert_eq!(thief.sync().await, SyncMode::Offline);
+    assert_eq!(thief.denied(), Some(DenyReason::Claimed));
+    thief.close();
+
+    // ----- live edits both ways -----
+    anna.edit_now(&pc, gain(5.0, "run"))?;
+    until("the GM to see Anna's karma", || karma(&gm, &pc) == Some(base_karma + 5)).await?;
+    gm.edit_now(&pc, gain(10.0, "bonus"))?;
+    until("Anna to see the GM's karma", || karma(&anna, &pc) == Some(base_karma + 15)).await?;
+    assert_eq!(gm.replica().version(&pc), anna.replica().version(&pc));
+
+    // ----- the chat -----
+    anna.post(Some(pc.clone()), false, ChatBody::Text("hoi chummers".into()));
+    anna.post(None, true, ChatBody::Text("psst, GM".into()));
+    let roll = chummer_core::dice_expr::roll("3d6 + 34")?;
+    bob.post(None, false, ChatBody::Dice(roll.clone()));
+    until("the GM to see three lines", || gm.replica().chat().len() >= 3).await?;
+    until("Bob to see the open lines", || bob.replica().chat().iter().any(|l| l.body == ChatBody::Text("hoi chummers".into()))).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!bob.replica().chat().iter().any(|l| l.body == ChatBody::Text("psst, GM".into())), "a private line reaches only the GM");
+    let line = gm.replica().chat().iter().find(|l| l.body == ChatBody::Text("hoi chummers".into())).cloned().unwrap();
+    assert_eq!(line.who, munin().display_name(), "spoken as her character");
+    assert!(gm.replica().chat().iter().any(|l| matches!(&l.body, ChatBody::Dice(r) if r.total() == roll.total())));
+
+    // ----- a roll request, answered -----
+    gm.post(None, false, ChatBody::Request(RollAsk { characters: vec![pc.clone()], key: "attr:AGI".into(), label: "Agility".into(), modifier: 0, note: String::new() }));
+    until("Anna to get the request", || anna.replica().chat().iter().any(|l| matches!(l.body, ChatBody::Request(_)))).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!bob.replica().chat().iter().any(|l| matches!(l.body, ChatBody::Request(_))), "a request goes only to the players asked");
+    let req = anna.replica().chat().iter().find(|l| matches!(l.body, ChatBody::Request(_))).unwrap().seq;
+    anna.roll_as(Some(pc.clone()), None, RollRecord { label: "Agility".into(), pool: 3, dice: vec![5, 6, 1], ..Default::default() }, false, Some(req));
+    until("the GM to see the answer", || gm.replica().table_rolls().iter().any(|r| r.request == Some(req))).await?;
+
+    // ----- history, and back to an older version -----
+    gm.history_now(pc.clone(), None, 50);
+    let page = loop {
+        match tokio::time::timeout(WAIT, gm.next_event()).await? {
+            Some(Event::History(p)) => break p,
+            Some(_) => continue,
+            None => bail!("no history"),
+        }
+    };
+    assert_eq!(page.entries.iter().map(|e| e.version).collect::<Vec<_>>(), [2, 1]);
+    assert!(page.entries[1].text.contains("run"), "{:?}", page.entries[1]);
+    // Anna takes her own character back to version 1 (only the +5).
+    admin(&anna, AdminRequest::Restore { id: pc.clone(), version: 1 }).await?;
+    until("the restore to reach the GM", || karma(&gm, &pc) == Some(base_karma + 5)).await?;
+    assert_eq!(gm.replica().version(&pc), Some(3), "a new version; nothing lost");
+    // Bob may not touch it.
+    assert!(admin(&bob, AdminRequest::Restore { id: pc.clone(), version: 0 }).await.is_err());
+    assert!(admin(&bob, AdminRequest::CreateInvite { label: "x".into(), assign: None, expires: None }).await.is_err(), "players do not administer");
+
+    // ----- revoking -----
+    admin(&gm, AdminRequest::RevokeInvite(bob_invite)).await?;
+    until("Bob to be told", || bob.denied() == Some(DenyReason::Revoked)).await?;
+    until("the GM's view of it", || gm.replica().gm_state().is_some_and(|g| g.invites.iter().any(|i| i.id == bob_invite && i.revoked.is_some()))).await?;
+    assert_eq!(bob.sync().await, SyncMode::Offline);
+
+    // ----- a restart keeps everything -----
+    for s in [&gm, &anna, &bob] {
+        s.close();
+    }
+    let _ = run.stop.send(());
+    run.task.await??;
+    drop(run.server);
+    let run = start(&srv_dir).await?;
+    let back = run.server.campaign(&campaign).expect("the campaign is back");
+    assert_eq!(back.authority().character(&pc).map(|c| c.karma), Some(base_karma + 5));
+    let anna = session(&anna_key, &dir, "Anna", InviteLink { server: run.url.clone(), campaign, member: anna_link.member.clone() })?;
+    assert_eq!(anna.sync().await, SyncMode::Online, "the same device gets back in");
+    let _ = run.stop.send(());
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_protocol_version_is_refused_with_a_message() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let dir = tmp("version");
+    let run = start(&dir).await?;
+    let (mut ws, _) = tokio_tungstenite::connect_async(run.url.ws_url()).await?;
+    let Some(Ok(Message::Text(_challenge))) = ws.next().await else { bail!("a challenge") };
+    let key = SecretKey::generate();
+    let hello = serde_json::json!({ "protocol": 6, "app_version": "0.7.0", "device": key.public(), "signature": "00" });
+    ws.send(Message::text(hello.to_string())).await?;
+    let Some(Ok(Message::Text(t))) = ws.next().await else { bail!("a welcome") };
+    let w: chummer_net::wire::Welcome = serde_json::from_str(&t)?;
+    let chummer_net::wire::Welcome::Denied(d) = w else { bail!("refused") };
+    assert!(d.is_version());
+    assert!(d.to_string().starts_with("Your chummer-rs is older than the campaign's server"), "{d}");
+    let _ = run.stop.send(());
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

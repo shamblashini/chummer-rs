@@ -1,9 +1,10 @@
-//! The Workspace's GM screen: the roster in the sidebar (grouped by kind,
-//! with Physical and Stun damage), the encounter board, the combatant's
-//! card in the page, and in the inspector the players (hosting online,
-//! invites, the mailbox), the activity feed, the GM award and the GM's
-//! notes. The encounter, the card, the players, the award, the notes and
-//! the activity feed pop out ([`Panel`], `PanelId::Activity`).
+//! The Workspace's GM screen: the campaign chat on the left (rolls land
+//! there; the GM asks players for rolls), in the middle the party strip,
+//! the encounter board and the combatant's card, and on the right a
+//! drawer: the characters (search, filters, players' first, NPCs by kind
+//! and folder; a click opens one as a tab), the players and invites, the
+//! activity feed, and the GM's award and notes. The encounter and the card
+//! pop out ([`Panel`]).
 //!
 //! A child module of `gm_screen` (declared there with `#[path]`) so it
 //! can use the screen's state: it draws the same campaign through the
@@ -72,9 +73,6 @@ fn key(p: Panel) -> PopKey {
     PopKey::new(DocKey::Campaign, PanelId::Gm(p))
 }
 
-fn activity_key() -> PopKey {
-    PopKey::new(DocKey::Campaign, PanelId::Activity)
-}
 
 /// Encounter row actions.
 enum RowDo {
@@ -102,6 +100,8 @@ enum CardDo {
     Matrix(String, i32),
     Vehicle(String, i32),
     Roll(String, i32),
+    /// A weapon's attack roll: the GM may then ask for a Defense roll.
+    Attack(String, i32),
     /// Set or clear a shotgun's choke.
     Choke(String, Option<chummer_core::play::choke::Choke>),
     /// Push the Limit on the next roll, or not.
@@ -129,26 +129,19 @@ enum RosterDo {
 impl GmScreen {
     // ----- sidebar -----
 
-    /// The sidebar below its header line: who is hosting, Add and Invite,
-    /// the filter and the roster grouped by kind. `height` is what the
-    /// roster may use.
+    /// The left column: the campaign's name and state, then the chat.
+    /// `height` is what it may use.
     pub fn ws_sidebar(&mut self, ui: &mut egui::Ui, env: &mut Env, height: f32) -> Option<Action> {
         let ws = theme::ws(ui);
         let lang = env.lang;
-        let mut action = None;
         let view = self.online_view(env.net);
         let start = ui.cursor().top();
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 8 }).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
+        egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let name = self.title(env.views);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let out = env.pops.is_out(activity_key());
-                    let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, lang.tr("Pop out the activity feed")) };
-                    if widgets::icon_button(ui, glyph, 22.0).on_hover_text(tip).clicked() {
-                        env.pops.toggle(activity_key(), ui.ctx());
-                    }
                     let r = widgets::icon_button(ui, icons::DOTS_THREE, 22.0).on_hover_text(lang.tr("Campaign"));
                     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.label(lang.tr("Campaign"));
@@ -158,8 +151,11 @@ impl GmScreen {
                         if let Some(p) = &self.path {
                             ui.label(RichText::new(p.display().to_string()).size(11.0).color(ws.muted));
                         }
+                        ui.separator();
+                        self.roll_settings_ui(ui, lang);
                     });
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(icons::icon(icons::CHAT_CIRCLE_DOTS, 15.0, ws.accent));
                         ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(13.5)).color(ws.text)).truncate());
                     });
                 });
@@ -167,117 +163,302 @@ impl GmScreen {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let connected = view.players.iter().filter(|p| p.connected).count();
-                let (color, text) = if view.serving {
-                    (ws.primary, lang.tr_fmt("Hosting · {0} of {1} players online", &[&connected, &view.players.len()]))
+                let (color, text) = if view.connected {
+                    (ws.primary, lang.tr_fmt("Online · {0} of {1} players here", &[&connected, &view.players.len()]))
                 } else if view.online {
-                    (ws.muted, lang.tr("Offline: changes for players wait in the mailbox"))
+                    (ws.warning, view.error.clone().unwrap_or_else(|| lang.tr("Connecting to the campaign's server…")))
                 } else {
-                    (ws.muted, lang.tr_fmt("{0} members", &[&self.campaign.members.len()]))
+                    (ws.muted, lang.tr("Offline campaign: the chat stays on this computer"))
                 };
                 widgets::dot(ui, color, 7.0);
                 ui.add(egui::Label::new(RichText::new(text).size(11.5).color(ws.muted)).truncate());
             });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let r = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0);
-                egui::Popup::menu(&r).show(|ui| self.add_menu(ui, env.engine, lang, env.views, env.status));
-                let invite = ui.add_enabled_ui(view.online, |ui| widgets::button(ui, Some(icons::LINK), &lang.tr("Invite"), Look::Secondary, 24.0)).inner;
-                let invite = if view.online { invite.on_hover_text(lang.tr("A link for one player")) } else { invite.on_disabled_hover_text(lang.tr("Host the campaign to invite players. Their characters then sync with yours; every change is logged here.")) };
-                if invite.clicked() {
-                    self.new_invite(env.net);
-                }
-                if widgets::icon_button(ui, icons::PAW_PRINT, 24.0).on_hover_text(lang.tr("New Critter…")).clicked() {
-                    self.critter = Some(crate::gm_ui::CritterWizard::with_preset(env.engine, &self.campaign.default_settings));
-                }
-            });
-        });
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 2 }).show(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(format!("{}  {}", icons::MAGNIFYING_GLASS, lang.tr("Filter roster"))).desired_width(f32::INFINITY));
         });
         let used = ui.cursor().top() - start;
+        let action = egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| self.ws_chat(ui, env, (height - used).max(160.0))).inner;
+        self.drag_chip(ui.ctx());
+        action
+    }
+
+    /// The chat and what it asks for.
+    fn ws_chat(&mut self, ui: &mut egui::Ui, env: &mut Env, height: f32) -> Option<Action> {
+        let lang = env.lang;
+        let online = self.online.as_ref();
+        // The server's lines (copied once per change).
+        if let Some(o) = online {
+            if let Some(r) = o.session.try_replica() {
+                if r.chat_rev() != self.chat_cache.0 {
+                    self.chat_cache = (r.chat_rev(), r.chat().iter().cloned().collect(), r.chat_outbox().len());
+                }
+            }
+        }
+        // Who can be asked for a roll: the players' characters (else every
+        // player character).
+        let mut characters: Vec<String> = self.campaign.members.iter().filter(|m| m.owner.is_some()).map(|m| m.name.clone()).collect();
+        if characters.is_empty() {
+            characters = self.campaign.members.iter().filter(|m| m.kind == MemberKind::Player).map(|m| m.name.clone()).collect();
+        }
+        let mut targets = chummer_core::roll_targets::common();
+        for m in self.campaign.members.iter().filter(|m| m.kind == MemberKind::Player || m.owner.is_some()) {
+            if let Some(l) = self.live.get(&m.id) {
+                for t in chummer_core::roll_targets::targets(&l.sheet) {
+                    if !targets.iter().any(|(k, _)| *k == t.key) {
+                        targets.push((t.key, t.label));
+                    }
+                }
+            }
+        }
+        let names: Vec<(chummer_sync::CharacterId, String)> = self.campaign.members.iter().map(|m| (super::online::character_id(m.id), m.name.clone())).collect();
+        let rolls = std::mem::take(&mut self.rolls);
+        let ctx = super::chat::ChatCtx {
+            lang,
+            gm: true,
+            online: self.online.is_some(),
+            lines: &self.chat_cache.1,
+            rolls: &rolls,
+            pending: self.chat_cache.2,
+            characters,
+            targets,
+            mine: Vec::new(),
+            names,
+        };
+        // An attack that wants a counter roll.
+        let mut ask_defense: Option<Vec<String>> = None;
+        if let Some((who, label, hits)) = self.counter.clone() {
+            let ws = theme::ws(ui);
+            egui::Frame::new().fill(ws.accent.gamma_multiply(0.10)).stroke(egui::Stroke::new(1.0_f32, ws.accent.gamma_multiply(0.5))).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(icons::icon(icons::SHIELD_CHECKERED, 14.0, ws.accent));
+                    ui.add(egui::Label::new(RichText::new(lang.tr_fmt("{0}: {1}, {2} hits. Ask for a Defense roll from:", &[&who, &label, &hits])).size(12.0).color(ws.text)).wrap());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::icon_button(ui, icons::X, 20.0).clicked() {
+                            self.counter = None;
+                        }
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for n in &ctx.characters {
+                        if widgets::button(ui, Some(icons::USER), n, Look::Secondary, 22.0).clicked() {
+                            ask_defense = Some(vec![n.clone()]);
+                        }
+                    }
+                    if ctx.characters.len() > 1 && widgets::button(ui, Some(icons::USERS), &lang.tr("Everyone"), Look::Ghost, 22.0).clicked() {
+                        ask_defense = Some(ctx.characters.clone());
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        let used = if self.counter.is_some() { 70.0 } else { 0.0 };
+        let todo = super::chat::chat_ui(ui, &mut self.chat, &ctx, height - used);
+        self.rolls = rolls;
+        if let (Some(chars), Some((who, label, hits))) = (ask_defense, self.counter.take()) {
+            self.chat_do(super::chat::ChatDo::Request { characters: chars, key: "test:defense".into(), label: lang.tr("Defense"), modifier: 0, note: lang.tr_fmt("against {0}'s {1} ({2} hits)", &[&who, &label, &hits]) }, env);
+        }
+        if let Some(d) = todo {
+            self.chat_do(d, env);
+        }
+        None
+    }
+
+    /// Does what the GM's chat asked for.
+    fn chat_do(&mut self, d: super::chat::ChatDo, env: &mut Env) {
+        use super::chat::{ChatDo, LocalLine};
+        use chummer_sync::msg::{ChatBody, RollAsk};
+        let private = self.chat.private;
+        let me = env.net.display_name();
+        let me = if me.is_empty() { "GM".to_owned() } else { me };
+        let now = chummer_core::campaign::now_ms();
+        match d {
+            ChatDo::Text(t) => match &self.online {
+                Some(o) => {
+                    o.session.post(None, private, ChatBody::Text(t));
+                }
+                None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Text(t) }),
+            },
+            ChatDo::Expr(r) => match &self.online {
+                Some(o) => {
+                    o.session.post(None, private, ChatBody::Dice(r));
+                }
+                None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Dice(r) }),
+            },
+            ChatDo::Pool { pool, limit, edge, label } => self.free_roll(&me, &label, pool, limit, edge, private),
+            ChatDo::Request { characters, key, label, modifier, note } => {
+                let Some(o) = &self.online else {
+                    self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr("Put the campaign online to ask players for rolls.")) });
+                    return;
+                };
+                let ids: Vec<chummer_sync::CharacterId> = characters.iter().filter_map(|n| self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(n))).map(|m| super::online::character_id(m.id)).collect();
+                o.session.post(None, false, ChatBody::Request(RollAsk { characters: ids, key, label, modifier, note }));
+            }
+            ChatDo::Answer { .. } => {}
+        }
+    }
+
+    /// The right drawer's Characters tab: search, filters, and the
+    /// characters by group (players' first). Clicking one opens it as a
+    /// tab.
+    fn ws_drawer_characters(&mut self, ui: &mut egui::Ui, env: &mut Env) -> Option<Action> {
+        use super::drawer::Filter;
+        let ws = theme::ws(ui);
+        let lang = env.lang;
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = (ui.available_width() - 64.0).max(80.0);
+            ui.add(egui::TextEdit::singleline(&mut self.drawer.search).hint_text(format!("{}  {}", icons::MAGNIFYING_GLASS, lang.tr("Search characters"))).desired_width(w));
+            let r = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0);
+            egui::Popup::menu(&r).show(|ui| self.add_menu(ui, env.engine, lang, env.views, env.status));
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for f in Filter::ALL {
+                if widgets::chip(ui, &lang.tr(f.label()), self.drawer.filter == f).clicked() {
+                    self.drawer.filter = f;
+                }
+            }
+        });
+        ui.add_space(4.0);
         let rows = self.roster_rows(env.views);
-        let filter = self.filter.trim().to_lowercase();
+        let search = self.drawer.search.trim().to_lowercase();
+        let filter = self.drawer.filter;
+        let enc = self.campaign.encounters.get(self.encounter).cloned();
+        let played_ids: std::collections::BTreeSet<MemberId> = self.campaign.members.iter().filter(|m| m.owner.is_some()).map(|m| m.id).collect();
+        let folder_of: std::collections::BTreeMap<MemberId, String> = self.campaign.members.iter().map(|m| (m.id, m.group.trim().to_owned())).collect();
+        let played = |id: MemberId| played_ids.contains(&id);
+        // Groups: the player characters first, then each kind (by folder
+        // where members have one).
+        let mut groups: Vec<(String, &'static str, Vec<&super::RosterRow>)> = Vec::new();
+        for (kind, members) in &rows {
+            let shown: Vec<&super::RosterRow> = members
+                .iter()
+                .filter(|r| search.is_empty() || r.name.to_lowercase().contains(&search) || r.who.to_lowercase().contains(&search))
+                .filter(|r| match filter {
+                    Filter::All => true,
+                    Filter::Players => *kind == MemberKind::Player || played(r.id),
+                    Filter::Npcs => *kind != MemberKind::Player && !played(r.id),
+                    Filter::Fighting => enc.as_ref().is_some_and(|e| e.has_member(r.id)),
+                    Filter::Hurt => r.physical.is_some_and(|p| p.0 > 0) || r.stun.is_some_and(|s| s.0 > 0),
+                })
+                .collect();
+            if shown.is_empty() {
+                continue;
+            }
+            if *kind == MemberKind::Player {
+                groups.push((lang.tr("Players"), kind_icon(kind), shown));
+                continue;
+            }
+            // Folders: the members' group ("Halloweeners", "Lone Star").
+            let mut folders: std::collections::BTreeMap<String, Vec<&super::RosterRow>> = Default::default();
+            for r in shown {
+                let g = folder_of.get(&r.id).cloned().unwrap_or_default();
+                folders.entry(g).or_default().push(r);
+            }
+            let kind_title = lang.tr(kind.plural());
+            for (folder, list) in folders {
+                let title = if folder.is_empty() { kind_title.clone() } else { format!("{kind_title} / {folder}") };
+                groups.push((title, kind_icon(kind), list));
+            }
+        }
         let mut todo: Option<(MemberId, RosterDo)> = None;
-        let mut join_kind = None;
-        // F2 renames the selected member.
         if let Some(id) = self.selected.filter(|_| self.renaming.is_none() && !ui.ctx().wants_keyboard_input() && !ui.ctx().is_popup_open()) {
             if ui.input(|i| i.key_pressed(egui::Key::F2)) && self.live.contains_key(&id) {
                 todo = Some((id, RosterDo::Rename));
             }
         }
-        egui::ScrollArea::vertical().id_salt("ws_gm_roster").auto_shrink(false).max_height((height - used).max(60.0)).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for (kind, members) in &rows {
-                    let shown: Vec<_> = members.iter().filter(|r| filter.is_empty() || r.name.to_lowercase().contains(&filter) || r.who.to_lowercase().contains(&filter)).collect();
-                    if shown.is_empty() {
-                        continue;
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+        let mut join_ids: Vec<MemberId> = Vec::new();
+        egui::ScrollArea::vertical().id_salt("ws_gm_drawer_chars").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (title, glyph, list) in &groups {
+                let folded = self.drawer.folded.contains(title);
+                ui.add_space(6.0);
+                let head = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(icons::icon(if folded { icons::CARET_RIGHT } else { icons::CARET_DOWN }, 11.0, ws.muted));
+                    ui.label(icons::icon(glyph, 12.0, ws.muted));
+                    ui.label(widgets::overline(title, &ws));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(4.0);
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(icons::icon(kind_icon(kind), 12.0, ws.muted));
-                        ui.label(widgets::overline(&lang.tr(kind.plural()), &ws));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(4.0);
-                            ui.label(widgets::mono(shown.len().to_string(), 11.0, ws.muted));
-                            let joinable = shown.iter().filter(|r| self.can_join(r.id)).count();
-                            if joinable > 0 {
-                                let tip = lang.tr_fmt("Add all {0} to the encounter ({1})", &[&lang.tr(kind.plural()), &joinable]);
-                                if widgets::icon_button(ui, icons::PLUS_CIRCLE, 20.0).on_hover_text(tip).clicked() {
-                                    join_kind = Some(kind.clone());
-                                }
-                            }
-                        });
+                        ui.label(widgets::mono(list.len().to_string(), 11.0, ws.muted));
+                        let joinable: Vec<MemberId> = list.iter().filter(|r| self.can_join(r.id)).map(|r| r.id).collect();
+                        if !joinable.is_empty() && widgets::icon_button(ui, icons::PLUS_CIRCLE, 20.0).on_hover_text(lang.tr_fmt("Add all {0} to the encounter ({1})", &[title, &joinable.len()])).clicked() {
+                            join_ids = joinable;
+                        }
                     });
-                    for r in shown {
-                        let look = RosterLook { selected: self.selected == Some(r.id), joinable: self.can_join(r.id), fighting: self.campaign.encounters.get(self.encounter).is_some_and(|e| e.has_member(r.id)) };
-                        let loaded = self.live.contains_key(&r.id);
-                        let out = roster_row(ui, r, look, self.renaming_at(RenameAt::Roster(r.id)), lang);
-                        let resp = if r.notes.is_empty() { out.resp } else { out.resp.on_hover_text(&r.notes) };
-                        if let Some(commit) = out.renamed {
-                            todo = Some((r.id, RosterDo::Renamed(commit)));
-                        } else if out.join {
-                            todo = Some((r.id, RosterDo::Join));
-                        } else if out.rename {
-                            todo = Some((r.id, RosterDo::Rename));
-                        } else if resp.double_clicked() && loaded {
+                });
+                if head.response.interact(egui::Sense::click()).clicked() {
+                    if folded {
+                        self.drawer.folded.remove(title);
+                    } else {
+                        self.drawer.folded.insert(title.clone());
+                    }
+                }
+                if folded {
+                    continue;
+                }
+                for r in list {
+                    let look = RosterLook { selected: self.selected == Some(r.id), joinable: self.can_join(r.id), fighting: enc.as_ref().is_some_and(|e| e.has_member(r.id)) };
+                    let loaded = self.live.contains_key(&r.id) || env.views.iter().any(|v| v.campaign_member == Some(r.id));
+                    let remote = played(r.id) && self.is_online();
+                    let out = roster_row(ui, r, look, self.renaming_at(RenameAt::Roster(r.id)), lang);
+                    if remote {
+                        // A player's character: a cloud on the row.
+                        let at = egui::pos2(out.resp.rect.right() - 58.0, out.resp.rect.center().y);
+                        icons::paint(ui.painter(), egui::Rect::from_center_size(at, egui::vec2(12.0, 12.0)), icons::CLOUD, 12.0, ws.accent);
+                    }
+                    let resp = if r.notes.is_empty() { out.resp } else { out.resp.on_hover_text(&r.notes) };
+                    if let Some(commit) = out.renamed {
+                        todo = Some((r.id, RosterDo::Renamed(commit)));
+                    } else if out.join {
+                        todo = Some((r.id, RosterDo::Join));
+                    } else if out.rename {
+                        todo = Some((r.id, RosterDo::Rename));
+                    } else if resp.clicked() && loaded {
+                        todo = Some((r.id, RosterDo::Open));
+                    } else if resp.clicked() {
+                        todo = Some((r.id, RosterDo::Select));
+                    }
+                    if resp.drag_started() {
+                        egui::DragAndDrop::set_payload(ui.ctx(), DragMember(r.id));
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.add_enabled(loaded, egui::Button::new(format!("{}  {}", icons::ARROW_SQUARE_OUT, lang.tr("Open as a tab")))).clicked() {
                             todo = Some((r.id, RosterDo::Open));
-                        } else if resp.clicked() {
+                        }
+                        if ui.button(format!("{}  {}", icons::IDENTIFICATION_CARD, lang.tr("Show on the card"))).clicked() {
                             todo = Some((r.id, RosterDo::Select));
                         }
-                        if resp.drag_started() {
-                            egui::DragAndDrop::set_payload(ui.ctx(), DragMember(r.id));
+                        let add = ui.add_enabled(look.joinable, egui::Button::new(format!("{}  {}", icons::PLUS_CIRCLE, lang.tr("Add to encounter"))));
+                        let add = if look.fighting { add.on_disabled_hover_text(lang.tr("In the encounter already")) } else { add };
+                        if add.clicked() {
+                            todo = Some((r.id, RosterDo::Join));
                         }
-                        resp.context_menu(|ui| {
-                            if ui.add_enabled(loaded, egui::Button::new(format!("{}  {}", icons::ARROW_SQUARE_OUT, lang.tr("Open")))).clicked() {
-                                todo = Some((r.id, RosterDo::Open));
-                            }
-                            let add = ui.add_enabled(look.joinable, egui::Button::new(format!("{}  {}", icons::PLUS_CIRCLE, lang.tr("Add to encounter"))));
-                            let add = if look.fighting { add.on_disabled_hover_text(lang.tr("In the encounter already")) } else { add };
-                            if add.clicked() {
-                                todo = Some((r.id, RosterDo::Join));
-                            }
-                            if ui.add_enabled(loaded, egui::Button::new(format!("{}  {}", icons::PENCIL_SIMPLE, lang.tr("Rename")))).on_hover_text("F2").clicked() {
-                                todo = Some((r.id, RosterDo::Rename));
-                            }
-                        });
-                    }
+                        if ui.add_enabled(loaded, egui::Button::new(format!("{}  {}", icons::PENCIL_SIMPLE, lang.tr("Rename")))).on_hover_text("F2").clicked() {
+                            todo = Some((r.id, RosterDo::Rename));
+                        }
+                    });
                 }
-                if self.campaign.members.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(lang.tr("No characters yet: use Add to bring in player characters, critters and NPCs.")).size(11.5).color(ws.muted));
-                }
-            });
+            }
+            if self.campaign.members.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(lang.tr("No characters yet: use Add to bring in player characters, critters and NPCs.")).size(11.5).color(ws.muted));
+            } else if groups.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(lang.tr("No character matches.")).size(11.5).color(ws.muted));
+            }
         });
-        self.drag_chip(ui.ctx());
-        if let Some(k) = join_kind {
-            self.add_kind_to_encounter(&k, env.views);
+        for id in join_ids {
+            self.add_to_encounter(id, env.views, false);
         }
         match todo {
             Some((id, RosterDo::Select)) => self.select_member(id),
-            Some((id, RosterDo::Open)) => action = Some(Action::Open(id)),
+            Some((id, RosterDo::Open)) => {
+                self.select_member(id);
+                action = Some(Action::Open(id));
+            }
             Some((id, RosterDo::Join)) => self.add_to_encounter(id, env.views, true),
             Some((id, RosterDo::Rename)) => {
                 self.select_member(id);
@@ -287,6 +468,129 @@ impl GmScreen {
             None => {}
         }
         action
+    }
+
+    /// The right drawer: its tabs and the tab's contents.
+    fn ws_drawer(&mut self, ui: &mut egui::Ui, env: &mut Env) -> Option<Action> {
+        use super::drawer::DrawerTab;
+        let ws = theme::ws(ui);
+        let lang = env.lang;
+        let mut action = None;
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 4 }).show(ui, |ui| {
+            let labels: Vec<String> = DrawerTab::ALL.iter().map(|t| lang.tr(t.label())).collect();
+            let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), l.as_str())).collect();
+            let at = DrawerTab::ALL.iter().position(|t| *t == self.drawer.tab).unwrap_or(0);
+            if let Some(i) = widgets::segmented(ui, &items, at, 26.0) {
+                self.drawer.tab = DrawerTab::ALL[i];
+            }
+        });
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 2, bottom: 8 }).show(ui, |ui| {
+            match self.drawer.tab {
+                DrawerTab::Characters => action = self.ws_drawer_characters(ui, env),
+                DrawerTab::Players => {
+                    egui::ScrollArea::vertical().id_salt("ws_gm_drawer_players").auto_shrink(false).show(ui, |ui| self.ws_players(ui, env));
+                }
+                DrawerTab::Activity => {
+                    egui::ScrollArea::vertical().id_salt("ws_gm_drawer_activity").auto_shrink(false).show(ui, |ui| self.ws_activity(ui, env));
+                }
+                DrawerTab::Notes => {
+                    egui::ScrollArea::vertical().id_salt("ws_gm_drawer_notes").auto_shrink(false).show(ui, |ui| {
+                        ui.label(widgets::overline(&lang.tr("GM award"), &ws));
+                        self.ws_award(ui, env);
+                        ui.add_space(10.0);
+                        ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
+                        let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(14));
+                        self.dirty |= r.changed();
+                    });
+                }
+            }
+        });
+        action
+    }
+
+    /// The party strip: a card per player character with its tracks,
+    /// Edge, who plays it and whether they are online.
+    fn ws_party(&mut self, ui: &mut egui::Ui, env: &mut Env) {
+        let ws = theme::ws(ui);
+        let lang = env.lang;
+        let online: Vec<String> = self.online_view(env.net).players.iter().filter(|p| p.connected).map(|p| p.id.clone()).collect();
+        let pcs: Vec<MemberId> = self.campaign.members.iter().filter(|m| m.kind == MemberKind::Player || m.owner.is_some()).map(|m| m.id).collect();
+        if pcs.is_empty() {
+            return;
+        }
+        let mut pick = None;
+        egui::ScrollArea::horizontal().id_salt("ws_gm_party").auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for id in pcs {
+                    let Some(m) = self.campaign.member(id) else { continue };
+                    let Some(l) = self.live.get(&id) else { continue };
+                    let Some(d) = doc_ref(&self.live, env.views, id) else { continue };
+                    let (pf, sf) = (chummer_core::play::ai::physical_filled(d), chummer_core::play::ai::stun_filled(d));
+                    let edge = (l.sheet.attr("EDG") - d.field("edgeused").parse::<i32>().unwrap_or(0).max(0), l.sheet.attr("EDG"));
+                    let here = m.owner.as_ref().is_some_and(|o| online.contains(o));
+                    let selected = self.selected == Some(id);
+                    let r = egui::Frame::new()
+                        .fill(if selected { ws.primary.gamma_multiply(0.08) } else { ws.raised })
+                        .stroke(egui::Stroke::new(if selected { 1.5_f32 } else { 1.0 }, if selected { ws.primary } else { ws.divider }))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(9, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(178.0);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                if m.owner.is_some() {
+                                    widgets::dot(ui, if here { ws.primary } else { ws.muted }, 7.0).on_hover_text(if here { lang.tr("The player is online") } else { lang.tr("The player is offline") });
+                                }
+                                let name = ui.add(egui::Label::new(RichText::new(&m.name).font(widgets::bold(12.0)).color(ws.text)).truncate());
+                                if !m.player.is_empty() {
+                                    name.on_hover_text(&m.player);
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if let Some(r) = self.last_roll(id) {
+                                        super::rolls::roll_chip(ui, lang, r);
+                                    }
+                                });
+                            });
+                            // Physical and Stun as two thin bars, Edge as dots.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let bar = |ui: &mut egui::Ui, (f, cm): (i32, i32), color: egui::Color32, tip: String| {
+                                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(52.0, 6.0), egui::Sense::hover());
+                                    ui.painter().rect_filled(rect, egui::CornerRadius::same(3), ws.divider);
+                                    let frac = if cm > 0 { (f as f32 / cm as f32).clamp(0.0, 1.0) } else { 0.0 };
+                                    let mut fill = rect;
+                                    fill.set_width(rect.width() * frac);
+                                    ui.painter().rect_filled(fill, egui::CornerRadius::same(3), color);
+                                    resp.on_hover_text(tip);
+                                };
+                                bar(ui, (pf, l.sheet.physical_cm), ws.error, lang.tr_fmt("Physical {0}/{1}", &[&pf, &l.sheet.physical_cm]));
+                                bar(ui, (sf, l.sheet.stun_cm), ws.stun, lang.tr_fmt("Stun {0}/{1}", &[&sf, &l.sheet.stun_cm]));
+                                for k in 0..edge.1.clamp(0, 7) {
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                                    if k < edge.0 {
+                                        ui.painter().circle_filled(rect.center(), 3.0, ws.accent);
+                                    } else {
+                                        ui.painter().circle_stroke(rect.center(), 2.6, egui::Stroke::new(1.0_f32, ws.control));
+                                    }
+                                }
+                            });
+                        });
+                    let resp = r.response.interact(egui::Sense::click());
+                    if resp.clicked() {
+                        pick = Some(id);
+                    }
+                    if resp.double_clicked() {
+                        pick = Some(id);
+                    }
+                }
+            });
+        });
+        if let Some(id) = pick {
+            self.select_member(id);
+        }
+        ui.add_space(8.0);
     }
 
     /// The Add menu: character files, a critter, PACKS
@@ -351,49 +655,53 @@ impl GmScreen {
     /// [`GmScreen::ws_sidebar`]), and its dialogs.
     pub fn ws_ui(&mut self, ctx: &egui::Context, env: &mut Env) -> Option<Action> {
         let ws = theme::current(ctx).ws;
-        if let Some(to) = self.moved_to() {
-            // The campaign runs on an authority server: nothing here may
-            // change it (the roster's copies are old).
-            return self.ws_moved(ctx, env, &to);
-        }
         let mut action = None;
-        if self.move_dialog(ctx, env) {
-            action = Some(Action::Moved);
+        self.put_dialog(ctx, env);
+        if let Some(n) = self.notice.take() {
+            *env.status = Some(n);
         }
         self.take_picked(env.engine, env.status);
         if self.campaign.encounters.is_empty() {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));
         }
         self.encounter = self.encounter.min(self.campaign.encounters.len() - 1);
-        egui::SidePanel::left("ws_gm_encounter").exact_width(310.0).resizable(false).frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin::same(12))).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("ws_gm_encounter_scroll").auto_shrink(false).show(ui, |ui| {
-                self.block(ui, Panel::Encounter, env, &mut action);
-            });
-        });
-        egui::SidePanel::right("ws_gm_inspector").default_width(320.0).min_width(260.0).max_width(560.0).resizable(true).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("ws_gm_inspector_scroll").auto_shrink(false).show(ui, |ui| {
-                self.block(ui, Panel::Players, env, &mut action);
-                self.block(ui, Panel::Rolls, env, &mut action);
-                self.ws_activity_block(ui, env);
-                self.block(ui, Panel::Award, env, &mut action);
-                self.block(ui, Panel::Notes, env, &mut action);
-            });
+        egui::SidePanel::right("ws_gm_drawer").exact_width(280.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
+            if let Some(a) = self.ws_drawer(ui, env) {
+                action = Some(a);
+            }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 8 })).show(ctx, |ui| {
-            if env.pops.is_out(key(Panel::Card)) {
-                widgets::card_frame(&ws).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if popout::placeholder(ui, env.lang) {
-                        env.pops.dock(key(Panel::Card));
+            self.ws_party(ui, env);
+            let h = ui.available_height();
+            let w = ui.available_width();
+            // Wide: the board beside the card; else the board above it.
+            let (enc, card) = if w >= 880.0 { (egui::vec2((w * 0.36).clamp(280.0, 400.0), h), None) } else { (egui::vec2(w, (h * 0.42).max(180.0)), Some(())) };
+            let layout = if card.is_none() { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+            ui.with_layout(layout, |ui| {
+                ui.allocate_ui_with_layout(enc, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("ws_gm_encounter_scroll").auto_shrink(false).max_height(enc.y).show(ui, |ui| {
+                        self.block(ui, Panel::Encounter, env, &mut action);
+                    });
+                });
+                ui.add_space(6.0);
+                let rest = egui::vec2(ui.available_width(), ui.available_height());
+                ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if env.pops.is_out(key(Panel::Card)) {
+                        widgets::card_frame(&ws).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if popout::placeholder(ui, env.lang) {
+                                env.pops.dock(key(Panel::Card));
+                            }
+                        });
+                    } else {
+                        egui::ScrollArea::vertical().id_salt("ws_gm_card_scroll").auto_shrink(false).show(ui, |ui| {
+                            if let Some(a) = self.ws_card(ui, env, true) {
+                                action = Some(a);
+                            }
+                        });
                     }
                 });
-            } else {
-                egui::ScrollArea::vertical().id_salt("ws_gm_card_scroll").auto_shrink(false).show(ui, |ui| {
-                    if let Some(a) = self.ws_card(ui, env, true) {
-                        action = Some(a);
-                    }
-                });
-            }
+            });
         });
         if self.ws_dialogs.here(ctx) {
             self.windows(ctx, env.engine, env.lang, env.views, env.status);
@@ -986,7 +1294,7 @@ impl GmScreen {
                     // The specialization and the choke's note go with the roll.
                     let base = crate::campaign_ui::weapon_roll_label(name, st.spec.as_deref());
                     let label = note.as_ref().map_or_else(|| base.clone(), |n| format!("{base} · {n}"));
-                    todo.push(CardDo::Roll(label, st.dice_pool));
+                    todo.push(CardDo::Attack(label, st.dice_pool));
                 }
                 if *has_choke {
                     let ranges = crate::play_ui::choke_ranges(st);
@@ -1046,6 +1354,15 @@ impl GmScreen {
             match d {
                 CardDo::Damage(a) => self.damage_member(id, a, env.views, env.status),
                 CardDo::Roll(label, pool) => self.roll_for(Some(id), &m.name, &label, pool, env.views),
+                CardDo::Attack(label, pool) => {
+                    self.roll_for(Some(id), &m.name, &label, pool, env.views);
+                    // An NPC attacking: offer to ask the players for Defense.
+                    let npc = self.campaign.member(id).is_some_and(|x| x.owner.is_none() && x.kind != MemberKind::Player);
+                    if let (true, Some(r)) = (npc, self.last_roll(id)) {
+                        self.counter = Some((m.name.clone(), label, r.roll.hits as i32));
+                        self.chat_focus = true;
+                    }
+                }
                 CardDo::Open => action = Some(Action::Open(id)),
                 CardDo::Push(on) => self.push = on.then_some(id),
                 CardDo::RollOpenly(on) => self.set_next_open(on),
@@ -1094,178 +1411,55 @@ impl GmScreen {
 
     // ----- inspector -----
 
-    /// "Authority server": move the campaign to a machine that is always
-    /// on (`chummer-authority serve`).
-    fn server_section(&mut self, ui: &mut egui::Ui, env: &mut Env) {
-        let ws = theme::ws(ui);
-        let lang = env.lang;
-        ui.add_space(4.0);
-        ui.separator();
-        ui.label(RichText::new(lang.tr("Authority server")).font(widgets::bold(12.5)).color(ws.text));
-        ui.label(RichText::new(lang.tr("Run the campaign on a machine that is always on, so players can sync while this app is closed. Players keep their links.")).size(11.5).color(ws.muted));
-        let can = self.can_move();
-        let r = ui.add_enabled_ui(can, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Move to a server…"), Look::Secondary, 24.0)).inner;
-        if r.on_disabled_hover_text(lang.tr("Host the campaign online once first")).clicked() {
-            let out = self.path.as_deref().and_then(|p| p.parent()).map(|d| d.join("for-server").display().to_string()).unwrap_or_default();
-            self.move_form = Some(crate::gm_screen::MoveForm { out, ..Default::default() });
-        }
-    }
+    // ----- drawer -----
 
-    /// The "Move to a server" dialog. Returns true when the campaign moved.
-    fn move_dialog(&mut self, ctx: &egui::Context, env: &mut Env) -> bool {
-        const PICK: &str = "gm-move-out";
-        if let Some(Some(dir)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK) {
-            if let Some(f) = self.move_form.as_mut() {
-                f.out = dir.display().to_string();
-            }
-        }
-        let Some(mut f) = self.move_form.take() else { return false };
+    /// The Put online dialog: which server the campaign goes on.
+    fn put_dialog(&mut self, ctx: &egui::Context, env: &mut Env) {
+        let Some(mut pick) = self.put_form.clone() else { return };
         let lang = env.lang;
-        let ws = theme::current(ctx).ws;
-        let mut keep = true;
-        let mut go = false;
-        crate::workspace::dialog::modal(ctx, "gm_move_server", 520.0, |ui| {
-            crate::workspace::dialog::heading(ui, &lang.tr("Move to a server"));
-            let muted = |t: String| RichText::new(t).size(12.0).color(ws.muted);
-            match &f.done {
-                None => {
-                    ui.label(muted(lang.tr("This writes the campaign's online state and its key into a folder. Copy both files into a directory on the server and run `chummer-authority serve <directory>` there. Your app then connects to it like a player, and sees and edits every character.")));
-                    ui.add_space(6.0);
-                    ui.label(muted(lang.tr("Server (a name to remember it by)")));
-                    widgets::text_field(ui, &mut f.to, "table.example.org", 480.0);
-                    ui.label(muted(lang.tr("Folder for the server's files")));
-                    ui.horizontal(|ui| {
-                        widgets::text_field(ui, &mut f.out, "", 380.0);
-                        if widgets::button(ui, Some(icons::FOLDER_OPEN), &lang.tr("Choose…"), Look::Secondary, 26.0).clicked() {
-                            crate::bg::dialog(ui.ctx(), PICK, || rfd::FileDialog::new().pick_folder());
-                        }
-                    });
-                    ui.label(muted(lang.tr("Hosting here stops. The roster, encounters and notes stay in your campaign file; until you take the campaign back, change it through the server.")));
-                    if let Some(e) = &f.error {
-                        ui.label(RichText::new(e).size(12.0).color(ws.error));
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        let ready = !f.to.trim().is_empty() && !f.out.trim().is_empty();
-                        if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Move"), Look::Primary, 28.0)).inner.clicked() {
-                            go = true;
-                        }
-                        if widgets::button(ui, None, &lang.tr("Cancel"), Look::Ghost, 28.0).clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Some(e) => {
-                    ui.label(RichText::new(lang.tr("Moved. Copy these two files into the server's directory:")).size(12.5).color(ws.text));
-                    for p in [&e.authority, &e.hostkey] {
-                        ui.label(widgets::mono(p.display().to_string(), 11.5, ws.accent));
-                    }
-                    ui.label(muted(lang.tr("Then run `chummer-authority serve <directory>` on the server, and connect to the campaign from this screen (Open it as GM).")));
-                    ui.add_space(6.0);
-                    if widgets::button(ui, None, &lang.tr("Done"), Look::Primary, 28.0).clicked() {
-                        keep = false;
-                    }
+        let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
+        let mut close = false;
+        let mut go = None;
+        crate::workspace::dialog::modal(ctx, "gm_put_online", 500.0, |ui| {
+            let ws = theme::ws(ui);
+            ui.label(RichText::new(lang.tr("Put the campaign online")).font(widgets::bold(16.0)).color(ws.text));
+            ui.label(RichText::new(lang.tr("The campaign is made on an authority server and every character is uploaded. From then on each change is saved there at once (with its full history), and players join with the links you make.")).size(12.0).color(ws.muted));
+            ui.add_space(6.0);
+            for s in &env.net.settings.servers {
+                let t = super::online::Target::Server(s.url.clone());
+                if ui.radio(pick.as_ref() == Some(&t), format!("{}  ({})", s.title(), s.url)).clicked() {
+                    pick = Some(t);
                 }
             }
-        });
-        let mut moved = false;
-        if go {
-            match self.move_to_server(env.net, env.engine, env.views, std::path::Path::new(f.out.trim()), &f.to) {
-                Ok(e) => {
-                    f.done = Some(e);
-                    f.error = None;
-                    moved = true;
-                }
-                Err(e) => f.error = Some(e),
+            let this = super::online::Target::ThisApp;
+            if ui.radio(pick.as_ref() == Some(&this), lang.tr("This computer (a server in this app: for your local network, or while you try it out)")).clicked() {
+                pick = Some(this);
             }
-        }
-        if keep {
-            self.move_form = Some(f);
-        }
-        moved
-    }
-
-    /// Takes the campaign back from `file`, reporting in the status line;
-    /// a copy with nothing newer asks first (a confirmation next frame).
-    fn take_back_ui(&mut self, ctx: &egui::Context, env: &mut Env, file: std::path::PathBuf, anyway: bool) {
-        let lang = env.lang;
-        match self.take_back(env.net, env.engine, env.views, &file, anyway) {
-            Ok(()) => *env.status = Some((lang.tr("The campaign is back and online here: turn on Host online for players to connect."), false)),
-            Err(crate::gm_screen::online::TakeBack::Unchanged) => ctx.data_mut(|d| d.insert_temp(egui::Id::new("gm_take_back_unchanged"), file)),
-            Err(crate::gm_screen::online::TakeBack::Failed(e)) => *env.status = Some((e, true)),
-        }
-    }
-
-    /// The campaign runs on a server: where, connecting to it as GM, and
-    /// taking it back.
-    fn ws_moved(&mut self, ctx: &egui::Context, env: &mut Env, to: &str) -> Option<Action> {
-        const PICK: &str = "gm-take-back";
-        let ws = theme::current(ctx).ws;
-        let lang = env.lang;
-        if let Some(Some(file)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK) {
-            self.take_back_ui(ctx, env, file, false);
-        }
-        // "Nothing newer": asked once more.
-        let mut confirm = ctx.data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("gm_take_back_unchanged")));
-        if let Some(file) = confirm.clone() {
-            let mut answer = None;
-            crate::workspace::dialog::modal(ctx, "gm_take_back_unchanged_dialog", 460.0, |ui| {
-                crate::workspace::dialog::heading(ui, &lang.tr("Take back an unchanged copy?"));
-                ui.label(RichText::new(lang.tr("This copy has nothing newer than when the campaign moved. If players played on the server since, it is not the server's current copy, and taking it back loses what happened there.")).size(12.0).color(ws.muted));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if widgets::button(ui, None, &lang.tr("Take it back anyway"), Look::Primary, 28.0).clicked() {
-                        answer = Some(true);
-                    }
-                    if widgets::button(ui, None, &lang.tr("Cancel"), Look::Ghost, 28.0).clicked() {
-                        answer = Some(false);
-                    }
-                });
-            });
-            if let Some(yes) = answer {
-                confirm = None;
-                if yes {
-                    self.take_back_ui(ctx, env, file, true);
-                }
+            if env.net.settings.servers.is_empty() {
+                ui.label(RichText::new(lang.tr("To use your own server (a container on your server, see the guide), add it in Tools → Online Settings with its address and setup key.")).size(11.5).color(ws.muted));
             }
-        }
-        ctx.data_mut(|d| match confirm {
-            Some(f) => d.insert_temp(egui::Id::new("gm_take_back_unchanged"), f),
-            None => d.remove::<std::path::PathBuf>(egui::Id::new("gm_take_back_unchanged")),
-        });
-        // The dialog's result page, right after moving.
-        self.move_dialog(ctx, env);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
-            widgets::card_frame(&ws).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
-                ui.set_max_width(640.0);
-                ui.horizontal(|ui| {
-                    ui.label(icons::icon(icons::CLOUD_CHECK, 26.0, ws.accent));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(lang.tr_fmt("{0} runs on {1}", &[&self.campaign.name, &to.to_owned()])).font(widgets::bold(16.0)).color(ws.text));
-                        ui.label(RichText::new(lang.tr("Players sync with the server, also while this app is closed. Your app connects to it like a player, as the GM: it sees and edits every character.")).size(12.0).color(ws.muted));
-                    });
-                });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if widgets::button(ui, Some(icons::PLUGS_CONNECTED), &lang.tr("Open it as GM"), Look::Primary, 28.0).on_hover_text(lang.tr("Join the campaign on the server; its characters then show under Home → Campaigns")).clicked() {
-                        let name = env.net.display_name();
-                        let name = if name.is_empty() { lang.tr("GM") } else { name };
-                        let r = self.gm_link(env.net).and_then(|l| env.net.join(&l.to_string(), &name, env.engine));
-                        *env.status = Some(match r {
-                            Ok(_) => (lang.tr("Connected to the server: the characters are under Home → Campaigns."), false),
-                            Err(e) => (e, true),
-                        });
-                    }
-                    if widgets::button(ui, Some(icons::CLOUD_ARROW_DOWN), &lang.tr("Take back…"), Look::Secondary, 28.0).on_hover_text(lang.tr("Stop the server first, then pick its current copy of the campaign (<id>.authority) to host it here again")).clicked() {
-                        crate::bg::dialog(ui.ctx(), PICK, || rfd::FileDialog::new().add_filter("Campaign on a server", &[chummer_sync::server::AUTHORITY_EXT]).pick_file());
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new(lang.tr("The roster, encounters and notes here are as they were when it moved; they come back up to date when you take the campaign back. Stop the server before taking it back, and pick the server's current copy.")).size(11.5).color(ws.muted));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let ready = pick.is_some() && !busy;
+                if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online"), Look::Primary, 28.0)).inner.clicked() {
+                    go = pick.clone();
+                }
+                if widgets::button(ui, None, &lang.tr("Cancel"), Look::Secondary, 28.0).clicked() {
+                    close = true;
+                }
+                if busy {
+                    ui.spinner();
+                    ui.label(RichText::new(lang.tr("Uploading the characters…")).size(11.5).color(ws.muted));
+                }
             });
         });
-        None
+        if let Some(t) = go {
+            if let Err(e) = self.put_online(env.net, env.engine, env.views, t) {
+                *env.status = Some((e, true));
+            }
+            close = true;
+        }
+        self.put_form = if close { None } else { Some(pick) };
     }
 
     fn ws_players(&mut self, ui: &mut egui::Ui, env: &mut Env) {
@@ -1273,51 +1467,53 @@ impl GmScreen {
         let lang = env.lang;
         let v = self.online_view(env.net);
         ui.spacing_mut().item_spacing.y = 6.0;
-        let mut on = v.serving;
-        let saved = self.path.is_some();
-        let r = ui.add_enabled_ui(saved, |ui| widgets::check(ui, &mut on, &lang.tr("Host online"))).inner;
-        let r = if saved { r.on_hover_text(lang.tr("Players connect to this app; changes sync live")) } else { r.on_disabled_hover_text(lang.tr("Save the campaign to a file first")) };
-        if r.changed() {
-            self.toggle_hosting(env.net, env.engine, env.views, on, env.status);
-        }
-        if let Some(e) = &self.online_error {
-            ui.label(RichText::new(e).size(11.5).color(ws.error));
-        }
         let small = |t: String, c| RichText::new(t).size(11.5).color(c);
-        if !v.online {
-            ui.label(small(lang.tr("Host the campaign to invite players. Their characters then sync with yours; every change is logged here."), ws.muted));
-            self.server_section(ui, env);
-            return;
+        if let Some(e) = &self.online_error {
+            ui.label(small(e.clone(), ws.error));
         }
-        match &v.relay {
-            Some(relay) => {
-                ui.label(small(lang.tr("Online: players can connect"), ws.accent));
-                ui.label(small(format!("{} {}", lang.tr("Relay:"), relay.clone().unwrap_or_else(|| lang.tr("connecting to the relay…"))), ws.muted));
+        if !v.online {
+            ui.label(small(lang.tr("This campaign is on this computer only. Put it online to invite players: their characters then live on the campaign's server, save themselves there, and every change shows here."), ws.muted));
+            let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
+            let saved = self.path.is_some();
+            let r = ui.add_enabled_ui(saved && !busy, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 26.0)).inner;
+            let r = if saved { r } else { r.on_disabled_hover_text(lang.tr("Save the campaign to a file first")) };
+            if r.clicked() {
+                self.put_form = Some(env.net.settings.servers.first().map(|s| super::online::Target::Server(s.url.clone())));
             }
-            None => {
-                ui.label(small(lang.tr("Offline: changes for players wait in the mailbox"), ws.muted));
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(small(lang.tr("Putting the campaign online…"), ws.muted));
+                });
             }
+            return;
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let check = ui.add_enabled_ui(!v.mail_busy, |ui| widgets::button(ui, Some(icons::ENVELOPE_SIMPLE), &lang.tr("Check mail"), Look::Secondary, 24.0)).inner;
-            if check.on_hover_text(lang.tr("Collect changes players mailed while you were offline, and mail them yours")).clicked() {
-                self.ask_mail();
-            }
-            if v.mail_busy {
-                ui.label(small(lang.tr("Checking mail…"), ws.muted));
-            }
+            widgets::dot(ui, if v.connected { ws.primary } else { ws.warning }, 7.0);
+            let t = if v.connected { lang.tr("Connected to the campaign's server") } else { lang.tr("Not connected: changes wait here") };
+            ui.label(small(t, if v.connected { ws.accent } else { ws.warning }));
         });
-        if let (false, Some((when, r))) = (v.mail_busy, &v.mail) {
-            match r {
-                Ok((f, h, s)) => ui.label(small(lang.tr_fmt("Mail at {0}: {1} read, {2} applied, {3} sent", &[when, f, h, s]), ws.muted)),
-                Err(e) => ui.label(small(format!("{when}: {e}"), ws.error)),
-            };
+        if let Some(s) = &v.server {
+            ui.label(small(lang.tr_fmt("Server: {0}", &[s]), ws.muted));
+        }
+        if let Some(e) = &v.error {
+            ui.label(small(e.clone(), ws.error));
+        }
+        if !v.connected {
+            if let Some(o) = &self.online {
+                if widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Try again"), Look::Secondary, 24.0).clicked() {
+                    o.session.sync_soon();
+                }
+            }
         }
         ui.add_space(4.0);
         ui.separator();
         self.invites_ui(ui, env.net, lang, env.status);
-        self.server_section(ui, env);
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label(widgets::overline(&lang.tr("Who sees rolls"), &ws));
+        self.roll_settings_ui(ui, lang);
     }
 
     fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {
@@ -1365,42 +1561,6 @@ impl GmScreen {
         if let (Some(gain), Some((m, _, _))) = (give, target) {
             self.award_member(m, gain, env.views, env.status);
         }
-    }
-
-    /// The activity feed docked in the inspector, or a note that it is in
-    /// its own window.
-    fn ws_activity_block(&mut self, ui: &mut egui::Ui, env: &mut Env) {
-        let ws = theme::ws(ui);
-        let lang = env.lang;
-        if env.pops.is_out(activity_key()) {
-            let count = self.feed_rows().len() + self.rolls.len();
-            let mut dock = false;
-            egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
-                egui::Frame::new().stroke(egui::Stroke::new(1.0_f32, ws.control)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(icons::icon(icons::ARROW_SQUARE_OUT, 14.0, ws.muted));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            dock = widgets::button(ui, Some(icons::ARROW_SQUARE_IN), &lang.tr("Dock back"), Look::Secondary, 24.0).clicked();
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.label(RichText::new(lang.tr("Activity is in its own window")).size(12.5).color(ws.text));
-                                ui.label(RichText::new(lang.tr_fmt("{0} entries", &[&count])).size(11.0).color(ws.muted));
-                            });
-                        });
-                    });
-                });
-            });
-            if dock {
-                env.pops.dock(activity_key());
-            }
-            return;
-        }
-        let title = lang.tr("Activity");
-        let mut none = PopOuts::default();
-        let mut inner = Env { engine: env.engine, lang: env.lang, views: &mut *env.views, status: &mut *env.status, net: &mut *env.net, pops: &mut none };
-        Block::inspector(activity_key(), &title).show(ui, env.pops, lang, |_| {}, |ui| self.ws_activity(ui, &mut inner));
     }
 
     /// The activity feed: the GM's rolls, every change with its author,

@@ -396,6 +396,21 @@ pub struct Campaign {
     /// start with; empty for none. Online, the preset reaches the players
     /// with their characters.
     pub default_settings: String,
+    /// The authority server the campaign runs on, once it is online.
+    pub server: Option<ServerLink>,
+}
+
+/// Where an online campaign runs: its authority server and its id there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerLink {
+    /// The server's address as this app reaches it (`https://...`).
+    pub url: String,
+    /// The address players reach it at, when it differs (a server in the
+    /// GM's app: the machine's network address).
+    pub public_url: String,
+    /// The campaign's id on the server (32 hex digits).
+    pub campaign: String,
 }
 
 /// Rolls a campaign file keeps.

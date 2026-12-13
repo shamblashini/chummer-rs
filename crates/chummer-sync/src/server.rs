@@ -1,239 +1,394 @@
-//! Authority servers: campaigns hosted on a machine that is always on
-//! (`chummer-authority serve <dir>`) instead of in the GM's app. See
-//! `docs/online-design.md`, "Authority servers".
+//! The authority server: many campaigns behind one WebSocket endpoint
+//! (`chummer-authority serve`, or inside the GM's app).
 //!
-//! A server directory holds, per campaign, `<campaign id>.authority` (the
-//! authority, as the GM's sidecar) and `<campaign id>.hostkey` (the
-//! campaign's host key, mode 0600). Invite changes for it go into
-//! `<campaign id>.invites`, as for a campaign file.
+//! Its folder:
+//! - `server.key`: the server's own key (its id in the campaigns it hosts);
+//! - `setup-key`: the key a GM's app claims the server with (made on the
+//!   first start unless the operator sets one);
+//! - `server.json`: its name and admins (the GMs' devices);
+//! - `campaigns/<id>/`: one [`CampaignHub`] each;
+//! - `settings/`: the GMs' settings presets (house rules);
+//! - `deleted/`: campaigns deleted from the app, kept until the operator
+//!   removes them.
 //!
-//! The GM's machine keeps the `.chummercampaign` file. [`export`] makes the
-//! two server files from the GM's sidecar, adds the GM's own node as a
-//! GM-role member (so the GM's app can connect to the server like a
-//! player, and sees every character), and marks the campaign as moved
-//! ([`crate::hosted::mark_moved`]). [`take_back`] reverses it.
+//! HTTP: `GET /ws` is the WebSocket ([`chummer_net::wire`]), `GET /`
+//! and `GET /health` say what the server is, and `GET /join/...` (an
+//! invite link opened in a browser) says how to join with the app.
 
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use chummer_core::campaign::Campaign;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
 use chummer_core::engine::Engine;
-use chummer_net::invite::{CampaignId, InviteLink, Role};
+use chummer_net::invite::CampaignId;
+use chummer_net::wire::{self, AdminInfo, Challenge, DenyReason, Frame, Hello, ReplyBody, Request, RequestBody, ServerReply, ServerRequest, Welcome, APP_VERSION, PROTOCOL_VERSION};
 use chummer_net::{EndpointId, SecretKey};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
-use crate::authority::Authority;
-use crate::hosted::{self, HostedError};
-use crate::journal::Journal;
+use crate::hub::{self, Caller, CampaignHub};
 
-pub const AUTHORITY_EXT: &str = "authority";
-pub const HOSTKEY_EXT: &str = "hostkey";
+/// How often unsaved changes are written.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
 
-/// The two files of campaign `id` in server directory `dir`: the
-/// authority and the host key.
-pub fn files(dir: &Path, id: CampaignId) -> (PathBuf, PathBuf) {
-    let base = dir.join(id.to_string());
-    (base.with_extension(AUTHORITY_EXT), base.with_extension(HOSTKEY_EXT))
+/// How long the app has to answer the challenge.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ServerFile {
+    name: String,
+    admins: Vec<AdminInfo>,
 }
 
-/// A campaign found in a server directory.
-#[derive(Debug, Clone)]
-pub struct Found {
-    /// Its authority file.
-    pub authority: PathBuf,
-    /// Its host key (from the `.hostkey` file next to it).
-    pub key: SecretKey,
+/// A running server's state. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct Server {
+    inner: Arc<Inner>,
 }
 
-/// The campaigns in server directory `dir`: every `<id>.authority` with a
-/// readable `<id>.hostkey` next to it. A file without its key, or with a
-/// key that does not read, is listed as an error (path, why).
-pub fn scan(dir: &Path) -> Vec<Result<Found, (PathBuf, String)>> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == AUTHORITY_EXT)).collect();
-    paths.sort();
-    for p in paths {
-        let key_path = p.with_extension(HOSTKEY_EXT);
-        let key = std::fs::read_to_string(&key_path).ok().and_then(|t| chummer_net::identity::parse_key(&t));
-        out.push(match key {
-            Some(key) => Ok(Found { authority: p, key }),
-            None => Err((p, format!("no readable host key at {}", key_path.display()))),
+struct Inner {
+    dir: PathBuf,
+    engine: Arc<Engine>,
+    key: SecretKey,
+    setup_key: String,
+    file: Mutex<ServerFile>,
+    campaigns: Mutex<BTreeMap<CampaignId, Arc<CampaignHub>>>,
+    next_conn: AtomicU64,
+}
+
+fn random_setup_key() -> String {
+    // 20 characters from an alphabet without look-alikes: about 100 bits.
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let bytes = chummer_net::keys::random32();
+    let s: String = bytes.iter().take(20).map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect();
+    format!("{}-{}-{}-{}", &s[0..5], &s[5..10], &s[10..15], &s[15..20])
+}
+
+/// Compares in constant time (the setup key).
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim().as_bytes(), b.trim().as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server").field("dir", &self.dir).finish_non_exhaustive()
+    }
+}
+
+impl Server {
+    /// Opens (or makes) the server in `dir`. `engine` must read its user
+    /// presets from `<dir>/settings` ([`Server::settings_dir`]).
+    /// `setup_key`: the operator's; else the saved one, else a new one.
+    pub fn open(dir: &Path, engine: Arc<Engine>, setup_key: Option<String>) -> std::io::Result<Server> {
+        std::fs::create_dir_all(dir.join("campaigns"))?;
+        let key_path = dir.join("server.key");
+        let key = chummer_net::identity::load_or_create(&key_path)?;
+        let setup_path = dir.join("setup-key");
+        let setup_key = match setup_key.filter(|k| !k.trim().is_empty()) {
+            Some(k) => k.trim().to_owned(),
+            None => match std::fs::read_to_string(&setup_path) {
+                Ok(k) if !k.trim().is_empty() => k.trim().to_owned(),
+                _ => {
+                    let k = random_setup_key();
+                    crate::persist::write_atomic_private(&setup_path, format!("{k}\n").as_bytes())?;
+                    k
+                }
+            },
+        };
+        let file: ServerFile = std::fs::read_to_string(dir.join("server.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut campaigns = BTreeMap::new();
+        for e in std::fs::read_dir(dir.join("campaigns"))?.flatten() {
+            let Ok(id) = e.file_name().to_string_lossy().parse::<CampaignId>() else { continue };
+            match CampaignHub::open(&e.path(), engine.clone()) {
+                Ok(h) => {
+                    campaigns.insert(id, Arc::new(h));
+                }
+                Err(err) => tracing::error!("campaign {id} could not be opened: {err}"),
+            }
+        }
+        tracing::info!("{} campaign(s) in {}", campaigns.len(), dir.display());
+        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1) }) })
+    }
+
+    /// Where the server keeps the GMs' settings presets.
+    pub fn settings_dir(dir: &Path) -> PathBuf {
+        dir.join("settings")
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.inner.key.public()
+    }
+
+    pub fn setup_key(&self) -> &str {
+        &self.inner.setup_key
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.inner.dir
+    }
+
+    pub fn admins(&self) -> Vec<AdminInfo> {
+        self.file().admins.clone()
+    }
+
+    pub fn is_admin(&self, device: &EndpointId) -> bool {
+        self.file().admins.iter().any(|a| a.device == *device)
+    }
+
+    fn file(&self) -> std::sync::MutexGuard<'_, ServerFile> {
+        self.inner.file.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn save_file(&self) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(&*self.file()).expect("serialises");
+        crate::persist::write_atomic_private(&self.inner.dir.join("server.json"), text.as_bytes())
+    }
+
+    /// The campaigns, by id.
+    pub fn campaigns(&self) -> Vec<Arc<CampaignHub>> {
+        self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    }
+
+    pub fn campaign(&self, id: &CampaignId) -> Option<Arc<CampaignHub>> {
+        self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+    }
+
+    /// Makes `device` an admin (as the setup key does).
+    pub fn add_admin(&self, device: EndpointId, name: &str) -> std::io::Result<()> {
+        {
+            let mut f = self.file();
+            match f.admins.iter_mut().find(|a| a.device == device) {
+                Some(a) => a.name = name.trim().to_owned(),
+                None => f.admins.push(AdminInfo { device, name: name.trim().to_owned(), since: hub::now_secs() }),
+            }
+        }
+        self.save_file()
+    }
+
+    /// Saves every campaign that changed.
+    pub fn save_all(&self) {
+        for c in self.campaigns() {
+            if let Err(e) = c.save_if_dirty() {
+                tracing::warn!("{}: could not save: {e}", c.id());
+            }
+        }
+    }
+
+    /// The HTTP routes.
+    pub fn router(&self) -> Router {
+        Router::new().route("/", get(index)).route("/health", get(|| async { "ok" })).route("/join/{*rest}", get(join_page)).route("/ws", get(ws_upgrade)).with_state(self.clone())
+    }
+
+    /// Serves on `listener` until `shutdown` resolves, saving every couple
+    /// of seconds and once more at the end.
+    pub async fn serve(self, listener: tokio::net::TcpListener, shutdown: impl std::future::Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+        let saver = self.clone();
+        let save_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SAVE_EVERY).await;
+                let s = saver.clone();
+                let _ = tokio::task::spawn_blocking(move || s.save_all()).await;
+            }
         });
+        let app = self.router().into_make_service_with_connect_info::<SocketAddr>();
+        let r = axum::serve(listener, app).with_graceful_shutdown(shutdown).await;
+        save_task.abort();
+        let s = self.clone();
+        let _ = tokio::task::spawn_blocking(move || s.save_all()).await;
+        r
     }
-    out
-}
 
-/// The authority saved at `side`, with the changes its journal holds
-/// that came after the last save (as [`crate::AuthorityHost::new`] takes
-/// them in), so a copy made from it misses nothing.
-pub fn load_with_journal(side: &Path, engine: &Engine) -> Result<Authority, HostedError> {
-    let mut a = Authority::load(side)?;
-    let (entries, rolls) = Journal::read(side);
-    for (id, entry) in entries {
-        if let Err(e) = a.replay(engine, &id, &entry) {
-            tracing::warn!("campaign journal: {e}");
+    fn server_request(&self, device: &EndpointId, admin: bool, r: ServerRequest) -> Result<ServerReply, String> {
+        if !admin && !matches!(r, ServerRequest::Claim { .. }) {
+            return Err(DenyReason::NotAdmin.to_string());
+        }
+        match r {
+            ServerRequest::Claim { setup_key, name } => {
+                if !same(&setup_key, &self.inner.setup_key) {
+                    tracing::warn!("{} tried a wrong setup key", device.fmt_short());
+                    return Err(DenyReason::BadSetupKey.to_string());
+                }
+                self.add_admin(*device, &name).map_err(|e| e.to_string())?;
+                tracing::info!("{} ({name}) is an admin now", device.fmt_short());
+                Ok(ServerReply::Done)
+            }
+            ServerRequest::Campaigns => Ok(ServerReply::Campaigns(self.campaigns().iter().map(|c| c.summary()).collect())),
+            ServerRequest::CreateCampaign { id, name } => {
+                let mut list = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner());
+                if list.contains_key(&id) {
+                    return Err("a campaign with this id is already on the server".into());
+                }
+                let hub = CampaignHub::create(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), &name).map_err(|e| e.to_string())?;
+                list.insert(id, Arc::new(hub));
+                tracing::info!("campaign {id} ({name}) made by {}", device.fmt_short());
+                Ok(ServerReply::Done)
+            }
+            ServerRequest::DeleteCampaign { id } => {
+                let hub = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id).ok_or("no such campaign")?;
+                let _ = hub.save_now();
+                let from = hub::campaign_dir(&self.inner.dir.join("campaigns"), &id);
+                let to = self.inner.dir.join("deleted").join(format!("{id}-{}", hub::now_secs()));
+                std::fs::create_dir_all(to.parent().expect("has a parent")).map_err(|e| e.to_string())?;
+                std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+                tracing::info!("campaign {id} deleted by {} (kept in {})", device.fmt_short(), to.display());
+                Ok(ServerReply::Done)
+            }
+            ServerRequest::Admins => Ok(ServerReply::Admins(self.admins())),
+            ServerRequest::RemoveAdmin { device: d } => {
+                {
+                    let mut f = self.file();
+                    if f.admins.len() <= 1 {
+                        return Err("the last admin cannot be removed".into());
+                    }
+                    f.admins.retain(|a| a.device != d);
+                }
+                self.save_file().map_err(|e| e.to_string())?;
+                Ok(ServerReply::Done)
+            }
         }
     }
-    for r in &rolls {
-        a.replay_roll(r);
-    }
-    a.take_applied();
-    a.take_rolled();
-    Ok(a)
 }
 
-/// Why a campaign cannot be moved to a server.
-#[derive(Debug, thiserror::Error)]
-pub enum MoveError {
-    #[error("{0}")]
-    Hosted(#[from] HostedError),
-    #[error("host the campaign once (go online in the GM screen) before moving it: it has no online state yet")]
-    NotHosted,
-    #[error("this campaign was made before campaigns had their own address: its address is your own node key, which must not leave this machine. It can only be hosted here")]
-    OwnAddress,
-    #[error("the server's copy is for another campaign")]
-    WrongCampaign,
-    #[error("the server's copy is hosted with another key")]
-    OtherHost,
-    #[error("this copy is older than the one that moved to the server (it would lose what happened there); pick the server's current <id>.authority, after stopping the server")]
-    Older,
-    #[error("this copy has nothing newer than when the campaign moved: if players played on the server since, this is not the server's current copy. Take it back anyway only if nothing happened there")]
-    Unchanged,
-    #[error("could not write {0}: {1}")]
-    Io(PathBuf, std::io::Error),
+async fn index(State(s): State<Server>) -> Html<String> {
+    let n = s.campaigns().len();
+    Html(format!(
+        "<!doctype html><meta charset=utf-8><title>chummer-rs authority server</title>\
+         <body style=\"font-family:sans-serif;max-width:40em;margin:3em auto\">\
+         <h1>chummer-rs authority server</h1><p>Version {APP_VERSION}, protocol {PROTOCOL_VERSION}. {n} campaign(s).</p>\
+         <p>GMs add this server in chummer-rs (GM screen, Put online); players join with the invite link their GM sends them.</p>"
+    ))
 }
 
-/// What [`export`] made.
-#[derive(Debug, Clone)]
-pub struct Exported {
-    pub authority: PathBuf,
-    pub hostkey: PathBuf,
-    /// The campaign's address (the host key's public half).
-    pub host: EndpointId,
-    /// A link for the GM's own app to connect with (no member key: the
-    /// GM is a member by node id).
-    pub gm_link: InviteLink,
+async fn join_page() -> Html<&'static str> {
+    Html(
+        "<!doctype html><meta charset=utf-8><title>Join a chummer-rs campaign</title>\
+         <body style=\"font-family:sans-serif;max-width:40em;margin:3em auto\">\
+         <h1>Join a chummer-rs campaign</h1>\
+         <p>This is an invite link for <b>chummer-rs</b>, the Shadowrun character manager.</p>\
+         <ol><li>Open chummer-rs.</li><li>Choose <b>File → Join Campaign…</b> (or Join a campaign on the home screen).</li>\
+         <li>Paste this page's address (the whole link) and press Join.</li></ol>\
+         <p>Keep the link to yourself: it is your seat in the campaign. It works on one device.</p>",
+    )
 }
 
-/// Moves the campaign saved at `campaign_path` to an authority server:
-/// writes its server files into `out` and marks it as moved to `to` (the
-/// server, as the GM names it). `gm` is the GM's node key; the GM's node
-/// becomes a GM-role member named `gm_name`. The GM's app must not be
-/// hosting the campaign meanwhile (the sidecar is read as saved, with its
-/// journal).
-pub fn export(campaign_path: &Path, campaign: &Campaign, gm: &SecretKey, gm_name: &str, engine: &Engine, out: &Path, to: &str) -> Result<Exported, MoveError> {
-    let side = hosted::authority_path(campaign_path);
-    if !side.exists() {
-        return Err(MoveError::NotHosted);
-    }
-    let mut a = load_with_journal(&side, engine)?;
-    if a.campaign() != hosted::campaign_id(campaign) {
-        return Err(MoveError::WrongCampaign);
-    }
-    let host = hosted::host_secret_for(gm, a.campaign(), Some(a.gm()))?;
-    if host.public() == gm.public() {
-        return Err(MoveError::OwnAddress);
-    }
-    // Invite changes still waiting go with it.
-    hosted::merge_invites(&mut a, &hosted::invites_path(campaign_path));
-    if a.role(&gm.public()) != Some(Role::Gm) {
-        a.add_member(gm.public(), Role::Gm, gm_name);
-    }
-    a.set_name(&campaign.name);
-    std::fs::create_dir_all(out).map_err(|e| MoveError::Io(out.to_owned(), e))?;
-    let (auth_path, key_path) = files(out, a.campaign());
-    a.save(&auth_path).map_err(|e| MoveError::Io(auth_path.clone(), e))?;
-    chummer_net::identity::write_key(&key_path, &host).map_err(|e| MoveError::Io(key_path.clone(), e))?;
-    hosted::invite_ops_done(&hosted::invites_path(campaign_path));
-    hosted::mark_moved_at(campaign_path, to, Some(hosted::progress(&a))).map_err(|e| MoveError::Io(hosted::moved_path(campaign_path), e))?;
-    let gm_link = InviteLink { host: host.public(), campaign: a.campaign(), member: None, gm_key: a.gm_keys().first().copied().or_else(|| Some(chummer_net::invite::derive_campaign_key(&host, a.campaign(), a.key_generation()).public())), relay: None };
-    Ok(Exported { authority: auth_path, hostkey: key_path, host: host.public(), gm_link })
+async fn ws_upgrade(State(s): State<Server>, ws: WebSocketUpgrade) -> Response {
+    ws.max_message_size(wire::MAX_MESSAGE).max_frame_size(wire::MAX_MESSAGE).on_upgrade(move |socket| connection(s, socket)).into_response()
 }
 
-/// Takes the campaign saved at `campaign_path` back from a server:
-/// `server_copy` is the server's `<id>.authority` (stop the server first,
-/// or copy it after it saved). The GM's node stops being a member (the
-/// GM's app hosts again), the local sidecar is replaced (the old one is
-/// kept as `.authority.before-take-back`) and the moved marker goes.
-/// A copy with nothing newer than the one that moved is refused
-/// ([`MoveError::Unchanged`]: it is often the exported file rather than
-/// the server's) unless `anyway`.
-pub fn take_back(campaign_path: &Path, campaign: &Campaign, gm: &SecretKey, engine: &Engine, server_copy: &Path, anyway: bool) -> Result<(), MoveError> {
-    let mut a = load_with_journal(server_copy, engine)?;
-    if a.campaign() != hosted::campaign_id(campaign) {
-        return Err(MoveError::WrongCampaign);
-    }
-    if a.gm() != chummer_net::invite::derive_host_key(gm, a.campaign()).public() {
-        return Err(MoveError::OtherHost);
-    }
-    if let Some(moved) = hosted::moved_progress(campaign_path) {
-        let now = hosted::progress(&a);
-        if now < moved {
-            return Err(MoveError::Older);
-        }
-        if now == moved && !anyway {
-            return Err(MoveError::Unchanged);
+async fn recv_text(socket: &mut WebSocket) -> Option<String> {
+    while let Some(Ok(m)) = socket.recv().await {
+        match m {
+            Message::Text(t) => return Some(t.to_string()),
+            Message::Close(_) => return None,
+            _ => continue,
         }
     }
-    if a.gm() != gm.public() && a.members().contains_key(&gm.public()) {
-        a.remove_member(&gm.public());
-        // Not retired: the GM's node may be added again on the next move.
-        a.forget_retired(&gm.public());
-    }
-    let side = hosted::authority_path(campaign_path);
-    if side.exists() {
-        let keep = side.with_extension("authority.before-take-back");
-        std::fs::rename(&side, &keep).map_err(|e| MoveError::Io(keep, e))?;
-    }
-    for j in [side.with_extension("authority.journal"), side.with_extension("authority.journal.saving")] {
-        let _ = std::fs::remove_file(j);
-    }
-    a.save(&side).map_err(|e| MoveError::Io(side.clone(), e))?;
-    hosted::clear_moved(campaign_path).map_err(|e| MoveError::Io(hosted::moved_path(campaign_path), e))?;
-    Ok(())
+    None
 }
 
-/// One campaign served from a server directory: its authority and the
-/// node with its host key, serving it.
-#[derive(Debug)]
-pub struct Served {
-    pub host: crate::AuthorityHost,
-    pub node: crate::Node,
-    /// The authority file (saved there; invite changes come from the
-    /// `.invites` file next to it).
-    pub path: PathBuf,
+async fn send_json<T: Serialize>(socket: &mut WebSocket, v: &T) -> bool {
+    socket.send(Message::Text(serde_json::to_string(v).expect("serialises").into())).await.is_ok()
 }
 
-impl Served {
-    /// Serves the campaign `found`: loads its authority (the journal is
-    /// taken in by [`crate::AuthorityHost::new`]), applies waiting invite
-    /// changes and starts its node. Must be called inside a tokio runtime.
-    pub async fn start(found: &Found, engine: std::sync::Arc<Engine>, cfg: chummer_net::config::NetConfig) -> Result<Served, String> {
-        let mut a = Authority::load(&found.authority).map_err(|e| format!("{}: {e}", found.authority.display()))?;
-        if a.gm() != found.key.public() {
-            return Err(format!("{}: its host key is not the one in {}", found.authority.display(), found.authority.with_extension(HOSTKEY_EXT).display()));
-        }
-        let invites = hosted::invites_path(&found.authority);
-        hosted::merge_invites(&mut a, &invites);
-        let host = crate::AuthorityHost::new(a, engine, found.key.clone(), Some(found.authority.clone()));
-        host.save().map_err(|e| format!("{}: {e}", found.authority.display()))?;
-        hosted::invite_ops_done(&invites);
-        let node = crate::Node::start(found.key.clone(), cfg).await.map_err(|e| e.to_string())?;
-        node.serve(&host);
-        Ok(Served { host, node, path: found.authority.clone() })
+/// One app's connection: the handshake, then its requests in order.
+async fn connection(server: Server, mut socket: WebSocket) {
+    let nonce = chummer_net::hex::encode(&chummer_net::keys::random32());
+    let name = server.file().name.clone();
+    if !send_json(&mut socket, &Challenge { protocol: PROTOCOL_VERSION, app_version: APP_VERSION.to_owned(), nonce: nonce.clone(), server: name }).await {
+        return;
     }
-
-    /// Takes in invite changes written to the `.invites` file since (by
-    /// `chummer-authority invite ...` on the server). Returns how many.
-    pub fn merge_invites(&self) -> usize {
-        let file = hosted::invites_path(&self.path);
-        let ops = hosted::take_invite_ops(&file);
-        if ops.is_empty() {
-            return 0;
+    let Ok(Some(text)) = tokio::time::timeout(HELLO_TIMEOUT, recv_text(&mut socket)).await else { return };
+    let hello: Hello = match serde_json::from_str(&text) {
+        Ok(h) => h,
+        Err(_) => {
+            // An app that speaks another protocol may send another hello.
+            let _ = send_json(&mut socket, &Welcome::Denied(DenyReason::version(0, ""))).await;
+            return;
         }
-        let n = self.host.apply_invite_ops(ops);
-        if self.host.save().is_ok() {
-            hosted::invite_ops_done(&file);
+    };
+    if hello.protocol != PROTOCOL_VERSION {
+        tracing::info!("refused {}: protocol {} (app {})", hello.device.fmt_short(), hello.protocol, hello.app_version);
+        let _ = send_json(&mut socket, &Welcome::Denied(DenyReason::version(hello.protocol, &hello.app_version))).await;
+        return;
+    }
+    let proven = wire::parse_signature(&hello.signature).is_some_and(|sig| hello.device.verify(&wire::hello_message(&nonce, &hello.device), &sig).is_ok());
+    if !proven {
+        let _ = send_json(&mut socket, &Welcome::Denied(DenyReason::BadProof)).await;
+        return;
+    }
+    let device = hello.device;
+    let admin = server.is_admin(&device);
+    if !send_json(&mut socket, &Welcome::Accepted { admin }).await {
+        return;
+    }
+    let conn = server.inner.next_conn.fetch_add(1, Ordering::Relaxed);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
+    let mut joined: Vec<CampaignId> = Vec::new();
+    let mut admin_now = admin;
+    loop {
+        tokio::select! {
+            m = socket.recv() => {
+                let bytes = match m {
+                    Some(Ok(Message::Binary(b))) => b,
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => continue,
+                };
+                let req: Request = match wire::decode(&bytes) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::info!("{}: unreadable request: {e}", device.fmt_short());
+                        break;
+                    }
+                };
+                let body = match req.body {
+                    RequestBody::Ping => Ok(ReplyBody::Pong),
+                    RequestBody::Server(r) => {
+                        let s = server.clone();
+                        let claimed = matches!(r, ServerRequest::Claim { .. });
+                        let r = tokio::task::spawn_blocking(move || s.server_request(&device, admin_now, r)).await.unwrap_or_else(|e| Err(e.to_string()));
+                        if claimed && r.is_ok() {
+                            admin_now = true;
+                        }
+                        r.map(ReplyBody::Server)
+                    }
+                    RequestBody::Campaign { campaign, payload } => match server.campaign(&campaign) {
+                        None => Ok(hub::reply_body(crate::msg::encode(&crate::msg::ServerMessage::Denied(DenyReason::NoSuchCampaign)))),
+                        Some(h) => {
+                            if !joined.contains(&campaign) {
+                                joined.push(campaign);
+                            }
+                            let admin_name = server.file().admins.iter().find(|a| a.device == device).map(|a| a.name.clone()).unwrap_or_default();
+                            let caller = Caller { device, admin: admin_now, admin_name, conn, outbox: tx.clone() };
+                            let reply = tokio::task::spawn_blocking(move || h.request(&caller, &payload)).await;
+                            reply.map(hub::reply_body).map_err(|e| e.to_string())
+                        }
+                    },
+                };
+                if socket.send(Message::Binary(wire::encode(&Frame::Reply { id: req.id, body }).into())).await.is_err() {
+                    break;
+                }
+            }
+            f = rx.recv() => {
+                let Some(f) = f else { break };
+                if socket.send(Message::Binary(wire::encode(&f).into())).await.is_err() {
+                    break;
+                }
+            }
         }
-        n
+    }
+    for c in joined {
+        if let Some(h) = server.campaign(&c) {
+            h.disconnect(&device, conn);
+        }
     }
 }

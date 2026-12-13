@@ -134,96 +134,49 @@ fn copies_follow_an_authority_that_went_back_to_its_last_save() {
     assert_eq!(r2.character(&c2).unwrap().karma, 22);
 }
 
-fn chunk(message: [u8; 16], index: u32, total: u32, data: Vec<u8>) -> Vec<u8> {
-    chummer_sync::msg::encode(&chummer_sync::mail::Chunk { message, index, total, data })
-}
-
-/// Chunks of mail are kept until their message is complete, and the
-/// partial messages are saved with the replica or the authority. A member
-/// (or anyone the GM's mail is from) could send chunks of a message that
-/// never completes, with any `total`, and every one was kept: memory and
-/// the saved file grew without bound (only the number of partial
-/// messages was limited).
 #[test]
-fn partial_mail_is_bounded() {
-    use chummer_sync::mail::Inbox;
-    let sender = id(9);
-    let mut inbox = Inbox::default();
-    // One message that claims 4 billion chunks, 300 of 256 KiB sent.
-    for i in 0..300 {
-        assert!(inbox.accept(sender, &chunk([1; 16], i, u32::MAX, vec![i as u8; 256 * 1024])).unwrap().is_none());
-    }
-    // Many messages of many big chunks each.
-    for m in 0..40u8 {
-        for i in 0..20 {
-            let _ = inbox.accept(sender, &chunk([m + 2; 16], i, 1000, vec![m; 256 * 1024]));
-        }
-    }
-    let kept = postcard::to_stdvec(&inbox).unwrap().len();
-    assert!(kept <= chummer_sync::mail::MAX_PARTIAL_BYTES + 64 * 1024, "{kept} bytes of partial mail kept");
-    // A normal multi-chunk message still goes through afterwards.
-    let m = chummer_sync::msg::MailMessage::Server(ServerMessage::Error("x".repeat(20_000)));
-    let parts = chummer_sync::mail::split(&m, chummer_sync::mail::MIN_BLOB_LIMIT);
-    assert!(parts.len() > 1);
-    let mut done = None;
-    for p in parts {
-        done = inbox.accept(sender, &p).unwrap();
-    }
-    assert!(matches!(done, Some(chummer_sync::msg::MailMessage::Server(ServerMessage::Error(_)))));
-}
-
-/// The authority used to acknowledge changes before saving them (it saves
-/// every couple of seconds), so a crash lost changes players had been
-/// told were accepted (found by the Docker gm-crash scenario). Now each
-/// is journaled before the answer goes out and replayed on start.
-#[tokio::test(flavor = "multi_thread")]
-async fn acknowledged_changes_survive_an_authority_crash() {
-    use chummer_net::campaign::CampaignHandler;
+fn acknowledged_changes_survive_a_server_crash() {
+    use chummer_sync::hub::{Caller, CampaignHub, AUTHORITY_FILE};
     use chummer_sync::msg;
-    use chummer_sync::AuthorityHost;
     let dir = std::env::temp_dir().join(format!("chummer-sync-journal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let crash = dir.join("crash");
     std::fs::create_dir_all(&crash).unwrap();
-    let path = dir.join("campaign.authority");
-    let (auth, p, c, mut r) = setup();
-    let gm_key = SecretKey::from_bytes(&[1; 32]);
-    let host = AuthorityHost::new(auth, engine().clone(), gm_key.clone(), Some(path.clone()));
-    host.save().unwrap();
-    let handler = host.protocol();
-    let handler = handler.handler();
-    for round in 0..3 {
+    let live = dir.join("live");
+    std::fs::create_dir_all(&live).unwrap();
+    let (mut auth, p, c, mut r) = setup();
+    auth.save(&live.join(AUTHORITY_FILE)).unwrap();
+    let hub = CampaignHub::open(&live, engine().clone()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let caller = Caller { device: p, admin: false, admin_name: String::new(), conn: 1, outbox: tx };
+    for round in 0..4 {
         r.edit(engine(), &c, gain(1.0 + round as f64)).unwrap();
-        let bytes = handler.submit(p, Role::Player, msg::encode(&ClientMessage::Submit(r.batch(&c).unwrap()))).await.unwrap();
+        let bytes = hub.request(&caller, &msg::encode(&ClientMessage::Submit(r.batch(&c).unwrap())));
         r.handle(engine(), msg::decode(&bytes).unwrap());
     }
-    host.gm_edit(&c, gain(10.0)).unwrap();
     let want = {
-        let a = host.authority();
+        let a = hub.authority();
         (a.version(&c), a.hash(&c))
     };
     assert_eq!(want.0, Some(4));
     // "kill -9": copy the files as they are now, without saving.
-    for f in std::fs::read_dir(&dir).unwrap().flatten() {
+    for f in std::fs::read_dir(&live).unwrap().flatten() {
         if f.path().is_file() {
             std::fs::copy(f.path(), crash.join(f.file_name())).unwrap();
         }
     }
-    let side = crash.join("campaign.authority");
-    let back = AuthorityHost::new(Authority::load(&side).unwrap(), engine().clone(), gm_key.clone(), Some(side.clone()));
+    let back = CampaignHub::open(&crash, engine().clone()).unwrap();
     {
         let a = back.authority();
         assert_eq!((a.version(&c), a.hash(&c)), want, "every acknowledged change is back");
-        assert_eq!(a.character(&c).unwrap().karma, 36);
     }
-    // The GM's own sequence numbers go on (no op id reused).
-    back.gm_edit(&c, gain(1.0)).unwrap();
-    assert_eq!(back.authority().version(&c), Some(5));
+    // The history has every change, too.
+    assert_eq!(hub.history().entries(&c).iter().map(|e| e.version).collect::<Vec<_>>(), [1, 2, 3, 4]);
     // After a save the journal is empty, and loading needs nothing from it.
-    back.save().unwrap();
+    back.save_now().unwrap();
+    let side = crash.join(AUTHORITY_FILE);
     assert!(chummer_sync::journal::Journal::read(&side).0.is_empty());
-    let again = Authority::load(&side).unwrap();
-    assert_eq!(again.version(&c), Some(5));
+    assert_eq!(Authority::load(&side).unwrap().version(&c), Some(4));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

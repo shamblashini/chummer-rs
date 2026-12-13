@@ -75,16 +75,25 @@ fn shots_gm() {
     h.app.home = Some(Home::Campaign);
     h.frames(5);
     h.shot("dark-gm-screen");
-    // Moving to a server: the dialog, then the moved view.
-    h.app.gm.as_mut().unwrap().move_form = Some(crate::gm_screen::MoveForm { to: "table.example.org".into(), out: "/home/gm/for-server".into(), ..Default::default() });
+    // The chat with rolls of every kind, and the drawer's tabs.
+    for cmd in ["/r 3d6 + 34", "/sr 12 Pistols", "/r 4d6kh3", "hoi chummers"] {
+        h.click_text("Message, /r 2d6, /rr name roll…");
+        h.type_text(cmd);
+        h.key(egui::Key::Enter, egui::Modifiers::NONE);
+        h.frames(2);
+    }
     h.frames(3);
-    h.shot("dark-gm-move-dialog");
-    h.app.gm.as_mut().unwrap().move_form = None;
-    let file = h.app.gm.as_ref().unwrap().path.clone().unwrap();
-    chummer_sync::hosted::mark_moved(&file, "table.example.org").unwrap();
+    h.shot("dark-gm-chat");
+    for (tab, name) in [(crate::gm_screen::drawer::DrawerTab::Players, "players"), (crate::gm_screen::drawer::DrawerTab::Activity, "activity"), (crate::gm_screen::drawer::DrawerTab::Notes, "notes")] {
+        h.app.gm.as_mut().unwrap().drawer.tab = tab;
+        h.frames(3);
+        h.shot(&format!("dark-gm-drawer-{name}"));
+    }
+    h.app.gm.as_mut().unwrap().drawer.tab = Default::default();
+    h.app.gm.as_mut().unwrap().put_form = Some(None);
     h.frames(3);
-    h.shot("dark-gm-moved");
-    chummer_sync::hosted::clear_moved(&file).unwrap();
+    h.shot("dark-gm-put-online");
+    h.app.gm.as_mut().unwrap().put_form = None;
     // Every Campaign section of the sidebar.
     let labels: Vec<String> = h.texts.iter().map(|(t, _)| t.clone()).collect();
     let _ = labels;

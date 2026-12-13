@@ -485,12 +485,6 @@ impl App {
             // The save or its dialog went away without an answer.
             self.io.campaign_then = Then::Nothing;
         }
-        let engine = self.engine.clone();
-        if let Some(gm) = self.gm.as_mut() {
-            // Taken in whichever page is in front: a member tab must not
-            // edit the local copy the online one is about to replace.
-            gm.take_online(&mut self.online, &engine, &mut self.views);
-        }
         bg::keep_painting(&self.ctx);
     }
 

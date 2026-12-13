@@ -2,25 +2,23 @@
 //!
 //! The character is only reachable read-only (`Deref<Target = Character>`).
 //! Every change is a [`Command`] sent through [`Doc::apply`], so the GUI
-//! cannot change a character any other way. Three backends:
+//! cannot change a character any other way. Two backends:
 //!
 //! - **Local**: a command [`Session`] (a file, or a member of a campaign
 //!   that is not online). Undo and redo restore exact earlier states.
-//! - **GM**: a character of the campaign authority the GM's app keeps
-//!   ([`AuthorityHost`]). Commands go through `gm_edit`: applied at once,
-//!   logged with the GM as author and pushed (or mailed) to the owner.
-//! - **Player**: the player's copy in a campaign replica
-//!   ([`PlayerSession`]). Commands are applied to the copy and queued; the
-//!   session sends them when the GM's app is reachable, else mails them.
+//! - **Online**: a copy in a campaign replica ([`PlayerSession`]): a
+//!   player's own character, or (the GM's session) any character of the
+//!   campaign. Commands are applied to the copy at once and queued; the
+//!   session sends them to the campaign's server, which saves every
+//!   change for good (its history).
 //!
 //! Online characters keep a copy of the backend's state here (the
 //! backends sit behind locks) and take the new state when it changes:
 //! [`Doc::refresh`] runs every frame and is cheap when nothing changed.
 //!
-//! Undo and redo are for local characters only. An online change is
-//! already logged by the GM's app and may have been sent; taking it back
-//! is the GM's "Revert" on the log entry (`Authority::revert`), which the
-//! History panel offers on GM characters.
+//! Online characters save themselves. Undo there takes back this app's
+//! last change on the server (a revert, logged like any change), and the
+//! History panel goes back to any earlier version (a restore).
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -30,20 +28,39 @@ use chummer_core::character::Character;
 use chummer_core::chumrs::{Extras, GuideState, HistoryItem};
 use chummer_core::command::{Command, Rejected, Report, Session};
 use chummer_core::engine::Engine;
-use chummer_sync::msg::{FeedEntry, Hash};
+use chummer_sync::msg::Hash;
 use chummer_sync::replica::Refused;
-use chummer_sync::{AuthorityHost, CharacterId, PlayerSession, SyncMode};
+use chummer_net::invite::Role;
+use chummer_sync::msg::AdminRequest;
+use chummer_sync::{CharacterId, PlayerSession, SyncMode};
 
 use crate::pdf_ui::Status;
 
-/// Why Undo is off for online characters (a tooltip).
-pub const ONLINE_UNDO: &str = "Online character: each change is logged in the campaign at once. The GM can revert a change from the History panel or the GM screen's activity feed.";
+/// What Undo does on online characters (a tooltip).
+pub const ONLINE_UNDO: &str = "Online character: it saves itself on the campaign's server. Undo takes back your last change there; the History panel goes back to any earlier version.";
 
-/// Where an online character's changes go.
+/// Where an online character's changes go: a campaign session (a
+/// player's, or the GM's) and the character's id in the campaign.
 #[derive(Clone)]
 pub enum Backend {
-    Gm { host: AuthorityHost, id: CharacterId },
     Player { session: PlayerSession, id: CharacterId },
+}
+
+impl Backend {
+    pub fn session(&self) -> &PlayerSession {
+        let Backend::Player { session, .. } = self;
+        session
+    }
+
+    pub fn id(&self) -> &CharacterId {
+        let Backend::Player { id, .. } = self;
+        id
+    }
+
+    /// The GM's copy (any character of the campaign).
+    pub fn is_gm(&self) -> bool {
+        self.session().role() == Some(Role::Gm)
+    }
 }
 
 struct Online {
@@ -115,6 +132,8 @@ pub struct LogLine {
     /// Set when the GM may revert it: the version that made it.
     pub revert: Option<u64>,
     pub refused: bool,
+    /// The version it made (applied changes).
+    pub version: Option<u64>,
 }
 
 impl Doc {
@@ -195,12 +214,10 @@ impl Doc {
         matches!(self.kind, Kind::Online(_))
     }
 
-    /// A player's character: (campaign id, character id).
+    /// An online character: (campaign id, character id).
     pub fn player_key(&self) -> Option<(String, CharacterId)> {
-        match self.backend()? {
-            Backend::Player { session, id } => Some((session.link().campaign.to_string(), id.clone())),
-            Backend::Gm { .. } => None,
-        }
+        let b = self.backend()?;
+        Some((b.session().link().campaign.to_string(), b.id().clone()))
     }
 
     /// Counts every change, local or arriving from the campaign.
@@ -223,17 +240,11 @@ impl Doc {
     fn refresh_with(&mut self, wait: bool) -> bool {
         let _s = crate::trace::span("online refresh");
         let Kind::Online(o) = &mut self.kind else { return false };
-        let now = match &o.backend {
-            Backend::Gm { host, id } => {
-                let a = if wait { Some(host.authority()) } else { host.try_authority() };
-                let Some(a) = a else { return false };
-                (a.version(id), a.hash(id), 0)
-            }
-            Backend::Player { session, id } => {
-                let r = if wait { Some(session.replica()) } else { session.try_replica() };
-                let Some(r) = r else { return false };
-                (r.version(id), r.confirmed_hash(id), r.outbox(id).len())
-            }
+        let now = {
+            let Backend::Player { session, id } = &o.backend;
+            let r = if wait { Some(session.replica()) } else { session.try_replica() };
+            let Some(r) = r else { return false };
+            (r.version(id), r.confirmed_hash(id), r.outbox(id).len())
         };
         let (Some(v), Some(h), n) = now else { return false };
         if (v, h, n) == o.seen {
@@ -242,9 +253,9 @@ impl Doc {
         let pulled = if wait { pull(&o.backend) } else { try_pull(&o.backend) };
         let Some((mut ch, seen)) = pulled else { return false };
         ch.file = o.ch.file.clone();
-        // A GM's copy is saved into the campaign file; a player's is the
-        // campaign's to keep.
-        ch.dirty = matches!(o.backend, Backend::Gm { .. });
+        // A GM's copy is saved into the campaign file too (a local copy);
+        // a player's is the campaign's to keep.
+        ch.dirty = o.backend.is_gm();
         o.ch = ch;
         o.seen = seen;
         o.revision += 1;
@@ -257,13 +268,10 @@ impl Doc {
         let engine = self.engine.clone();
         let r = match &mut self.kind {
             Kind::Local(s) => return s.apply(&engine, cmd),
-            Kind::Online(o) => match &o.backend {
-                Backend::Gm { host, id } => {
-                    let a = host.gm_edit(id, cmd)?;
-                    Report { description: a.accepted.description, message: None, count: None, changed: a.accepted.changed }
-                }
-                Backend::Player { session, id } => session.edit_now(id, cmd)?,
-            },
+            Kind::Online(o) => {
+                let Backend::Player { session, id } = &o.backend;
+                session.edit_now(id, cmd)?
+            }
         };
         self.refresh_with(true);
         Ok(r)
@@ -289,7 +297,20 @@ impl Doc {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.session().is_some_and(Session::can_undo)
+        match &self.kind {
+            Kind::Local(s) => s.can_undo(),
+            Kind::Online(o) => o.backend.session().is_online() && self.last_mine().is_some(),
+        }
+    }
+
+    /// The newest version this app made of an online character (what
+    /// Undo takes back).
+    fn last_mine(&self) -> Option<u64> {
+        let Kind::Online(o) = &self.kind else { return None };
+        let Backend::Player { session, id } = &o.backend;
+        let r = session.try_replica()?;
+        let me = r.me()?;
+        r.feed().iter().rev().filter(|f| f.character == *id && f.author == me && f.rejected.is_none()).find_map(|f| f.version)
     }
 
     pub fn can_redo(&self) -> bool {
@@ -297,7 +318,10 @@ impl Doc {
     }
 
     pub fn undo_label(&self) -> Option<&str> {
-        self.session()?.undo_label()
+        match &self.kind {
+            Kind::Local(s) => s.undo_label(),
+            Kind::Online(_) => self.last_mine().map(|_| "your last change"),
+        }
     }
 
     pub fn redo_label(&self) -> Option<&str> {
@@ -305,9 +329,14 @@ impl Doc {
     }
 
     pub fn undo(&mut self) -> Option<String> {
+        let v = self.last_mine();
         match &mut self.kind {
             Kind::Local(s) => s.undo(),
-            Kind::Online(_) => None,
+            Kind::Online(o) => {
+                let Backend::Player { session, id } = &o.backend;
+                session.admin_now(AdminRequest::Revert { id: id.clone(), version: v? });
+                Some("Taking back your last change…".into())
+            }
         }
     }
 
@@ -357,7 +386,7 @@ impl Doc {
         match &mut self.kind {
             Kind::Local(s) => s.saved_as(path, unchanged),
             Kind::Online(o) => {
-                if matches!(o.backend, Backend::Gm { .. }) {
+                if o.backend.is_gm() {
                     o.ch.file = Some(path.to_owned());
                     if unchanged {
                         o.ch.dirty = false;
@@ -367,19 +396,15 @@ impl Doc {
         }
     }
 
-    /// An online character's sync state (players only).
+    /// An online character's sync state.
     pub fn sync_state(&self) -> Option<SyncState> {
         let Kind::Online(o) = &self.kind else { return None };
-        match &o.backend {
-            Backend::Player { session, id } => {
-                // While a network task holds the replica: the last state.
-                let Some(r) = session.try_replica() else { return o.last_sync.borrow().clone() };
-                let s = SyncState { mode: session.last_mode(), pending: r.outbox(id).len(), refused: r.refused().iter().filter(|x| x.character == *id).count() };
-                *o.last_sync.borrow_mut() = Some(s.clone());
-                Some(s)
-            }
-            Backend::Gm { .. } => None,
-        }
+        let Backend::Player { session, id } = &o.backend;
+        // While a network task holds the replica: the last state.
+        let Some(r) = session.try_replica() else { return o.last_sync.borrow().clone() };
+        let s = SyncState { mode: session.last_mode(), pending: r.outbox(id).len(), refused: r.refused().iter().filter(|x| x.character == *id).count() };
+        *o.last_sync.borrow_mut() = Some(s.clone());
+        Some(s)
     }
 
     /// The player's refused commands for this character.
@@ -398,64 +423,69 @@ impl Doc {
 
     /// An online character's log, newest first: for a player, their
     /// character's feed as its owner reads it ("GM gave you 100 karma:
-    /// note"); for the GM, the authority's feed for it, with what can be
-    /// reverted.
+    /// note"); for the GM, the campaign's feed for it. Every applied change
+    /// can be reverted (the server says when one is too old).
     pub fn log(&self) -> Vec<LogLine> {
-        match self.backend() {
-            Some(Backend::Player { session, id }) => {
-                let r = session.replica();
-                r.feed().iter().rev().filter(|f| f.character == *id).map(|f| LogLine { at: f.at, text: chummer_sync::feed::for_owner(f), revert: None, refused: f.rejected.is_some() }).collect()
-            }
-            Some(Backend::Gm { host, id }) => {
-                let a = host.authority();
-                a.feed().iter().rev().filter(|f| f.character == *id).map(|f| gm_line(&a, f)).collect()
-            }
-            None => Vec::new(),
+        let Some(Backend::Player { session, id }) = self.backend() else { return Vec::new() };
+        let gm = self.backend().is_some_and(Backend::is_gm);
+        let r = session.replica();
+        let oldest = r.gm_state().and_then(|g| g.revertible_from.iter().find(|(c, _)| c == id).map(|(_, v)| *v)).unwrap_or(0);
+        r.feed()
+            .iter()
+            .rev()
+            .filter(|f| f.character == *id)
+            .map(|f| LogLine { at: f.at, text: if gm { f.to_string() } else { chummer_sync::feed::for_owner(f) }, revert: f.version.filter(|v| *v >= oldest), refused: f.rejected.is_some(), version: f.version })
+            .collect()
+    }
+
+    /// The server's full history of an online character, as far as it
+    /// was loaded ([`Doc::load_history`]), newest first.
+    pub fn server_history(&self) -> Option<chummer_sync::msg::HistoryPage> {
+        let Some(Backend::Player { session, id }) = self.backend() else { return None };
+        session.try_replica().and_then(|r| r.history(id).cloned())
+    }
+
+    /// Asks the server for (more of) the character's history.
+    pub fn load_history(&self, before: Option<u64>) {
+        if let Some(Backend::Player { session, id }) = self.backend() {
+            session.history_now(id.clone(), before, 100);
         }
     }
 
-    /// GM characters: revert the change that made `version`.
+    /// Revert the change that made `version` (on the server; the result
+    /// arrives like any change).
     pub fn revert(&mut self, version: u64) -> Result<String, String> {
-        let r = match self.backend() {
-            Some(Backend::Gm { host, id }) => host.gm_revert(id, version)?,
-            _ => return Err("only the GM can revert changes".into()),
-        };
-        self.refresh_with(true);
-        Ok(r.applied.accepted.description)
+        let Some(Backend::Player { session, id }) = self.backend() else { return Err("only online characters are reverted this way".into()) };
+        if !session.is_online() {
+            return Err("not connected to the campaign's server".into());
+        }
+        session.admin_now(AdminRequest::Revert { id: id.clone(), version });
+        Ok(format!("Reverting version {version}…"))
     }
-}
 
-/// A line of the GM's feed, with the version to revert when it can be.
-pub fn gm_line(a: &chummer_sync::Authority, f: &FeedEntry) -> LogLine {
-    let revert = f.version.filter(|v| a.can_revert(&f.character, *v));
-    LogLine { at: f.at, text: f.to_string(), revert, refused: f.rejected.is_some() }
+    /// Set the character back to how it was at `version` (as a new
+    /// version on the server; nothing is lost).
+    pub fn restore(&mut self, version: u64) -> Result<String, String> {
+        let Some(Backend::Player { session, id }) = self.backend() else { return Err("only online characters have a server history".into()) };
+        if !session.is_online() {
+            return Err("not connected to the campaign's server".into());
+        }
+        session.admin_now(AdminRequest::Restore { id: id.clone(), version });
+        Ok(format!("Going back to version {version}…"))
+    }
 }
 
 /// [`pull`] when no other thread holds the lock.
 fn try_pull(b: &Backend) -> Option<(Character, (u64, Hash, usize))> {
-    match b {
-        Backend::Gm { host, id } => {
-            let a = host.try_authority()?;
-            Some((a.character(id)?.clone(), (a.version(id)?, a.hash(id)?, 0)))
-        }
-        Backend::Player { session, id } => {
-            let r = session.try_replica()?;
-            Some((r.character(id)?.clone(), (r.version(id)?, r.confirmed_hash(id)?, r.outbox(id).len())))
-        }
-    }
+    let Backend::Player { session, id } = b;
+    let r = session.try_replica()?;
+    Some((r.character(id)?.clone(), (r.version(id)?, r.confirmed_hash(id)?, r.outbox(id).len())))
 }
 
 fn pull(b: &Backend) -> Option<(Character, (u64, Hash, usize))> {
-    match b {
-        Backend::Gm { host, id } => {
-            let a = host.authority();
-            Some((a.character(id)?.clone(), (a.version(id)?, a.hash(id)?, 0)))
-        }
-        Backend::Player { session, id } => {
-            let r = session.replica();
-            Some((r.character(id)?.clone(), (r.version(id)?, r.confirmed_hash(id)?, r.outbox(id).len())))
-        }
-    }
+    let Backend::Player { session, id } = b;
+    let r = session.replica();
+    Some((r.character(id)?.clone(), (r.version(id)?, r.confirmed_hash(id)?, r.outbox(id).len())))
 }
 
 #[cfg(test)]
@@ -474,38 +504,5 @@ mod tests {
         assert_eq!(doc.session().unwrap().version(), 1);
         assert!(doc.undo().is_some());
         assert_eq!(doc.session().unwrap().state_hash(), before);
-    }
-
-    #[test]
-    fn gm_characters_go_through_the_authority() {
-        let Ok(engine) = Engine::load() else { return };
-        let engine = Arc::new(engine);
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let _g = rt.enter();
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Munin_Career.chum5");
-        let key = chummer_net::SecretKey::generate();
-        let mut auth = chummer_sync::Authority::new(chummer_net::invite::CampaignId::random(), key.public(), "GM");
-        let id = CharacterId::new("m");
-        auth.add_character(id.clone(), None, Character::load(&p).unwrap()).unwrap();
-        let host = AuthorityHost::new(auth, engine.clone(), key, None);
-        let mut doc = Doc::online(Backend::Gm { host: host.clone(), id: id.clone() }, engine).unwrap();
-        let karma = doc.karma;
-        let award = Command::ManualExpense { karma: true, gain: true, expense: chummer_core::career::ManualExpense { amount: 7.0, reason: "Run".into(), ..Default::default() } };
-        assert!(doc.set(award));
-        assert_eq!(doc.karma, karma + 7);
-        assert_eq!(host.authority().version(&id), Some(1));
-        assert!(!doc.can_undo() && doc.undo().is_none(), "online: no undo");
-        let log = doc.log();
-        assert!(log[0].text.ends_with(": Gained 7 karma: Run"), "{}", log[0].text);
-        let v = log[0].revert.expect("revertable");
-        let rev0 = doc.revision();
-        doc.revert(v).unwrap();
-        assert_eq!(doc.karma, karma);
-        assert!(doc.revision() > rev0);
-        // An edit made elsewhere (another tab, the network) shows up.
-        host.gm_edit(&id, Command::SetField { key: "alias".into(), value: "Raven".into() }).unwrap();
-        assert!(doc.refresh());
-        assert_eq!(doc.field("alias"), "Raven");
-        assert!(!doc.refresh(), "nothing new");
     }
 }

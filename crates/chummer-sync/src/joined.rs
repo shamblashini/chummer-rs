@@ -17,6 +17,9 @@ pub struct Joined {
     /// The campaign's name, once the GM sent it.
     #[serde(default)]
     pub name: String,
+    /// This app is the campaign's GM (the GM screen opens it).
+    #[serde(default)]
+    pub gm: bool,
 }
 
 impl Joined {
@@ -64,9 +67,9 @@ impl JoinedList {
     /// the name). Returns the entry.
     pub fn add(&mut self, link: &InviteLink) -> Joined {
         let key = link.campaign.to_string();
-        let name = self.campaigns.iter().find(|j| j.key() == key).map(|j| j.name.clone()).unwrap_or_default();
+        let (name, gm) = self.campaigns.iter().find(|j| j.key() == key).map(|j| (j.name.clone(), j.gm)).unwrap_or_default();
         self.campaigns.retain(|j| j.key() != key);
-        let j = Joined { link: link.to_string(), name };
+        let j = Joined { link: link.to_string(), name, gm };
         self.campaigns.push(j.clone());
         j
     }
@@ -92,8 +95,7 @@ mod tests {
     fn add_save_load() {
         let dir = std::env::temp_dir().join(format!("chummer-sync-joined-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let host = chummer_net::SecretKey::from_bytes(&[5; 32]).public();
-        let link = InviteLink { host, campaign: chummer_net::invite::CampaignId([1; 16]), member: Some(chummer_net::invite::MemberSecret([2; 32])), gm_key: None, relay: None };
+        let link = InviteLink { server: "https://chummer.example.org".parse().unwrap(), campaign: chummer_net::invite::CampaignId([1; 16]), member: Some(chummer_net::invite::MemberSecret([2; 32])) };
         let mut l = JoinedList::default();
         let j = l.add(&link);
         l.campaigns[0].name = "Seattle".into();

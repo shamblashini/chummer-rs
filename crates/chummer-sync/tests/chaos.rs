@@ -183,6 +183,7 @@ impl World {
                 Ok((taken, notify)) => (ServerMessage::RollsTaken(taken), notify),
                 Err(e) => (ServerMessage::Error(e), vec![]),
             },
+            ClientMessage::Chat(_) | ClientMessage::Admin(_) | ClientMessage::History { .. } => (ServerMessage::Error("not in this test".into()), vec![]),
         };
         self.notify(notify);
         wire(&reply)
@@ -450,6 +451,10 @@ fn kind(m: &ServerMessage) -> String {
         ServerMessage::Denied(d) => format!("denied {d}"),
         ServerMessage::RollsTaken(r) => format!("{} rolls taken", r.len()),
         ServerMessage::Rolls(r) => format!("{} rolls", r.len()),
+        ServerMessage::Chat(l) => format!("{} chat lines", l.len()),
+        ServerMessage::Admin(a) => format!("admin {a:?}"),
+        ServerMessage::GmState(_) => "gm state".into(),
+        ServerMessage::History(h) => format!("history of {}", h.character),
     }
 }
 

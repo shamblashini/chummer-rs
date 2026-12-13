@@ -115,8 +115,11 @@ impl App {
             if v.ch().dirty {
                 name.push_str(" •");
             }
-            let note = self.lang.tr(if v.ch().created { "Career" } else { "Creation" });
-            out.push(DocTab { doc: DocKey::Character(v.ws_id()), icon: icons::USER, name, note, closable: true });
+            // A character that lives on a campaign's server (the GM's view
+            // of a player's character, or a player's own): a cloud, and
+            // "Live" (its changes show as they happen).
+            let (icon, note) = if v.doc().is_online() { (icons::CLOUD, self.lang.tr("Live")) } else { (icons::USER, self.lang.tr(if v.ch().created { "Career" } else { "Creation" })) };
+            out.push(DocTab { doc: DocKey::Character(v.ws_id()), icon, name, note, closable: true });
         }
         out
     }
@@ -332,8 +335,8 @@ impl App {
         let mut go = None;
         let mut open_member = None;
         let mut sources = false;
-        // The GM screen's roster is a little wider.
-        let width = if doc == DocKey::Campaign { 220.0 } else { SIDEBAR_WIDTH };
+        // The GM screen's chat is wider.
+        let width = if doc == DocKey::Campaign { 310.0 } else { SIDEBAR_WIDTH };
         let mut gm_action = None;
         egui::SidePanel::left("ws_sidebar").exact_width(width).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
@@ -773,12 +776,6 @@ impl App {
     fn gm_action(&mut self, action: Option<crate::gm_screen::Action>) {
         match action {
             Some(crate::gm_screen::Action::Open(id)) => self.open_member(id),
-            // Its members' tabs were backed by the authority that moved.
-            Some(crate::gm_screen::Action::Moved) => {
-                let front = self.views.get(self.active).map(|v| v.ws_id());
-                self.views.retain(|v| v.campaign_member.is_none());
-                self.active = front.and_then(|id| self.views.iter().position(|v| v.ws_id() == id)).unwrap_or(0).min(self.views.len().saturating_sub(1));
-            }
             None => {}
         }
     }

@@ -1,7 +1,8 @@
-//! Online campaigns in the app: the network node, the campaigns this
-//! player has joined, and the Join and Online Settings windows. The GM's
-//! side (hosting) is on the GM screen (`gm_screen`), which uses the node
-//! from here.
+//! Online campaigns in the app: the device key, the campaigns this app
+//! has joined (as a player, or as the GM of a campaign on a server), the
+//! authority servers the GM manages, a server run inside the app, and the
+//! Join and Online Settings windows. The GM screen's online side is in
+//! `gm_screen::online`.
 //!
 //! Networking runs on a tokio runtime owned by [`Online`]; the UI thread
 //! only calls synchronous methods (edits are applied locally and sent by
@@ -14,50 +15,57 @@ use std::time::Duration;
 
 use chummer_core::engine::Engine;
 use chummer_core::lang::Language;
-use chummer_net::config::{OnlineSettings, DEFAULT_MAILBOX_ID, DEFAULT_RELAY_URL, RELAY_GUIDE_URL};
-use chummer_net::invite::InviteLink;
+use chummer_net::client::Connection;
+use chummer_net::config::{OnlineSettings, SERVER_GUIDE_URL};
+use chummer_net::invite::{CampaignId, InviteLink, ServerUrl};
+use chummer_net::wire::ServerRequest;
 use chummer_net::SecretKey;
 use chummer_sync::joined::{Joined, JoinedList};
-use chummer_sync::{Node, PlayerConfig, PlayerSession};
+use chummer_sync::server::Server;
+use chummer_sync::{PlayerConfig, PlayerSession};
 use eframe::egui::{self, RichText};
 
 /// The Online Settings window's certificate dialog (`bg`).
 const PEM_DIALOG: &str = "dialog:pem";
 
-/// How often a player's app tries the GM again (and the mailbox) while
-/// not connected.
-pub const PLAYER_SYNC_EVERY: Duration = Duration::from_secs(60);
+/// The Add server job (`bg`).
+pub const CLAIM_JOB: &str = "online:claim-server";
 
-/// How often the GM's app does a mailbox round while hosting.
-pub const GM_MAIL_EVERY: Duration = Duration::from_secs(180);
+/// How often a session tries the server again while not connected.
+pub const PLAYER_SYNC_EVERY: Duration = Duration::from_secs(30);
 
 /// A joined campaign with its running session.
 pub struct JoinedCampaign {
     pub key: String,
     pub session: PlayerSession,
+    /// This app is the campaign's GM (opened from the GM screen).
+    pub gm: bool,
 }
 
 impl JoinedCampaign {
     pub fn name(&self) -> String {
-        let r = self.session.replica();
-        match r.membership().map(|m| m.campaign_name.clone()).filter(|n| !n.trim().is_empty()) {
+        let named = self.session.try_replica().and_then(|r| r.membership().map(|m| m.campaign_name.clone())).filter(|n| !n.trim().is_empty());
+        match named {
             Some(n) => n,
             None => format!("Campaign {}", &self.key[..8.min(self.key.len())]),
         }
     }
 }
 
+/// The server running inside this app.
+pub struct LocalServer {
+    pub server: Server,
+    /// Where players reach it (for invite links).
+    pub url: ServerUrl,
+    /// Where this app reaches it.
+    pub local_url: ServerUrl,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
 pub struct Online {
     rt: tokio::runtime::Runtime,
     pub settings: OnlineSettings,
     secret: Option<SecretKey>,
-    node: Option<Arc<Node>>,
-    /// The node hosting the GM's campaign with the campaign's own key
-    /// (`hosted::host_secret_for`); None while nothing is hosted, or when
-    /// an older campaign is hosted with this machine's key on `node`.
-    host: Option<Arc<Node>>,
-    /// The settings the node was started with (a change needs a restart).
-    node_settings: Option<OnlineSettings>,
     pub joined: Vec<JoinedCampaign>,
     list: JoinedList,
     dir: Option<PathBuf>,
@@ -66,14 +74,25 @@ pub struct Online {
     /// The Join window, when open: the link and the name to join with.
     pub join: Option<(String, String)>,
     pub error: Option<String>,
+    pub local: Option<LocalServer>,
 }
 
 #[derive(Default)]
 struct SettingsForm {
+    loaded: bool,
     name: String,
-    relays: String,
     ca_files: Vec<PathBuf>,
+    /// Add server: address, setup key, name.
+    add: (String, String, String),
     message: Option<(String, bool)>,
+}
+
+/// The local IP address other machines on the network reach this one at
+/// (no packet is sent: a UDP socket is only pointed somewhere).
+pub fn lan_address() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
 }
 
 impl Online {
@@ -81,7 +100,7 @@ impl Online {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("chummer-net").enable_all().build().expect("a tokio runtime");
         let dir = chummer_sync::joined::dir();
         let list = dir.as_deref().map(JoinedList::load).unwrap_or_default();
-        Online { rt, settings: OnlineSettings::load(), secret: None, node: None, host: None, node_settings: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None }
+        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, local: None }
     }
 
     /// The runtime, for entering it on another thread.
@@ -89,64 +108,14 @@ impl Online {
         self.rt.handle().clone()
     }
 
-    pub fn spawn<F>(&self, f: F) -> tokio::task::JoinHandle<F::Output>
-    where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        self.rt.spawn(f)
-    }
-
-    /// This machine's node key (made on first use).
+    /// This device's key (made on first use).
     pub fn secret(&mut self) -> Result<SecretKey, String> {
         if let Some(s) = &self.secret {
             return Ok(s.clone());
         }
-        let s = chummer_net::identity::load_or_create_default().map_err(|e| format!("Could not load the node key: {e}"))?;
+        let s = chummer_net::identity::load_or_create_default().map_err(|e| format!("Could not load the device key: {e}"))?;
         self.secret = Some(s.clone());
         Ok(s)
-    }
-
-    /// The node, started on first use.
-    pub fn node(&mut self) -> Result<Arc<Node>, String> {
-        if let Some(n) = &self.node {
-            return Ok(n.clone());
-        }
-        let secret = self.secret()?;
-        let cfg = self.settings.net_config()?;
-        let node = crate::trace::time("network node bind", || self.rt.block_on(Node::bind(secret, cfg))).map_err(|e| e.to_string())?;
-        let node = Arc::new(node);
-        self.node = Some(node.clone());
-        self.node_settings = Some(self.settings.clone());
-        Ok(node)
-    }
-
-    /// The node that hosts a campaign with `secret`: this machine's own
-    /// node for a campaign made before host keys, else a node of its own
-    /// (started on first use; one hosted campaign at a time).
-    pub fn host_node(&mut self, secret: &SecretKey) -> Result<Arc<Node>, String> {
-        if secret.public() == self.secret()?.public() {
-            return self.node();
-        }
-        if let Some(n) = self.host.as_ref().filter(|n| n.id() == secret.public()) {
-            return Ok(n.clone());
-        }
-        let cfg = self.settings.net_config()?;
-        let node = crate::trace::time("host node bind", || self.rt.block_on(Node::bind(secret.clone(), cfg))).map_err(|e| e.to_string())?;
-        let node = Arc::new(node);
-        if let Some(old) = self.host.replace(node.clone()) {
-            old.stop_serving();
-        }
-        Ok(node)
-    }
-
-    /// The node hosting `secret`'s campaign, if it was started.
-    pub fn host_node_if_started(&self, secret: &SecretKey) -> Option<Arc<Node>> {
-        match &self.host {
-            Some(n) if n.id() == secret.public() => Some(n.clone()),
-            _ if self.secret.as_ref().is_some_and(|s| s.public() == secret.public()) => self.node.clone(),
-            _ => None,
-        }
     }
 
     /// The name the player chose (empty until they pick one; never the
@@ -155,15 +124,25 @@ impl Online {
         self.settings.name.trim().to_owned()
     }
 
+    fn name_or(&self, fallback: &str) -> String {
+        let n = self.display_name();
+        if n.is_empty() {
+            fallback.to_owned()
+        } else {
+            n
+        }
+    }
+
     /// Whether anything online is running (the UI then repaints now and
     /// then).
     pub fn active(&self) -> bool {
-        self.node.is_some() || self.host.is_some()
+        !self.joined.is_empty() || self.local.is_some()
     }
 
-    /// Starts the sessions of the joined campaigns (at app start).
+    /// Starts the sessions of the joined campaigns (at app start). The
+    /// GM's campaigns start when the GM screen opens them.
     pub fn start_joined(&mut self, engine: &Arc<Engine>) {
-        let list = self.list.campaigns.clone();
+        let list: Vec<Joined> = self.list.campaigns.iter().filter(|j| !j.gm).cloned().collect();
         for j in list {
             if let Err(e) = self.open_session(&j, engine) {
                 self.error = Some(e);
@@ -177,19 +156,18 @@ impl Online {
             return Ok(i);
         }
         let link = j.link().ok_or("not a valid invite link")?;
-        let node = self.node()?;
+        let secret = self.secret()?;
         let dir = self.dir.clone().ok_or("no user config directory found")?;
-        let chosen = self.display_name();
-        let mut cfg = PlayerConfig::new(if chosen.is_empty() { "Player".to_owned() } else { chosen }, link);
-        cfg.mailbox = node.mailbox_id();
+        let mut cfg = PlayerConfig::new(self.name_or(if j.gm { "GM" } else { "Player" }), link);
         cfg.path = Some(JoinedList::replica_path(&dir, j));
+        cfg.tls = self.settings.tls()?;
         let session = {
-            let _s = crate::trace::span("player session start (replica load)");
+            let _s = crate::trace::span("session start (replica load)");
             let _g = self.rt.enter();
-            PlayerSession::new(node.endpoint().clone(), node.secret().clone(), engine.clone(), cfg).map_err(|e| e.to_string())?
+            PlayerSession::new(secret, engine.clone(), cfg).map_err(|e| e.to_string())?
         };
         self.rt.spawn(session.clone().keep_synced(PLAYER_SYNC_EVERY));
-        self.joined.push(JoinedCampaign { key, session });
+        self.joined.push(JoinedCampaign { key, session, gm: j.gm });
         Ok(self.joined.len() - 1)
     }
 
@@ -200,8 +178,8 @@ impl Online {
             self.settings.name = name.trim().to_owned();
             let _ = self.settings.save();
         }
-        if self.node().is_ok_and(|n| n.id() == link.host) {
-            return Err("This is your own campaign's link (you are its GM).".into());
+        if self.joined.iter().any(|c| c.gm && c.key == link.campaign.to_string()) {
+            return Err("This is your own campaign (you are its GM): open it from the GM screen.".into());
         }
         let j = self.list.add(&link);
         self.save_list();
@@ -212,17 +190,40 @@ impl Online {
         self.open_session(&j, engine)
     }
 
-    /// Forgets a campaign; its local copy file stays. The GM's key no
-    /// longer puts mail into our mailbox, and the settings presets the
-    /// campaign shared are gone.
+    /// The GM's session of the campaign at `link` (started on first use).
+    pub fn gm_session(&mut self, link: &InviteLink, engine: &Arc<Engine>) -> Result<PlayerSession, String> {
+        let key = link.campaign.to_string();
+        if let Some(c) = self.joined.iter().find(|c| c.key == key) {
+            return Ok(c.session.clone());
+        }
+        let mut j = self.list.add(link);
+        if !j.gm {
+            j.gm = true;
+            if let Some(e) = self.list.campaigns.iter_mut().find(|x| x.key() == key) {
+                e.gm = true;
+            }
+        }
+        self.save_list();
+        let i = self.open_session(&j, engine)?;
+        Ok(self.joined[i].session.clone())
+    }
+
+    /// Closes the GM's session of a campaign (the GM screen closed it).
+    pub fn close_gm_session(&mut self, campaign: &CampaignId) {
+        let key = campaign.to_string();
+        if let Some(i) = self.joined.iter().position(|c| c.gm && c.key == key) {
+            let c = self.joined.remove(i);
+            let _ = c.session.save();
+            c.session.close();
+        }
+    }
+
+    /// Forgets a campaign; its local copy file stays. The settings
+    /// presets the campaign shared are gone.
     pub fn leave(&mut self, i: usize) {
         let c = self.joined.remove(i);
         c.session.forget_presets();
-        let s = c.session.clone();
-        self.rt.spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(10), s.unregister()).await;
-            s.close();
-        });
+        c.session.close();
         self.list.remove(&c.key);
         self.save_list();
     }
@@ -235,17 +236,98 @@ impl Online {
         }
     }
 
-    /// Ends every session and the node (at exit).
+    /// Ends every session and the local server (at exit).
     pub fn shutdown(&mut self) {
         for c in self.joined.drain(..) {
+            let _ = c.session.save();
             c.session.close();
         }
-        for n in [self.node.take(), self.host.take()].into_iter().flatten() {
-            if let Ok(n) = Arc::try_unwrap(n) {
-                let _ = self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), n.shutdown()).await });
+        self.stop_local_server();
+    }
+
+    // ----- servers -----
+
+    /// Connects to `url` as this device (for the server's administration).
+    pub fn connect_job(&mut self, url: ServerUrl) -> Result<impl std::future::Future<Output = Result<Connection, String>> + Send + 'static, String> {
+        let secret = self.secret()?;
+        let tls = self.settings.tls()?;
+        Ok(async move { Connection::connect(&url, &secret, tls).await.map(|(c, _)| c).map_err(|e| e.to_string()) })
+    }
+
+    /// Adds a server: claims it with its setup key (on a background job,
+    /// [`CLAIM_JOB`]; the answer is the server to save).
+    pub fn claim_server(&mut self, url: &str, setup_key: &str, label: &str) -> Result<(), String> {
+        let url: ServerUrl = url.parse().map_err(|e| format!("{e}"))?;
+        let connect = self.connect_job(url.clone())?;
+        let (key, name, label, rt) = (setup_key.trim().to_owned(), self.name_or("GM"), label.trim().to_owned(), self.handle());
+        crate::bg::run(CLAIM_JOB, "Adding the server…", move || -> Result<(ServerUrl, String), String> {
+            rt.block_on(async move {
+                let c = connect.await?;
+                if !c.is_admin() {
+                    c.server_request(ServerRequest::Claim { setup_key: key, name }).await.map_err(|e| e.to_string())?;
+                }
+                Ok((url, label))
+            })
+        });
+        Ok(())
+    }
+
+    /// A finished [`Online::claim_server`]: the server is saved.
+    pub fn take_claimed(&mut self) -> Option<Result<String, String>> {
+        let r = crate::bg::take::<Result<(ServerUrl, String), String>>(CLAIM_JOB)?;
+        Some(r.and_then(|(url, label)| {
+            self.settings.add_server(url.clone(), &label);
+            self.settings.save().map_err(|e| format!("Could not save the settings: {e}"))?;
+            Ok(url.to_string())
+        }))
+    }
+
+    /// Starts the server inside this app (its folder in the data root),
+    /// with this device as its admin. Players on the same network reach it
+    /// at the machine's address; from the internet, only with a port
+    /// forwarded or a tunnel.
+    pub fn start_local_server(&mut self, engine: &Arc<Engine>) -> Result<ServerUrl, String> {
+        if let Some(l) = &self.local {
+            return Ok(l.local_url.clone());
+        }
+        let dir = chummer_core::paths::data_root().ok_or("no data folder")?.join("server");
+        let server = Server::open(&dir, engine.clone(), None).map_err(|e| format!("Could not open the server folder {}: {e}", dir.display()))?;
+        let me = self.secret()?.public();
+        server.add_admin(me, &self.name_or("GM")).map_err(|e| e.to_string())?;
+        let port = self.settings.local_port.unwrap_or(chummer_net::config::DEFAULT_PORT);
+        let listener = self.rt.block_on(tokio::net::TcpListener::bind(("0.0.0.0", port))).or_else(|_| self.rt.block_on(tokio::net::TcpListener::bind(("0.0.0.0", 0)))).map_err(|e| format!("Could not listen for players: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+        self.rt.spawn(server.clone().serve(listener, async move {
+            let _ = rx.await;
+        }));
+        let host = lan_address().map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string());
+        let public = if self.settings.local_url.trim().is_empty() { format!("http://{host}:{port}") } else { self.settings.local_url.trim().to_owned() };
+        let url: ServerUrl = public.parse().map_err(|e| format!("{e}"))?;
+        let local_url: ServerUrl = format!("http://127.0.0.1:{port}").parse().map_err(|e| format!("{e}"))?;
+        self.local = Some(LocalServer { server, url: url.clone(), local_url: local_url.clone(), stop: Some(stop) });
+        Ok(local_url)
+    }
+
+    pub fn stop_local_server(&mut self) {
+        if let Some(mut l) = self.local.take() {
+            if let Some(s) = l.stop.take() {
+                let _ = s.send(());
             }
+            l.server.save_all();
         }
     }
+
+    /// The address players use for a server this app reaches at `url`
+    /// (the local server's network address; else `url` itself).
+    pub fn public_url(&self, url: &ServerUrl) -> ServerUrl {
+        match &self.local {
+            Some(l) if l.local_url == *url => l.url.clone(),
+            _ => url.clone(),
+        }
+    }
+
+    // ----- windows -----
 
     /// The Join Campaign and Online Settings windows.
     pub fn windows(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, status: &mut crate::pdf_ui::Status) {
@@ -255,21 +337,42 @@ impl Online {
         if let Some(e) = self.error.take() {
             *status = Some((e, true));
         }
+        // What players' sessions have to say (the GM's are read by the GM
+        // screen).
+        for c in self.joined.iter().filter(|c| !c.gm) {
+            for ev in c.session.events() {
+                match ev {
+                    chummer_sync::Event::Error(e) => *status = Some((e, true)),
+                    chummer_sync::Event::Admin(chummer_sync::msg::AdminReply::Reverted { .. }) => *status = Some((lang.tr("Done: the character changed back."), false)),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(r) = self.take_claimed() {
+            self.form.message = Some(match r {
+                Ok(url) => (lang.tr_fmt("Added {0}. You are its admin: put campaigns on it from the GM screen.", &[&url]), false),
+                Err(e) => (e, true),
+            });
+            self.form.add = Default::default();
+        }
         if let Some((mut link, mut name)) = self.join.take() {
             let mut open = true;
             let mut keep = true;
             crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Join Campaign")).id(egui::Id::new("join_campaign")).open(&mut open).collapsible(false), egui::vec2(560.0, 300.0), egui::vec2(360.0, 180.0), true).show(ctx, |ui| {
                 ui.label(lang.tr("Paste the invite link your GM sent you:"));
-                ui.add(egui::TextEdit::singleline(&mut link).hint_text("chummer-rs://join/…").desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut link).hint_text("https://…/join/…").desired_width(f32::INFINITY));
                 let parsed = link.trim().parse::<InviteLink>();
                 if let (Err(e), false) = (&parsed, link.trim().is_empty()) {
                     ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                }
+                if let Ok(l) = &parsed {
+                    ui.weak(lang.tr_fmt("Campaign server: {0}", &[&l.server.host()]));
                 }
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("Your name"));
                     ui.add(egui::TextEdit::singleline(&mut name).hint_text(lang.tr("Shown to your GM")).desired_width(220.0));
                 });
-                ui.weak(lang.tr("The GM sees this name. Your characters sync when the GM's app is online; otherwise changes go through the relay's mailbox."));
+                ui.weak(lang.tr("The GM sees this name. Your characters live on the campaign's server and save there by themselves; changes made offline are sent when you are back online."));
                 ui.weak(lang.tr("An invite link is for one player: the first device that joins with it keeps it."));
                 ui.horizontal(|ui| {
                     let ready = parsed.is_ok() && !name.trim().is_empty();
@@ -292,11 +395,15 @@ impl Online {
             }
         }
         if self.show_settings {
-            if self.form.relays.is_empty() && self.form.name.is_empty() && self.form.ca_files.is_empty() {
-                self.load_form();
+            if !self.form.loaded {
+                self.form.name = self.settings.name.clone();
+                self.form.ca_files = self.settings.ca_files.clone();
+                self.form.loaded = true;
             }
             let mut open = true;
-            crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Online Settings")).id(egui::Id::new("online_settings")).open(&mut open), egui::vec2(620.0, 560.0), egui::vec2(380.0, 240.0), true).show(ctx, |ui| self.settings_ui(ui, lang));
+            crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Online Settings")).id(egui::Id::new("online_settings")).open(&mut open), egui::vec2(640.0, 600.0), egui::vec2(380.0, 240.0), true).show(ctx, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings_ui(ui, engine, lang));
+            });
             if !open {
                 self.show_settings = false;
                 self.form = SettingsForm::default();
@@ -304,14 +411,7 @@ impl Online {
         }
     }
 
-    fn load_form(&mut self) {
-        let s = &self.settings;
-        self.form.name = s.name.clone();
-        self.form.relays = if s.relays.is_empty() { default_entry() } else { s.relays.join("\n") };
-        self.form.ca_files = s.ca_files.clone();
-    }
-
-    fn settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
+    fn settings_ui(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language) {
         if let Some(Some(p)) = crate::bg::take::<Option<PathBuf>>(PEM_DIALOG) {
             self.form.ca_files.push(p);
         }
@@ -319,13 +419,13 @@ impl Online {
             ui.label(lang.tr("Your name"));
             ui.add(egui::TextEdit::singleline(&mut self.form.name).hint_text(lang.tr("Shown to your GM")).desired_width(260.0));
             ui.end_row();
-            ui.label(lang.tr("Node id"));
+            ui.label(lang.tr("Device id"));
             match self.secret() {
                 Ok(k) => {
                     let id = k.public().to_string();
                     ui.horizontal(|ui| {
                         ui.monospace(&id[..16]).on_hover_text(&id);
-                        if ui.small_button(lang.tr("Copy")).on_hover_text(lang.tr("Your identity in campaigns; a GM can assign you a character with it")).clicked() {
+                        if ui.small_button(lang.tr("Copy")).on_hover_text(lang.tr("This device's identity in campaigns")).clicked() {
                             ui.ctx().copy_text(id.clone());
                         }
                     });
@@ -336,29 +436,81 @@ impl Online {
             }
             ui.end_row();
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(lang.tr("Relays")).strong());
-            let info = ui.add(egui::Button::new(crate::theme::glyph("ℹ")).frame(false)).on_hover_text(lang.tr("What is a relay, how it works and how to host your own (opens the guide in your browser)"));
+            ui.label(RichText::new(lang.tr("Your servers")).strong());
+            let info = ui.add(egui::Button::new(crate::theme::glyph("ℹ")).frame(false)).on_hover_text(lang.tr("What an authority server is and how to run one (opens the guide in your browser)"));
             if info.clicked() {
-                if let Err(e) = crate::open::open(RELAY_GUIDE_URL) {
-                    self.error = Some(format!("{RELAY_GUIDE_URL}: {e}"));
+                if let Err(e) = crate::open::open(SERVER_GUIDE_URL) {
+                    self.error = Some(format!("{SERVER_GUIDE_URL}: {e}"));
                 }
             }
         });
-        ui.weak(lang.tr("One per line: https://relay.example.org#<mailbox node id>, as chummer-relay prints it. The first one with a mailbox is used for play-by-post."));
-        ui.add(egui::TextEdit::multiline(&mut self.form.relays).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+        ui.weak(lang.tr("GMs only. Campaigns run on an authority server you set up once (a container on your server, or this app). Add it here with its address and setup key; then put campaigns on it from the GM screen."));
+        let mut remove = None;
+        for (i, s) in self.settings.servers.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(s.title()).strong());
+                ui.monospace(s.url.as_str());
+                if ui.small_button("×").on_hover_text(lang.tr("Forget this server (its campaigns stay on it)")).clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.settings.servers.remove(i);
+            let _ = self.settings.save();
+        }
+        let busy = crate::bg::busy(CLAIM_JOB);
+        egui::Grid::new("online_add_server").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(lang.tr("Address"));
+            ui.add(egui::TextEdit::singleline(&mut self.form.add.0).hint_text("https://chummer.example.org").desired_width(300.0));
+            ui.end_row();
+            ui.label(lang.tr("Setup key"));
+            ui.add(egui::TextEdit::singleline(&mut self.form.add.1).hint_text(lang.tr("Printed by the server on its first start")).desired_width(300.0));
+            ui.end_row();
+            ui.label(lang.tr("Name"));
+            ui.add(egui::TextEdit::singleline(&mut self.form.add.2).hint_text(lang.tr("Optional")).desired_width(300.0));
+            ui.end_row();
+        });
+        let ready = !busy && self.form.add.0.trim().parse::<ServerUrl>().is_ok() && !self.form.add.1.trim().is_empty();
         ui.horizontal(|ui| {
-            if ui.button(lang.tr("Project relay")).on_hover_text(DEFAULT_RELAY_URL).clicked() {
-                self.form.relays = default_entry();
+            if ui.add_enabled(ready, egui::Button::new(lang.tr("Add server"))).clicked() {
+                let (u, k, l) = self.form.add.clone();
+                self.form.message = None;
+                if let Err(e) = self.claim_server(&u, &k, &l) {
+                    self.form.message = Some((e, true));
+                }
             }
-            if ui.button(lang.tr("Local test relay")).on_hover_text(lang.tr("chummer-relay --dev on this machine; add its mailbox id after #")).clicked() {
-                self.form.relays = "https://127.0.0.1:3443#".into();
+            if busy {
+                ui.spinner();
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        ui.label(RichText::new(lang.tr("A server in this app")).strong());
+        ui.weak(lang.tr("For a game on your local network, or to try things out: the app hosts your campaigns while it runs. Players elsewhere need the port forwarded (or a tunnel)."));
+        match &self.local {
+            Some(l) => {
+                ui.horizontal(|ui| {
+                    widgets_dot(ui);
+                    ui.label(lang.tr_fmt("Running at {0}", &[&l.url.as_str()]));
+                });
+                if ui.button(lang.tr("Stop")).clicked() {
+                    self.stop_local_server();
+                }
+            }
+            None => {
+                if ui.button(lang.tr("Start the server")).clicked() {
+                    self.form.message = Some(match self.start_local_server(engine) {
+                        Ok(_) => (lang.tr("The server runs. Put a campaign on it from the GM screen (This computer)."), false),
+                        Err(e) => (e, true),
+                    });
+                }
+            }
+        }
+        ui.add_space(8.0);
         ui.label(RichText::new(lang.tr("Trusted certificates")).strong());
-        ui.weak(lang.tr("For a relay with a self-signed certificate (chummer-relay --dev): its self-signed-cert.pem."));
+        ui.weak(lang.tr("For a server with a private or self-signed certificate: its certificate (.pem)."));
         let mut remove = None;
         for (i, f) in self.form.ca_files.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -374,16 +526,6 @@ impl Online {
         if ui.button(lang.tr("Add certificate…")).clicked() {
             crate::bg::dialog(ui.ctx(), PEM_DIALOG, || rfd::FileDialog::new().add_filter("PEM", &["pem", "crt"]).add_filter("All files", &["*"]).pick_file());
         }
-        #[cfg(windows)]
-        {
-            ui.add_space(6.0);
-            if ui.button(lang.tr("Open chummer-rs:// links with this program")).clicked() {
-                self.form.message = Some(match register_url_scheme() {
-                    Ok(()) => (lang.tr("Invite links now open chummer-rs."), false),
-                    Err(e) => (e, true),
-                });
-            }
-        }
         ui.separator();
         if let Some((m, err)) = &self.form.message {
             if *err {
@@ -393,52 +535,21 @@ impl Online {
             }
         }
         if ui.add(crate::theme::primary_button(ui, lang.tr("Save"))).clicked() {
-            let relays: Vec<String> = self.form.relays.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
-            let relays = if relays.join("\n") == default_entry() { Vec::new() } else { relays };
-            let s = OnlineSettings { name: self.form.name.trim().to_owned(), relays, ca_files: self.form.ca_files.clone(), port: self.settings.port };
-            self.form.message = Some(match s.net_config() {
+            let mut s = self.settings.clone();
+            s.name = self.form.name.trim().to_owned();
+            s.ca_files = self.form.ca_files.clone();
+            self.form.message = Some(match s.tls().and_then(|_| s.save().map_err(|e| format!("Could not save: {e}"))) {
                 Err(e) => (e, true),
-                Ok(_) => match s.save() {
-                    Err(e) => (format!("Could not save: {e}"), true),
-                    Ok(()) => {
-                        let restart = self.node_settings.as_ref().is_some_and(|n| n.relays != s.relays || n.ca_files != s.ca_files);
-                        self.settings = s;
-                        if restart {
-                            (lang.tr("Saved. Restart chummer-rs to use the new relays."), false)
-                        } else {
-                            (lang.tr("Saved."), false)
-                        }
-                    }
-                },
+                Ok(()) => {
+                    self.settings = s;
+                    (lang.tr("Saved."), false)
+                }
             });
         }
     }
 }
 
-fn default_entry() -> String {
-    match DEFAULT_MAILBOX_ID {
-        Some(m) => format!("{DEFAULT_RELAY_URL}#{m}"),
-        None => DEFAULT_RELAY_URL.to_owned(),
-    }
-}
-
-
-/// Registers `chummer-rs://` links for the current user (no admin rights
-/// needed): `HKCU\Software\Classes\chummer-rs`.
-#[cfg(windows)]
-fn register_url_scheme() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let cmd = format!("\"{}\" \"%1\"", exe.display());
-    let key = r"HKCU\Software\Classes\chummer-rs";
-    let run = |args: &[&str]| -> Result<(), String> {
-        let s = std::process::Command::new("reg").args(args).status().map_err(|e| e.to_string())?;
-        if s.success() {
-            Ok(())
-        } else {
-            Err(format!("reg {} failed", args.join(" ")))
-        }
-    };
-    run(&["add", key, "/ve", "/d", "URL:chummer-rs invite", "/f"])?;
-    run(&["add", key, "/v", "URL Protocol", "/d", "", "/f"])?;
-    run(&["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &cmd, "/f"])
+fn widgets_dot(ui: &mut egui::Ui) {
+    let ws = crate::theme::ws(ui);
+    crate::workspace::widgets::dot(ui, ws.primary, 7.0);
 }

@@ -893,7 +893,7 @@ impl crate::App {
             v.refresh_settings(&self.engine);
         }
         if let Some(gm) = self.gm.as_mut() {
-            gm.settings_changed();
+            gm.settings_changed(&self.engine);
         }
     }
 }

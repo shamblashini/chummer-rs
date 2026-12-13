@@ -3,8 +3,7 @@
 //!
 //! [`Authority`] is plain data and synchronous: no networking, no clock
 //! except the one it is given, so it can be tested directly and driven by
-//! any transport ([`crate::host::AuthorityHost`] over chummer-net, or the
-//! mailbox).
+//! any transport (the authority server's [`crate::hub::CampaignHub`]).
 //!
 //! Per character it keeps the live [`Character`], its version (commands
 //! applied), the hash of its canonical form, a window of the last
@@ -46,18 +45,16 @@ use chummer_core::engine::Engine;
 use chummer_core::settings::SettingsLibrary;
 use std::collections::BTreeSet;
 
-use chummer_net::campaign::DenyReason;
 use chummer_net::invite::{CampaignId, InviteId, Role};
-use chummer_net::mailbox::Registration;
+use chummer_net::wire::DenyReason;
 use chummer_net::{EndpointId, PublicKey};
 use serde::{Deserialize, Serialize};
 
 use crate::feed;
-use crate::invites::{Claim, Invite, InviteOp};
-use crate::mail::Inbox;
+use crate::invites::{Claim, Invite};
 use crate::msg::{
-    Accepted, Ack, CharacterId, CharacterInfo, ClaimProof, Entry, FeedEntry, Hash, Have, MemberInfo, Membership, Op, OpId, PresetHash, Push, PushBody, RejectedOp,
-    ResyncRequest, RollId, RollReport, ServerMessage, SharedPreset, SubmitBatch, TableRoll,
+    Accepted, Ack, Audience, CharacterId, CharacterInfo, ChatBody, ChatLine, ChatPost, Entry, FeedEntry, GmState, Hash, Have, InviteInfo, MemberInfo, MemberState, Membership, Op, OpId,
+    PresetHash, Push, PushBody, RejectedOp, ResyncRequest, RollId, RollReport, ServerMessage, SharedPreset, SubmitBatch, TableRoll,
 };
 use crate::persist::{self, PersistError};
 
@@ -76,6 +73,9 @@ const RECENT_IN_SNAPSHOT: usize = 20;
 
 /// Dice rolls kept in the roll log (the campaign file keeps as many).
 pub const ROLL_LOG: usize = chummer_core::campaign::ROLLS_KEPT;
+
+/// Chat lines kept.
+pub const CHAT_LOG: usize = 500;
 
 /// Roll ids remembered for de-duplication. A client resends a roll only
 /// until it is answered, so this is far more than ever in flight.
@@ -97,7 +97,7 @@ pub struct Member {
     /// The invite this member claimed; `None` for members the GM added by
     /// node id (they prove themselves by their node key).
     pub invite: Option<InviteId>,
-    /// Unix seconds: the last time this member connected or mailed.
+    /// Unix seconds: the last time this member connected.
     pub last_seen: Option<u64>,
     /// The built-in settings presets the member's app has (from its last
     /// join): those with the GM's content are sent without their XML.
@@ -331,14 +331,6 @@ pub struct Authority {
     /// re-issued link: refused, and not made members again from the
     /// campaign file's owners.
     retired: BTreeSet<EndpointId>,
-    /// The generation of the GM's campaign key
-    /// ([`chummer_net::invite::derive_campaign_key`]), and the membership
-    /// revision when it last changed.
-    key_gen: u32,
-    key_rev: u64,
-    /// The public campaign keys (current first), set by the host, which
-    /// has the GM's secret.
-    gm_keys: Vec<PublicKey>,
     /// Characters whose owner the authority changed (a claim) and the
     /// campaign file has not taken yet ([`Authority::take_owner_changes`]).
     owner_changes: BTreeSet<CharacterId>,
@@ -356,10 +348,6 @@ pub struct Authority {
     /// The presets each member's last membership carried.
     presets_sent: BTreeMap<EndpointId, Vec<PresetHash>>,
     feed: VecDeque<FeedEntry>,
-    /// Chunks of mailed messages being put together.
-    pub inbox: Inbox,
-    /// Answers to mailed submissions, waiting to be mailed back.
-    mail_out: Vec<(EndpointId, ServerMessage)>,
     /// Log entries made since [`Authority::take_applied`] (for the
     /// journal; not saved).
     applied: Vec<(CharacterId, Entry)>,
@@ -377,6 +365,16 @@ pub struct Authority {
     roll_settings: RollSettings,
     /// Rolls taken since [`Authority::take_rolled`] (for the journal).
     rolled: Vec<TableRoll>,
+    /// The chat, oldest first, the last `seq` given out, the post ids
+    /// taken and the last line each member was sent.
+    chat: VecDeque<ChatLine>,
+    chat_seq: u64,
+    chat_seen: VecDeque<RollId>,
+    chat_cursor: BTreeMap<EndpointId, u64>,
+    /// Counts changes to what [`GmState`] shows; `gm_sent` is what each GM
+    /// device has been sent. Not saved: a restart sends it again.
+    gm_rev: u64,
+    gm_sent: BTreeMap<EndpointId, u64>,
 }
 
 impl std::fmt::Debug for Authority {
@@ -401,9 +399,6 @@ impl Authority {
             members,
             invites: BTreeMap::new(),
             retired: BTreeSet::new(),
-            key_gen: 0,
-            key_rev: 0,
-            gm_keys: Vec::new(),
             owner_changes: BTreeSet::new(),
             chars: BTreeMap::new(),
             delivered: BTreeMap::new(),
@@ -413,8 +408,6 @@ impl Authority {
             preset_docs: BTreeMap::new(),
             presets_sent: BTreeMap::new(),
             feed: VecDeque::new(),
-            inbox: Inbox::default(),
-            mail_out: Vec::new(),
             applied: Vec::new(),
             rolls: VecDeque::new(),
             roll_seq: 0,
@@ -424,6 +417,12 @@ impl Authority {
             roll_cursor: BTreeMap::new(),
             roll_settings: RollSettings::default(),
             rolled: Vec::new(),
+            chat: VecDeque::new(),
+            chat_seq: 0,
+            chat_seen: VecDeque::new(),
+            chat_cursor: BTreeMap::new(),
+            gm_rev: 0,
+            gm_sent: BTreeMap::new(),
         }
     }
 
@@ -515,7 +514,8 @@ impl Authority {
         self.membership_sent.remove(peer);
         self.presets_sent.remove(peer);
         self.roll_cursor.remove(peer);
-        self.mail_out.retain(|(p, _)| p != peer);
+        self.chat_cursor.remove(peer);
+        self.gm_sent.remove(peer);
         self.membership_rev += 1;
     }
 
@@ -561,7 +561,7 @@ impl Authority {
         true
     }
 
-    /// Revokes an invite: its key no longer joins or mails, and the node
+    /// Revokes an invite: its key no longer joins, and the device
     /// that claimed it is out (returned, to hang up on).
     pub fn revoke_invite(&mut self, id: &InviteId, now: u64) -> Result<Option<EndpointId>, String> {
         let i = self.invites.get_mut(id).ok_or("no such invite")?;
@@ -609,35 +609,8 @@ impl Authority {
         node
     }
 
-    /// Applies a change from the invites file. Returns the node to hang
-    /// up on, if any, and whether anything changed.
-    pub fn apply_invite_op(&mut self, op: InviteOp, now: u64) -> (bool, Option<EndpointId>) {
-        match op {
-            InviteOp::Create { invite } => (self.insert_invite(invite), None),
-            InviteOp::Revoke { id } => match self.invites.get(&id) {
-                Some(i) if i.revoked.is_none() => (true, self.revoke_invite(&id, now).ok().flatten()),
-                _ => (false, None),
-            },
-            InviteOp::Reissue { id, secret, expires } => match self.invites.get(&id) {
-                Some(i) if i.secret != secret => (true, self.reissue_invite_with(&id, secret, expires, now).ok().flatten()),
-                _ => (false, None),
-            },
-            InviteOp::Remove { id } => {
-                let had = self.invites.contains_key(&id);
-                (had, self.remove_invite(&id))
-            }
-            InviteOp::RotateKey { generation } => {
-                let behind = self.key_gen < generation;
-                while self.key_gen < generation {
-                    self.rotate_campaign_key();
-                }
-                (behind, None)
-            }
-        }
-    }
-
-    /// Lets `peer` in. `key` is the member key it proved (live: the
-    /// handshake; by mail: [`Authority::admit_by_mail`]). A member is let
+    /// Lets `peer` in. `key` is the public half of the member key from
+    /// its invite link (its join carries the key). A member is let
     /// in with its invite's current key (or, added by node id, without
     /// one); a new node with an active invite's key claims it. Records
     /// when the member was last seen.
@@ -700,57 +673,11 @@ impl Authority {
         Ok(Admitted { role, label, claimed: true })
     }
 
-    /// [`Authority::admit`] for a mailed join: `proof` (when the sender is
-    /// not a member yet) shows it holds an invite's member key.
-    pub fn admit_by_mail(&mut self, peer: EndpointId, proof: Option<&ClaimProof>, now: u64) -> Result<Admitted, DenyReason> {
-        let key = match proof {
-            Some(p) if p.verify(&self.campaign, &self.me, &peer) => Some(p.key),
-            Some(_) => return Err(DenyReason::BadProof),
-            None => {
-                // Members prove themselves by the sealed mail's signature;
-                // take their invite's key as proven.
-                self.invite_of(&peer).map(Invite::key)
-            }
-        };
-        self.admit(peer, self.campaign, key, now)
-    }
-
-    /// Notes that `peer` was heard from (mail).
+    /// Notes that `peer` was heard from.
     pub fn seen(&mut self, peer: &EndpointId, now: u64) {
         if let Some(m) = self.members.get_mut(peer) {
             m.last_seen = Some(now);
         }
-    }
-
-    /// The keys that may put mail into the GM's relay mailbox: every
-    /// active invite's key (claimed, or unclaimed and not expired: a
-    /// play-by-post player joins by mail) and the node keys of members
-    /// added by node id. Sorted.
-    pub fn mail_keys(&self, now: u64) -> Vec<PublicKey> {
-        let mut keys: Vec<PublicKey> = self.mail_registrations(now).into_iter().map(|r| r.key).collect();
-        keys.dedup();
-        keys
-    }
-
-    /// [`Authority::mail_keys`] as the relay registers them: a claimed
-    /// invite's key only from the node that claimed it (a leaked link
-    /// cannot put mail from another device), a member added by node id
-    /// only from that node, and an unclaimed invite's key from any node
-    /// (the relay keeps few of those waiting). Sorted.
-    pub fn mail_registrations(&self, now: u64) -> Vec<Registration> {
-        let mut regs: Vec<Registration> = self
-            .invites
-            .values()
-            .filter(|i| i.active(now))
-            .map(|i| match &i.claimed {
-                Some(c) => Registration::bound(i.key(), c.node),
-                None => Registration::any(i.key()),
-            })
-            .collect();
-        regs.extend(self.members.iter().filter(|(p, m)| **p != self.me && m.invite.is_none()).map(|(p, _)| Registration::bound(*p, *p)));
-        regs.sort();
-        regs.dedup();
-        regs
     }
 
     /// Characters whose owner a claim changed since the last call, for
@@ -767,46 +694,6 @@ impl Authority {
     /// taken it yet.
     pub fn has_owner_change(&self, id: &CharacterId) -> bool {
         self.owner_changes.contains(id)
-    }
-
-    // ----- the GM's campaign key -----
-
-    /// The generation of the GM's campaign key.
-    pub fn key_generation(&self) -> u32 {
-        self.key_gen
-    }
-
-    /// The public campaign keys (current first) members are told; the host
-    /// sets them from the GM's secret ([`chummer_net::invite::derive_campaign_key`]).
-    pub fn set_gm_keys(&mut self, keys: Vec<PublicKey>) {
-        if self.gm_keys != keys {
-            self.gm_keys = keys;
-            self.membership_rev += 1;
-        }
-    }
-
-    pub fn gm_keys(&self) -> &[PublicKey] {
-        &self.gm_keys
-    }
-
-    /// A new campaign key generation (the host then sets the keys). Members
-    /// get it with the next membership; until a member has it, mail to it
-    /// is signed with the previous key ([`Authority::mail_key_generation`]).
-    pub fn rotate_campaign_key(&mut self) -> u32 {
-        self.key_gen += 1;
-        self.membership_rev += 1;
-        self.key_rev = self.membership_rev;
-        self.key_gen
-    }
-
-    /// Which campaign key generation to sign mail to `peer` with: the
-    /// current one once `peer` was sent a membership naming it.
-    pub fn mail_key_generation(&self, peer: &EndpointId) -> u32 {
-        if self.key_gen == 0 || self.membership_sent.get(peer).is_some_and(|v| *v >= self.key_rev) {
-            self.key_gen
-        } else {
-            self.key_gen - 1
-        }
     }
 
     fn member_infos(&self) -> Vec<MemberInfo> {
@@ -832,7 +719,7 @@ impl Authority {
                 SharedPreset { xml: if same { None } else { d.xml.clone() }, ..d.clone() }
             })
             .collect();
-        Some(Membership { campaign: self.campaign, campaign_name: self.name.clone(), you: *peer, role, label, gm_keys: self.gm_keys.clone(), members: self.member_infos(), characters, presets })
+        Some(Membership { campaign: self.campaign, campaign_name: self.name.clone(), you: *peer, role, label, members: self.member_infos(), characters, presets })
     }
 
     // ----- settings presets -----
@@ -1074,12 +961,19 @@ impl Authority {
 
     /// As [`Authority::apply_local`], with an envelope made by the caller.
     pub fn apply_local_envelope(&mut self, engine: &Engine, id: &CharacterId, env: Envelope) -> Result<LocalApplied, Rejected> {
+        let me = self.me;
+        self.apply_envelope_by(engine, id, env, me)
+    }
+
+    /// Applies a change made at the authority on `author`'s behalf (a
+    /// revert or restore a member asked for), logged with them as author.
+    pub fn apply_envelope_by(&mut self, engine: &Engine, id: &CharacterId, env: Envelope, author: EndpointId) -> Result<LocalApplied, Rejected> {
         if !self.chars.contains_key(id) {
             return Err(Rejected::new(format!("no character {id} in this campaign")));
         }
         self.next_seq += 1;
         let op = Op { id: OpId { origin: self.origin, seq: self.next_seq }, env };
-        match self.run_op(engine, id, self.me, &op, false) {
+        match self.run_op(engine, id, author, &op, false) {
             Outcome::Accepted(accepted) => {
                 let notify = if accepted.changed { self.interested(id) } else { Vec::new() };
                 Ok(LocalApplied { accepted, notify })
@@ -1119,6 +1013,13 @@ impl Authority {
     /// [`Command::Revert`] logged with the GM as author. Versions only go
     /// forward, so replicas take it like any other entry.
     pub fn revert(&mut self, engine: &Engine, id: &CharacterId, version: u64) -> Result<Reverted, String> {
+        let me = self.me;
+        self.revert_by(engine, id, version, me)
+    }
+
+    /// [`Authority::revert`] on `author`'s behalf (logged with them as
+    /// author).
+    pub fn revert_by(&mut self, engine: &Engine, id: &CharacterId, version: u64, author: EndpointId) -> Result<Reverted, String> {
         let range = self.revert_range(id, version).ok_or_else(|| format!("this change is too old to revert (only the last {LOG_WINDOW} changes of a character can be)"))?;
         let c = self.chars.get(id).expect("checked");
         let base = c.window_base();
@@ -1157,11 +1058,65 @@ impl Authority {
         }
         let reverted = range;
         let cmd = Command::Revert { snapshot: command::snapshot(&state), what, from: *reverted.start(), to: *reverted.end() };
-        let applied = self.apply_local(engine, id, cmd).map_err(|r| r.reason)?;
+        let env = Envelope::new(cmd, self.seeds.next_u64(), (self.clock)(), author.to_string());
+        let applied = self.apply_envelope_by(engine, id, env, author).map_err(|r| r.reason)?;
         if !applied.accepted.changed {
             return Err("reverting it changes nothing (a later change already undid it)".into());
         }
         Ok(Reverted { applied, reverted, dropped })
+    }
+
+    /// The character as it was at `version`, when that is in the log
+    /// window (or is the window's base): the base with the entries up to
+    /// it applied again.
+    pub fn state_at(&self, engine: &Engine, id: &CharacterId, version: u64) -> Option<Character> {
+        let c = self.chars.get(id)?;
+        let base = c.window_base();
+        if version < base || version > c.version {
+            return None;
+        }
+        if version == c.version {
+            return Some(c.ch.clone());
+        }
+        let mut state = c.base.clone();
+        for i in c.log.iter().take((version - base) as usize) {
+            if command::apply(&mut state, engine, &i.entry.env).is_err() {
+                return None;
+            }
+        }
+        Some(state)
+    }
+
+    /// The current state of `id` as a snapshot, and its version (made once
+    /// per version).
+    pub fn current_snapshot(&mut self, id: &CharacterId) -> Option<(u64, Vec<u8>)> {
+        let c = self.chars.get_mut(id)?;
+        let v = c.version;
+        Some((v, c.snapshot()))
+    }
+
+    /// The oldest version [`Authority::state_at`] can rebuild.
+    pub fn window_base(&self, id: &CharacterId) -> Option<u64> {
+        self.chars.get(id).map(CharState::window_base)
+    }
+
+    /// Sets character `id` to `state` (how it was at `version`) as a new
+    /// version on `author`'s behalf: everything after `version` is taken
+    /// back, and nothing is lost (the history keeps it, and a revert of
+    /// this brings it back).
+    pub fn restore_to(&mut self, engine: &Engine, id: &CharacterId, version: u64, state: &Character, author: EndpointId) -> Result<Reverted, String> {
+        let current = self.version(id).ok_or_else(|| format!("no character {id} in this campaign"))?;
+        if version >= current {
+            return Err("that is the current version".into());
+        }
+        let what = format!("everything after version {version}");
+        let cmd = Command::Revert { snapshot: command::snapshot(state), what, from: version + 1, to: current };
+        let env = Envelope::new(cmd, self.seeds.next_u64(), (self.clock)(), author.to_string());
+        let applied = self.apply_envelope_by(engine, id, env, author).map_err(|r| r.reason)?;
+        if !applied.accepted.changed {
+            return Err("going back to that version changes nothing".into());
+        }
+        Ok(Reverted { applied, reverted: version + 1..=current, dropped: Vec::new() })
     }
 
     /// The log entries made since the last call, oldest first (what
@@ -1264,7 +1219,11 @@ impl Authority {
                 }
                 None => author_name.clone(),
             };
-            self.log_roll(TableRoll { seq: 0, id: rep.id, author: peer, author_name: author_name.clone(), author_role: role, character: rep.character, who, open: false, roll: rep.roll });
+            let who = match (&rep.character, rep.who.as_deref().map(str::trim)) {
+                (None, Some(w)) if role == Role::Gm && !w.is_empty() => w.to_owned(),
+                _ => who,
+            };
+            self.log_roll(TableRoll { seq: 0, id: rep.id, author: peer, author_name: author_name.clone(), author_role: role, character: rep.character, who, open: !rep.private, roll: rep.roll, request: rep.request });
             any = true;
         }
         let notify = if any { self.members.keys().copied().filter(|p| *p != peer && *p != self.me).collect() } else { Vec::new() };
@@ -1280,14 +1239,14 @@ impl Authority {
         let id = RollId { origin: self.origin, seq: self.next_roll };
         let (author_name, _) = feed::member_label(&self.member_infos(), &self.me);
         let character = character.filter(|c| self.chars.contains_key(c));
-        let r = self.log_roll(TableRoll { seq: 0, id, author: self.me, author_name, author_role: Role::Gm, character, who: who.to_owned(), open, roll });
+        let r = self.log_roll(TableRoll { seq: 0, id, author: self.me, author_name, author_role: Role::Gm, character, who: who.to_owned(), open, roll, request: None });
         let notify = if open { self.members.keys().copied().filter(|p| *p != self.me).collect() } else { Vec::new() };
         (r, notify)
     }
 
     /// Whether `peer` (with `role`) is sent `r`: a GM every roll but their
     /// own, a player the GM's open rolls and, when the settings allow it,
-    /// the other players'. Nobody is sent their own rolls back.
+    /// the other players' open ones. Nobody is sent their own rolls back.
     fn sees_roll(&self, peer: &EndpointId, role: Role, r: &TableRoll) -> bool {
         if r.author == *peer {
             return false;
@@ -1295,7 +1254,7 @@ impl Authority {
         match (role, r.author_role) {
             (Role::Gm, _) => true,
             (_, Role::Gm) => r.open,
-            _ => self.roll_settings.players_see_each_other,
+            _ => r.open && self.roll_settings.players_see_each_other,
         }
     }
 
@@ -1340,6 +1299,133 @@ impl Authority {
         }
         self.log_roll(r.clone());
         true
+    }
+
+    // ----- the chat -----
+
+    /// The chat, oldest first.
+    pub fn chat(&self) -> &VecDeque<ChatLine> {
+        &self.chat
+    }
+
+    fn log_chat(&mut self, mut line: ChatLine) -> ChatLine {
+        self.chat_seq += 1;
+        line.seq = self.chat_seq;
+        self.chat.push_back(line.clone());
+        while self.chat.len() > CHAT_LOG {
+            self.chat.pop_front();
+        }
+        self.chat_seen.push_back(line.id);
+        while self.chat_seen.len() > ROLL_SEEN_LIMIT {
+            self.chat_seen.pop_front();
+        }
+        line
+    }
+
+    /// A member's chat post. A roll request is the GM's only, addressed to
+    /// the players of its characters; a private line goes to the GM. A
+    /// free roll's dice must fit its expression. Returns the line (`None`
+    /// when this post was taken before) and the members to tell.
+    pub fn post_chat(&mut self, peer: EndpointId, post: ChatPost, at: i64) -> Result<(Option<ChatLine>, Vec<EndpointId>), String> {
+        let role = self.role(&peer).ok_or("not a member of this campaign")?;
+        if self.chat_seen.contains(&post.id) {
+            return Ok((None, Vec::new()));
+        }
+        let (author_name, _) = feed::member_label(&self.member_infos(), &peer);
+        let character = post.character.filter(|c| self.can_see(&peer, c));
+        let who = character.as_ref().map(|c| self.chars[c].name.clone()).unwrap_or_else(|| author_name.clone());
+        let audience = match &post.body {
+            ChatBody::Text(t) if t.trim().is_empty() => return Err("an empty message".into()),
+            ChatBody::Text(t) if t.len() > 4000 => return Err("the message is too long".into()),
+            ChatBody::Dice(r) if !r.is_valid() => return Err("the dice do not fit the roll".into()),
+            ChatBody::System(_) => return Err("only the server writes system lines".into()),
+            ChatBody::Request(ask) => {
+                if role != Role::Gm {
+                    return Err("only the GM asks for rolls".into());
+                }
+                let mut to: Vec<EndpointId> = ask.characters.iter().filter_map(|c| self.owner(c)).collect();
+                to.sort();
+                to.dedup();
+                Audience::Members(to)
+            }
+            _ if post.private => Audience::Gm,
+            _ => Audience::Everyone,
+        };
+        let line = self.log_chat(ChatLine { seq: 0, at, id: post.id, author: peer, author_name, author_role: role, character, who, audience, body: post.body });
+        let notify = self.members.keys().copied().filter(|p| *p != peer && *p != self.me && self.sees_chat(p, &line)).collect();
+        Ok((Some(line), notify))
+    }
+
+    /// A line from the server itself ("Anna joined").
+    pub fn system_chat(&mut self, text: &str, at: i64) -> Vec<EndpointId> {
+        let me = self.me;
+        let id = RollId { origin: self.origin, seq: self.chat_seq + (1 << 40) };
+        let line = self.log_chat(ChatLine { seq: 0, at, id, author: me, author_name: String::new(), author_role: Role::Gm, character: None, who: String::new(), audience: Audience::Everyone, body: ChatBody::System(text.to_owned()) });
+        self.members.keys().copied().filter(|p| *p != me && self.sees_chat(p, &line)).collect()
+    }
+
+    fn sees_chat(&self, peer: &EndpointId, line: &ChatLine) -> bool {
+        let Some(role) = self.role(peer) else { return false };
+        if line.author == *peer || role == Role::Gm {
+            return true;
+        }
+        match &line.audience {
+            Audience::Everyone => true,
+            Audience::Gm => false,
+            Audience::Members(m) => m.contains(peer),
+        }
+    }
+
+    /// The chat lines `peer` may see and was not sent yet (their own
+    /// included, so every app shows the server's order).
+    pub fn chat_for(&self, peer: &EndpointId) -> Vec<ChatLine> {
+        let from = self.chat_cursor.get(peer).copied().unwrap_or(0);
+        self.chat.iter().filter(|l| l.seq > from && self.sees_chat(peer, l)).cloned().collect()
+    }
+
+    fn has_chat_for(&self, peer: &EndpointId) -> bool {
+        let from = self.chat_cursor.get(peer).copied().unwrap_or(0);
+        self.chat.iter().rev().take_while(|l| l.seq > from).any(|l| self.sees_chat(peer, l))
+    }
+
+    // ----- the GM's view -----
+
+    /// Something [`GmState`] shows changed: GM devices are sent it again.
+    pub fn gm_changed(&mut self) {
+        self.gm_rev += 1;
+    }
+
+    /// Whether `peer` is a GM device that was not sent the latest
+    /// [`GmState`].
+    pub fn gm_state_stale(&self, peer: &EndpointId) -> bool {
+        *peer != self.me && self.role(peer) == Some(Role::Gm) && self.gm_sent.get(peer).is_none_or(|v| *v < self.gm_rev + self.membership_rev + self.feed_rev())
+    }
+
+    fn feed_rev(&self) -> u64 {
+        self.feed.back().map_or(0, |f| f.at as u64 & 0xffff_ffff)
+    }
+
+    /// Marks [`GmState`] as sent to `peer`.
+    pub fn mark_gm_state_sent(&mut self, peer: EndpointId) {
+        let v = self.gm_rev + self.membership_rev + self.feed_rev();
+        self.gm_sent.insert(peer, v);
+    }
+
+    /// The GM's view of the campaign; `online` are the connected devices.
+    pub fn gm_state(&self, online: &[EndpointId]) -> GmState {
+        let invites = self
+            .invites
+            .values()
+            .map(|i| InviteInfo { id: i.id, label: i.label.clone(), member: i.secret.clone(), created: i.created, expires: i.expires, assign: i.assign.clone(), claimed: i.claimed.as_ref().map(|c| (c.node, c.at)), revoked: i.revoked })
+            .collect();
+        let members = self
+            .members
+            .iter()
+            .filter(|(p, _)| **p != self.me)
+            .map(|(p, m)| MemberState { id: *p, role: m.role, name: if m.name.is_empty() { feed::short_name(p) } else { m.name.clone() }, invite: m.invite, last_seen: m.last_seen, online: online.contains(p) })
+            .collect();
+        let revertible_from = self.chars.iter().map(|(id, c)| (id.clone(), c.window_base() + 1)).collect();
+        GmState { invites, members, feed: self.feed.iter().rev().take(300).rev().cloned().collect(), roll_settings: self.roll_settings, revertible_from }
     }
 
     // ----- what members are sent -----
@@ -1423,8 +1509,7 @@ impl Authority {
     }
 
     /// Everything `peer` has not been sent yet: the membership when it
-    /// changed, answers to their mailed requests (taken out of the queue),
-    /// and pushes. Call [`Authority::mark_sent`] for each message that was
+    /// changed, pushes, rolls and chat lines. Call [`Authority::mark_sent`] for each message that was
     /// delivered and [`Authority::requeue`] for each that was not.
     pub fn outgoing_for(&mut self, peer: &EndpointId) -> Vec<ServerMessage> {
         let mut out = Vec::new();
@@ -1436,9 +1521,6 @@ impl Authority {
                 out.push(ServerMessage::Membership(m));
             }
         }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mail_out).into_iter().partition(|(p, _)| p == peer);
-        self.mail_out = rest;
-        out.extend(mine.into_iter().map(|(_, m)| m));
         for id in self.visible(peer) {
             if let Some(p) = self.push_for(peer, &id) {
                 out.push(ServerMessage::Push(p));
@@ -1447,6 +1529,10 @@ impl Authority {
         let rolls = self.rolls_for(peer);
         if !rolls.is_empty() {
             out.push(ServerMessage::Rolls(rolls));
+        }
+        let chat = self.chat_for(peer);
+        if !chat.is_empty() {
+            out.push(ServerMessage::Chat(chat));
         }
         out
     }
@@ -1457,12 +1543,12 @@ impl Authority {
             return false;
         }
         self.membership_stale(peer)
-            || self.mail_out.iter().any(|(p, _)| p == peer)
+            || self.has_chat_for(peer)
             || self.visible(peer).iter().any(|id| self.delivered.get(&(*peer, id.clone())).is_none_or(|v| *v < self.chars[id].version))
             || self.has_rolls_for(peer)
     }
 
-    /// `msg` reached `peer` (live or by mail): count what it carried as
+    /// `msg` reached `peer`: count what it carried as
     /// delivered.
     pub fn mark_sent(&mut self, peer: EndpointId, msg: &ServerMessage) {
         match msg {
@@ -1478,26 +1564,21 @@ impl Authority {
                     *c = (*c).max(last);
                 }
             }
-            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) => {}
+            ServerMessage::Chat(lines) => {
+                if let Some(last) = lines.iter().map(|l| l.seq).max() {
+                    let c = self.chat_cursor.entry(peer).or_insert(0);
+                    *c = (*c).max(last);
+                }
+            }
+            ServerMessage::GmState(_) => {
+                self.gm_sent.insert(peer, self.gm_rev);
+            }
+            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) => {}
         }
-    }
-
-    /// `msg` from [`Authority::outgoing_for`] could not be delivered.
-    /// Answers go back in the queue; pushes, memberships and rolls are
-    /// made again next time anyway.
-    pub fn requeue(&mut self, peer: EndpointId, msg: ServerMessage) {
-        if matches!(msg, ServerMessage::Ack(_) | ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_)) {
-            self.mail_out.push((peer, msg));
-        }
-    }
-
-    /// Queues an answer to a mailed request for the mailbox.
-    pub fn queue_mail(&mut self, peer: EndpointId, msg: ServerMessage) {
-        self.mail_out.push((peer, msg));
     }
 
     /// Forget what `peer` was sent of `id`, so the next push is a
-    /// snapshot (a mailed resync request).
+    /// snapshot.
     pub fn forget_delivered(&mut self, peer: &EndpointId, id: &CharacterId) {
         self.delivered.remove(&(*peer, id.clone()));
     }
@@ -1587,8 +1668,6 @@ impl Authority {
             members: self.members.iter().map(|(k, v)| (*k, v.clone())).collect(),
             invites: self.invites.values().cloned().collect(),
             retired: self.retired.iter().copied().collect(),
-            key_gen: self.key_gen,
-            key_rev: self.key_rev,
             owner_changes: self.owner_changes.iter().cloned().collect(),
             characters: self
                 .chars
@@ -1614,14 +1693,16 @@ impl Authority {
             membership_sent: self.membership_sent.iter().map(|(k, v)| (*k, *v)).collect(),
             presets_sent: self.presets_sent.iter().map(|(k, v)| (*k, v.clone())).collect(),
             feed: self.feed.iter().cloned().collect(),
-            inbox: self.inbox.clone(),
-            mail_out: self.mail_out.clone(),
             rolls: self.rolls.iter().cloned().collect(),
             roll_seq: self.roll_seq,
             next_roll: self.next_roll,
             roll_seen: self.roll_seen.iter().copied().collect(),
             roll_cursor: self.roll_cursor.iter().map(|(k, v)| (*k, *v)).collect(),
             roll_settings: self.roll_settings,
+            chat: self.chat.iter().cloned().collect(),
+            chat_seq: self.chat_seq,
+            chat_seen: self.chat_seen.iter().copied().collect(),
+            chat_cursor: self.chat_cursor.iter().map(|(k, v)| (*k, *v)).collect(),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -1664,9 +1745,6 @@ impl Authority {
             members: f.members.into_iter().collect(),
             invites: f.invites.into_iter().map(|i| (i.id, i)).collect(),
             retired: f.retired.into_iter().collect(),
-            key_gen: f.key_gen,
-            key_rev: f.key_rev,
-            gm_keys: Vec::new(),
             owner_changes: f.owner_changes.into_iter().collect(),
             chars,
             delivered: f.delivered.into_iter().map(|(p, c, v)| ((p, c), v)).collect(),
@@ -1676,8 +1754,6 @@ impl Authority {
             preset_docs: BTreeMap::new(),
             presets_sent: f.presets_sent.into_iter().collect(),
             feed: f.feed.into(),
-            inbox: f.inbox,
-            mail_out: f.mail_out,
             applied: Vec::new(),
             rolls: f.rolls.into(),
             roll_seq: f.roll_seq,
@@ -1687,6 +1763,12 @@ impl Authority {
             roll_cursor: f.roll_cursor.into_iter().collect(),
             roll_settings: f.roll_settings,
             rolled: Vec::new(),
+            chat: f.chat.into(),
+            chat_seq: f.chat_seq,
+            chat_seen: f.chat_seen.into(),
+            chat_cursor: f.chat_cursor.into_iter().collect(),
+            gm_rev: 0,
+            gm_sent: BTreeMap::new(),
         })
     }
 
@@ -1711,8 +1793,9 @@ const MAGIC: &[u8; 4] = b"CRSA";
 /// 3: per-player invites with member keys, retired nodes, the campaign
 /// key generation. 4: the roll log. 5: settings presets (what each
 /// member was sent, the members' built-ins; the membership in queued
-/// mail carries presets).
-const FORMAT: u16 = 5;
+/// mail carries presets). 6: authority servers (no mail, no campaign
+/// keys; the chat; private rolls and roll requests).
+const FORMAT: u16 = 6;
 
 /// The authority file: everything above, characters as snapshots.
 #[derive(Serialize, Deserialize)]
@@ -1725,8 +1808,6 @@ struct AuthorityFile {
     members: Vec<(EndpointId, Member)>,
     invites: Vec<Invite>,
     retired: Vec<EndpointId>,
-    key_gen: u32,
-    key_rev: u64,
     owner_changes: Vec<CharacterId>,
     characters: Vec<StoredCharacter>,
     delivered: Vec<(EndpointId, CharacterId, u64)>,
@@ -1734,14 +1815,16 @@ struct AuthorityFile {
     membership_sent: Vec<(EndpointId, u64)>,
     presets_sent: Vec<(EndpointId, Vec<PresetHash>)>,
     feed: Vec<FeedEntry>,
-    inbox: Inbox,
-    mail_out: Vec<(EndpointId, ServerMessage)>,
     rolls: Vec<TableRoll>,
     roll_seq: u64,
     next_roll: u64,
     roll_seen: Vec<RollId>,
     roll_cursor: Vec<(EndpointId, u64)>,
     roll_settings: RollSettings,
+    chat: Vec<ChatLine>,
+    chat_seq: u64,
+    chat_seen: Vec<RollId>,
+    chat_cursor: Vec<(EndpointId, u64)>,
 }
 
 #[derive(Serialize, Deserialize)]

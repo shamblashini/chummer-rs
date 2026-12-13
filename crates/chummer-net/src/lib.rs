@@ -1,35 +1,32 @@
 //! Networking for chummer-rs online campaigns.
 //!
-//! This crate knows nothing about characters. Every payload is opaque bytes;
-//! the sync layer (commands, versions, snapshots) defines what is inside.
-//! See `docs/online-design.md` (sections 4, 6 and 7) and `docs/relay.md`.
+//! A campaign runs on an authority server (`chummer-authority serve`),
+//! which its GM sets up once and runs in a container or on any machine.
+//! Apps connect to it over one WebSocket (TLS through the operator's
+//! proxy). There is no relay and no peer-to-peer connection. See
+//! `docs/online-design.md`.
 //!
-//! Parts:
-//! - [`identity`]: the persistent node key (`node.key` in the config dir).
-//!   Its public half, the iroh [`EndpointId`], is the user's identity.
-//! - [`config`] and [`node`]: relay list and endpoint setup. Peers are found
-//!   by [`EndpointId`] through the configured relays only
-//!   ([`node::RelayLookup`]); no third-party DNS or pkarr servers.
-//! - [`campaign`]: the `chummer-rs/campaign/2` protocol between a player's
-//!   app and the GM's app (hello, submit/ack, server push, ping).
-//! - [`invite`]: campaign ids, member keys and `chummer-rs://join/...` links.
-//! - [`mailbox`]: the `chummer-rs/mailbox/3` protocol to the relay's
-//!   store-and-forward mailbox, and its client.
-//! - [`seal`]: end-to-end sealing of mailbox blobs to a recipient's
-//!   [`EndpointId`], signed by the sender.
-//! - [`frame`]: length-prefixed postcard framing used by all protocols.
+//! This crate knows nothing about characters: campaign payloads are
+//! opaque bytes that the sync layer defines.
+//!
+//! - [`keys`]: ed25519 device keys and signatures. A device's public key
+//!   ([`EndpointId`]) is its identity; there are no accounts or passwords.
+//! - [`identity`]: the persistent device key (`node.key` in the config dir).
+//! - [`invite`]: campaign ids, member keys, server addresses and invite
+//!   links (`https://<server>/join/<campaign>/<member>`).
+//! - [`wire`]: the protocol (handshake, requests, pushes, refusals).
+//! - [`client`]: the app's [`client::Connection`] to a server.
+//! - [`config`]: the user's online settings (name, servers, certificates).
 
-pub mod campaign;
+pub mod client;
 pub mod config;
-pub mod frame;
 pub mod identity;
 pub mod invite;
-pub mod mailbox;
-pub mod node;
-pub mod seal;
+pub mod keys;
+pub mod wire;
 
 mod error;
-mod hex;
+pub mod hex;
 
 pub use error::NetError;
-pub use iroh::{Endpoint, EndpointAddr, EndpointId, PublicKey, RelayUrl, SecretKey, Signature};
+pub use keys::{EndpointId, PublicKey, SecretKey, Signature};

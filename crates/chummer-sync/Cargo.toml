@@ -4,20 +4,24 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Online campaign sync for chummer-rs: the GM's authority, player replicas, offline outbox and relay mailbox"
+description = "Online campaign sync for chummer-rs: the campaign authority, the authority server, player and GM replicas"
 
 [dependencies]
 chummer-core.workspace = true
 chummer-net.workspace = true
-iroh.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+chummer-brand.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
+axum.workspace = true
+rustls.workspace = true
 serde.workspace = true
 postcard.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
+blake3.workspace = true
 
 [dev-dependencies]
-chummer-relay = { path = "../chummer-relay" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 anyhow.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true

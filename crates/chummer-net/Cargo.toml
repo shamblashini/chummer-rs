@@ -4,19 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Networking for chummer-rs online campaigns: iroh endpoints, campaign protocol, invite links, relay mailbox client, sealed blobs"
+description = "Networking for chummer-rs online campaigns: device keys, invite links and the WebSocket protocol to an authority server"
 
 [dependencies]
-iroh.workspace = true
-iroh-relay.workspace = true
-rustls = { workspace = true }
-tokio = { workspace = true, features = ["rt", "sync", "time", "io-util", "macros"] }
+chummer-brand.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+rustls = { workspace = true, features = ["ring"] }
+webpki-roots.workspace = true
 serde.workspace = true
 postcard.workspace = true
-crypto_box.workspace = true
 dirs.workspace = true
 url.workspace = true
-n0-future.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true

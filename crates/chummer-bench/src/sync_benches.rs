@@ -1,5 +1,5 @@
 //! Online sync in one process: the authority's cost per change, a
-//! replica catching up, and the mail path's encode and decode. No
+//! replica catching up, and the wire messages' encode and decode. No
 //! network (as in chummer-sync/tests/sync.rs).
 
 use std::time::Instant;
@@ -10,9 +10,8 @@ use chummer_core::career::ManualExpense;
 use chummer_core::command::{self, Command};
 use chummer_core::engine::Engine;
 use chummer_net::invite::{CampaignId, Role};
-use chummer_net::{seal, EndpointId, SecretKey};
-use chummer_sync::mail::{self, Inbox};
-use chummer_sync::msg::{ClientMessage, MailMessage, ServerMessage};
+use chummer_net::{EndpointId, SecretKey};
+use chummer_sync::msg::{self, ClientMessage, ServerMessage};
 use chummer_sync::{Authority, CharacterId, Replica};
 
 use crate::{engine, load, slug, BIG, HEAVY};
@@ -28,8 +27,6 @@ fn note(i: usize) -> Command {
 /// A GM, one player and the heavy character, owned by the player.
 struct Table {
     auth: Authority,
-    gm: SecretKey,
-    player: SecretKey,
     p1: EndpointId,
     c1: CharacterId,
 }
@@ -41,7 +38,7 @@ fn table() -> Result<Table> {
     auth.add_member(p1, Role::Player, "Alice");
     let c1 = CharacterId::new("heavy");
     auth.add_character(c1.clone(), Some(p1), load(HEAVY)?).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    Ok(Table { auth, gm, player, p1, c1 })
+    Ok(Table { auth, p1, c1 })
 }
 
 /// A replica that joined `t` (it has the character's current version).
@@ -78,7 +75,7 @@ pub fn run(r: &mut Runner) -> Result<()> {
     let s = slug(HEAVY);
     round_trips(r, &engine, &s)?;
     catch_up(r, &engine, &s)?;
-    mail_path(r, &engine, &s)?;
+    wire_path(r, &engine, &s)?;
     Ok(())
 }
 
@@ -163,10 +160,10 @@ fn catch_up(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     Ok(())
 }
 
-/// Sealing a batch of offline edits for the GM's mailbox, and opening it
-/// there; the same for a snapshot push to a player.
-fn mail_path(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
-    if !r.wants("sync.mail.") {
+/// A batch of offline edits on the wire to the server and back, and a
+/// snapshot push to a player: encoding and decoding.
+fn wire_path(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
+    if !r.wants("sync.wire.") {
         return Ok(());
     }
     let mut t = table()?;
@@ -175,48 +172,43 @@ fn mail_path(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
         rep.edit(engine, &t.c1, note(i)).map_err(|e| anyhow::anyhow!(e.reason))?;
     }
     let batch = rep.batch(&t.c1).context("a batch")?;
-    let limit = mail::DEFAULT_BLOB_LIMIT;
-    let encode_batch = || -> Vec<Vec<u8>> {
-        mail::split_batch(batch.clone(), limit).into_iter().flat_map(|b| mail::split(&MailMessage::Client(ClientMessage::Submit(b)), limit)).map(|p| seal::seal(&t.player, &t.gm.public(), &p).expect("seal")).collect()
-    };
+    let encode_batch = || chummer_net::wire::encode(&chummer_net::wire::Request { id: 1, body: chummer_net::wire::RequestBody::Campaign { campaign: t.auth.campaign(), payload: msg::encode(&ClientMessage::Submit(batch.clone())) } });
+    let bytes = encode_batch();
+    r.bench(&format!("sync.wire.encode_batch20.{s}"), 15, || {
+        let _ = encode_batch();
+    });
+    let mut ok = false;
+    r.bench(&format!("sync.wire.decode_batch20.{s}"), 15, || {
+        let req: chummer_net::wire::Request = chummer_net::wire::decode(&bytes).expect("a request");
+        if let chummer_net::wire::RequestBody::Campaign { payload, .. } = req.body {
+            ok = matches!(msg::decode::<ClientMessage>(&payload), Ok(ClientMessage::Submit(_)));
+        }
+    });
+    ensure!(ok, "the batch decodes");
+    let n = bytes.len();
+    for b in r.report.benches.iter_mut().filter(|b| b.name.starts_with("sync.wire.") && b.name.contains("batch20")) {
+        b.note = Some(format!("20 offline edits in one request ({n} bytes)"));
+    }
     // A new member's first push is the character's snapshot.
     let newcomer = SecretKey::generate();
     t.auth.add_member(newcomer.public(), Role::Player, "Bob");
     t.auth.set_owner(&t.c1, Some(newcomer.public()));
     let push = t.auth.outgoing_for(&newcomer.public()).into_iter().find(|m| matches!(m, ServerMessage::Push(p) if p.is_snapshot())).context("a snapshot push")?;
-    let snapshot = MailMessage::Server(push);
-    let encode_snapshot = || -> Vec<Vec<u8>> { mail::split(&snapshot, limit).into_iter().map(|p| seal::seal(&t.gm, &newcomer.public(), &p).expect("seal")).collect() };
-    fn decode(me: &SecretKey, blobs: &[Vec<u8>]) -> usize {
-        let mut inbox = Inbox::default();
-        let mut got = 0;
-        for b in blobs {
-            let o = seal::open(me, b).expect("open");
-            if inbox.accept(o.sender, &o.payload).expect("decode").is_some() {
-                got += 1;
-            }
-        }
-        got
-    }
-    let blobs = encode_batch();
-    let bytes: usize = blobs.iter().map(Vec::len).sum();
-    r.bench(&format!("sync.mail.encode_batch20.{s}"), 15, || {
-        let _ = encode_batch();
-    });
-    let mut got = 0;
-    r.bench(&format!("sync.mail.decode_batch20.{s}"), 15, || got = decode(&t.gm, &blobs));
-    ensure!(got >= 1, "the batch decodes");
-    for b in r.report.benches.iter_mut().filter(|b| b.name.starts_with("sync.mail.") && b.name.contains("batch20")) {
-        b.note = Some(format!("20 offline edits: split, postcard, seal ({} blob(s), {bytes} bytes); decode: open, reassemble", blobs.len()));
-    }
-    let blobs = encode_snapshot();
-    let bytes: usize = blobs.iter().map(Vec::len).sum();
-    r.bench(&format!("sync.mail.encode_snapshot.{s}"), 10, || {
+    let encode_snapshot = || chummer_net::wire::encode(&chummer_net::wire::Frame::Push { campaign: t.auth.campaign(), payload: msg::encode(&push) });
+    let bytes = encode_snapshot();
+    r.bench(&format!("sync.wire.encode_snapshot.{s}"), 10, || {
         let _ = encode_snapshot();
     });
-    r.bench(&format!("sync.mail.decode_snapshot.{s}"), 10, || got = decode(&newcomer, &blobs));
-    ensure!(got == 1, "the snapshot decodes");
-    for b in r.report.benches.iter_mut().filter(|b| b.name.starts_with("sync.mail.") && b.name.contains("snapshot")) {
-        b.note = Some(format!("a snapshot push by mail: {} blob(s), {bytes} bytes", blobs.len()));
+    r.bench(&format!("sync.wire.decode_snapshot.{s}"), 10, || {
+        let f: chummer_net::wire::Frame = chummer_net::wire::decode(&bytes).expect("a frame");
+        if let chummer_net::wire::Frame::Push { payload, .. } = f {
+            ok = matches!(msg::decode::<ServerMessage>(&payload), Ok(ServerMessage::Push(_)));
+        }
+    });
+    ensure!(ok, "the snapshot decodes");
+    let n = bytes.len();
+    for b in r.report.benches.iter_mut().filter(|b| b.name.starts_with("sync.wire.") && b.name.contains("snapshot")) {
+        b.note = Some(format!("a snapshot push ({n} bytes)"));
     }
     Ok(())
 }

@@ -3,7 +3,7 @@
 //!
 //! The GM makes one invite per player, labelled ("Anna"). Each has its
 //! own member key ([`MemberSecret`], in the link). Possessing the key is
-//! the permission to join and to put mail into the GM's relay mailbox.
+//! the permission to join.
 //!
 //! - **Claim.** The first node that proves the key (live hello or mailed
 //!   join) claims the invite: it becomes a member, bound to that node id.
@@ -18,12 +18,9 @@
 //!
 //! The authority keeps the member secrets (the GM's own file), so the GM
 //! can copy an unclaimed link again.
-//!
-//! `chummer-authority invite ...` writes [`InviteOp`]s to the campaign's
-//! `.invites` file for a running host to apply
-//! ([`crate::hosted::merge_invites`]).
 
-use chummer_net::campaign::DenyReason;
+
+use chummer_net::wire::DenyReason;
 use chummer_net::invite::{InviteId, MemberSecret, Role};
 use chummer_net::{EndpointId, PublicKey};
 use serde::{Deserialize, Serialize};
@@ -99,7 +96,7 @@ impl Invite {
         }
     }
 
-    /// Whether its key may put mail into the GM's mailbox and join.
+    /// Whether its key may join.
     pub fn active(&self, now: u64) -> bool {
         matches!(self.state(now), InviteState::Unclaimed { .. } | InviteState::Claimed { .. })
     }
@@ -135,21 +132,6 @@ impl Invite {
     }
 }
 
-/// A change to the invites, as `chummer-authority invite ...` writes it
-/// for a running host (one JSON object per line in `<name>.invites`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "kebab-case")]
-pub enum InviteOp {
-    /// A new invite, made by the CLI (it printed the link already).
-    Create { invite: Invite },
-    Revoke { id: InviteId },
-    /// A new link for the invite, with the CLI's new key.
-    Reissue { id: InviteId, secret: MemberSecret, expires: Option<u64> },
-    Remove { id: InviteId },
-    /// Move the GM's campaign key to `generation` (when it is behind).
-    RotateKey { generation: u32 },
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,10 +159,5 @@ mod tests {
         i.revoked = Some(900);
         assert_eq!(i.refusal(&node, 901), Some(DenyReason::Revoked));
         assert!(!i.active(901));
-        // A line of the invites file round-trips.
-        let op = InviteOp::Revoke { id: i.id };
-        let line = serde_json::to_string(&op).unwrap();
-        assert!(line.contains("\"op\":\"revoke\""), "{line}");
-        assert_eq!(serde_json::from_str::<InviteOp>(&line).unwrap(), op);
     }
 }

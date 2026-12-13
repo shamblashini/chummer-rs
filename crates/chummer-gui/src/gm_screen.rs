@@ -18,6 +18,8 @@
 //! member's `Doc` by the campaign authority instead, and the feed is the
 //! authority's, with Revert.
 
+pub(crate) mod chat;
+pub(crate) mod drawer;
 pub(crate) mod online;
 pub(crate) mod rolls;
 // The Workspace layout's GM screen; a child module so it can use the
@@ -66,9 +68,6 @@ struct Live {
 pub enum Action {
     /// Open the member as a character tab.
     Open(MemberId),
-    /// The campaign moved to an authority server: close its members'
-    /// character tabs (they were backed by the authority that moved).
-    Moved,
 }
 
 /// A member as the roster shows it.
@@ -152,17 +151,6 @@ pub type SavedLinked = Vec<(MemberId, PathBuf, u64)>;
 /// The file writing of a campaign save ([`GmScreen::save_job`]).
 pub type SaveJob = Box<dyn FnOnce() -> Result<SavedLinked, String> + Send>;
 
-/// The "Move to a server" dialog: where the server's files go, what to
-/// call the server, and the result.
-#[derive(Debug, Default)]
-pub(crate) struct MoveForm {
-    pub to: String,
-    pub out: String,
-    pub error: Option<String>,
-    /// Moved: the server's files and the link the GM's app connects with.
-    pub done: Option<chummer_sync::server::Exported>,
-}
-
 pub struct GmScreen {
     pub campaign: Campaign,
     pub path: Option<PathBuf>,
@@ -204,20 +192,25 @@ pub struct GmScreen {
     /// The name being edited in place (Workspace), with the text typed
     /// so far.
     renaming: Option<(RenameAt, String)>,
-    /// The Workspace roster's filter.
-    filter: String,
-    /// The online side, once the campaign was hosted.
+    /// The online side, once the campaign is on a server.
     online: Option<online::GmOnline>,
     /// Why an online campaign opened without its online state.
     online_error: Option<String>,
-    /// The "Move to a server" dialog, while open.
-    pub(crate) move_form: Option<MoveForm>,
-    /// Where the campaign was moved (the `.moved` marker), and when that
-    /// was last read (it is read again every couple of seconds).
-    moved: std::cell::RefCell<(Option<std::time::Instant>, Option<String>)>,
-    check_mail_later: bool,
-    /// Start hosting once going online is done (`go_online`).
-    serve_when_online: bool,
+    /// What the online side has to say (shown in the status bar).
+    pub(crate) notice: Option<(String, bool)>,
+    /// The Put online dialog, while open: the server picked.
+    pub(crate) put_form: Option<Option<online::Target>>,
+    /// The chat's composer and its state.
+    pub(crate) chat: crate::gm_screen::chat::ChatState,
+    /// The right drawer's tab and filters.
+    pub(crate) drawer: crate::gm_screen::drawer::DrawerState,
+    /// The server's chat lines as last copied: (the replica's chat
+    /// revision, the lines, posts not taken yet).
+    chat_cache: (u64, Vec<chummer_sync::msg::ChatLine>, usize),
+    /// An NPC's attack just rolled: (who, what, hits), for the "ask for
+    /// Defense" prompt above the chat.
+    pub(crate) counter: Option<(String, String, i32)>,
+    pub(crate) chat_focus: bool,
     /// The encounter's typed-in initiative adjustment.
     adjust_form: crate::init_adjust::AdjustForm,
 }
@@ -270,13 +263,15 @@ impl GmScreen {
             roll_filter: None,
             push: None,
             renaming: None,
-            filter: String::new(),
             online: None,
             online_error: None,
-            move_form: None,
-            moved: Default::default(),
-            check_mail_later: false,
-            serve_when_online: false,
+            notice: None,
+            put_form: None,
+            chat: Default::default(),
+            drawer: Default::default(),
+            chat_cache: (u64::MAX, Vec::new(), 0),
+            counter: None,
+            chat_focus: false,
             adjust_form: Default::default(),
         }
     }
@@ -291,16 +286,14 @@ impl GmScreen {
     }
 
     /// File → Open Campaign. Members whose character does not load are
-    /// listed with the reason. A campaign that was hosted before comes back
-    /// online-backed (not served until the GM hosts it again).
+    /// listed with the reason. A campaign on a server connects to it; its
+    /// members' documents are backed by the server once their characters
+    /// arrive.
     pub fn open(path: &Path, engine: &Arc<Engine>, net: &mut crate::online::Online) -> Result<GmScreen, String> {
         let mut s = GmScreen::open_local(path, engine)?;
-        if chummer_sync::hosted::is_online(path) {
-            // Still open the file when its online state cannot be used
-            // (another machine's key): the GM can look at it.
-            if let Err(e) = s.go_online(net, engine, &[], false) {
-                s.online_error = Some(e);
-            }
+        if let Err(e) = s.go_online(net, engine, &mut []) {
+            // Still open the file: the GM can look at it.
+            s.online_error = Some(e);
         }
         Ok(s)
     }
@@ -368,24 +361,6 @@ impl GmScreen {
     pub fn save_job(&mut self, path: &Path, views: &mut [CharacterView]) -> SaveJob {
         let file = path.to_owned();
         self.campaign.rolls = self.rolls.iter().take(rolls::KEPT).map(GmRoll::to_logged).collect();
-        if self.path.as_deref() == Some(path) {
-            if let Some(o) = &self.online {
-                let linked = o.hosted.write_back_embedded(&mut self.campaign);
-                for m in &self.campaign.members {
-                    if let Some(d) = doc_mut(&mut self.live, views, m.id) {
-                        d.mark_saved();
-                    }
-                }
-                self.dirty = false;
-                let (host, campaign) = (o.hosted.host.clone(), self.campaign.clone());
-                return Box::new(move || {
-                    chummer_sync::hosted::save_linked(host.engine(), linked)?;
-                    host.save().map_err(|e| e.to_string())?;
-                    campaign.save(&file).map_err(|e| e.to_string())?;
-                    Ok(Vec::new())
-                });
-            }
-        }
         let base = path.parent().map(Path::to_owned);
         let mut linked = Vec::new();
         for m in &mut self.campaign.members {
@@ -440,11 +415,6 @@ impl GmScreen {
     /// be asked for (the first time, or with `save_as`; see
     /// [`GmScreen::ask_file`]).
     pub fn save_target(&self, save_as: bool) -> Result<Option<PathBuf>, String> {
-        if save_as && self.is_online() {
-            // The authority file belongs to this file name; a copy under
-            // another name would come back as a new campaign.
-            return Err("An online campaign keeps its file name. To move it, copy the .chummercampaign and .authority files together.".into());
-        }
         Ok(match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
             _ => None,
@@ -511,8 +481,9 @@ impl GmScreen {
     /// Start of a frame: what arrived online, the mailbox,
     /// sheets and the feed of members that changed.
     pub fn begin_frame(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView], net: &mut crate::online::Online) {
-        crate::trace::time("gm online tick", || self.online_tick(net, engine, views));
-        crate::trace::time("gm mail request", || self.take_mail_request(net));
+        let mut notice = self.notice.take();
+        crate::trace::time("gm online tick", || self.online_tick(net, engine, views, &mut notice));
+        self.notice = notice;
         crate::trace::time("gm sheets + feed", || self.sync(engine, views));
     }
 
@@ -547,7 +518,7 @@ impl GmScreen {
             .collect()
     }
 
-    fn select_member(&mut self, id: MemberId) {
+    pub(crate) fn select_member(&mut self, id: MemberId) {
         if self.selected != Some(id) {
             self.confirm_remove = false;
         }

@@ -44,12 +44,15 @@ use chummer_core::dice::{RollRecord, Rng};
 use chummer_core::engine::Engine;
 use chummer_core::settings::{CampaignSource, CharacterSettings};
 use chummer_net::EndpointId;
-use chummer_net::campaign::DenyReason;
+use chummer_net::wire::DenyReason;
+use chummer_net::invite::MemberSecret;
 use serde::{Deserialize, Serialize};
 
 use crate::feed;
-use crate::mail::Inbox;
-use crate::msg::{Ack, CharacterId, ClientMessage, Entry, FeedEntry, Hash, Have, Membership, Op, OpId, PresetHash, Push, PushBody, ResyncRequest, RollId, RollReport, ServerMessage, SubmitBatch, TableRoll};
+use crate::msg::{
+    Ack, AdminReply, CharacterId, ChatBody, ChatLine, ChatPost, ClientMessage, Entry, FeedEntry, GmState, Hash, Have, HistoryPage, Membership, Op, OpId, PresetHash, Push, PushBody, ResyncRequest, RollId, RollReport,
+    ServerMessage, SubmitBatch, TableRoll,
+};
 
 /// Rolls kept in the table's roll log.
 pub const ROLL_LOG: usize = crate::authority::ROLL_LOG;
@@ -105,11 +108,19 @@ pub enum Event {
     /// A message for this member that could not be handled.
     Error(String),
     /// The GM's app refused to let us join (by mail).
-    Denied(chummer_net::campaign::DenyReason),
+    Denied(chummer_net::wire::DenyReason),
     /// The campaign's settings presets changed (in the engine too).
     Presets,
     /// Rolls were answered or arrived ([`Replica::table_rolls`]).
     Rolls,
+    /// Chat lines arrived ([`Replica::chat`]).
+    Chat,
+    /// The GM's view changed ([`Replica::gm_state`]).
+    GmState,
+    /// The answer to an admin request.
+    Admin(AdminReply),
+    /// A page of a character's history.
+    History(HistoryPage),
 }
 
 struct Copy {
@@ -143,9 +154,8 @@ pub struct Replica {
     /// The last log entry added to the feed per character, to merge bursts
     /// of edits into one line as the authority does.
     feed_last: BTreeMap<CharacterId, Entry>,
-    pub inbox: Inbox,
-    /// Why the GM's app last refused us, until a join works.
-    denied: Option<chummer_net::campaign::DenyReason>,
+    /// Why the server last refused us, until a join works.
+    denied: Option<chummer_net::wire::DenyReason>,
     /// Our roll ids count up from here.
     next_roll: u64,
     roll_outbox: Vec<PendingRoll>,
@@ -154,6 +164,15 @@ pub struct Replica {
     rolls: VecDeque<TableRoll>,
     /// Counts changes to the rolls (not saved), for a UI's cache.
     rolls_rev: u64,
+    /// The campaign chat (oldest first), our posts not answered yet, and
+    /// a counter of changes for a UI's cache (not saved).
+    chat: VecDeque<ChatLine>,
+    chat_outbox: Vec<ChatPost>,
+    chat_rev: u64,
+    /// What the GM sees (GM devices only; not saved).
+    gm_state: Option<GmState>,
+    /// The server history pages asked for, per character (not saved).
+    history: BTreeMap<CharacterId, HistoryPage>,
 }
 
 impl std::fmt::Debug for Replica {
@@ -180,12 +199,16 @@ impl Replica {
             refused: Vec::new(),
             feed: VecDeque::new(),
             feed_last: BTreeMap::new(),
-            inbox: Inbox::default(),
             denied: None,
             next_roll: 0,
             roll_outbox: Vec::new(),
             rolls: VecDeque::new(),
             rolls_rev: 0,
+            chat: VecDeque::new(),
+            chat_outbox: Vec::new(),
+            chat_rev: 0,
+            gm_state: None,
+            history: BTreeMap::new(),
         }
     }
 
@@ -285,11 +308,80 @@ impl Replica {
         if !self.copies.contains_key(id) {
             return Err(format!("no character {id} here"));
         }
+        Ok(self.roll_as(Some(id.clone()), None, roll, false, None))
+    }
+
+    /// Queues a roll: for `character` (one we see) or, for the GM, someone
+    /// named `who`; `private` shows it to the GM only; `request` is the
+    /// chat line of the GM's request it answers.
+    pub fn roll_as(&mut self, character: Option<CharacterId>, who: Option<String>, roll: RollRecord, private: bool, request: Option<u64>) -> RollReport {
+        let character = character.filter(|c| self.copies.contains_key(c));
         self.next_roll += 1;
-        let report = RollReport { id: RollId { origin: self.origin, seq: self.next_roll }, character: Some(id.clone()), roll };
+        let report = RollReport { id: RollId { origin: self.origin, seq: self.next_roll }, character, roll, private, request, who };
         self.roll_outbox.push(PendingRoll { report: report.clone(), mailed: false });
         self.rolls_rev += 1;
-        Ok(report)
+        report
+    }
+
+    // ----- the chat -----
+
+    /// Queues a chat post; it shows once the server took it.
+    pub fn post(&mut self, character: Option<CharacterId>, private: bool, body: ChatBody) -> ChatPost {
+        self.next_roll += 1;
+        let post = ChatPost { id: RollId { origin: self.origin, seq: self.next_roll }, character, private, body };
+        self.chat_outbox.push(post.clone());
+        self.chat_rev += 1;
+        post
+    }
+
+    /// Our posts the server has not answered yet.
+    pub fn chat_outbox(&self) -> &[ChatPost] {
+        &self.chat_outbox
+    }
+
+    /// The server answered `id` (taken, or refused).
+    pub fn chat_answered(&mut self, id: &RollId) {
+        self.chat_outbox.retain(|p| p.id != *id);
+        self.chat_rev += 1;
+    }
+
+    /// The chat as the server sent it, oldest first.
+    pub fn chat(&self) -> &VecDeque<ChatLine> {
+        &self.chat
+    }
+
+    /// Counts changes to the chat (and its outbox).
+    pub fn chat_rev(&self) -> u64 {
+        self.chat_rev
+    }
+
+    /// The last chat line we have (0 before the first).
+    pub fn last_chat_seq(&self) -> u64 {
+        self.chat.back().map_or(0, |l| l.seq)
+    }
+
+    fn add_chat(&mut self, lines: Vec<ChatLine>) {
+        for l in lines {
+            self.chat_outbox.retain(|p| p.id != l.id);
+            if self.chat.back().is_some_and(|b| b.seq >= l.seq) {
+                continue;
+            }
+            self.chat.push_back(l);
+        }
+        while self.chat.len() > crate::authority::CHAT_LOG {
+            self.chat.pop_front();
+        }
+        self.chat_rev += 1;
+    }
+
+    /// The server's history of a character, as far as it was asked for.
+    pub fn history(&self, id: &CharacterId) -> Option<&HistoryPage> {
+        self.history.get(id)
+    }
+
+    /// What the GM sees (GM devices, once the server sent it).
+    pub fn gm_state(&self) -> Option<&GmState> {
+        self.gm_state.as_ref()
     }
 
     /// Our rolls not answered yet, oldest first.
@@ -382,9 +474,9 @@ impl Replica {
         let my_name = m.and_then(|m| m.members.iter().find(|x| x.id == m.you)).map(|x| x.name.clone()).unwrap_or_default();
         for p in taken {
             let Some(author) = me else { continue };
-            let who = p.report.character.as_ref().and_then(|c| self.name(c)).unwrap_or(&my_name).to_owned();
+            let who = p.report.character.as_ref().and_then(|c| self.name(c)).map(str::to_owned).or_else(|| p.report.who.clone()).unwrap_or_else(|| my_name.clone());
             let r = p.report;
-            self.add_table_roll(TableRoll { seq: 0, id: r.id, author, author_name: my_name.clone(), author_role: role, character: r.character, who, open: false, roll: r.roll });
+            self.add_table_roll(TableRoll { seq: 0, id: r.id, author, author_name: my_name.clone(), author_role: role, character: r.character, who, open: !r.private, roll: r.roll, request: r.request });
         }
         self.rolls_rev += 1;
         vec![Event::Rolls]
@@ -419,10 +511,10 @@ impl Replica {
 
     /// The first message on a live connection. It names the engine's
     /// built-in presets, so the GM's app sends only those that differ.
-    pub fn join_message(&self, engine: &Engine, name: &str, claim: Option<crate::msg::ClaimProof>) -> ClientMessage {
+    pub fn join_message(&self, engine: &Engine, name: &str, invite: Option<MemberSecret>) -> ClientMessage {
         let have = self.copies.iter().map(|(id, c)| Have { character: id.clone(), version: c.version, hash: c.hash }).collect();
         let builtins = engine.settings().presets.iter().filter(|p| p.is_builtin()).map(|p| PresetHash { key: p.key(), hash: p.content_hash() }).collect();
-        ClientMessage::Join { name: name.to_owned(), have, claim, builtins }
+        ClientMessage::Join { name: name.to_owned(), have, invite, builtins }
     }
 
     // ----- settings presets -----
@@ -450,11 +542,11 @@ impl Replica {
     }
 
     /// Why the GM's app refused us (cleared when a join works).
-    pub fn denied(&self) -> Option<&chummer_net::campaign::DenyReason> {
+    pub fn denied(&self) -> Option<&chummer_net::wire::DenyReason> {
         self.denied.as_ref()
     }
 
-    pub fn set_denied(&mut self, d: Option<chummer_net::campaign::DenyReason>) {
+    pub fn set_denied(&mut self, d: Option<chummer_net::wire::DenyReason>) {
         self.denied = d;
     }
 
@@ -554,6 +646,29 @@ impl Replica {
                 }
                 self.rolls_rev += 1;
                 vec![Event::Rolls]
+            }
+            ServerMessage::Chat(lines) => {
+                self.add_chat(lines);
+                vec![Event::Chat]
+            }
+            ServerMessage::GmState(g) => {
+                self.gm_state = Some(g);
+                vec![Event::GmState]
+            }
+            ServerMessage::Admin(a) => vec![Event::Admin(a)],
+            ServerMessage::History(h) => {
+                // A further page goes after what we have.
+                let id = h.character.clone();
+                match self.history.get_mut(&id) {
+                    Some(have) if h.entries.first().is_some_and(|e| have.entries.last().is_some_and(|l| e.version < l.version)) => {
+                        have.entries.extend(h.entries.clone());
+                        have.more = h.more;
+                    }
+                    _ => {
+                        self.history.insert(id, h.clone());
+                    }
+                }
+                vec![Event::History(h)]
             }
         }
     }
@@ -753,7 +868,6 @@ impl Replica {
             membership: self.membership.clone(),
             refused: self.refused.clone(),
             feed: self.feed.iter().cloned().collect(),
-            inbox: self.inbox.clone(),
             // Not a version refusal: it is learnt again on the next
             // connection, and an older app (the same version as the GM's)
             // could not read it.
@@ -761,6 +875,8 @@ impl Replica {
             next_roll: self.next_roll,
             roll_outbox: self.roll_outbox.clone(),
             rolls: self.rolls.iter().cloned().collect(),
+            chat: self.chat.iter().cloned().collect(),
+            chat_outbox: self.chat_outbox.clone(),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -792,12 +908,16 @@ impl Replica {
             refused: f.refused,
             feed: f.feed.into(),
             feed_last: BTreeMap::new(),
-            inbox: f.inbox,
             denied: f.denied,
             next_roll: f.next_roll,
             roll_outbox: f.roll_outbox,
             rolls: f.rolls.into(),
             rolls_rev: 0,
+            chat: f.chat.into(),
+            chat_outbox: f.chat_outbox,
+            chat_rev: 0,
+            gm_state: None,
+            history: BTreeMap::new(),
         })
     }
 
@@ -857,7 +977,8 @@ const MAGIC: &[u8; 4] = b"CRSR";
 /// 2: member keys (the membership's label and GM keys, refusals).
 /// 3: dice rolls (the roll outbox and the table's rolls).
 /// 4: settings presets (the membership's campaign id and presets).
-const FORMAT: u16 = 4;
+/// 5: authority servers (no mail inbox; the chat).
+const FORMAT: u16 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct ReplicaFile {
@@ -867,11 +988,12 @@ struct ReplicaFile {
     membership: Option<Membership>,
     refused: Vec<Refused>,
     feed: Vec<FeedEntry>,
-    inbox: Inbox,
-    denied: Option<chummer_net::campaign::DenyReason>,
+    denied: Option<chummer_net::wire::DenyReason>,
     next_roll: u64,
     roll_outbox: Vec<PendingRoll>,
     rolls: Vec<TableRoll>,
+    chat: Vec<ChatLine>,
+    chat_outbox: Vec<ChatPost>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -1,15 +1,15 @@
 //! The sync messages: what travels inside chummer-net's opaque campaign
-//! payloads and mailbox blobs.
+//! payloads (`RequestBody::Campaign`, its answer and the server's pushes).
 //!
 //! Every message is encoded as one version byte ([`SYNC_VERSION`]) and the
-//! postcard form of a [`ClientMessage`], [`ServerMessage`] or
-//! [`MailMessage`]. A peer refuses a version it does not know rather than
-//! misreading it.
+//! postcard form of a [`ClientMessage`] or [`ServerMessage`]. A peer
+//! refuses a version it does not know rather than misreading it.
 //!
-//! Flow over a live connection (each `ClientMessage` is one
-//! `Request::Submit`, its `ServerMessage` the `Response::Ack` payload):
-//! 1. After chummer-net's `Welcome`, the client sends [`ClientMessage::Join`]
-//!    with the versions it already has; the host answers
+//! Flow (each `ClientMessage` is one request, its `ServerMessage` the
+//! answer; the server pushes `ServerMessage`s too):
+//! 1. After chummer-net's handshake, the client sends [`ClientMessage::Join`]
+//!    (with the invite's member key the first time) and the versions it
+//!    already has; the server answers
 //!    [`ServerMessage::Joined`]: the membership (which characters this
 //!    member may see) and a [`Push`] for every character the client is
 //!    behind on.
@@ -23,19 +23,30 @@
 //!    no versions, no conflicts); the answer [`ServerMessage::RollsTaken`]
 //!    names the ones the authority has, so the client stops resending
 //!    them. The authority sends members the rolls they may see as
-//!    [`ServerMessage::Rolls`], live or by mail, like pushes.
+//!    [`ServerMessage::Rolls`], like pushes.
 //! 6. The membership carries the settings presets the member's characters
 //!    use ([`SharedPreset`]), so they resolve as at the GM's. `Join` names
 //!    the player's built-in presets; a built-in the player has with the
 //!    same content travels without its XML.
+//! 7. The campaign chat: [`ClientMessage::Chat`] posts a line (text or a
+//!    free dice roll), the server sends members the lines they may see as
+//!    [`ServerMessage::Chat`]. The GM's roll requests are chat lines too,
+//!    addressed to the players whose characters must roll; their answer is
+//!    a roll ([`RollReport::request`]).
+//! 8. The GM's administration ([`ClientMessage::Admin`]: invites,
+//!    characters, owners, reverts, settings) and its state
+//!    ([`ServerMessage::GmState`]); a character's full history
+//!    ([`ClientMessage::History`]) and going back to an older version
+//!    ([`AdminRequest::Restore`], also for a player's own characters).
 
 use std::fmt;
 
 use chummer_core::command::Envelope;
 use chummer_core::dice::RollRecord;
-use chummer_net::campaign::DenyReason;
-use chummer_net::invite::{CampaignId, Role};
-use chummer_net::{EndpointId, PublicKey, SecretKey, Signature};
+use chummer_core::dice_expr::ExprRoll;
+use chummer_net::invite::{CampaignId, InviteId, MemberSecret, Role};
+use chummer_net::wire::DenyReason;
+use chummer_net::EndpointId;
 use serde::{Deserialize, Serialize};
 
 /// Version of the sync messages. 2: member keys (claims by mail,
@@ -43,8 +54,10 @@ use serde::{Deserialize, Serialize};
 /// changed (`MoveItem`, `Purchase::location`). 4: dice rolls. 5: commands
 /// changed (`SetChoke`, `SetQualityLevel`) and settings presets (the
 /// membership's campaign id and presets, the built-ins in `Join`). 6:
-/// commands changed (`SetSpecialization`).
-pub const SYNC_VERSION: u8 = 6;
+/// commands changed (`SetSpecialization`). 7: authority servers (the
+/// invite's member key in `Join`, no mail), chat, roll requests, the GM's
+/// administration, history.
+pub const SYNC_VERSION: u8 = 7;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -119,9 +132,16 @@ impl fmt::Debug for RollId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollReport {
     pub id: RollId,
-    /// The character it was rolled for (a player's own).
+    /// The character it was rolled for (a player's own; any for the GM).
     pub character: Option<CharacterId>,
     pub roll: RollRecord,
+    /// Only the GM sees it (and the roller).
+    pub private: bool,
+    /// The chat line of the GM's roll request it answers.
+    pub request: Option<u64>,
+    /// The GM's roll for someone not in the campaign's characters (an
+    /// NPC of an encounter): their name.
+    pub who: Option<String>,
 }
 
 /// A roll in the campaign's roll log, as the authority keeps it and
@@ -141,9 +161,12 @@ pub struct TableRoll {
     /// Whose roll it is: the character's name as the GM calls it (or the
     /// GM's name for an NPC or combatant).
     pub who: String,
-    /// A GM's roll shown to players.
+    /// Shown to players (a GM's roll made openly; a player's roll that
+    /// was not private).
     pub open: bool,
     pub roll: RollRecord,
+    /// The chat line of the roll request it answers.
+    pub request: Option<u64>,
 }
 
 /// A command as submitted: its id and its envelope.
@@ -312,9 +335,6 @@ pub struct Membership {
     /// The name the GM gave this member's invite ("Anna"); empty for
     /// members the GM added by node id.
     pub label: String,
-    /// The GM's campaign keys (current first): the player's app lets them
-    /// put mail into its relay mailbox. More than one during a rotation.
-    pub gm_keys: Vec<PublicKey>,
     pub members: Vec<MemberInfo>,
     pub characters: Vec<CharacterInfo>,
     /// The presets of the characters in `characters`, by key.
@@ -350,15 +370,193 @@ impl fmt::Display for FeedEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ClientMessage {
-    /// First message after chummer-net's welcome. `name` is shown to the
-    /// GM and other members. By mail, a member who has not joined yet
-    /// sends `claim`: the proof that it holds the invite's member key.
-    /// `builtins` are the player's built-in settings presets.
-    Join { name: String, have: Vec<Have>, claim: Option<ClaimProof>, builtins: Vec<PresetHash> },
+    /// The first message for a campaign on a connection. `name` is shown
+    /// to the GM and other members. `invite` is the member key of the
+    /// invite link (the first join claims the invite; later joins of the
+    /// same device may leave it out). `builtins` are the player's
+    /// built-in settings presets.
+    Join { name: String, have: Vec<Have>, invite: Option<MemberSecret>, builtins: Vec<PresetHash> },
     Submit(SubmitBatch),
     Resync(ResyncRequest),
     /// Dice rolls not answered yet (oldest first).
     Rolls(Vec<RollReport>),
+    /// A chat line (answered with the lines not sent yet).
+    Chat(ChatPost),
+    /// The GM's administration (GMs only).
+    Admin(AdminRequest),
+    /// A character's history, newest first, before `before` (`None`: from
+    /// the newest), at most `limit` entries.
+    History { character: CharacterId, before: Option<u64>, limit: u32 },
+}
+
+/// What a member posts to the chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatPost {
+    /// Unique per poster (a resent post is taken once).
+    pub id: RollId,
+    /// Speaking as this character (one the poster sees).
+    pub character: Option<CharacterId>,
+    /// Only the GM sees it (and the poster).
+    pub private: bool,
+    pub body: ChatBody,
+}
+
+/// A chat line's content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatBody {
+    Text(String),
+    /// A free dice roll (`/r 3d6 + 4`), rolled at the poster's.
+    Dice(ExprRoll),
+    /// The GM asks characters for a roll: their players get a card with
+    /// a button to roll it.
+    Request(RollAsk),
+    /// Written by the server ("Anna joined").
+    System(String),
+}
+
+/// A roll the GM asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollAsk {
+    /// The characters that should roll.
+    pub characters: Vec<CharacterId>,
+    /// What to roll: a key of `chummer_core::play::targets` ("attr:AGI",
+    /// "skill:Pistols", "test:defense"...), worked out at the player's
+    /// with their character.
+    pub key: String,
+    /// What the GM sees and the card says ("Agility", "Defense").
+    pub label: String,
+    /// Dice added to (or taken from) the pool.
+    pub modifier: i32,
+    /// The GM's note ("against 4 hits").
+    pub note: String,
+}
+
+/// Who may see a chat line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Audience {
+    Everyone,
+    /// The GM (and the author).
+    Gm,
+    /// These members, the GM and the author.
+    Members(Vec<EndpointId>),
+}
+
+/// A line of the campaign chat, as the server keeps and sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLine {
+    /// The order the server took it in.
+    pub seq: u64,
+    /// Unix milliseconds (the server's clock).
+    pub at: i64,
+    pub id: RollId,
+    pub author: EndpointId,
+    pub author_name: String,
+    pub author_role: Role,
+    pub character: Option<CharacterId>,
+    /// Whose line it is: the character's name, or the author's.
+    pub who: String,
+    pub audience: Audience,
+    pub body: ChatBody,
+}
+
+/// The GM's administration of a campaign.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdminRequest {
+    /// A new invite (a player slot); answered with its link's member key.
+    CreateInvite { label: String, assign: Option<CharacterId>, expires: Option<u64> },
+    RevokeInvite(InviteId),
+    /// A new link for the invite (a new device).
+    ReissueInvite { id: InviteId, expires: Option<u64> },
+    RemoveInvite(InviteId),
+    /// Takes a member (and their device) out.
+    RemoveMember(EndpointId),
+    /// Adds a character (a snapshot, `chummer_core::command::snapshot`).
+    AddCharacter { id: CharacterId, owner: Option<EndpointId>, snapshot: Vec<u8> },
+    RemoveCharacter(CharacterId),
+    /// Gives a character to a player (`None`: back to the GM).
+    SetOwner { id: CharacterId, owner: Option<EndpointId> },
+    /// Takes back the change that made `version` (with its burst).
+    Revert { id: CharacterId, version: u64 },
+    /// Sets the character to how it was at `version` (as a new version;
+    /// nothing is lost). Players may do this for their own characters.
+    Restore { id: CharacterId, version: u64 },
+    SetRollSettings(chummer_core::campaign::RollSettings),
+    SetName(String),
+    /// The GM's settings presets (house rules) the campaign's characters
+    /// use (`xml` set): the server applies changes with them and shares
+    /// them with the players.
+    SetPresets(Vec<SharedPreset>),
+    /// Asks for [`ServerMessage::GmState`] now.
+    State,
+}
+
+/// The answer to an [`AdminRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdminReply {
+    Done,
+    /// A new or re-issued invite's member key.
+    Invite { id: InviteId, member: MemberSecret },
+    /// What a revert or restore did.
+    Reverted { version: u64, dropped: Vec<String> },
+}
+
+/// An invite as the GM's app lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteInfo {
+    pub id: InviteId,
+    pub label: String,
+    pub member: MemberSecret,
+    pub created: u64,
+    pub expires: Option<u64>,
+    pub assign: Option<CharacterId>,
+    /// The device that claimed it, and when (Unix seconds).
+    pub claimed: Option<(EndpointId, u64)>,
+    pub revoked: Option<u64>,
+}
+
+/// A member as the GM's app lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberState {
+    pub id: EndpointId,
+    pub role: Role,
+    pub name: String,
+    pub invite: Option<InviteId>,
+    /// Unix seconds.
+    pub last_seen: Option<u64>,
+    pub online: bool,
+}
+
+/// What only the GM sees of a campaign: invites, members and who is
+/// connected, the activity feed, the roll settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GmState {
+    pub invites: Vec<InviteInfo>,
+    pub members: Vec<MemberState>,
+    pub feed: Vec<FeedEntry>,
+    pub roll_settings: chummer_core::campaign::RollSettings,
+    /// Versions that can still be reverted, per character (the oldest).
+    pub revertible_from: Vec<(CharacterId, u64)>,
+}
+
+/// One page of a character's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub character: CharacterId,
+    /// Newest first.
+    pub entries: Vec<HistoryEntry>,
+    /// More before the last one.
+    pub more: bool,
+}
+
+/// One change in a character's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub version: u64,
+    /// Unix milliseconds.
+    pub at: i64,
+    pub author: EndpointId,
+    pub author_name: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,35 +578,13 @@ pub enum ServerMessage {
     RollsTaken(Vec<RollId>),
     /// Rolls of others this member may see, oldest first.
     Rolls(Vec<TableRoll>),
-}
-
-/// The proof, in a mailed [`ClientMessage::Join`], that the joining node
-/// holds an invite's member key: its signature over
-/// [`chummer_net::invite::claim_message`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClaimProof {
-    pub key: PublicKey,
-    pub sig: Signature,
-}
-
-impl ClaimProof {
-    pub fn new(member: &SecretKey, campaign: &CampaignId, host: &EndpointId, node: &EndpointId) -> ClaimProof {
-        ClaimProof { key: member.public(), sig: member.sign(&chummer_net::invite::claim_message(campaign, host, node)) }
-    }
-
-    /// Whether the proof holds for `node` joining `campaign` on `host`.
-    pub fn verify(&self, campaign: &CampaignId, host: &EndpointId, node: &EndpointId) -> bool {
-        self.key.verify(&chummer_net::invite::claim_message(campaign, host, node), &self.sig).is_ok()
-    }
-}
-
-/// A message sent through the relay mailbox.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum MailMessage {
-    /// Player to authority.
-    Client(ClientMessage),
-    /// Authority to player.
-    Server(ServerMessage),
+    /// Chat lines this member may see, oldest first.
+    Chat(Vec<ChatLine>),
+    /// The answer to an [`AdminRequest`].
+    Admin(AdminReply),
+    /// The GM's view of the campaign (to GMs, when it changed).
+    GmState(GmState),
+    History(HistoryPage),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -439,13 +615,10 @@ pub fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, DecodeErr
 /// The first byte of a [`VersionNotice`]. Never a [`SYNC_VERSION`].
 pub const NOTICE_BYTE: u8 = 0;
 
-/// "My app speaks this version": the one message every app after 0.6.0
-/// reads, whatever its own [`SYNC_VERSION`]. One byte
-/// ([`NOTICE_BYTE`]), then JSON (unknown fields are ignored, missing ones
-/// empty, so later apps can add to it). The GM mails it to a member whose
-/// mail it cannot read (so the member learns who has to update) and
-/// answers it to a live request it cannot read. Apps up to 0.6.0 take it
-/// for an unknown sync version and drop it.
+/// "My app speaks this version": the one message every app reads,
+/// whatever its own [`SYNC_VERSION`]. One byte ([`NOTICE_BYTE`]), then
+/// JSON (unknown fields are ignored, missing ones empty, so later apps can
+/// add to it). The server answers it to a request it cannot read.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VersionNotice {
@@ -460,7 +633,7 @@ pub struct VersionNotice {
 impl VersionNotice {
     /// This app's notice.
     pub fn mine() -> VersionNotice {
-        VersionNotice { app_version: chummer_net::campaign::APP_VERSION.to_owned(), sync_version: SYNC_VERSION as u32, protocol_version: chummer_net::campaign::PROTOCOL_VERSION }
+        VersionNotice { app_version: chummer_net::wire::APP_VERSION.to_owned(), sync_version: SYNC_VERSION as u32, protocol_version: chummer_net::wire::PROTOCOL_VERSION }
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -483,10 +656,10 @@ impl VersionNotice {
     }
 }
 
-/// The refusal a player keeps when the GM's messages are in sync format
-/// `gm_sync` (app version `gm_app`, empty when unknown): the version
-/// texts of the handshake, from the sync format (it equals the campaign
+/// The refusal a player keeps when the server's messages are in sync
+/// format `gm_sync` (app version `gm_app`, empty when unknown): the
+/// version texts of the handshake, from the sync format (it equals the
 /// protocol version).
 pub fn version_gap(gm_sync: u32, gm_app: &str) -> DenyReason {
-    DenyReason::VersionGap { client: SYNC_VERSION as u32, server: gm_sync, client_app: chummer_net::campaign::APP_VERSION.to_owned(), server_app: gm_app.to_owned() }
+    DenyReason::VersionGap { client: SYNC_VERSION as u32, server: gm_sync, client_app: chummer_net::wire::APP_VERSION.to_owned(), server_app: gm_app.to_owned() }
 }

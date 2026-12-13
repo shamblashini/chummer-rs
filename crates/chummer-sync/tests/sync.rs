@@ -9,8 +9,7 @@ use chummer_core::command::{self, Command};
 use chummer_core::engine::Engine;
 use chummer_net::invite::{CampaignId, Role};
 use chummer_net::{EndpointId, SecretKey};
-use chummer_sync::mail::{self, Inbox};
-use chummer_sync::msg::{self, ClientMessage, MailMessage, PushBody, ServerMessage};
+use chummer_sync::msg::{ClientMessage, PushBody, ServerMessage};
 use chummer_sync::{Authority, CharacterId, Event, Replica};
 
 fn engine() -> &'static Arc<Engine> {
@@ -329,49 +328,6 @@ fn players_see_only_their_own_characters_and_the_gm_sees_all() {
     }
     assert_eq!(r2.characters().count(), 0);
     assert_eq!(r1.confirmed_hash(&k.c2), k.auth.hash(&k.c2));
-}
-
-#[test]
-fn mail_messages_split_and_reassemble() {
-    let mut k = campaign(10);
-    let p = k.p1;
-    let msgs = k.auth.outgoing_for(&p);
-    // Membership and a snapshot of the character.
-    assert_eq!(msgs.len(), 2);
-    let snap = MailMessage::Server(msgs[1].clone());
-    let whole = msg::encode(&snap).len();
-    let parts = mail::split(&snap, 8 * 1024);
-    assert!(parts.len() > 1, "a {whole}-byte snapshot is chunked");
-    assert!(parts.iter().all(|b| b.len() + mail::SEAL_OVERHEAD <= 8 * 1024 + 64));
-    let mut inbox = Inbox::default();
-    let mut got = None;
-    for (i, b) in parts.iter().enumerate().rev() {
-        let r = inbox.accept(k.gm, b).unwrap();
-        if i > 0 {
-            assert!(r.is_none());
-            assert_eq!(inbox.pending(), 1);
-        } else {
-            got = r;
-        }
-    }
-    let Some(MailMessage::Server(ServerMessage::Push(push))) = got else { panic!("reassembled") };
-    let mut r1 = Replica::new();
-    r1.handle(engine(), msgs[0].clone());
-    r1.handle(engine(), ServerMessage::Push(push));
-    assert_eq!(r1.confirmed_hash(&k.c1), k.auth.hash(&k.c1));
-
-    // Outboxes split by command, not by bytes.
-    for i in 0..40 {
-        r1.edit(engine(), &k.c1, Command::SetField { key: "background".into(), value: format!("{i}{}", "x".repeat(300)) }).unwrap();
-    }
-    let batch = r1.batch(&k.c1).unwrap();
-    let small = mail::split_batch(batch.clone(), mail::MIN_BLOB_LIMIT);
-    assert!(small.len() > 1);
-    assert_eq!(small.iter().map(|b| b.ops.len()).sum::<usize>(), 40);
-    for b in &small {
-        assert_eq!(mail::split(&MailMessage::Client(ClientMessage::Submit(b.clone())), mail::MIN_BLOB_LIMIT).len(), 1);
-    }
-    assert_eq!(mail::split_batch(batch, mail::DEFAULT_BLOB_LIMIT).len(), 1);
 }
 
 #[test]

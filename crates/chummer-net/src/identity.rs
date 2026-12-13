@@ -1,7 +1,7 @@
 //! The persistent node key.
 //!
-//! Each installation has one ed25519 key pair: the iroh node key. The public
-//! half ([`EndpointId`](iroh::EndpointId)) is the user's identity in every
+//! Each installation has one ed25519 key pair: its device key. The public
+//! half ([`EndpointId`](crate::EndpointId)) is the user's identity in every
 //! campaign; there are no accounts or passwords. The secret half is kept in
 //! `node.key` in the user config directory:
 //!
@@ -18,12 +18,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use iroh::SecretKey;
+use crate::keys::SecretKey;
 
 /// File name of the node key inside [`config_dir`].
 pub const KEY_FILE: &str = "node.key";
 
-/// `chummer-rs` inside the user config directory. The same rule as
+/// The app's folder ([`chummer_brand::APP`]) inside the user config directory. The same rule as
 /// `chummer_core::paths::config_root` (this crate does not depend on
 /// chummer-core; a test in chummer-sync checks they agree).
 pub fn config_dir() -> Option<PathBuf> {
@@ -32,7 +32,7 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(dirs::config_dir)?;
-    Some(base.join("chummer-rs"))
+    Some(base.join(chummer_brand::APP))
 }
 
 /// Default path of the node key.

@@ -210,6 +210,9 @@ struct Harness {
 impl Harness {
     fn new(kind: ThemeKind) -> Harness {
         scratch();
+        // Dice settled at once: what the tests read does not wait for
+        // the animation.
+        crate::dice_anim::set_still(true);
         let engine = Engine::load().expect("game data (resources/data) must be present for the UI tests");
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -645,31 +648,28 @@ fn workspace_home_and_campaign() {
     home_and_campaign(ThemeKind::Dark);
 }
 
-/// A joined campaign whose GM's app speaks another version: the start
+/// A joined campaign whose server speaks another version: the start
 /// screen says whose app is older, and not to ask for a new invite link.
-/// No network: the session's endpoint has no relay and it is never
-/// synced.
+/// No network: the session points at a closed port and is never synced.
 #[test]
 fn player_sees_version_refusal() {
-    use chummer_net::campaign::DenyReason;
+    use chummer_net::wire::DenyReason;
     let kind = ThemeKind::Dark;
     let mut h = Harness::new(kind);
     let session = {
         let rt = h.app.online.handle();
         let key = chummer_net::SecretKey::generate();
-        let cfg = chummer_net::config::NetConfig { relays: Vec::new(), extra_ca_roots: Vec::new(), port: None };
-        let ep = rt.block_on(chummer_net::node::bind(key.clone(), &cfg, Vec::new())).expect("a local endpoint");
-        let link = chummer_net::invite::InviteLink { host: chummer_net::SecretKey::generate().public(), campaign: chummer_net::invite::CampaignId::random(), member: None, gm_key: None, relay: None };
+        let link = chummer_net::invite::InviteLink { server: "http://127.0.0.1:9".parse().unwrap(), campaign: chummer_net::invite::CampaignId::random(), member: None };
         let _g = rt.enter();
-        chummer_sync::PlayerSession::new(ep, key, h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).expect("a session")
+        chummer_sync::PlayerSession::new(key, h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).expect("a session")
     };
-    let reason = DenyReason::VersionGap { client: 5, server: 6, client_app: "0.7.0".into(), server_app: "0.8.0".into() };
+    let reason = DenyReason::VersionGap { client: 6, server: 7, client_app: "0.7.0".into(), server_app: "0.8.0".into() };
     session.replica().set_denied(Some(reason));
-    h.app.online.joined.push(crate::online::JoinedCampaign { key: "versiontest".into(), session });
+    h.app.online.joined.push(crate::online::JoinedCampaign { key: "versiontest".into(), session, gm: false });
     h.app.home = Some(Home::Roster);
     h.size = WIDE;
     h.frames(FRAMES);
-    let text = "Your chummer-rs is older than the GM's (version 0.8.0; yours is 0.7.0). Update chummer-rs.";
+    let text = "Your chummer-rs is older than the campaign's server (version 0.8.0; yours is 0.7.0). Update chummer-rs.";
     assert!(h.find_where(|t| t.contains(text)).is_some(), "{kind:?}: {:?}", h.on_screen());
     assert!(h.find_text("It connects again once you and the GM use the same version of chummer-rs.").is_some(), "{:?}", h.on_screen());
     assert!(h.find_text("Ask your GM for a new invite link, then join with it.").is_none(), "{:?}", h.on_screen());
@@ -677,40 +677,72 @@ fn player_sees_version_refusal() {
     h.app.online.joined.pop().unwrap().session.close();
 }
 
-/// The GM's Players & invites panel: an online campaign
-/// (not served), a new invite with a character to give, its row, a new
-/// link, a revoke and a new campaign key, each through the panel's own
-/// buttons.
+/// An authority server of its own for a test (its own folder), with this
+/// app's device as its admin; returns its address.
+fn test_server(h: &mut Harness) -> (chummer_net::invite::ServerUrl, chummer_sync::server::Server) {
+    let dir = scratch().join(format!("server-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    let _ = std::fs::remove_dir_all(&dir);
+    let server = chummer_sync::server::Server::open(&dir, h.app.engine.clone(), None).expect("a server");
+    let me = h.app.online.secret().unwrap().public();
+    server.add_admin(me, "GM").unwrap();
+    let rt = h.app.online.handle();
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url: chummer_net::invite::ServerUrl = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+    rt.spawn(server.clone().serve(listener, std::future::pending()));
+    (url, server)
+}
+
+/// Frames until `cond` holds (or a minute passed).
+fn frames_until(h: &mut Harness, what: &str, cond: impl Fn(&Harness) -> bool) {
+    for _ in 0..1500 {
+        h.frames(1);
+        if cond(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    panic!("timed out waiting for {what}: {:?} {:?}", h.app.status, h.on_screen());
+}
+
+/// The test campaign, put online on a server of its own; the GM's
+/// session connected with its view of the campaign.
+fn online_campaign(h: &mut Harness) -> (std::path::PathBuf, chummer_sync::server::Server) {
+    let (url, server) = test_server(h);
+    let file = campaign_file();
+    h.app.open_campaign(&file);
+    {
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().put_online(online, engine, views, crate::gm_screen::online::Target::Server(url)).unwrap();
+    }
+    frames_until(h, "the campaign online", |h| h.app.gm.as_ref().unwrap().is_online());
+    assert!(h.app.gm.as_ref().unwrap().campaign.server.is_some(), "the file names the server");
+    let n = h.app.gm.as_ref().unwrap().campaign.members.len();
+    frames_until(h, "the GM's view", |h| gm_session(h).try_replica().is_some_and(|r| r.gm_state().is_some() && r.characters().count() == n));
+    (file, server)
+}
+
+fn gm_session(h: &Harness) -> chummer_sync::PlayerSession {
+    let key = h.app.gm.as_ref().unwrap().campaign.server.as_ref().unwrap().campaign.clone();
+    h.app.online.joined.iter().find(|c| c.gm && c.key == key).expect("the GM's session").session.clone()
+}
+
+fn invites(h: &Harness) -> Vec<chummer_sync::msg::InviteInfo> {
+    gm_session(h).try_replica().and_then(|r| r.gm_state().map(|g| g.invites.clone())).unwrap_or_default()
+}
+
+/// The GM puts a campaign online (on a server), then the Players tab: a
+/// new invite with its link, a new link, a revoke, each through the
+/// panel's own buttons. The members' characters are backed by the server
+/// and open as live tabs.
 #[test]
-fn players_and_invites_panel() {
+fn gm_puts_a_campaign_online_and_invites() {
     for kind in [ThemeKind::Dark, ThemeKind::Light] {
         let mut h = Harness::new(kind);
-        // A fresh campaign each round: the last round's online state
-        // (saved on a background thread at close) belongs to another one.
-        crate::bg::wait("save:authority", std::time::Duration::from_secs(60));
-        let file = campaign_file();
-        for ext in ["authority", "authority.journal", "invites"] {
-            let _ = std::fs::remove_file(file.with_extension(ext));
-        }
-        h.app.open_campaign(&file);
-        {
-            let App { gm, online, engine, views, .. } = &mut h.app;
-            gm.as_mut().unwrap().go_online(online, engine, views, false).unwrap();
-        }
-        crate::bg::wait("gm-go-online", std::time::Duration::from_secs(120));
-        for _ in 0..200 {
-            h.frames(1);
-            if h.app.gm.as_ref().unwrap().is_online() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(h.app.gm.as_ref().unwrap().is_online(), "{:?} {:?}", h.app.status, h.app.gm.as_ref().unwrap().online_error());
-        sizes(&mut h, FRAMES);
-        // The clicks at the wide size (in the narrow one the inspector
-        // reaches past the window's edge).
         h.size = WIDE;
-        h.frames(2);
+        let (_file, _server) = online_campaign(&mut h);
+        h.app.gm.as_mut().unwrap().drawer.tab = crate::gm_screen::drawer::DrawerTab::Players;
+        h.frames(3);
+        assert!(h.find_text("Connected to the campaign's server").is_some(), "{:?}", h.on_screen());
         assert!(h.find_text("No invites yet.").is_some(), "{:?}", h.on_screen());
         h.click_text("New invite…");
         h.frames(2);
@@ -718,134 +750,116 @@ fn players_and_invites_panel() {
         h.type_text("Anna");
         h.frames(1);
         h.click_text("Create link");
-        h.frames(2);
-        let invites: Vec<(String, chummer_net::invite::InviteId)> = h.app.gm.as_ref().unwrap().hosted().unwrap().host.authority().invites().values().map(|i| (i.label.clone(), i.id)).collect();
-        assert_eq!(invites.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Anna"]);
-        assert!(h.find_text("Link for Anna: send it to that player only.").is_some(), "{:?}", h.on_screen());
+        frames_until(&mut h, "the link", |h| h.find_text("Link for Anna: send it to that player only.").is_some());
+        frames_until(&mut h, "the invite in the GM's view", |h| invites(h).len() == 1);
+        assert_eq!(invites(&h).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Anna"]);
+        frames_until(&mut h, "its row", |h| h.find_text("waiting for the player").is_some());
         assert!(h.find_text("waiting for the player").is_some(), "{:?}", h.on_screen());
-        assert!(h.find_text("not used yet").is_some(), "{:?}", h.on_screen());
         // A new link (with its confirmation): the key changes.
-        let key = |h: &Harness| h.app.gm.as_ref().unwrap().hosted().unwrap().host.authority().invite(&invites[0].1).unwrap().key();
-        let before = key(&h);
+        let before = invites(&h)[0].member.clone();
         h.click_text("New link");
-        // (The question scrolls into view: let the scrolling finish.)
         h.frames(30);
         assert!(h.find_where(|t| t.starts_with("Give Anna a new link?")).is_some(), "{:?}", h.on_screen());
         h.click_text("New link");
-        h.frames(2);
-        assert_ne!(key(&h), before);
+        frames_until(&mut h, "a new key", |h| invites(h).first().is_some_and(|i| i.member != before));
         // Revoke, confirmed.
+        frames_until(&mut h, "the Revoke button", |h| h.find_text("Revoke").is_some());
         h.click_text("Revoke");
         h.frames(30);
         assert!(h.find_where(|t| t.starts_with("Revoke Anna?")).is_some(), "{:?}", h.on_screen());
         h.click_text("Revoke");
+        frames_until(&mut h, "the revoke", |h| invites(h).first().is_some_and(|i| i.revoked.is_some()));
+        frames_until(&mut h, "revoked on screen", |h| h.find_text("revoked").is_some());
+        // A member opens as a live tab.
+        let first = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+        h.app.open_member(first);
         h.frames(2);
-        let state = h.app.gm.as_ref().unwrap().hosted().unwrap().host.authority().invite(&invites[0].1).unwrap().state(0);
-        assert!(matches!(state, chummer_sync::invites::InviteState::Revoked { .. }), "{state:?}");
-        assert!(h.find_text("revoked").is_some(), "{:?}", h.on_screen());
-        // A new campaign key, after the explanation.
-        h.click_text("New campaign key…");
-        h.frames(3);
-        assert!(h.find_where(|t| t.starts_with("Make a new campaign key (now generation 0)?")).is_some(), "{:?}", h.on_screen());
-        h.click_text("New campaign key");
-        h.frames(2);
-        assert_eq!(h.app.gm.as_ref().unwrap().hosted().unwrap().host.authority().key_generation(), 1);
-        assert!(h.find_where(|t| t.starts_with("The campaign key is now generation 1")).is_some() || h.app.status.as_ref().is_some_and(|(m, _)| m.starts_with("The campaign key is now generation 1")), "{:?}", h.app.status);
+        assert!(h.app.views.iter().any(|v| v.campaign_member == Some(first) && v.doc().is_online()), "backed by the server");
+        assert!(h.find_text("Live").is_some(), "the tab says so: {:?}", h.on_screen());
         sizes(&mut h, FRAMES);
         assert!(h.app.close_campaign(true));
         h.frames(1);
     }
 }
 
-/// An online campaign (not served): a player's roll, as it arrives from
-/// their app, shows on the GM's Dice rolls tray with what it was rolled
-/// for and the player's name, on the encounter row and in the activity;
-/// the GM's own rolls stay private unless rolled openly ("Roll openly"
-/// next to the dice pools) or the campaign shows them.
+/// An online campaign: a player's roll reaches the GM's chat with the
+/// player's name; the GM asks her for a roll with /rr (completed by
+/// name), she answers, and the GM's request card shows her hits.
 #[test]
-fn workspace_gm_sees_player_rolls_and_shares_its_own() {
+fn gm_chat_with_a_player_and_a_roll_request() {
     use chummer_core::dice::RollRecord;
-    use chummer_sync::msg::{RollId, RollReport};
+    use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody};
     let mut h = Harness::new(ThemeKind::Dark);
     h.size = WIDE;
-    crate::bg::wait("save:authority", std::time::Duration::from_secs(60));
-    let file = campaign_file();
-    for ext in ["authority", "authority.journal", "invites"] {
-        let _ = std::fs::remove_file(file.with_extension(ext));
-    }
-    h.app.open_campaign(&file);
-    {
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().go_online(online, engine, views, false).unwrap();
-    }
-    crate::bg::wait("gm-go-online", std::time::Duration::from_secs(120));
-    for _ in 0..200 {
-        h.frames(1);
-        if h.app.gm.as_ref().unwrap().is_online() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(h.app.gm.as_ref().unwrap().is_online(), "{:?}", h.app.status);
+    let (_file, _server) = online_campaign(&mut h);
     let (pc, pc_name) = {
         let m = &h.app.gm.as_ref().unwrap().campaign.members[0];
         (m.id, m.name.clone())
     };
-    {
-        let App { gm, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().add_to_encounter(pc, views, true);
-    }
-    h.frames(2);
-
-    // Anna plays the first member and rolls on her Play screen.
-    let anna = chummer_net::SecretKey::generate().public();
-    let c = chummer_sync::hosted::character_id(pc);
-    let roll = RollRecord { at: chummer_core::campaign::now_ms(), label: "Longarms + Agility".into(), pool: 6, limit: Some(5), dice: vec![6, 5, 5, 2, 1, 3], ..Default::default() };
-    {
-        let host = &h.app.gm.as_ref().unwrap().hosted().unwrap().host;
-        let mut a = host.authority();
-        a.add_member(anna, chummer_net::invite::Role::Player, "Anna");
-        a.set_owner(&c, Some(anna));
-        let rep = RollReport { id: RollId { origin: [7; 16], seq: 1 }, character: Some(c.clone()), roll };
-        assert_eq!(a.submit_rolls(anna, vec![rep]).unwrap().0.len(), 1);
-    }
-    h.frames(3);
-    let gm = h.app.gm.as_ref().unwrap();
-    let got = gm.rolls().first().cloned().expect("the player's roll reached the GM screen");
-    assert_eq!((got.player.as_deref(), got.member, got.who.as_str()), (Some("Anna"), Some(pc), pc_name.as_str()));
-    assert_eq!(gm.last_roll(pc).map(|r| r.id.clone()), Some(got.id.clone()), "the encounter row's chip");
-    assert!(h.find_text("Longarms + Agility").is_some(), "the card says what it was rolled for: {:?}", h.on_screen());
-    assert!(h.find_where(|t| t.contains("rolled by Anna")).is_some(), "the card says whose roll: {:?}", h.on_screen());
-    let line = format!("{pc_name} (Anna): Longarms + Agility 6d6 → 3 hits");
-    assert!(h.find_where(|t| t.contains(&line)).is_some(), "the activity notes it: {:?}", h.on_screen());
-    assert!(h.find_where(|t| t.starts_with("Players roll on their own machines")).is_some(), "{:?}", h.on_screen());
-
-    // The GM's roll is private by default; "Roll openly" shares one.
-    let gm_rolls = |h: &Harness| h.app.gm.as_ref().unwrap().hosted().unwrap().host.authority().rolls().iter().filter(|r| r.author_role == chummer_net::invite::Role::Gm).map(|r| r.open).collect::<Vec<_>>();
-    // The card's Defense tile: left of the tray, above the result card.
-    let defense = |h: &mut Harness| {
-        let tray = h.find_text("Dice rolls").unwrap().left();
-        let tile = h.texts.iter().filter(|(t, r)| t == "Defense" && r.left() < tray).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the Defense tile");
-        h.click_at(tile.center());
-        h.frames(2);
+    let c = crate::gm_screen::online::character_id(pc);
+    // Anna, invited with the first member.
+    let rt = h.app.online.handle();
+    let gm = gm_session(&h);
+    let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+    let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+    let anna = {
+        let _g = rt.enter();
+        chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
     };
-    defense(&mut h);
-    assert_eq!(gm_rolls(&h), [false]);
-    h.click_where("Roll openly", |t| t.ends_with("Roll openly"));
-    h.frames(1);
-    assert!(h.app.gm.as_ref().unwrap().next_open());
-    defense(&mut h);
-    assert_eq!(gm_rolls(&h), [false, true], "the one rolled openly is shown to players");
-    assert!(!h.app.gm.as_ref().unwrap().next_open(), "for one roll");
-    // The setting: every roll shown.
-    h.click_text("Who sees rolls");
+    assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+    // The GM screen learns who plays it (the server gave it to Anna).
+    let anna_id = anna.replica().me().unwrap();
+    h.app.gm.as_mut().unwrap().campaign.member_mut(pc).unwrap().owner = Some(anna_id.to_string());
+    frames_until(&mut h, "Anna's character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
+    // Anna rolls on her Play screen.
+    let roll = RollRecord { at: chummer_core::campaign::now_ms(), label: "Longarms + Agility".into(), pool: 6, limit: Some(5), dice: vec![6, 5, 5, 2, 1, 3], ..Default::default() };
+    anna.roll_as(Some(c.clone()), None, roll, false, None);
+    frames_until(&mut h, "her roll in the GM's chat", |h| h.find_where(|t| t.starts_with("Longarms + Agility")).is_some());
+    let got = h.app.gm.as_ref().unwrap().rolls().iter().find(|r| r.rec.label == "Longarms + Agility").cloned().expect("the roll");
+    assert_eq!((got.player.as_deref(), got.member), (Some("Anna"), Some(pc)));
+    // /rr, completed with Tab.
+    h.click_text("Message, /r 2d6, /rr name roll…");
+    let first = pc_name.chars().take(3).collect::<String>();
+    h.type_text(&format!("/rr {first}"));
     h.frames(2);
-    h.click_text("Show my rolls to players");
+    h.key(Key::Tab, Modifiers::NONE);
+    h.type_text("Agil");
+    h.frames(2);
+    h.key(Key::Tab, Modifiers::NONE);
     h.frames(1);
-    let gm = h.app.gm.as_ref().unwrap();
-    assert!(gm.campaign.roll_settings.show_gm_rolls);
-    assert!(gm.hosted().unwrap().host.authority().roll_settings().show_gm_rolls, "the authority goes by it at once");
-    assert!(gm.next_open());
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(&mut h, "the request card", |h| h.find_text("Agility roll requested").is_some());
+    frames_until(&mut h, "Anna's request", |_| anna.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Request(_)))));
+    let seq = anna.replica().chat().iter().find(|l| matches!(l.body, ChatBody::Request(_))).unwrap().seq;
+    anna.roll_as(Some(c.clone()), None, RollRecord { at: chummer_core::campaign::now_ms(), label: "Agility".into(), pool: 4, dice: vec![6, 6, 2, 3], ..Default::default() }, false, Some(seq));
+    let answer = format!("{pc_name}: 2 hits");
+    frames_until(&mut h, "the answer on the card", |h| h.find_text(&answer).is_some());
+    sizes(&mut h, FRAMES);
+    anna.close();
+    assert!(h.app.close_campaign(true));
+}
+
+/// An offline campaign's chat: /r rolls dice with the usual notation,
+/// /sr a Shadowrun pool, /help lists the commands.
+#[test]
+fn gm_chat_offline_rolls() {
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.click_text("Message, /r 2d6, /rr name roll…");
+    h.type_text("/r 2d6 + 3");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.find_text("2d6 + 3").is_some(), "the expression: {:?}", h.on_screen());
+    h.click_text("Message, /r 2d6, /rr name roll…");
+    h.type_text("/sr 6 Perception");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(h.app.gm.as_ref().unwrap().rolls().first().map(|r| (r.rec.pool, r.rec.label.as_str())), Some((6, "Perception")));
+    assert!(h.find_where(|t| t.starts_with("hits · 6 dice")).is_some(), "{:?}", h.on_screen());
+    h.click_text("Message, /r 2d6, /rr name roll…");
+    h.type_text("/help");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.find_where(|t| t.starts_with("/r 3d6 + 2 rolls dice")).is_some(), "{:?}", h.on_screen());
     sizes(&mut h, FRAMES);
     assert!(h.app.close_campaign(true));
 }
@@ -866,9 +880,10 @@ fn in_encounter(h: &Harness, id: chummer_core::campaign::MemberId) -> bool {
     h.app.gm.as_ref().unwrap().campaign.encounters[0].has_member(id)
 }
 
-/// The leftmost text `name` (the roster is left of the board).
+/// The rightmost text `name` (the character drawer is right of the
+/// board).
 fn leftmost(h: &Harness, name: &str) -> Rect {
-    h.texts.iter().filter(|(t, _)| t.trim() == name).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("{name} on screen: {:?}", h.on_screen()))
+    h.texts.iter().filter(|(t, _)| t.trim() == name).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("{name} on screen: {:?}", h.on_screen()))
 }
 
 /// Workspace GM screen: drag an NPC from the roster onto the encounter
@@ -932,22 +947,25 @@ fn workspace_gm_add_rename_and_roll() {
     let gm = h.app.gm.as_ref().unwrap();
     assert_eq!(gm.rolls().len(), 1);
     let hits = gm.rolls()[0].roll.hits.to_string();
-    assert!(h.find_text("Dice rolls").is_some(), "the tray: {:?}", h.on_screen());
-    assert!(h.count(&hits) >= 2, "the card under the pools and the tray show the hits: {:?}", h.on_screen());
+    assert!(h.count(&hits) >= 2, "the card under the pools and the chat show the hits: {:?}", h.on_screen());
     assert!(h.find_where(|t| t.starts_with("hits · ")).is_some(), "{:?}", h.on_screen());
     assert!(h.app.close_campaign(true));
 }
 
-/// Workspace GM screen: F2 renames the selected roster member in place;
-/// the row menu adds it to the encounter.
+/// Workspace GM screen: the drawer row's menu renames a member in place
+/// and adds it to the encounter; a click opens it as a tab.
 #[test]
 fn workspace_gm_roster_rename_and_menu() {
     let (mut h, members) = gm_with_campaign(ThemeKind::Light);
     let (npc, npc_name) = members[2].clone();
+    // Right click: Rename (a click opens the character as a tab).
     let row = leftmost(&h, &npc_name);
-    h.click_at(row.center());
+    let rclick = |pressed| Event::PointerButton { pos: row.center(), button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![Event::PointerMoved(row.center())]);
+    h.frame(vec![rclick(true)]);
+    h.frame(vec![rclick(false)]);
     h.frames(1);
-    h.key(Key::F2, Modifiers::NONE);
+    h.click_where("Rename in the menu", |t| t.ends_with("Rename") && t.chars().count() > "Rename".len());
     h.frames(1);
     h.key(Key::A, Modifiers::COMMAND);
     h.type_text("Ganger Boss");
@@ -964,6 +982,11 @@ fn workspace_gm_roster_rename_and_menu() {
     h.click_where("Add to encounter in the menu", |t| t.ends_with("Add to encounter") && t.chars().count() > "Add to encounter".len());
     h.frames(1);
     assert!(in_encounter(&h, npc));
+    // A click opens it as a tab.
+    let row = leftmost(&h, "Ganger Boss");
+    h.click_at(row.center());
+    h.frames(2);
+    assert!(h.app.views.iter().any(|v| v.campaign_member == Some(npc)), "opened as a tab");
     assert!(h.app.close_campaign(true));
 }
 
@@ -2877,9 +2900,11 @@ fn workspace_gm_shotgun_choke() {
     use chummer_core::command::{Command, RecordRef};
     use chummer_core::play::choke::{self, Choke};
     let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    // Tall enough for the whole card below the party strip.
+    h.size = Vec2::new(1600.0, 1400.0);
     // Munin: the card lists the first five weapons, and Munin has two.
-    let (member, name) = members[0].clone();
-    h.click_at(leftmost(&h, &name).center());
+    let (member, _) = members[0].clone();
+    h.app.gm.as_mut().unwrap().select_member(member);
     h.frames(3);
     let purchase = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() };
     let doc = h.app.gm.as_mut().unwrap().test_doc_mut(member).expect("the member's character");
@@ -2890,6 +2915,11 @@ fn workspace_gm_shotgun_choke() {
     for code in ["N", "M", "W"] {
         assert!(near(&h, code).is_some(), "{code} on the shotgun's row: {:?}", h.on_screen());
     }
+    // The layout holds still (a panel that grew every frame moved the
+    // buttons under the pointer).
+    let before = near(&h, "M").unwrap();
+    h.frames(3);
+    assert_eq!(near(&h, "M"), Some(before), "the card does not move by itself");
     h.click_at(near(&h, "M").unwrap().center());
     h.frames(2);
     let doc = h.app.gm.as_mut().unwrap().test_doc_mut(member).unwrap();
@@ -3204,7 +3234,8 @@ fn knucks_campaign_file() -> (PathBuf, String) {
 
 fn gm_spec_marker(kind: ThemeKind) {
     let mut h = Harness::new(kind);
-    h.size = WIDE;
+    // Tall enough for the whole card below the party strip.
+    h.size = Vec2::new(1600.0, 1400.0);
     let (path, _) = knucks_campaign_file();
     h.app.open_campaign(&path);
     assert!(h.app.gm.is_some(), "{:?}", h.app.status);
@@ -3271,84 +3302,3 @@ fn contact_handle_menu_moves() {
     assert_eq!((after[n - 2].clone(), after[n - 1].clone()), (before[n - 1].clone(), before[n - 2].clone()), "the last contact moved up");
 }
 
-/// GM screen: a campaign that was online moves to an authority server
-/// (its files written, member tabs closed, the moved view in place of the
-/// GM screen, members not opened from the old roster), and comes back.
-#[test]
-fn campaign_moves_to_a_server_and_back() {
-    let mut h = Harness::new(ThemeKind::Dark);
-    h.size = WIDE;
-    let file = campaign_file();
-    for ext in ["authority", "authority.journal", "invites", "moved"] {
-        let _ = std::fs::remove_file(file.with_extension(ext));
-    }
-    h.app.open_campaign(&file);
-    {
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        assert!(!gm.as_ref().unwrap().can_move(), "never online: nothing to move yet");
-        gm.as_mut().unwrap().go_online(online, engine, views, false).unwrap();
-    }
-    crate::bg::wait("gm-go-online", std::time::Duration::from_secs(120));
-    for _ in 0..200 {
-        h.frames(1);
-        if h.app.gm.as_ref().unwrap().is_online() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(h.app.gm.as_ref().unwrap().can_move(), "{:?}", h.app.status);
-    let first = h.app.gm.as_ref().unwrap().campaign.members[0].id;
-    h.app.open_member(first);
-    h.frames(2);
-    assert!(h.app.views.iter().any(|v| v.campaign_member == Some(first)));
-
-    // Move it, through the dialog's button.
-    h.app.home = Some(Home::Campaign);
-    h.frames(2);
-    h.click_text("Move to a server…");
-    let out = file.with_extension("server");
-    let _ = std::fs::remove_dir_all(&out);
-    {
-        let f = h.app.gm.as_mut().unwrap().move_form.as_mut().expect("the dialog opened");
-        f.to = "table.example.org".into();
-        f.out = out.display().to_string();
-    }
-    h.frames(2);
-    h.click_text("Move");
-    h.frames(3);
-    assert_eq!(chummer_sync::hosted::moved_to(&file).as_deref(), Some("table.example.org"), "{:?}", h.app.status);
-    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2, "the authority and its host key");
-    assert!(h.app.views.iter().all(|v| v.campaign_member.is_none()), "member tabs closed");
-    assert!(h.find_where(|t| t.starts_with("Moved.")).is_some(), "the result: {:?}", h.on_screen());
-    h.click_text("Done");
-    h.frames(2);
-    assert!(h.find_text("Open it as GM").is_some() && h.find_text("Take back…").is_some(), "{:?}", h.on_screen());
-    h.app.open_member(first);
-    assert!(h.app.views.iter().all(|v| v.campaign_member.is_none()), "not from the old roster");
-
-    // Back.
-    let copy = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "authority")).unwrap();
-    {
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        let gm = gm.as_mut().unwrap();
-        // Nothing happened on the server: that takes a yes.
-        assert!(matches!(gm.take_back(online, engine, views, &copy, false), Err(crate::gm_screen::online::TakeBack::Unchanged)));
-        gm.take_back(online, engine, views, &copy, true).unwrap();
-    }
-    crate::bg::wait("gm-go-online", std::time::Duration::from_secs(120));
-    for _ in 0..200 {
-        h.frames(1);
-        if h.app.gm.as_ref().unwrap().is_online() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(chummer_sync::hosted::moved_to(&file), None);
-    assert!(h.app.gm.as_ref().unwrap().is_online(), "online here again: {:?}", h.app.status);
-    assert!(h.find_text("Open it as GM").is_none(), "the GM screen again");
-    // The roster's members are backed by the authority that came back.
-    h.app.open_member(first);
-    h.frames(2);
-    assert!(h.app.views.iter().any(|v| v.campaign_member == Some(first) && v.doc().is_online()));
-    let _ = std::fs::remove_dir_all(&out);
-}

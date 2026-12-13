@@ -48,17 +48,21 @@ pub(crate) struct GmRoll {
     pub rec: RollRecord,
     /// Worked out from `rec`.
     pub roll: dice::Roll,
+    /// The GM's roll request (its chat line) this roll answers.
+    pub request: Option<u64>,
+    /// Seen only by the GM (a private roll).
+    pub private: bool,
 }
 
 impl GmRoll {
     pub fn new(who: &str, member: Option<MemberId>, rec: RollRecord) -> GmRoll {
-        GmRoll { id: String::new(), who: who.to_owned(), member, player: None, open: false, waiting: false, roll: rec.outcome(), rec }
+        GmRoll { id: String::new(), who: who.to_owned(), member, player: None, open: false, waiting: false, roll: rec.outcome(), rec, request: None, private: false }
     }
 
     /// A roll of the campaign's roll log; `member` from its character.
     pub fn from_table(t: &chummer_sync::msg::TableRoll, player: Option<String>) -> GmRoll {
-        let member = t.character.as_ref().and_then(chummer_sync::hosted::member_id);
-        GmRoll { id: t.id.to_string(), player, open: t.open, ..GmRoll::new(&t.who, member, t.roll.clone()) }
+        let member = t.character.as_ref().and_then(super::online::member_id);
+        GmRoll { id: t.id.to_string(), player, open: t.open, request: t.request, private: !t.open && t.author_role == chummer_net::invite::Role::Player, ..GmRoll::new(&t.who, member, t.roll.clone()) }
     }
 
     pub fn from_logged(l: &LoggedRoll) -> GmRoll {
@@ -72,6 +76,11 @@ impl GmRoll {
 
     pub fn at(&self) -> i64 {
         self.rec.at
+    }
+
+    /// What names this roll for its animation (it runs once).
+    pub fn key(&self) -> (String, i64, u32) {
+        (self.id.clone(), self.rec.at, self.rec.pool)
     }
 
     /// Whose roll, with the player for a player's: "Raven (Anna)".
@@ -179,7 +188,8 @@ impl GmScreen {
         let mut roll = GmRoll::new(who, member, rec);
         if let Some(o) = &self.online {
             roll.open = self.next_open();
-            let t = o.hosted.host.gm_roll(member.map(chummer_sync::hosted::character_id), who, roll.open, roll.rec.clone());
+            let character = member.map(super::online::character_id);
+            let t = o.session.roll_as(character, Some(who.to_owned()), roll.rec.clone(), !roll.open, None);
             roll.id = t.id.to_string();
         }
         self.next_open = None;
@@ -188,6 +198,22 @@ impl GmScreen {
             self.push = None;
             self.spend_edge(member, views);
         }
+    }
+
+    /// A roll from the chat (`/sr`): `pool` dice for `who`, with a
+    /// limit, Edge (Rule of Six) and a label; `private` keeps it from the
+    /// players.
+    pub(crate) fn free_roll(&mut self, who: &str, label: &str, pool: u32, limit: Option<u32>, edge: bool, private: bool) {
+        let r = dice::roll(&mut self.rng, pool, edge, None);
+        let rec = RollRecord { at: chummer_core::campaign::now_ms(), label: label.to_owned(), pool, edge: None, rule_of_six: edge, limit, dice: r.dice, ..Default::default() };
+        let mut roll = GmRoll::new(who, None, rec);
+        roll.open = !private;
+        roll.private = private;
+        if let Some(o) = &self.online {
+            let t = o.session.roll_as(None, Some(who.to_owned()), roll.rec.clone(), private, None);
+            roll.id = t.id.to_string();
+        }
+        self.add_roll(roll);
     }
 
     /// Keeps a roll, newest arrival first: a play-by-post roll made
@@ -216,43 +242,7 @@ impl GmScreen {
         self.campaign.roll_settings = s;
         self.next_open = None;
         self.dirty = true;
-        if let Some(o) = &self.online {
-            o.hosted.host.authority().set_roll_settings(s);
-            o.hosted.host.changed();
-        }
-    }
-
-    /// Online: the rolls the authority took since the last call (the
-    /// players', and the GM's from before a restart), each kept once.
-    pub(crate) fn take_table_rolls(&mut self) {
-        let Some(o) = &self.online else { return };
-        let Some(a) = o.hosted.host.try_authority() else { return };
-        if a.roll_seq() == self.rolls_seq {
-            return;
-        }
-        let from = self.rolls_seq;
-        let new: Vec<GmRoll> = a
-            .rolls()
-            .iter()
-            .filter(|t| t.seq > from)
-            .map(|t| {
-                // The GM's name for the player (the invite's label).
-                let player = (t.author_role == chummer_net::invite::Role::Player).then(|| a.invite_of(&t.author).map(|i| i.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| t.author_name.clone()));
-                GmRoll::from_table(t, player)
-            })
-            .collect();
-        self.rolls_seq = a.roll_seq();
-        drop(a);
-        for mut r in new {
-            if self.rolls.iter().any(|x| x.id == r.id) {
-                continue;
-            }
-            // Its character's name as the roster has it now.
-            if let Some(m) = r.member.and_then(|m| self.campaign.member(m)) {
-                r.who = m.name.clone();
-            }
-            self.add_roll(r);
-        }
+        self.send_roll_settings();
     }
 
     /// The GM's rolls, newest first.
@@ -350,18 +340,6 @@ impl GmScreen {
 }
 
 /// The rolls of a list: the newest as a card, then rows (the Play
-/// screen's Table rolls).
-pub(crate) fn rolls_list(ui: &mut egui::Ui, lang: &Language, rolls: &[GmRoll]) {
-    let Some((newest, rest)) = rolls.split_first() else { return };
-    roll_card(ui, lang, newest, true);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    for r in rest.iter().take(LISTED) {
-        roll_row(ui, lang, r);
-    }
-}
-
-/// Next to the card's dice pools (online): "Roll openly", whether the
-/// next roll is shown to players, from [`GmScreen::open_state`]. Returns
 /// the new choice when it was changed (for [`GmScreen::set_next_open`]).
 pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (mut open, setting): (bool, bool)) -> Option<bool> {
     let label = format!("{} {}", icons::EYE, lang.tr("Roll openly"));
@@ -410,39 +388,7 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
                 ui.add(egui::Label::new(RichText::new(&r.who).size(12.0).color(ws.muted)).truncate());
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            for d in &r.roll.dice {
-                widgets::die_face(ui, *d);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let big = r.rec.score().unwrap_or(r.roll.hits as i32);
-            ui.label(widgets::mono(big.to_string(), 26.0, tone(r, &ws, ws.accent)));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let dice = lang.tr_fmt("{0} dice", &[&r.rec.dice_count()]);
-                let what = if r.rec.initiative.is_some() { lang.tr("initiative") } else { lang.tr("hits") };
-                let mut head = format!("{what} · {dice}");
-                if let Some(l) = r.rec.limit {
-                    head = format!("{head} · {}", lang.tr_fmt("Limit {0}", &[&l]));
-                }
-                ui.label(RichText::new(head).font(widgets::bold(12.5)).color(ws.text));
-                let detail = match r.rec.initiative {
-                    Some(b) => format!("{b} + {}d6", r.rec.dice.len()),
-                    None => lang.tr_fmt("{0} ones", &[&r.roll.ones]),
-                };
-                ui.label(RichText::new(detail).size(11.0).color(ws.muted));
-            });
-            if let Some(g) = r.glitch(lang) {
-                let color = tone(r, &ws, ws.muted);
-                let galley = ui.painter().layout_no_wrap(g, widgets::bold(11.5), ws.on_badge);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(galley.size().x + 14.0, 20.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, CornerRadius::same(10), color);
-                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ws.on_badge);
-            }
-        });
+        dice_block(ui, lang, r, 24.0);
         let edge = match r.rec.edge {
             Some(e) => Some(format!("{} · {}", lang.tr_fmt("Push the Limit +{0}", &[&e]), lang.tr("Rule of Six"))),
             None => r.rec.rule_of_six.then(|| lang.tr("Rule of Six")),
@@ -453,6 +399,40 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
                 ui.label(icons::icon(icons::LIGHTNING, 12.0, ws.accent));
                 ui.label(RichText::new(e).size(11.5).color(ws.accent));
             });
+        }
+    });
+}
+
+/// A pool roll's dice (animated the first time it shows), its result
+/// popping in, how many dice, the ones and the glitch banner.
+pub(crate) fn dice_block(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, size: f32) {
+    let ws = theme::ws(ui);
+    let key = r.key();
+    let n = r.rec.dice.len();
+    crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, size, r.at());
+    let settled = !crate::dice_anim::rolling(ui.ctx(), &key, n);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let big = r.rec.score().unwrap_or(r.roll.hits as i32);
+        crate::dice_anim::result(ui, &key, n, &big.to_string(), size + 4.0, tone(r, &ws, ws.accent), r.at());
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let dice = lang.tr_fmt("{0} dice", &[&r.rec.dice_count()]);
+            let what = if r.rec.initiative.is_some() { lang.tr("initiative") } else { lang.tr("hits") };
+            let mut head = format!("{what} · {dice}");
+            if let Some(l) = r.rec.limit {
+                head = format!("{head} · {}", lang.tr_fmt("Limit {0}", &[&l]));
+            }
+            ui.label(RichText::new(head).font(widgets::bold(12.0)).color(ws.text));
+            let detail = match r.rec.initiative {
+                Some(b) => format!("{b} + {}d6", r.rec.dice.len()),
+                None if settled => lang.tr_fmt("{0} ones", &[&r.roll.ones]),
+                None => lang.tr("rolling…"),
+            };
+            ui.label(RichText::new(detail).size(11.0).color(ws.muted));
+        });
+        if let Some(g) = r.glitch(lang) {
+            crate::dice_anim::banner(ui, &key, n, &g, tone(r, &ws, ws.muted), ws.on_badge, r.at());
         }
     });
 }

@@ -23,6 +23,17 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
+    /// Uniform in `0..n` (n > 0), without modulo bias.
+    pub fn below(&mut self, n: u32) -> u32 {
+        let n = u64::from(n.max(1));
+        let zone = u64::MAX - (u64::MAX % n);
+        loop {
+            let v = self.next_u64();
+            if v < zone {
+                return (v % n) as u32;
+            }
+        }
+    }
     /// Uniform in `1..=6`, without modulo bias.
     pub fn d6(&mut self) -> u8 {
         loop {

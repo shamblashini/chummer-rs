@@ -1,67 +1,76 @@
-//! The GM screen's online side: hosting the campaign, per-player invites
-//! and members ("Players & invites"), the authority's activity feed with
-//! Revert, and the mailbox.
+//! The GM screen's online side: putting the campaign on an authority
+//! server, per-player invites and members ("Players & invites"), the
+//! campaign's activity feed with Revert, and the table's rolls.
 //!
-//! A campaign becomes online the first time the GM hosts it (the
-//! authority sidecar is made next to the campaign file, see
-//! `chummer_sync::hosted`). From then on every member's character is
-//! backed by the authority ([`Backend::Gm`]), hosted or not: the GM's
-//! edits are logged and reach players live or through the mailbox.
+//! A campaign goes online once ("Put online…"): it is made on one of the
+//! GM's servers (or the server in this app) and every member's character
+//! is uploaded. From then on the campaign file names the server
+//! ([`chummer_core::campaign::ServerLink`]), and opening it connects the
+//! GM's session: every member's document is backed by it, every change
+//! goes to the server, which keeps the full history. The campaign file
+//! stays the GM's (roster, encounters, notes, a local copy of the
+//! characters).
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use chummer_core::campaign::MemberId;
+use chummer_core::campaign::{MemberId, ServerLink};
+use chummer_core::character::Character;
 use chummer_core::engine::Engine;
 use chummer_core::lang::Language;
-use chummer_net::invite::{InviteId, Role};
+use chummer_net::invite::{CampaignId, InviteId, InviteLink, MemberSecret, Role, ServerUrl};
 use chummer_net::EndpointId;
-use chummer_sync::hosted::{self, HostedCampaign, GM_OWNER};
-use chummer_sync::invites::InviteState;
-use chummer_sync::MailReport;
+use chummer_sync::msg::{self, AdminReply, AdminRequest, ClientMessage, ServerMessage, SharedPreset};
+use chummer_sync::{CharacterId, Event, PlayerSession};
 use eframe::egui::{self, Color32, RichText};
 
 use super::{FeedRow, GmScreen, Live, AUTHOR};
+use crate::doc::{Backend, Doc};
+use crate::online::Online;
+use crate::view::CharacterView;
 
-/// The job making the campaign at `path` online (`bg`).
-fn go_online_id(path: &std::path::Path) -> String {
-    format!("gm-go-online:{}", path.display())
+/// The Put online job of campaign `id` (`bg`).
+pub(crate) fn put_online_job(id: &chummer_core::campaign::CampaignId) -> String {
+    format!("gm-put-online:{id}")
 }
 
-/// What [`GmScreen::go_online`] made on its thread.
-type GoneOnline = Result<(HostedCampaign, hosted::Reconciled), String>;
+/// The server's character id of a member.
+pub fn character_id(m: MemberId) -> CharacterId {
+    CharacterId::new(m.to_string())
+}
+
+/// The member a server character id names.
+pub fn member_id(c: &CharacterId) -> Option<MemberId> {
+    c.0.parse().ok()
+}
+
+/// A member's owner as the campaign file has it (a player's device id).
+fn owner_of(m: &chummer_core::campaign::Member) -> Option<EndpointId> {
+    m.owner.as_deref().and_then(|o| o.parse().ok())
+}
 
 /// A player of an online campaign.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlayerRow {
     pub name: String,
-    /// The endpoint, in full (for the tooltip).
+    /// The device id, in full (for the tooltip).
     pub id: String,
     pub connected: bool,
 }
 
-/// A mailbox round: (read, applied, sent), or what went wrong.
-pub(crate) type MailResult = Result<(usize, usize, usize), String>;
-
 /// The online section, worked out for drawing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OnlineView {
-    /// Hosting now.
-    pub serving: bool,
-    /// The campaign is online (hosted at least once).
+    /// Connected to the campaign's server now.
+    pub connected: bool,
+    /// The campaign is online (on a server).
     pub online: bool,
-    /// While serving: the home relay, once connected.
-    pub relay: Option<Option<String>>,
+    /// The server's address (players reach it there).
+    pub server: Option<String>,
+    /// Why the server is not reachable, when it is not.
+    pub error: Option<String>,
     pub players: Vec<PlayerRow>,
-    pub mail_busy: bool,
-    /// The last mailbox round: when, and (read, applied, sent) or the error.
-    pub mail: Option<(String, MailResult)>,
-    /// Every invite and every member added by node id.
+    /// Every invite and every member added by device id.
     pub invites: Vec<InviteRow>,
-    /// The GM's relay mailbox: (messages waiting, puts refused today).
-    pub mailbox: Option<(u64, u64)>,
-    /// The campaign key's generation (0 until it is first changed).
-    pub key_generation: u32,
 }
 
 /// How long an unclaimed invite works.
@@ -112,7 +121,7 @@ pub(crate) struct InviteForm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowKey {
     Invite(InviteId),
-    /// A member the GM added by node id (no invite).
+    /// A member without an invite (another GM device).
     Member(EndpointId),
 }
 
@@ -120,10 +129,10 @@ pub(crate) enum RowKey {
 pub(crate) enum RowState {
     Unclaimed { expires: Option<String> },
     Expired,
-    /// By which device (short node id, with the player's own name) and when.
+    /// By which device and when.
     Claimed { by: String, on: String },
     Revoked { on: String },
-    /// Added by node id.
+    /// A member without an invite.
     Direct,
 }
 
@@ -133,7 +142,7 @@ pub(crate) struct InviteRow {
     /// The GM's name for the player ("Anna").
     pub label: String,
     pub state: RowState,
-    /// The node id in full (tooltip).
+    /// The device id in full (tooltip).
     pub node: Option<String>,
     pub connected: bool,
     pub last_seen: Option<String>,
@@ -141,8 +150,8 @@ pub(crate) struct InviteRow {
     pub characters: Vec<String>,
     /// The character they get on claiming.
     pub assign: Option<String>,
-    /// Mail from them waiting in the GM's mailbox.
-    pub waiting: u64,
+    /// The link's member key (to copy the link again).
+    pub member: Option<MemberSecret>,
 }
 
 /// A step that needs a yes first.
@@ -151,8 +160,6 @@ pub(crate) enum Confirm {
     Revoke(InviteId),
     Reissue(InviteId),
     Remove(RowKey),
-    /// A new GM campaign key.
-    RotateKey,
 }
 
 /// What the Players & invites list asked for (done after drawing).
@@ -160,7 +167,7 @@ enum InviteDo {
     OpenForm,
     CloseForm,
     Create,
-    Copy(InviteId),
+    Copy(String),
     Ask(Confirm),
     Do(Confirm),
     Cancel,
@@ -174,44 +181,37 @@ fn now_secs() -> u64 {
 fn when(secs: u64) -> String {
     crate::history_ui::short_time(secs as i64 * 1000)
 }
-use crate::doc::{Backend, Doc};
-use crate::online::{Online, GM_MAIL_EVERY};
-use crate::view::CharacterView;
 
-#[derive(Default)]
-struct MailState {
-    busy: bool,
-    /// When (Unix ms) and how the last round went.
-    last: Option<(i64, Result<MailReport, String>)>,
+/// Where to put a campaign online.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// One of the GM's servers.
+    Server(ServerUrl),
+    /// The server in this app.
+    ThisApp,
 }
 
+/// What putting a campaign online made: where it runs.
+pub(crate) type PutOnline = Result<ServerLink, String>;
+
 pub struct GmOnline {
-    pub hosted: HostedCampaign,
-    mail: Arc<Mutex<MailState>>,
-    mail_loop: Option<tokio::task::AbortHandle>,
+    pub session: PlayerSession,
+    pub link: InviteLink,
+    /// Where players reach the server (invite links).
+    public: ServerUrl,
     /// The New invite form, while open.
     form: Option<InviteForm>,
     /// The link just made (for whom, the link), with Copy.
     shown: Option<(String, String)>,
     /// A step waiting for a yes.
     confirm: Option<Confirm>,
-    /// Members and owners last reconciled.
+    /// The label of the invite being made or re-issued (for `shown`).
+    asked: Option<String>,
+    /// Members, owners and the name as last sent to the server.
     signature: Vec<(MemberId, Option<String>)>,
     name: String,
-}
-
-impl Drop for GmOnline {
-    fn drop(&mut self) {
-        if let Some(h) = self.mail_loop.take() {
-            h.abort();
-        }
-        // The last save on another thread (it may compress characters);
-        // the app waits for it at exit.
-        let host = self.hosted.host.clone();
-        if !crate::bg::run(format!("save:authority:{}", self.name), "Saving the campaign's online state…", move || host.save().map_err(|e| e.to_string())) {
-            let _ = self.hosted.host.save();
-        }
-    }
+    /// The replica's roll revision last taken.
+    rolls_rev: u64,
 }
 
 impl GmScreen {
@@ -223,84 +223,111 @@ impl GmScreen {
         self.online.is_some()
     }
 
-    /// Why the campaign could not go online, if it could not.
-    #[cfg(test)]
-    pub(crate) fn online_error(&self) -> Option<&str> {
-        self.online_error.as_deref()
-    }
-
-    /// The campaign's online state, once it is online.
-    #[cfg(test)]
-    pub(crate) fn hosted(&self) -> Option<&HostedCampaign> {
-        self.online.as_ref().map(|o| &o.hosted)
-    }
-
-    /// Make the campaign online (or reopen its sidecar): its characters
-    /// move into the authority and every member's document is backed by it.
-    /// Starts making the campaign online on another thread (loading or
-    /// making the authority compresses every character: seconds); the
-    /// next frames take it in ([`GmScreen::online_tick`]). With `serve`,
-    /// hosting starts once it is there.
-    pub fn go_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], serve: bool) -> Result<(), String> {
+    /// Connects the GM's session of a campaign that is on a server (the
+    /// file names it); every member's document is then backed by it.
+    pub fn go_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView]) -> Result<(), String> {
         if self.online.is_some() {
             return Ok(());
         }
-        let path = self.path.clone().ok_or_else(|| hosted::HostedError::NoFile.to_string())?;
-        if crate::bg::busy(&go_online_id(&path)) {
-            self.serve_when_online |= serve;
-            return Ok(());
+        let Some(s) = self.campaign.server.clone() else { return Ok(()) };
+        let url: ServerUrl = s.url.parse().map_err(|e| format!("The campaign's server address is not valid: {e}"))?;
+        let public: ServerUrl = if s.public_url.trim().is_empty() { url.clone() } else { s.public_url.parse().map_err(|e| format!("{e}"))? };
+        let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
+        // The server in this app: running again before the GM connects.
+        if net.local.is_none() && url.host().starts_with("127.0.0.1") {
+            let _ = net.start_local_server(engine);
         }
-        let secret = net.secret()?;
-        let engine = engine.clone();
-        let current: std::collections::BTreeMap<MemberId, chummer_core::character::Character> =
-            self.campaign.members.iter().filter_map(|m| super::doc_ref(&self.live, views, m.id).filter(|d| !d.is_online()).map(|d| (m.id, d.ch().clone()))).collect();
-        let campaign = self.campaign.clone();
-        let rt = net.handle();
-        crate::bg::run(go_online_id(&path), "Going online…", move || -> GoneOnline {
-            let _g = rt.enter();
-            let _s = crate::trace::span("go online (HostedCampaign::open)");
-            HostedCampaign::open(&campaign, &path, engine, secret, AUTHOR, |m| current.get(&m).cloned()).map_err(|e| e.to_string())
-        });
-        self.serve_when_online = serve;
+        let link = InviteLink { server: url, campaign, member: None };
+        let session = net.gm_session(&link, engine)?;
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX });
+        self.online_docs(engine, views);
         Ok(())
     }
 
-    /// The authority made by [`GmScreen::go_online`], once there (the app
-    /// asks every frame, whatever page is in front).
-    pub(crate) fn take_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView]) {
-        if self.online.is_some() {
-            return;
+    /// Puts the campaign on `target` (on another thread: it uploads every
+    /// character). [`GmScreen::take_put_online`] takes the answer.
+    pub(crate) fn put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], target: Target) -> Result<(), String> {
+        if self.campaign.server.is_some() {
+            return Err("The campaign is online already.".into());
         }
-        let Some(path) = self.path.clone() else { return };
-        let Some(r) = crate::bg::take::<GoneOnline>(&go_online_id(&path)) else { return };
-        let serve = std::mem::take(&mut self.serve_when_online);
-        let (h, rec) = match r {
-            Ok(x) => x,
-            Err(e) => {
-                self.online_error = Some(e);
-                return;
+        if self.path.is_none() {
+            return Err("Save the campaign first: the file keeps where it runs.".into());
+        }
+        let (url, public) = match target {
+            Target::Server(u) => (u.clone(), u),
+            Target::ThisApp => {
+                let u = net.start_local_server(engine)?;
+                (u.clone(), net.public_url(&u))
             }
         };
-        for (m, e) in rec.failed {
-            self.errors.insert(m, e);
-        }
-        h.adopt_owners(&mut self.campaign);
-        self.online = Some(GmOnline { hosted: h, mail: Default::default(), mail_loop: None, form: None, shown: None, confirm: None, signature: self.signature(), name: self.campaign.name.clone() });
-        crate::trace::time("online docs", || self.online_docs(engine, views));
-        if serve {
-            if let Err(e) = self.set_hosting(net, engine, views, true) {
-                self.online_error = Some(e);
-            }
-        }
+        let connect = net.connect_job(url.clone())?;
+        let rt = net.handle();
+        let id: CampaignId = self.campaign.id.to_string().parse().map_err(|e| format!("{e}"))?;
+        let name = self.campaign.name.clone();
+        let gm_name = net.display_name();
+        let roll_settings = self.campaign.roll_settings;
+        let chars: Vec<(MemberId, Character)> = self.campaign.members.iter().filter_map(|m| super::doc_ref(&self.live, views, m.id).map(|d| (m.id, d.ch().clone()))).collect();
+        let presets = presets_for(engine, chars.iter().map(|(_, c)| c));
+        crate::bg::run(put_online_job(&self.campaign.id), "Putting the campaign online…", move || -> PutOnline {
+            rt.block_on(async move {
+                let c = connect.await?;
+                if !c.is_admin() {
+                    return Err(format!("This device is not an admin of {}: add the server in Online Settings with its setup key.", url.host()));
+                }
+                c.server_request(chummer_net::wire::ServerRequest::CreateCampaign { id, name: name.clone() }).await.map_err(|e| e.to_string())?;
+                // Join as GM, then upload the characters and the presets.
+                let ask = |m: ClientMessage| {
+                    let c = &c;
+                    async move {
+                        let bytes = c.campaign(id, msg::encode(&m)).await.map_err(|e| e.to_string())?;
+                        match msg::decode::<ServerMessage>(&bytes).map_err(|e| e.to_string())? {
+                            ServerMessage::Error(e) => Err(e),
+                            ServerMessage::Denied(d) => Err(d.to_string()),
+                            other => Ok(other),
+                        }
+                    }
+                };
+                ask(ClientMessage::Join { name: if gm_name.is_empty() { AUTHOR.into() } else { gm_name }, have: Vec::new(), invite: None, builtins: Vec::new() }).await?;
+                if !presets.is_empty() {
+                    ask(ClientMessage::Admin(AdminRequest::SetPresets(presets))).await?;
+                }
+                ask(ClientMessage::Admin(AdminRequest::SetRollSettings(roll_settings))).await?;
+                for (m, ch) in chars {
+                    let snapshot = tokio::task::spawn_blocking(move || chummer_core::command::snapshot(&ch)).await.map_err(|e| e.to_string())?;
+                    ask(ClientMessage::Admin(AdminRequest::AddCharacter { id: character_id(m), owner: None, snapshot })).await?;
+                }
+                Ok(ServerLink { url: url.to_string(), public_url: if public == url { String::new() } else { public.to_string() }, campaign: id.to_string() })
+            })
+        });
+        Ok(())
     }
 
-    /// Every member's document backed by the authority.
+    /// A finished [`GmScreen::put_online`]: the file names the server, and
+    /// the GM's session connects.
+    pub(crate) fn take_put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView]) -> Option<Result<(), String>> {
+        let r = crate::bg::take::<PutOnline>(&put_online_job(&self.campaign.id))?;
+        Some(r.and_then(|link| {
+            self.campaign.server = Some(link);
+            self.dirty = true;
+            self.go_online(net, engine, views)
+        }))
+    }
+
+    /// Every member's document backed by the GM's session (those the
+    /// server has).
     fn online_docs(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView]) {
         let Some(o) = &self.online else { return };
-        let host = o.hosted.host.clone();
+        let session = o.session.clone();
+        let have: Vec<CharacterId> = match session.try_replica() {
+            Some(r) => r.characters().cloned().collect(),
+            None => return,
+        };
         for m in self.campaign.members.clone() {
-            let id = hosted::character_id(m.id);
-            let backend = || Backend::Gm { host: host.clone(), id: id.clone() };
+            let id = character_id(m.id);
+            if !have.contains(&id) {
+                continue;
+            }
+            let backend = || Backend::Player { session: session.clone(), id: id.clone() };
             if let Some(v) = views.iter_mut().find(|v| v.campaign_member == Some(m.id)) {
                 if !v.doc().is_online() {
                     if let Some(d) = Doc::online(backend(), engine.clone()) {
@@ -328,28 +355,66 @@ impl GmScreen {
         }
     }
 
-    /// Each frame: take roster and owner changes into the authority, and
-    /// let documents not on screen take what arrived.
-    pub(super) fn online_tick(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView]) {
-        self.take_online(net, engine, views);
-        // A claim gave a player a character: the campaign file says so too.
-        if let Some(o) = &mut self.online {
-            if o.hosted.adopt_owner_changes(&mut self.campaign) {
-                self.dirty = true;
-                o.signature = self.campaign.members.iter().map(|m| (m.id, m.owner.clone())).collect();
+    /// Each frame: what the server said, roster and owner changes to the
+    /// server, and documents not on screen take what arrived.
+    pub(super) fn online_tick(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView], status: &mut crate::pdf_ui::Status) {
+        if let Some(r) = self.take_put_online(net, engine, views) {
+            *status = Some(match r {
+                Ok(()) => ("The campaign is online. Invite your players from Players & invites.".into(), false),
+                Err(e) => (format!("Could not put the campaign online: {e}"), true),
+            });
+        }
+        let Some(o) = &mut self.online else { return };
+        // What the server answered.
+        let mut docs = false;
+        for ev in o.session.events() {
+            match ev {
+                Event::Admin(AdminReply::Invite { member, .. }) => {
+                    let link = InviteLink { server: o.public.clone(), campaign: o.link.campaign, member: Some(member) };
+                    o.shown = Some((o.asked.take().unwrap_or_default(), link.to_string()));
+                }
+                Event::Admin(AdminReply::Reverted { dropped, .. }) => {
+                    *status = Some(if dropped.is_empty() { ("Reverted.".into(), false) } else { (format!("Reverted; dropped: {}", dropped.join("; ")), false) });
+                }
+                Event::Error(e) => *status = Some((e, true)),
+                Event::Denied(d) => *status = Some((format!("The campaign's server refused: {d}"), true)),
+                Event::Membership | Event::Updated(_) | Event::Removed(_) => docs = true,
+                _ => {}
             }
         }
+        // The roster changed here: tell the server.
         let sig = self.signature();
-        let Some(o) = &mut self.online else { return };
-        if sig != o.signature || self.campaign.name != o.name {
-            let live = &self.live;
-            let current = |m: MemberId| super::doc_ref(live, views, m).filter(|d| !d.is_online()).map(|d| d.ch().clone());
-            let rec = o.hosted.reconcile(&self.campaign, current);
-            o.signature = sig;
-            o.name = self.campaign.name.clone();
-            for (m, e) in rec.failed {
-                self.errors.insert(m, e);
+        let o = self.online.as_mut().expect("online");
+        if (sig != o.signature || self.campaign.name != o.name) && o.session.is_online() {
+            {
+                let have: Vec<CharacterId> = o.session.try_replica().map(|r| r.characters().cloned().collect()).unwrap_or_default();
+                let old: std::collections::BTreeMap<MemberId, Option<String>> = o.signature.iter().cloned().collect();
+                for m in &self.campaign.members {
+                    let id = character_id(m.id);
+                    if !have.contains(&id) && !old.contains_key(&m.id) {
+                        if let Some(d) = super::doc_ref(&self.live, views, m.id) {
+                            let snapshot = chummer_core::command::snapshot(d.ch());
+                            o.session.admin_now(AdminRequest::AddCharacter { id, owner: owner_of(m), snapshot });
+                        }
+                    } else if old.get(&m.id).is_some_and(|ow| *ow != m.owner) {
+                        o.session.admin_now(AdminRequest::SetOwner { id, owner: owner_of(m) });
+                    }
+                }
+                for gone in old.keys().filter(|k| self.campaign.member(**k).is_none()) {
+                    o.session.admin_now(AdminRequest::RemoveCharacter(character_id(*gone)));
+                }
+                if self.campaign.name != o.name {
+                    o.session.admin_now(AdminRequest::SetName(self.campaign.name.clone()));
+                }
+                o.signature = sig;
+                o.name = self.campaign.name.clone();
+                docs = true;
             }
+        }
+        // Members whose character arrived since (or that a busy replica
+        // kept from being swapped before).
+        let local_left = self.live.values().any(|l| l.doc.as_ref().is_some_and(|d| !d.is_online())) || views.iter().any(|v| v.campaign_member.is_some() && !v.doc().is_online());
+        if docs || local_left {
             self.online_docs(engine, views);
         }
         for l in self.live.values_mut() {
@@ -363,162 +428,81 @@ impl GmScreen {
         self.take_table_rolls();
     }
 
-    pub fn serving(&self, net: &Online) -> bool {
-        self.online.as_ref().is_some_and(|o| net.host_node_if_started(o.hosted.secret()).is_some_and(|n| n.serving()))
-    }
-
-    /// Host online on or off.
-    pub fn set_hosting(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView], on: bool) -> Result<(), String> {
-        if !on {
-            self.serve_when_online = false;
-            if let Some(n) = self.online.as_ref().and_then(|o| net.host_node_if_started(o.hosted.secret())) {
-                n.stop_serving();
-            }
-            if let Some(o) = &mut self.online {
-                if let Some(h) = o.mail_loop.take() {
-                    h.abort();
-                }
-            }
-            return Ok(());
-        }
-        let Some(o) = self.online.as_mut() else {
-            // Hosting starts once the authority is ready.
-            return self.go_online(net, engine, views, true);
-        };
-        // The campaign's own node (its key is the campaign's address).
-        let node = net.host_node(o.hosted.secret())?;
-        node.serve(&o.hosted.host);
-        // A mailbox round now and every few minutes.
-        let (host, mail) = (o.hosted.clone(), o.mail.clone());
-        let task = net.spawn(async move {
-            loop {
-                mail_round(&node, &host, &mail).await;
-                let next = tokio::time::Instant::now() + GM_MAIL_EVERY;
-                loop {
-                    tokio::select! {
-                        _ = tokio::time::sleep_until(next) => break,
-                        // A live claim: the relay binds the invite's key to the device now.
-                        _ = host.host.mail_keys_changed() => {
-                            let _ = node.register_mail_keys(&host.host).await;
-                        }
-                    }
-                }
-            }
-        });
-        if let Some(old) = o.mail_loop.replace(task.abort_handle()) {
-            old.abort();
-        }
-        Ok(())
-    }
-
-    fn check_mail(&mut self, net: &mut Online) {
-        let Some(o) = &self.online else { return };
-        let node = match net.host_node(o.hosted.secret()) {
-            Ok(n) => n,
-            Err(e) => {
-                o.mail.lock().expect("poisoned").last = Some((chummer_core::campaign::now_ms(), Err(e)));
-                return;
-            }
-        };
-        let (host, mail) = (o.hosted.clone(), o.mail.clone());
-        net.spawn(async move { mail_round(&node, &host, &mail).await });
-    }
-
-    /// The campaign closes: stop serving it.
-    /// The settings presets changed (reloaded, or a campaign's arrived):
-    /// members recompute, and the players get the GM's changed presets.
-    pub fn settings_changed(&mut self) {
+    /// The settings presets changed: members recompute, and the server
+    /// gets the GM's presets again.
+    pub fn settings_changed(&mut self, engine: &Arc<Engine>) {
         self.resync();
         if let Some(o) = &self.online {
-            o.hosted.host.settings_changed();
+            let chars: Vec<Character> = self.live.values().filter_map(|l| l.doc.as_ref().map(|d| d.ch().clone())).collect();
+            let presets = presets_for(engine, chars.iter());
+            if !presets.is_empty() {
+                o.session.admin_now(AdminRequest::SetPresets(presets));
+            }
         }
     }
 
+    /// The campaign closes: its session ends.
     pub fn close_online(&mut self, net: &mut Online) {
-        if let Some(p) = &self.path {
-            // Going online still: its authority is dropped when it lands
-            // (saved, not served).
-            let _ = crate::bg::take::<GoneOnline>(&go_online_id(p));
+        if let Some(o) = self.online.take() {
+            net.close_gm_session(&o.link.campaign);
         }
-        if let Some(n) = self.online.as_ref().and_then(|o| net.host_node_if_started(o.hosted.secret())) {
-            n.stop_serving();
-        }
-        self.online = None;
         self.rolls_seq = 0;
     }
 
     /// What the online section shows.
-    pub(crate) fn online_view(&self, net: &Online) -> OnlineView {
-        let serving = self.serving(net);
-        let Some(o) = &self.online else { return OnlineView { serving, ..Default::default() } };
-        let node = net.host_node_if_started(o.hosted.secret());
-        let connected: Vec<chummer_net::EndpointId> = o.hosted.host.connected().into_iter().map(|(p, _)| p).collect();
-        let relay = match (&node, serving) {
-            (Some(n), true) => Some(n.home_relay().map(|r| r.to_string())),
-            _ => None,
-        };
-        let status = o.hosted.host.mailbox_status();
-        let waiting = |k: &chummer_net::PublicKey| status.as_ref().and_then(|s| s.by_key.iter().find(|(x, _)| x == k)).map(|(_, n)| *n).unwrap_or(0);
+    pub(crate) fn online_view(&self, _net: &Online) -> OnlineView {
+        let Some(o) = &self.online else { return OnlineView { online: self.campaign.server.is_some(), ..Default::default() } };
+        let connected = o.session.is_online();
+        let error = if connected { None } else { o.session.denied().map(|d| d.to_string()).or_else(|| o.session.last_error()) };
+        let mut v = OnlineView { connected, online: true, server: Some(o.public.to_string()), error, ..Default::default() };
+        let Some(r) = o.session.try_replica() else { return v };
+        let Some(g) = r.gm_state() else { return v };
         let now = now_secs();
-        let (players, invites, key_generation) = {
-            let a = o.hosted.host.authority();
-            let char_name = |c: &chummer_sync::CharacterId| hosted::member_id(c).and_then(|m| self.campaign.member(m)).map(|m| m.name.clone()).unwrap_or_else(|| c.to_string());
-            let plays = |node: &EndpointId| a.characters().filter(|c| a.owner(c) == Some(*node)).map(char_name).collect::<Vec<_>>();
-            let players: Vec<PlayerRow> = a
-                .members()
-                .iter()
-                .filter(|(id, _)| **id != a.gm())
-                .map(|(id, m)| PlayerRow { name: a.invite_of(id).map(|i| i.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| if m.name.is_empty() { id.fmt_short().to_string() } else { m.name.clone() }), id: id.to_string(), connected: connected.contains(id) })
-                .collect();
-            let mut list: Vec<&chummer_sync::invites::Invite> = a.invites().values().collect();
-            list.sort_by_key(|i| (i.created, i.label.clone()));
-            let mut rows: Vec<InviteRow> = list
-                .into_iter()
-                .map(|i| {
-                    let node = i.claimed.as_ref().map(|c| c.node);
-                    let member = node.and_then(|n| a.members().get(&n));
-                    let state = match i.state(now) {
-                        InviteState::Unclaimed { expires } => RowState::Unclaimed { expires: expires.map(when) },
-                        InviteState::Expired => RowState::Expired,
-                        InviteState::Claimed { node, at } => {
-                            let name = member.map(|m| m.name.clone()).filter(|n| !n.is_empty() && *n != i.label);
-                            RowState::Claimed { by: match name {
-                                Some(n) => format!("{n} ({})", node.fmt_short()),
-                                None => node.fmt_short().to_string(),
-                            }, on: when(at) }
-                        }
-                        InviteState::Revoked { at } => RowState::Revoked { on: when(at) },
-                    };
-                    InviteRow {
-                        key: RowKey::Invite(i.id),
-                        label: i.label.clone(),
-                        state,
-                        node: node.map(|n| n.to_string()),
-                        connected: node.is_some_and(|n| connected.contains(&n)),
-                        last_seen: member.and_then(|m| m.last_seen).map(when),
-                        characters: node.map(|n| plays(&n)).unwrap_or_default(),
-                        assign: i.assign.as_ref().map(char_name),
-                        waiting: waiting(&i.key()),
+        let char_name = |c: &CharacterId| member_id(c).and_then(|m| self.campaign.member(m)).map(|m| m.name.clone()).or_else(|| r.name(c).map(str::to_owned)).unwrap_or_else(|| c.to_string());
+        let plays = |node: &EndpointId| r.membership().map(|m| m.characters.iter().filter(|c| c.owner == Some(*node)).map(|c| char_name(&c.id)).collect::<Vec<_>>()).unwrap_or_default();
+        let me = r.me();
+        v.players = g.members.iter().filter(|m| m.role == Role::Player).map(|m| PlayerRow { name: m.name.clone(), id: m.id.to_string(), connected: m.online }).collect();
+        let mut list: Vec<&msg::InviteInfo> = g.invites.iter().collect();
+        list.sort_by_key(|i| (i.created, i.label.clone()));
+        v.invites = list
+            .into_iter()
+            .map(|i| {
+                let node = i.claimed.map(|(n, _)| n);
+                let member = node.and_then(|n| g.members.iter().find(|m| m.id == n));
+                let state = match (i.revoked, i.claimed, i.expires) {
+                    (Some(at), _, _) => RowState::Revoked { on: when(at) },
+                    (None, Some((n, at)), _) => {
+                        let name = member.map(|m| m.name.clone()).filter(|x| !x.is_empty() && *x != i.label);
+                        RowState::Claimed { by: name.map_or_else(|| n.fmt_short().to_string(), |x| format!("{x} ({})", n.fmt_short())), on: when(at) }
                     }
-                })
-                .collect();
-            rows.extend(a.members().iter().filter(|(id, m)| **id != a.gm() && m.invite.is_none()).map(|(id, m)| InviteRow {
-                key: RowKey::Member(*id),
-                label: if m.name.is_empty() { id.fmt_short().to_string() } else { m.name.clone() },
-                state: RowState::Direct,
-                node: Some(id.to_string()),
-                connected: connected.contains(id),
-                last_seen: m.last_seen.map(when),
-                characters: plays(id),
-                assign: None,
-                waiting: waiting(id),
-            }));
-            (players, rows, a.key_generation())
-        };
-        let m = o.mail.lock().expect("poisoned");
-        let mail = m.last.as_ref().map(|(at, r)| (crate::history_ui::short_time(*at), r.as_ref().map(|r| (r.fetched, r.handled, r.sent)).map_err(Clone::clone)));
-        let mailbox = status.map(|s| (s.waiting, s.refused_today));
-        OnlineView { serving, online: true, relay, players, mail_busy: m.busy, mail, invites, mailbox, key_generation }
+                    (None, None, Some(e)) if e <= now => RowState::Expired,
+                    (None, None, e) => RowState::Unclaimed { expires: e.map(when) },
+                };
+                InviteRow {
+                    key: RowKey::Invite(i.id),
+                    label: i.label.clone(),
+                    state,
+                    node: node.map(|n| n.to_string()),
+                    connected: member.is_some_and(|m| m.online),
+                    last_seen: member.and_then(|m| m.last_seen).map(when),
+                    characters: node.map(|n| plays(&n)).unwrap_or_default(),
+                    assign: i.assign.as_ref().map(char_name),
+                    member: Some(i.member.clone()),
+                }
+            })
+            .collect();
+        v.invites.extend(g.members.iter().filter(|m| m.invite.is_none() && Some(m.id) != me).map(|m| InviteRow {
+            key: RowKey::Member(m.id),
+            label: m.name.clone(),
+            state: RowState::Direct,
+            node: Some(m.id.to_string()),
+            connected: m.online,
+            last_seen: m.last_seen.map(when),
+            characters: plays(&m.id),
+            assign: None,
+            member: None,
+        }));
+        v
     }
 
     /// Opens the New invite form (the Invite buttons).
@@ -529,68 +513,23 @@ impl GmScreen {
         }
     }
 
-    /// After an invite changed: the relay learns the new set of keys at
-    /// once (a revoked key stops putting mail now).
-    fn register_soon(&self, net: &Online) {
-        let Some(o) = &self.online else { return };
-        let Some(node) = net.host_node_if_started(o.hosted.secret()) else { return };
-        if node.mailbox_id().is_none() {
-            return;
-        }
-        let host = o.hosted.host.clone();
-        // A failure shows with the next mailbox round, which registers too.
-        net.spawn(async move {
-            let _ = node.register_mail_keys(&host).await;
-        });
-    }
-
     /// Players & invites: one invite (link) per player, with its state and
-    /// actions, and the members added by node id.
+    /// actions.
     pub(crate) fn invites_ui(&mut self, ui: &mut egui::Ui, net: &mut Online, lang: &Language, status: &mut crate::pdf_ui::Status) {
         let Some(o) = &self.online else { return };
         let v = self.online_view(net);
         let (form, shown, confirm) = (o.form.clone(), o.shown.clone(), o.confirm);
+        let (public, campaign) = (o.public.clone(), o.link.campaign);
         let pal = crate::theme::ws(ui);
         let (muted, accent, error, text) = (pal.muted, pal.accent, pal.error, pal.text);
         let small = |t: String, c: Color32| RichText::new(t).size(11.5).color(c);
-        let button = |ui: &mut egui::Ui, glyph: &str, label: &str| -> egui::Response {
-            crate::workspace::widgets::button(ui, Some(glyph), label, crate::workspace::widgets::Look::Ghost, 22.0)
-        };
+        let button = |ui: &mut egui::Ui, glyph: &str, label: &str| -> egui::Response { crate::workspace::widgets::button(ui, Some(glyph), label, crate::workspace::widgets::Look::Ghost, 22.0) };
         let mut todo: Option<InviteDo> = None;
         let mut form = form;
 
         ui.label(small(lang.tr("Each player gets their own link. The first device that opens it joins as that player; the link then works for nobody else."), muted));
-        // New invite, and the campaign key (what the GM's mail to players
-        // is signed with) on the same line.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if form.is_none() && button(ui, crate::workspace::icons::USER_PLUS, &lang.tr("New invite…")).on_hover_text(lang.tr("A link for one player")).clicked() {
-                todo = Some(InviteDo::OpenForm);
-            }
-            if confirm != Some(Confirm::RotateKey)
-                && button(ui, crate::workspace::icons::KEY, &lang.tr("New campaign key…"))
-                    .on_hover_text(lang.tr_fmt("Campaign key: generation {0}. Only needed if the campaign key may be known to someone it should not.", &[&v.key_generation]))
-                    .clicked()
-            {
-                todo = Some(InviteDo::Ask(Confirm::RotateKey));
-            }
-        });
-        if confirm == Some(Confirm::RotateKey) {
-            ui.label(small(lang.tr_fmt("Make a new campaign key (now generation {0})?", &[&v.key_generation]), error));
-            ui.label(small(
-                lang.tr("Your mail to the players is signed with it. Make a new one only if the current one may be known to someone it should not. Players get the new key with their next sync, live or by mail; until then your mail to them is signed with the old one. Links not used yet keep working; after two new keys in a row, an unused older link only joins live (give that player a New link)."),
-                muted,
-            ));
-            ui.horizontal(|ui| {
-                let yes = lang.tr("New campaign key");
-                let go = crate::workspace::widgets::button(ui, None, &yes, crate::workspace::widgets::Look::Primary, 22.0);
-                if go.clicked() {
-                    todo = Some(InviteDo::Do(Confirm::RotateKey));
-                }
-                if button(ui, crate::workspace::icons::X, &lang.tr("Cancel")).clicked() {
-                    todo = Some(InviteDo::Cancel);
-                }
-            });
+        if form.is_none() && button(ui, crate::workspace::icons::USER_PLUS, &lang.tr("New invite…")).on_hover_text(lang.tr("A link for one player")).clicked() {
+            todo = Some(InviteDo::OpenForm);
         }
         if let Some(f) = form.as_mut() {
             let frame = crate::workspace::widgets::card_frame(&pal);
@@ -611,7 +550,7 @@ impl GmScreen {
                             f.assign = None;
                         }
                         for m in &self.campaign.members {
-                            let taken = hosted::owner_of(m).is_some();
+                            let taken = owner_of(m).is_some();
                             let name = if taken { format!("{} ({})", m.name, lang.tr("played")) } else { m.name.clone() };
                             if crate::combo::selectable_label(ui, f.assign == Some(m.id), name).clicked() {
                                 f.assign = Some(m.id);
@@ -630,8 +569,9 @@ impl GmScreen {
                     ui.end_row();
                 });
                 ui.horizontal(|ui| {
-                    let ok = !f.label.trim().is_empty();
+                    let ok = !f.label.trim().is_empty() && v.connected;
                     let create = ui.add_enabled_ui(ok, |ui| crate::workspace::widgets::button(ui, Some(crate::workspace::icons::LINK), &lang.tr("Create link"), crate::workspace::widgets::Look::Primary, 24.0)).inner;
+                    let create = if v.connected { create } else { create.on_disabled_hover_text(lang.tr("Not connected to the campaign's server")) };
                     if create.clicked() {
                         todo = Some(InviteDo::Create);
                     }
@@ -643,10 +583,7 @@ impl GmScreen {
         }
         if let Some((who, link)) = &shown {
             ui.label(small(lang.tr_fmt("Link for {0}: send it to that player only.", &[who]), accent));
-            // On its own line, as wide as the panel: the link is long and
-            // must not widen the panel.
             let mut t = link.clone();
-            // (Less the frame's margins, or the panel grows a little every frame.)
             ui.add(egui::TextEdit::singleline(&mut t).desired_width((ui.available_width() - 16.0).max(60.0)).font(egui::TextStyle::Monospace));
             ui.horizontal(|ui| {
                 if button(ui, crate::workspace::icons::COPY, &lang.tr("Copy")).clicked() {
@@ -693,7 +630,7 @@ impl GmScreen {
                 RowState::Expired => facts.push(lang.tr("expired before anyone used it")),
                 RowState::Claimed { by, on } => facts.push(lang.tr_fmt("joined from {0} on {1}", &[by, on])),
                 RowState::Revoked { on } => facts.push(lang.tr_fmt("revoked {0}", &[on])),
-                RowState::Direct => facts.push(lang.tr("added by node id")),
+                RowState::Direct => facts.push(lang.tr("GM device")),
             }
             if let (Some(seen), false) = (&row.last_seen, row.connected) {
                 facts.push(lang.tr_fmt("last seen {0}", &[seen]));
@@ -703,27 +640,23 @@ impl GmScreen {
             } else if let Some(a) = &row.assign {
                 facts.push(lang.tr_fmt("gets {0} on joining", &[a]));
             }
-            if row.waiting > 0 {
-                facts.push(lang.tr_fmt("{0} mailed changes waiting", &[&row.waiting]));
-            }
             ui.label(small(facts.join(" · "), muted));
             let here = |c: Confirm| confirm == Some(c);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                match row.key {
-                    RowKey::Invite(id) => {
-                        let live = !matches!(row.state, RowState::Revoked { .. } | RowState::Expired);
-                        if live && button(ui, crate::workspace::icons::COPY, &lang.tr("Copy link")).on_hover_text(lang.tr("The current link of this invite")).clicked() {
-                            todo = Some(InviteDo::Copy(id));
-                        }
-                        if button(ui, crate::workspace::icons::ARROWS_CLOCKWISE, &lang.tr("New link")).on_hover_text(lang.tr("For a new device: the old link and the device that used it stop working")).clicked() {
-                            todo = Some(InviteDo::Ask(Confirm::Reissue(id)));
-                        }
-                        if live && button(ui, crate::workspace::icons::PROHIBIT, &lang.tr("Revoke")).on_hover_text(lang.tr("Cut this player off: their link and device stop working")).clicked() {
-                            todo = Some(InviteDo::Ask(Confirm::Revoke(id)));
+                if let RowKey::Invite(id) = row.key {
+                    let live = !matches!(row.state, RowState::Revoked { .. } | RowState::Expired);
+                    if live && button(ui, crate::workspace::icons::COPY, &lang.tr("Copy link")).on_hover_text(lang.tr("The current link of this invite")).clicked() {
+                        if let Some(m) = &row.member {
+                            todo = Some(InviteDo::Copy(InviteLink { server: public.clone(), campaign, member: Some(m.clone()) }.to_string()));
                         }
                     }
-                    RowKey::Member(_) => {}
+                    if button(ui, crate::workspace::icons::ARROWS_CLOCKWISE, &lang.tr("New link")).on_hover_text(lang.tr("For a new device: the old link and the device that used it stop working")).clicked() {
+                        todo = Some(InviteDo::Ask(Confirm::Reissue(id)));
+                    }
+                    if live && button(ui, crate::workspace::icons::PROHIBIT, &lang.tr("Revoke")).on_hover_text(lang.tr("Cut this player off: their link and device stop working")).clicked() {
+                        todo = Some(InviteDo::Ask(Confirm::Revoke(id)));
+                    }
                 }
                 let remove = crate::workspace::widgets::icon_button(ui, crate::workspace::icons::TRASH, 22.0);
                 if remove.on_hover_text(lang.tr("Remove: take this player out of the campaign and the list")).clicked() {
@@ -738,13 +671,11 @@ impl GmScreen {
                 let (q, yes) = match c {
                     Confirm::Revoke(_) => (lang.tr_fmt("Revoke {0}? Their device is cut off at once and the link stops working.", &[&row.label]), lang.tr("Revoke")),
                     Confirm::Reissue(_) => (lang.tr_fmt("Give {0} a new link? The old link and the device that used it stop working; the new device gets their characters.", &[&row.label]), lang.tr("New link")),
-                    Confirm::Remove(_) | Confirm::RotateKey => (lang.tr_fmt("Remove {0} from the campaign? Their characters stay; give them to someone else.", &[&row.label]), lang.tr("Remove")),
+                    Confirm::Remove(_) => (lang.tr_fmt("Remove {0} from the campaign? Their characters stay; give them to someone else.", &[&row.label]), lang.tr("Remove")),
                 };
                 ui.label(small(q, error));
                 ui.horizontal(|ui| {
                     let go = crate::workspace::widgets::button(ui, None, &yes, crate::workspace::widgets::Look::Primary, 22.0);
-                    // Asked just now: bring the question into view (the
-                    // list may scroll).
                     let id = egui::Id::new("gm_invite_confirm_shown");
                     if ui.ctx().data(|d| d.get_temp::<Confirm>(id)) != Some(c) {
                         ui.ctx().data_mut(|d| d.insert_temp(id, c));
@@ -759,19 +690,10 @@ impl GmScreen {
                 });
             }
         }
-        if let Some((waiting, refused)) = v.mailbox {
-            ui.add_space(4.0);
-            let mut t = lang.tr_fmt("Mailbox: {0} waiting", &[&waiting]);
-            if refused > 0 {
-                t = format!("{t} · {}", lang.tr_fmt("{0} refused today (not from your players)", &[&refused]));
-            }
-            ui.label(small(t, muted));
-        }
         // Do it.
-        let node = self.online.as_ref().and_then(|o| net.host_node_if_started(o.hosted.secret()));
+        let labels: Vec<(RowKey, String)> = v.invites.iter().map(|r| (r.key, r.label.clone())).collect();
         let Some(o) = self.online.as_mut() else { return };
         o.form = form;
-        let mut changed = false;
         match todo {
             None => {}
             Some(InviteDo::OpenForm) => o.form = Some(InviteForm::default()),
@@ -781,171 +703,54 @@ impl GmScreen {
             Some(InviteDo::Ask(c)) => o.confirm = Some(c),
             Some(InviteDo::Create) => {
                 if let Some(f) = o.form.take() {
-                    let (_, link) = o.hosted.create_invite(f.label.trim(), f.assign.map(hosted::character_id), f.expires.at(now_secs()), node.as_deref());
-                    o.shown = Some((f.label.trim().to_owned(), link.to_string()));
-                    changed = true;
+                    o.asked = Some(f.label.trim().to_owned());
+                    o.session.admin_now(AdminRequest::CreateInvite { label: f.label.trim().to_owned(), assign: f.assign.map(character_id), expires: f.expires.at(now_secs()) });
                 }
             }
-            Some(InviteDo::Copy(id)) => {
-                if let Some(link) = o.hosted.invite_link(&id, node.as_deref()) {
-                    ui.ctx().copy_text(link.to_string());
-                    *status = Some((lang.tr("Invite link copied."), false));
-                }
+            Some(InviteDo::Copy(link)) => {
+                ui.ctx().copy_text(link);
+                *status = Some((lang.tr("Invite link copied."), false));
             }
             Some(InviteDo::Do(c)) => {
                 o.confirm = None;
-                let label = |id: &InviteId| o.hosted.host.authority().invite(id).map(|i| i.label.clone()).unwrap_or_default();
-                let r = match c {
-                    Confirm::Revoke(id) => o.hosted.revoke_invite(&id).map(|_| lang.tr_fmt("Revoked {0}.", &[&label(&id)])),
+                let label = |k: RowKey| labels.iter().find(|(x, _)| *x == k).map(|(_, l)| l.clone()).unwrap_or_default();
+                let msg = match c {
+                    Confirm::Revoke(id) => {
+                        o.session.admin_now(AdminRequest::RevokeInvite(id));
+                        lang.tr_fmt("Revoked {0}.", &[&label(RowKey::Invite(id))])
+                    }
                     Confirm::Reissue(id) => {
-                        let who = label(&id);
-                        o.hosted.reissue_invite(&id, None, node.as_deref()).map(|l| {
-                            o.shown = Some((who.clone(), l.to_string()));
-                            lang.tr_fmt("New link for {0}; the old one no longer works.", &[&who])
-                        })
+                        let who = label(RowKey::Invite(id));
+                        o.asked = Some(who.clone());
+                        o.session.admin_now(AdminRequest::ReissueInvite { id, expires: None });
+                        lang.tr_fmt("New link for {0}; the old one no longer works.", &[&who])
                     }
-                    Confirm::Remove(RowKey::Invite(id)) => {
-                        let who = label(&id);
-                        o.hosted.remove_invite(&id);
-                        Ok(lang.tr_fmt("Removed {0}.", &[&who]))
+                    Confirm::Remove(k @ RowKey::Invite(id)) => {
+                        o.session.admin_now(AdminRequest::RemoveInvite(id));
+                        lang.tr_fmt("Removed {0}.", &[&label(k)])
                     }
-                    Confirm::Remove(RowKey::Member(p)) => {
-                        o.hosted.remove_member(&p);
-                        Ok(lang.tr("Removed the player."))
-                    }
-                    Confirm::RotateKey => {
-                        let gen = o.hosted.rotate_campaign_key();
-                        Ok(lang.tr_fmt("The campaign key is now generation {0}; players get it with their next sync.", &[&gen]))
+                    Confirm::Remove(k @ RowKey::Member(p)) => {
+                        o.session.admin_now(AdminRequest::RemoveMember(p));
+                        lang.tr_fmt("Removed {0}.", &[&label(k)])
                     }
                 };
-                *status = Some(match r {
-                    Ok(m) => (m, false),
-                    Err(e) => (e, true),
-                });
-                changed = true;
+                *status = Some((msg, false));
             }
-        }
-        if changed {
-            self.register_soon(net);
-        }
-    }
-
-    /// Check the mailbox on the next frame.
-    pub(crate) fn ask_mail(&mut self) {
-        self.check_mail_later = true;
-    }
-
-    /// Where the campaign was moved, if it runs on an authority server.
-    pub(crate) fn moved_to(&self) -> Option<String> {
-        let mut m = self.moved.borrow_mut();
-        if m.0.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2)) {
-            *m = (Some(std::time::Instant::now()), self.path.as_deref().and_then(hosted::moved_to));
-        }
-        m.1.clone()
-    }
-
-    /// Read the moved marker again now (after moving or taking back).
-    pub(crate) fn moved_changed(&self) {
-        self.moved.borrow_mut().0 = None;
-    }
-
-    /// Whether it can move to a server: saved, and online once (it has
-    /// the authority to move).
-    pub(crate) fn can_move(&self) -> bool {
-        self.path.as_deref().is_some_and(|p| hosted::authority_path(p).exists())
-    }
-
-    /// Moves the campaign to an authority server ([`chummer_sync::server::export`]):
-    /// stops hosting, saves the authority, writes the server's files into
-    /// `out` and marks the campaign as moved to `to`.
-    pub(crate) fn move_to_server(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView], out: &Path, to: &str) -> Result<chummer_sync::server::Exported, String> {
-        let path = self.path.clone().ok_or_else(|| hosted::HostedError::NoFile.to_string())?;
-        if to.trim().is_empty() {
-            return Err("Name the server (for example its address), so you know where the campaign went.".into());
-        }
-        self.set_hosting(net, engine, views, false)?;
-        if let Some(o) = &self.online {
-            o.hosted.host.save().map_err(|e| e.to_string())?;
-        }
-        self.close_online(net);
-        // The roster's documents were backed by the authority that moves:
-        // drop them (taking the campaign back makes new ones).
-        for l in self.live.values_mut() {
-            if l.doc.as_ref().is_some_and(crate::doc::Doc::is_online) {
-                l.doc = None;
-            }
-        }
-        let gm = net.secret()?;
-        let name = net.display_name();
-        let name = if name.is_empty() { AUTHOR.to_owned() } else { name };
-        let r = chummer_sync::server::export(&path, &self.campaign, &gm, &name, engine, out, to).map_err(|e| e.to_string());
-        self.moved_changed();
-        r
-    }
-
-    /// The link the GM's app connects to the moved campaign with: its
-    /// address and no member key (the GM's node is a member); the
-    /// campaign key of the generation it moved with.
-    pub(crate) fn gm_link(&self, net: &mut Online) -> Result<chummer_net::invite::InviteLink, String> {
-        let gm = net.secret()?;
-        let id = hosted::campaign_id(&self.campaign);
-        let host = chummer_net::invite::derive_host_key(&gm, id);
-        let generation = self.path.as_deref().map(hosted::authority_path).and_then(|p| chummer_sync::Authority::load(&p).ok()).map_or(0, |a| a.key_generation());
-        let gm_key = chummer_net::invite::derive_campaign_key(&host, id, generation).public();
-        Ok(chummer_net::invite::InviteLink { host: host.public(), campaign: id, member: None, gm_key: Some(gm_key), relay: None })
-    }
-
-    /// Takes the campaign back from the server: `server_copy` is the
-    /// server's `<id>.authority` ([`chummer_sync::server::take_back`];
-    /// `anyway` for a copy with nothing newer than when it moved). The GM's
-    /// own connection to the server is left first (it would dial this app
-    /// next), then the campaign goes online here again.
-    pub(crate) fn take_back(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], server_copy: &Path, anyway: bool) -> Result<(), TakeBack> {
-        let path = self.path.clone().ok_or_else(|| TakeBack::Failed(hosted::HostedError::NoFile.to_string()))?;
-        let gm = net.secret().map_err(TakeBack::Failed)?;
-        let key = hosted::campaign_id(&self.campaign).to_string();
-        let joined = net.joined.iter().position(|c| c.key == key);
-        if let Some(i) = joined {
-            let r = net.joined[i].session.replica();
-            if r.characters().any(|c| !r.outbox(c).is_empty()) {
-                return Err(TakeBack::Failed("Your app still has changes for the server that it has not sent; let it sync with the server first.".into()));
-            }
-        }
-        match chummer_sync::server::take_back(&path, &self.campaign, &gm, engine, server_copy, anyway) {
-            Ok(()) => {}
-            Err(chummer_sync::server::MoveError::Unchanged) => return Err(TakeBack::Unchanged),
-            Err(e) => return Err(TakeBack::Failed(e.to_string())),
-        }
-        self.moved_changed();
-        if let Some(i) = joined {
-            net.leave(i);
-        }
-        self.go_online(net, engine, views, false).map_err(TakeBack::Failed)
-    }
-
-    /// Host online on or off; an error goes to the status line.
-    pub(crate) fn toggle_hosting(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView], on: bool, status: &mut crate::pdf_ui::Status) {
-        match self.set_hosting(net, engine, views, on) {
-            Ok(()) => self.online_error = None,
-            Err(e) => *status = Some((e, true)),
         }
     }
 
     /// The "Played by" row of the member fields (online campaigns).
     pub(super) fn owner_row(&mut self, ui: &mut egui::Ui, lang: &Language, id: MemberId) -> bool {
         let Some(o) = &self.online else { return false };
-        let players: Vec<(String, String)> = {
-            let a = o.hosted.host.authority();
-            a.members().iter().filter(|(_, m)| m.role == Role::Player).map(|(k, m)| (k.to_string(), if m.name.is_empty() { k.fmt_short().to_string() } else { m.name.clone() })).collect()
-        };
+        let players: Vec<(String, String)> = o.session.try_replica().and_then(|r| r.gm_state().map(|g| g.members.iter().filter(|m| m.role == Role::Player).map(|m| (m.id.to_string(), m.name.clone())).collect())).unwrap_or_default();
         let Some(m) = self.campaign.member_mut(id) else { return false };
-        let current = hosted::owner_of(m).map(|o| o.to_string());
+        let current = owner_of(m).map(|o| o.to_string());
         let label = current.as_ref().map(|c| players.iter().find(|(k, _)| k == c).map(|(_, n)| n.clone()).unwrap_or_else(|| c[..10].to_owned())).unwrap_or_else(|| lang.tr("GM (not shared)"));
         let mut changed = false;
         ui.label(lang.tr("Played by"));
         crate::combo::Combo::from_id_salt("gm_member_owner").selected_text(label).show_ui(ui, |ui| {
             if crate::combo::selectable_label(ui, current.is_none(), lang.tr("GM (not shared)")).clicked() && current.is_some() {
-                m.owner = Some(GM_OWNER.into());
+                m.owner = None;
                 changed = true;
             }
             for (k, n) in &players {
@@ -959,25 +764,15 @@ impl GmScreen {
         changed
     }
 
-    /// The activity feed of an online campaign: the authority's (every
+    /// The activity feed of an online campaign: the server's (every
     /// player's changes and the GM's, with authors; Revert on those that
     /// can be) and the GM's own notes, newest first. `None` offline.
     pub(super) fn online_rows(&self) -> Option<Vec<FeedRow>> {
         let o = self.online.as_ref()?;
-        let mut rows: Vec<FeedRow> = {
-            let a = o.hosted.host.authority();
-            a.feed()
-                .iter()
-                .rev()
-                .take(300)
-                .map(|f| {
-                    let l = crate::doc::gm_line(&a, f);
-                    FeedRow { at: f.at, who: f.character_name.clone(), text: l.text, refused: l.refused, note: false, revert: l.revert.map(|v| (f.character.clone(), v)) }
-                })
-                .collect()
-        };
-        // Members whose app speaks another version.
-        rows.extend(o.hosted.host.notices().into_iter().map(|n| FeedRow { at: n.at, who: String::new(), text: n.text, refused: true, note: false, revert: None }));
+        let r = o.session.try_replica()?;
+        let g = r.gm_state()?;
+        let oldest = |c: &CharacterId| g.revertible_from.iter().find(|(x, _)| x == c).map_or(u64::MAX, |(_, v)| *v);
+        let mut rows: Vec<FeedRow> = g.feed.iter().rev().take(300).map(|f| FeedRow { at: f.at, who: f.character_name.clone(), text: f.to_string(), refused: f.rejected.is_some(), note: false, revert: f.version.filter(|v| *v >= oldest(&f.character)).map(|v| (f.character.clone(), v)) }).collect();
         rows.extend(self.campaign.log.iter().rev().take(100).filter(|i| !i.author.is_empty() || i.member.is_none()).map(|i| {
             let who = i.member.and_then(|m| self.campaign.member(m)).map(|m| m.name.as_str()).unwrap_or("");
             let text = if who.is_empty() || i.description.contains(who) { i.description.clone() } else { format!("{who} {}", i.description) };
@@ -987,52 +782,69 @@ impl GmScreen {
         Some(rows)
     }
 
-    /// Revert: take a player's change back through the authority; later
-    /// changes are applied again on top. Returns true if it worked.
-    pub(crate) fn revert(&mut self, c: &chummer_sync::CharacterId, v: u64, views: &mut [CharacterView], status: &mut crate::pdf_ui::Status) -> bool {
+    /// Revert: take a change back on the server; later changes are applied
+    /// again on top. The answer arrives with the next frames.
+    pub(crate) fn revert(&mut self, c: &CharacterId, v: u64, _views: &mut [CharacterView], status: &mut crate::pdf_ui::Status) -> bool {
         let Some(o) = &self.online else { return false };
-        match o.hosted.host.gm_revert(c, v) {
-            Ok(r) => {
-                let mut msg = r.applied.accepted.description;
-                if !r.dropped.is_empty() {
-                    msg = format!("{msg} — dropped: {}", r.dropped.join("; "));
-                }
-                *status = Some((msg, false));
-                for v in views.iter_mut() {
-                    v.doc_mut().refresh();
-                }
-                true
-            }
-            Err(e) => {
-                *status = Some((e, true));
-                false
-            }
+        if !o.session.is_online() {
+            *status = Some(("Not connected to the campaign's server.".into(), true));
+            return false;
+        }
+        o.session.admin_now(AdminRequest::Revert { id: c.clone(), version: v });
+        true
+    }
+
+    /// Who sees which rolls, on the server too.
+    pub(crate) fn send_roll_settings(&self) {
+        if let Some(o) = &self.online {
+            o.session.admin_now(AdminRequest::SetRollSettings(self.campaign.roll_settings));
         }
     }
 
-    pub(super) fn take_mail_request(&mut self, net: &mut Online) {
-        if std::mem::take(&mut self.check_mail_later) {
-            self.check_mail(net);
+    /// The rolls the server sent since the last call (the players', and
+    /// the GM's own once taken), each kept once.
+    pub(crate) fn take_table_rolls(&mut self) {
+        let Some(o) = &mut self.online else { return };
+        let Some(r) = o.session.try_replica() else { return };
+        if r.rolls_rev() == o.rolls_rev {
+            return;
         }
+        o.rolls_rev = r.rolls_rev();
+        let names: std::collections::BTreeMap<EndpointId, String> = r.gm_state().map(|g| g.members.iter().map(|m| (m.id, m.name.clone())).collect()).unwrap_or_default();
+        let new: Vec<super::GmRoll> = r
+            .table_rolls()
+            .iter()
+            .map(|t| {
+                let player = (t.author_role == Role::Player).then(|| names.get(&t.author).cloned().filter(|l| !l.is_empty()).unwrap_or_else(|| t.author_name.clone()));
+                super::GmRoll::from_table(t, player)
+            })
+            .collect();
+        drop(r);
+        for mut r in new {
+            if self.rolls.iter().any(|x| x.id == r.id) {
+                continue;
+            }
+            if let Some(m) = r.member.and_then(|m| self.campaign.member(m)) {
+                r.who = m.name.clone();
+            }
+            self.rolls.insert(0, r);
+        }
+        self.rolls.sort_by_key(|r| std::cmp::Reverse(r.at()));
+        self.rolls.truncate(super::rolls::KEPT);
     }
 }
 
-async fn mail_round(node: &chummer_sync::Node, hosted: &HostedCampaign, mail: &Mutex<MailState>) {
-    mail.lock().expect("poisoned").busy = true;
-    // Invite changes made with `chummer-authority invite ...` meanwhile
-    // (reading and saving files: off the async threads).
-    let h = hosted.clone();
-    let _ = tokio::task::spawn_blocking(move || h.merge_invites()).await;
-    let r = node.sync_mail(&hosted.host).await.map_err(|e| e.to_string());
-    let mut m = mail.lock().expect("poisoned");
-    m.busy = false;
-    m.last = Some((chummer_core::campaign::now_ms(), r));
-}
-
-/// Why taking a campaign back did not happen.
-#[derive(Debug)]
-pub(crate) enum TakeBack {
-    /// The copy has nothing newer than when the campaign moved: ask first.
-    Unchanged,
-    Failed(String),
+/// The GM's own presets (not built-ins) the characters use, for the
+/// server.
+pub(crate) fn presets_for<'a>(engine: &Engine, chars: impl Iterator<Item = &'a Character>) -> Vec<SharedPreset> {
+    let lib = engine.settings();
+    let mut out: Vec<SharedPreset> = Vec::new();
+    for ch in chars {
+        let Some(p) = lib.find(&ch.field("settings")) else { continue };
+        if p.is_builtin() || out.iter().any(|o| o.key == p.key()) {
+            continue;
+        }
+        out.push(SharedPreset { key: p.key(), name: p.name(), hash: p.content_hash(), xml: Some(p.raw.to_xml_string()) });
+    }
+    out
 }

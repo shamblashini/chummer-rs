@@ -31,7 +31,7 @@ use super::{CharacterView, Tab};
 use crate::campaign_ui::{self, DamageForm};
 use crate::dice_ui::{DiceRoller, Outcome};
 use crate::doc::Backend;
-use crate::gm_screen::rolls::{self, GmRoll};
+use crate::gm_screen::rolls::GmRoll;
 use crate::pdf_ui::Status;
 use crate::theme;
 use crate::workspace::popout::{Panel as Block, PopKey, PopOuts};
@@ -75,7 +75,7 @@ impl Panel {
             Panel::Notes => "Session notes",
             Panel::Roller => "Dice Roller",
             Panel::Log => "Recent rolls",
-            Panel::Table => "Table rolls",
+            Panel::Table => "Campaign chat",
         }
     }
 
@@ -154,6 +154,17 @@ pub struct PlayState {
     /// The table's rolls as last read from the campaign replica, with the
     /// replica's roll revision.
     table: Option<(u64, Vec<GmRoll>)>,
+    /// Online: the next rolls are shown to the GM only.
+    pub roll_private: bool,
+    /// Online: the next roll only: private or not (a request's buttons).
+    pub next_private: Option<bool>,
+    /// Online: the GM's roll request (its chat line) the next roll
+    /// answers.
+    pub answering: Option<u64>,
+    /// The campaign chat's composer.
+    pub chat: crate::gm_screen::chat::ChatState,
+    /// The chat lines as last copied: (chat revision, lines, pending).
+    chat_lines: (u64, Vec<chummer_sync::msg::ChatLine>, usize),
 }
 
 /// A weapon's ammunition as its card shows it.
@@ -291,21 +302,13 @@ impl CharacterView {
         if new.is_empty() {
             return;
         }
-        let name = self.doc.display_name();
         for rec in new.iter().filter_map(|e| e.record()) {
-            match self.doc.backend() {
-                Some(Backend::Player { session, id }) => {
-                    if let Err(err) = session.roll_now(id, rec) {
-                        eprintln!("could not report the roll to the GM: {err}");
-                    }
-                }
-                // The GM rolling on a member's own tab: into the
-                // campaign's roll log like the GM screen's rolls.
-                Some(Backend::Gm { host, id }) => {
-                    let open = host.authority().roll_settings().show_gm_rolls;
-                    host.gm_roll(Some(id.clone()), &name, open, rec);
-                }
-                None => {}
+            if let Some(b) = self.doc.backend() {
+                // The GM rolling on a member's own tab: shown to the
+                // players only when the campaign shows the GM's rolls.
+                let private = b.is_gm() && !b.session().try_replica().and_then(|r| r.gm_state().map(|g| g.roll_settings.show_gm_rolls)).unwrap_or(false);
+                let private = private || self.play.next_private.take().unwrap_or(self.play.chat.private || self.play.roll_private);
+                b.session().roll_as(Some(b.id().clone()), None, rec, private, self.play.answering.take());
             }
         }
     }
@@ -416,7 +419,7 @@ impl CharacterView {
                 false
             }
             Panel::Table => {
-                self.play_table(ui, lang);
+                self.play_chat(ui, lang);
                 false
             }
         }
@@ -1167,12 +1170,16 @@ impl CharacterView {
         }
     }
 
-    /// The rolls at the table (online campaigns): ours (those not at the
-    /// GM's app yet marked), the GM's open ones and, when the GM allows
-    /// it, the other players', newest first.
-    fn play_table(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        let Some((session, _)) = self.player_session() else { return };
+    /// The campaign chat (online campaigns): what the table says and
+    /// rolls (ours, the GM's open ones and, when the GM allows it, the
+    /// other players'), the GM's roll requests with Roll buttons, and a
+    /// composer (text, /r, /sr; the lock sends to the GM only).
+    fn play_chat(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        use crate::gm_screen::chat::{self, ChatDo, ChatCtx};
+        use chummer_sync::msg::ChatBody;
+        let Some((session, me_char)) = self.player_session() else { return };
+        let mut mine = Vec::new();
+        let mut names = Vec::new();
         if let Some(r) = session.try_replica() {
             let rev = r.rolls_rev();
             if self.play.table.as_ref().map(|t| t.0) != Some(rev) {
@@ -1187,19 +1194,46 @@ impl CharacterView {
                     .collect();
                 list.extend(r.roll_outbox().iter().map(|p| {
                     let who = p.report.character.as_ref().and_then(|c| r.name(c)).unwrap_or_default();
-                    GmRoll { waiting: true, ..GmRoll::new(who, None, p.report.roll.clone()) }
+                    GmRoll { waiting: true, request: p.report.request, private: p.report.private, ..GmRoll::new(who, None, p.report.roll.clone()) }
                 }));
-                list.sort_by_key(|g| std::cmp::Reverse(g.at()));
                 self.play.table = Some((rev, list));
             }
-        }
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new(lang.tr("Your rolls go to the GM. Here: yours, the GM's open rolls, and the other players' when the GM allows it.")).size(11.5).color(ws.muted));
-        match self.play.table.as_ref().map(|t| t.1.as_slice()) {
-            Some(list) if !list.is_empty() => rolls::rolls_list(ui, lang, list),
-            _ => {
-                ui.label(RichText::new(lang.tr("No rolls at the table yet.")).size(11.5).color(ws.muted));
+            if r.chat_rev() != self.play.chat_lines.0 {
+                self.play.chat_lines = (r.chat_rev(), r.chat().iter().cloned().collect(), r.chat_outbox().len());
             }
+            if let Some(m) = r.membership() {
+                names = m.characters.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+                // Requests for this tab's character get buttons here.
+                mine = m.characters.iter().filter(|c| c.id == me_char).map(|c| (c.id.clone(), c.name.clone())).collect();
+            }
+        }
+        let rolls = self.play.table.as_ref().map(|t| t.1.clone()).unwrap_or_default();
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), targets: Vec::new(), mine, names };
+        let height = ui.available_height().clamp(260.0, 520.0);
+        let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
+        let private = self.play.chat.private;
+        match todo {
+            Some(ChatDo::Text(t)) => {
+                session.post(Some(me_char), private, ChatBody::Text(t));
+            }
+            Some(ChatDo::Expr(r)) => {
+                session.post(Some(me_char), private, ChatBody::Dice(r));
+            }
+            Some(ChatDo::Pool { pool, limit, edge, label }) => {
+                let keep = self.play.roller.rule_of_six;
+                self.play.roller.rule_of_six = edge;
+                self.play.roller.roll_as(&label, pool, limit);
+                self.play.roller.rule_of_six = keep;
+            }
+            Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
+                let t = chummer_core::roll_targets::resolve(&self.sheet, &key);
+                let pool = (t.as_ref().map_or(0, |t| t.pool) + modifier).max(0) as u32;
+                let limit = t.and_then(|t| t.limit).map(|l| l.max(0) as u32);
+                self.play.answering = Some(seq);
+                self.play.next_private = Some(private);
+                self.play.roller.roll_as(&label, pool, limit);
+            }
+            Some(ChatDo::Request { .. }) | None => {}
         }
     }
 

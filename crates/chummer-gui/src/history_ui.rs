@@ -104,26 +104,26 @@ fn earlier(ui: &mut egui::Ui, doc: &Doc, lang: &Language) {
 fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.add_enabled(false, egui::Button::new(lang.tr("Undo"))).on_disabled_hover_text(lang.tr(ONLINE_UNDO));
-        ui.add_enabled(false, egui::Button::new(lang.tr("Redo"))).on_disabled_hover_text(lang.tr(ONLINE_UNDO));
+        if ui.add_enabled(doc.can_undo(), egui::Button::new(lang.tr("Undo my last change"))).on_hover_text(lang.tr(ONLINE_UNDO)).clicked() {
+            changed |= doc.undo().is_some();
+        }
     });
     if let Some(s) = doc.sync_state() {
         let mode = match s.mode {
-            Some(SyncMode::Online) => lang.tr("Connected to the GM"),
-            Some(SyncMode::Mailbox) => lang.tr("The GM is offline: changes go through the mailbox"),
-            Some(SyncMode::Offline) => lang.tr("Offline: changes are kept until the GM or the mailbox can be reached"),
+            Some(SyncMode::Online) => lang.tr("Connected to the campaign's server: every change is saved there"),
+            Some(SyncMode::Offline) => lang.tr("Offline: changes are kept here and sent when the server can be reached"),
             None => lang.tr("Connecting…"),
         };
         ui.label(mode);
         if s.pending > 0 {
-            ui.weak(lang.tr_fmt("{0} changes not confirmed by the GM yet", &[&s.pending]));
+            ui.weak(lang.tr_fmt("{0} changes not saved on the server yet", &[&s.pending]));
         } else if s.mode == Some(SyncMode::Online) {
             ui.weak(lang.tr("All changes are synced."));
         }
         let refused = doc.refused();
         if !refused.is_empty() {
             ui.add_space(4.0);
-            ui.colored_label(ui.visuals().error_fg_color, lang.tr("The GM's app refused these changes:"));
+            ui.colored_label(ui.visuals().error_fg_color, lang.tr("The campaign refused these changes:"));
             for r in &refused {
                 ui.label(format!("• {}: {}", r.description, r.reason));
             }
@@ -131,9 +131,8 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
                 doc.dismiss_refused();
             }
         }
-    } else {
-        ui.weak(lang.tr("Every change to this character is logged in the campaign. Revert takes a change back (later changes that needed it are dropped)."));
     }
+    ui.weak(lang.tr("Every change saves itself on the campaign's server. Revert takes one change back (later changes that needed it are dropped); Back to this sets the character to how it was right after that change. Neither loses anything: each is a new change you can take back too."));
     ui.separator();
     let log = doc.log();
     if log.is_empty() {
@@ -144,6 +143,7 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
     if let Some(e) = ui.data(|d| d.get_temp::<String>(err_id)) {
         ui.colored_label(ui.visuals().error_fg_color, e);
     }
+    let mut act: Option<Result<String, String>> = None;
     egui::Grid::new("online_history").num_columns(3).striped(true).spacing([8.0, 3.0]).show(ui, |ui| {
         for l in log.iter().take(500) {
             ui.weak(short_time(l.at));
@@ -152,24 +152,54 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
             } else {
                 ui.label(&l.text);
             }
-            match l.revert {
-                Some(v) => {
+            ui.horizontal(|ui| {
+                if let Some(v) = l.revert {
                     if ui.small_button(lang.tr("Revert")).on_hover_text(lang.tr("Take this change back")).clicked() {
-                        match doc.revert(v) {
-                            Ok(_) => {
-                                changed = true;
-                                ui.data_mut(|d| d.remove::<String>(err_id));
-                            }
-                            Err(e) => ui.data_mut(|d| d.insert_temp(err_id, e)),
-                        }
+                        act = Some(doc.revert(v));
                     }
                 }
-                None => {
-                    ui.label("");
+                if let Some(v) = l.version {
+                    if ui.small_button(lang.tr("Back to this")).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
+                        act = Some(doc.restore(v));
+                    }
                 }
-            }
+            });
             ui.end_row();
         }
     });
+    // The server's history goes back to the character's first version.
+    ui.add_space(6.0);
+    match doc.server_history() {
+        None => {
+            if ui.button(lang.tr("Load the full history from the server")).clicked() {
+                doc.load_history(None);
+            }
+        }
+        Some(page) => {
+            ui.label(RichText::new(lang.tr("Full history (from the server)")).strong());
+            egui::Grid::new("server_history").num_columns(4).striped(true).spacing([8.0, 3.0]).show(ui, |ui| {
+                for e in &page.entries {
+                    ui.weak(format!("v{}", e.version));
+                    ui.weak(short_time(e.at));
+                    ui.label(format!("{}: {}", e.author_name, e.text));
+                    if ui.small_button(lang.tr("Back to this")).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
+                        act = Some(doc.restore(e.version));
+                    }
+                    ui.end_row();
+                }
+            });
+            if page.more && ui.button(lang.tr("Load more")).clicked() {
+                doc.load_history(page.entries.last().map(|e| e.version));
+            }
+        }
+    }
+    match act {
+        Some(Ok(_)) => {
+            changed = true;
+            ui.data_mut(|d| d.remove::<String>(err_id));
+        }
+        Some(Err(e)) => ui.data_mut(|d| d.insert_temp(err_id, e)),
+        None => {}
+    }
     changed
 }

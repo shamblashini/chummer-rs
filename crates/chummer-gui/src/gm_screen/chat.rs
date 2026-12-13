@@ -1,0 +1,622 @@
+//! The campaign chat: the GM screen's left column, and the Play screen's
+//! table panel on a player's online character.
+//!
+//! Messages are sent as typed; commands start with `/`:
+//! - `/r 3d6 + 34`, `/roll 2d20kh1`: a free roll in the usual notation;
+//! - `/sr 12`, `/sr 12 limit 4 edge`: a Shadowrun pool (hits on 5+);
+//! - `/rr Anna's Munin, Raven Agility +2 note`: (GM) asks the players of
+//!   those characters for a roll; names and roll types complete with Tab;
+//! - `/help`.
+//!
+//! The switch next to the field sends to everyone or to the GM only
+//! (private). The GM's roll requests reach only the players asked, as a
+//! card with Roll buttons (public or private).
+
+use chummer_core::dice_expr::{self, ExprRoll, Term};
+use chummer_core::lang::Language;
+use chummer_net::invite::Role;
+use chummer_sync::msg::{Audience, ChatBody, ChatLine, RollAsk};
+use chummer_sync::CharacterId;
+use eframe::egui::{self, Color32, RichText};
+
+use super::GmRoll;
+use crate::theme;
+use crate::workspace::{icons, widgets};
+
+/// A line the app keeps itself: offline rolls, help, refusals.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LocalLine {
+    pub at: i64,
+    pub who: String,
+    pub body: ChatBody,
+}
+
+/// The chat's composer and the lines kept locally.
+#[derive(Debug, Default)]
+pub(crate) struct ChatState {
+    pub text: String,
+    /// Send to the GM only.
+    pub private: bool,
+    pub local: Vec<LocalLine>,
+    /// The autocomplete choice highlighted.
+    pick: usize,
+    /// Sent texts, for Up/Down.
+    sent: Vec<String>,
+    back: Option<usize>,
+    /// Put the cursor at the end of the text (after a completion).
+    to_end: bool,
+}
+
+/// What the chat asks for (done by its owner).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ChatDo {
+    Text(String),
+    Expr(ExprRoll),
+    /// A Shadowrun pool.
+    Pool { pool: u32, limit: Option<u32>, edge: bool, label: String },
+    /// The GM asks these characters (by name) for a roll.
+    Request { characters: Vec<String>, key: String, label: String, modifier: i32, note: String },
+    /// A player answers request `seq` for `character`.
+    Answer { seq: u64, character: CharacterId, key: String, modifier: i32, label: String, private: bool },
+}
+
+/// What the chat shows and offers.
+pub(crate) struct ChatCtx<'a> {
+    pub lang: &'a Language,
+    /// The GM's chat (roll requests, every line).
+    pub gm: bool,
+    /// Lines go to a server (else they stay here).
+    pub online: bool,
+    pub lines: &'a [ChatLine],
+    /// The table's pool rolls (any order).
+    pub rolls: &'a [GmRoll],
+    /// Posts not taken by the server yet.
+    pub pending: usize,
+    /// Character names for `/rr` (the GM's players' characters first).
+    pub characters: Vec<String>,
+    /// Roll types for `/rr`: (key, label).
+    pub targets: Vec<(String, String)>,
+    /// Our own characters (a player's): requests naming them get Roll
+    /// buttons.
+    pub mine: Vec<(CharacterId, String)>,
+    /// Whose roll an answer to a request is (id -> name).
+    pub names: Vec<(CharacterId, String)>,
+}
+
+/// What `text` asks for; `Err` with what is wrong.
+pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if !t.starts_with('/') {
+        return Ok(Some(ChatDo::Text(t.to_owned())));
+    }
+    let (cmd, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+    let rest = rest.trim();
+    match cmd.to_ascii_lowercase().as_str() {
+        "/r" | "/roll" => {
+            if let Ok(n) = rest.parse::<u32>() {
+                return Ok(Some(ChatDo::Pool { pool: n.min(100), limit: None, edge: false, label: String::new() }));
+            }
+            dice_expr::roll(rest).map(|r| Some(ChatDo::Expr(r))).map_err(|e| e.to_string())
+        }
+        "/sr" | "/pool" | "/p" => {
+            let mut words = rest.split_whitespace();
+            let pool: u32 = words.next().and_then(|w| w.parse().ok()).ok_or("say how many dice: /sr 12")?;
+            let (mut limit, mut edge, mut label) = (None, false, Vec::new());
+            while let Some(w) = words.next() {
+                match w.to_ascii_lowercase().as_str() {
+                    "limit" | "l" => limit = words.next().and_then(|x| x.parse().ok()),
+                    "edge" | "e" | "!" => edge = true,
+                    _ => label.push(w),
+                }
+            }
+            Ok(Some(ChatDo::Pool { pool: pool.clamp(1, 100), limit, edge, label: label.join(" ") }))
+        }
+        "/rr" | "/request" => {
+            if !ctx.gm {
+                return Err("only the GM asks for rolls".into());
+            }
+            let (characters, after) = names_at(rest, &ctx.characters);
+            if characters.is_empty() {
+                return Err("name a character: /rr <character>, <character> <roll type>".into());
+            }
+            let after = after.trim();
+            let Some((key, label, tail)) = target_at(after, &ctx.targets) else {
+                return Err(format!("no roll type \"{after}\" (Tab lists them)"));
+            };
+            let mut tail = tail.trim();
+            let mut modifier = 0;
+            if let Some(m) = tail.split_whitespace().next().filter(|w| w.starts_with(['+', '-'])).and_then(|w| w.parse::<i32>().ok()) {
+                modifier = m;
+                tail = tail.split_once(char::is_whitespace).map_or("", |(_, r)| r).trim();
+            }
+            Ok(Some(ChatDo::Request { characters, key, label, modifier, note: tail.to_owned() }))
+        }
+        "/help" | "/?" => Err(HELP.into()),
+        other => Err(format!("unknown command {other} (/help lists them)")),
+    }
+}
+
+const HELP: &str = "/r 3d6 + 2 rolls dice (also 2d20kh1, d100) · /sr 12 [limit 4] [edge] rolls a Shadowrun pool · /rr <character>, <character> <roll type> [+2] [note] asks players for a roll (GM) · the lock sends to the GM only";
+
+/// The character names at the start of `s` (comma separated), longest
+/// match first; and what follows.
+fn names_at<'s>(s: &'s str, names: &[String]) -> (Vec<String>, &'s str) {
+    let mut sorted: Vec<&String> = names.iter().collect();
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let mut out = Vec::new();
+    let mut rest = s.trim_start();
+    while let Some(n) = sorted.iter().find(|n| rest.len() >= n.len() && rest.is_char_boundary(n.len()) && rest[..n.len()].eq_ignore_ascii_case(n) && rest[n.len()..].chars().next().is_none_or(|c| c == ',' || c.is_whitespace())) {
+        out.push((*n).clone());
+        rest = rest[n.len()..].trim_start();
+        match rest.strip_prefix(',') {
+            Some(r) => rest = r.trim_start(),
+            None => break,
+        }
+    }
+    (out, rest)
+}
+
+/// The roll type at the start of `s` (by label or key, longest first):
+/// key, label, and what follows.
+fn target_at<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(String, String, &'s str)> {
+    let mut best: Option<(usize, &(String, String))> = None;
+    for t in targets {
+        for cand in [&t.1, &t.0] {
+            let n = cand.len();
+            if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(cand) && s[n..].chars().next().is_none_or(char::is_whitespace) && best.is_none_or(|(b, _)| n > b) {
+                best = Some((n, t));
+            }
+        }
+    }
+    best.map(|(n, t)| (t.0.clone(), t.1.clone(), &s[n..]))
+}
+
+/// What Tab would complete the composer's text with: (what to show,
+/// the whole new text).
+pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
+    let lower = text.to_ascii_lowercase();
+    if text.starts_with('/') && !text.contains(char::is_whitespace) {
+        let cmds: &[&str] = if ctx.gm { &["/r ", "/sr ", "/rr ", "/help"] } else { &["/r ", "/sr ", "/help"] };
+        return cmds.iter().filter(|c| c.starts_with(&lower) && c.trim() != lower).map(|c| (c.trim().to_owned(), (*c).to_owned())).collect();
+    }
+    let Some(rest) = lower.strip_prefix("/rr ").map(|_| &text[4..]) else { return Vec::new() };
+    let (names, after) = names_at(rest, &ctx.characters);
+    let head_len = text.len() - after.len();
+    let head = &text[..head_len];
+    // Still typing a name: after "/rr " or after a comma.
+    let typing_name = names.is_empty() || head.trim_end().ends_with(',');
+    if typing_name {
+        let part = after.trim_start().to_ascii_lowercase();
+        let base = if head.trim_end().ends_with(',') { format!("{} ", head.trim_end()) } else { head.to_owned() };
+        return ctx.characters.iter().filter(|n| !names.contains(n) && n.to_ascii_lowercase().contains(&part)).take(8).map(|n| (n.clone(), format!("{base}{n} "))).collect();
+    }
+    let part = after.trim_start();
+    if target_at(part, &ctx.targets).is_some() {
+        return Vec::new();
+    }
+    let p = part.to_ascii_lowercase();
+    let base = format!("{} ", head.trim_end());
+    let mut list: Vec<(String, String)> = ctx.targets.iter().filter(|(k, l)| l.to_ascii_lowercase().starts_with(&p) || k.to_ascii_lowercase().contains(&p)).take(10).map(|(_, l)| (l.clone(), format!("{base}{l} "))).collect();
+    // Also offer another character.
+    if p.is_empty() {
+        list.insert(0, (",  another character".into(), format!("{},", head.trim_end())));
+    }
+    list
+}
+
+/// One thing the chat shows.
+enum Item<'a> {
+    Line(&'a ChatLine),
+    Roll(&'a GmRoll),
+    Local(&'a LocalLine),
+}
+
+impl Item<'_> {
+    fn at(&self) -> i64 {
+        match self {
+            Item::Line(l) => l.at,
+            Item::Roll(r) => r.at(),
+            Item::Local(l) => l.at,
+        }
+    }
+}
+
+fn clock(at: i64) -> String {
+    let t = crate::history_ui::short_time(at);
+    t.get(t.len().saturating_sub(5)..).unwrap_or("").to_owned()
+}
+
+/// The chat: lines (scrolling, newest at the bottom) and the composer.
+/// `height` is what it may use.
+pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, height: f32) -> Option<ChatDo> {
+    let ws = theme::ws(ui);
+    let lang = ctx.lang;
+    let mut todo = None;
+    let mut items: Vec<Item> = ctx.lines.iter().map(Item::Line).chain(ctx.rolls.iter().map(Item::Roll)).chain(st.local.iter().map(Item::Local)).collect();
+    items.sort_by_key(Item::at);
+    let composer = 96.0;
+    egui::ScrollArea::vertical().id_salt("chat_lines").auto_shrink(false).stick_to_bottom(true).max_height((height - composer).max(80.0)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.add_space(4.0);
+        if items.is_empty() {
+            ui.add_space(12.0);
+            ui.label(RichText::new(lang.tr("Nothing said yet. Type to talk; /r 2d6 rolls dice; /help lists the commands.")).size(11.5).color(ws.muted));
+        }
+        for it in &items {
+            match it {
+                Item::Line(l) => {
+                    if let Some(d) = line_ui(ui, l, ctx) {
+                        todo = Some(d);
+                    }
+                }
+                Item::Roll(r) => roll_ui(ui, r, lang),
+                Item::Local(l) => local_ui(ui, l, lang),
+            }
+        }
+        if ctx.pending > 0 {
+            ui.label(RichText::new(lang.tr_fmt("{0} sending…", &[&ctx.pending])).size(11.0).color(ws.muted));
+        }
+    });
+    ui.add_space(4.0);
+    if let Some(d) = composer_ui(ui, st, ctx) {
+        todo = Some(d);
+    }
+    todo
+}
+
+fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bool, lang: &Language) {
+    let ws = theme::ws(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let color = if role == Some(Role::Gm) { ws.accent } else { ws.text };
+        if role == Some(Role::Gm) {
+            ui.label(RichText::new("GM").font(widgets::bold(9.5)).color(ws.on_badge).background_color(ws.accent));
+        }
+        ui.add(egui::Label::new(RichText::new(who).font(widgets::bold(12.0)).color(color)).truncate());
+        if private {
+            ui.label(icons::icon(icons::LOCK, 11.0, ws.warning)).on_hover_text(lang.tr("Only the GM sees this"));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(clock(at)).size(10.5).color(ws.muted).monospace());
+        });
+    });
+}
+
+fn bubble(ui: &mut egui::Ui, tint: Option<Color32>, add: impl FnOnce(&mut egui::Ui)) {
+    let ws = theme::ws(ui);
+    let fill = tint.map_or(ws.raised, |t| t.gamma_multiply(0.10));
+    let stroke = tint.map_or(ws.divider, |t| t.gamma_multiply(0.45));
+    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.0_f32, stroke)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        add(ui);
+    });
+}
+
+fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx) -> Option<ChatDo> {
+    let ws = theme::ws(ui);
+    let lang = ctx.lang;
+    let private = l.audience == Audience::Gm;
+    let mut todo = None;
+    match &l.body {
+        ChatBody::System(t) => {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(format!("{t} · {}", clock(l.at))).size(11.0).color(ws.muted).italics());
+            });
+        }
+        ChatBody::Text(t) => bubble(ui, private.then_some(ws.warning), |ui| {
+            header(ui, &l.who, Some(l.author_role), l.at, private, lang);
+            ui.add(egui::Label::new(RichText::new(t).size(13.0).color(ws.text)).wrap());
+        }),
+        ChatBody::Dice(r) => bubble(ui, private.then_some(ws.warning), |ui| {
+            header(ui, &l.who, Some(l.author_role), l.at, private, lang);
+            expr_ui(ui, r, (l.id.origin, l.id.seq));
+        }),
+        ChatBody::Request(ask) => {
+            todo = request_ui(ui, l, ask, ctx);
+        }
+    }
+    todo
+}
+
+/// A free roll: the dice, the total, the breakdown.
+fn expr_ui(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy) {
+    let ws = theme::ws(ui);
+    let dice: Vec<(u32, u32, bool)> = r
+        .terms
+        .iter()
+        .flat_map(|t| match t {
+            Term::Dice { rolls, sides, .. } => {
+                let kept = t.kept();
+                rolls.iter().enumerate().map(|(i, v)| (*v, *sides, kept.contains(&i))).collect::<Vec<_>>()
+            }
+            Term::Number(_) => Vec::new(),
+        })
+        .collect();
+    ui.label(RichText::new(&r.expr).size(11.5).color(ws.muted).monospace());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let w = (ui.available_width() - 70.0).max(60.0);
+        ui.allocate_ui(egui::vec2(w, 0.0), |ui| {
+            crate::dice_anim::sum_dice(ui, key, &dice, 22.0, r.at);
+        });
+        crate::dice_anim::result(ui, key, dice.len(), &r.total().to_string(), 26.0, ws.accent, r.at).on_hover_text(r.breakdown());
+    });
+}
+
+/// A pool roll as a chat card.
+fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, lang: &Language) {
+    let ws = theme::ws(ui);
+    let tint = if r.private || (!r.open && r.player.is_none()) { Some(ws.warning) } else { None };
+    bubble(ui, tint, |ui| {
+        let who = match &r.player {
+            Some(p) if *p != r.who => format!("{} ({p})", r.who),
+            _ => r.who.clone(),
+        };
+        header(ui, &who, Some(if r.player.is_some() { Role::Player } else { Role::Gm }), r.at(), tint.is_some(), lang);
+        let mut what = r.label(lang);
+        if let Some(l) = r.rec.limit {
+            what = format!("{what} · {}", lang.tr_fmt("Limit {0}", &[&l]));
+        }
+        if r.request.is_some() {
+            what = format!("{what} · {}", lang.tr("asked by the GM"));
+        }
+        ui.label(RichText::new(what).size(11.5).color(ws.muted));
+        super::rolls::dice_block(ui, lang, r, 22.0);
+    });
+}
+
+fn local_ui(ui: &mut egui::Ui, l: &LocalLine, lang: &Language) {
+    let ws = theme::ws(ui);
+    match &l.body {
+        ChatBody::System(t) => {
+            ui.add(egui::Label::new(RichText::new(t).size(11.5).color(ws.muted).italics()).wrap());
+        }
+        ChatBody::Text(t) => bubble(ui, None, |ui| {
+            header(ui, &l.who, None, l.at, false, lang);
+            ui.add(egui::Label::new(RichText::new(t).size(13.0).color(ws.text)).wrap());
+        }),
+        ChatBody::Dice(r) => bubble(ui, None, |ui| {
+            header(ui, &l.who, None, l.at, false, lang);
+            expr_ui(ui, r, ("local", l.at));
+        }),
+        ChatBody::Request(_) => {}
+    }
+}
+
+/// A roll request: who must roll what, the answers so far, and (for the
+/// players asked) Roll buttons.
+fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> Option<ChatDo> {
+    let ws = theme::ws(ui);
+    let lang = ctx.lang;
+    let mut todo = None;
+    let answers: Vec<&GmRoll> = ctx.rolls.iter().filter(|r| r.request == Some(l.seq)).collect();
+    bubble(ui, Some(ws.accent), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(icons::icon(icons::DICE_FIVE, 15.0, ws.accent));
+            let mut title = lang.tr_fmt("{0} roll requested", &[&ask.label]);
+            if ask.modifier != 0 {
+                title = format!("{title} ({:+})", ask.modifier);
+            }
+            ui.label(RichText::new(title).font(widgets::bold(13.0)).color(ws.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(clock(l.at)).size(10.5).color(ws.muted).monospace());
+            });
+        });
+        let names: Vec<String> = ask.characters.iter().map(|c| ctx.names.iter().find(|(id, _)| id == c).map(|(_, n)| n.clone()).unwrap_or_else(|| c.to_string())).collect();
+        ui.label(RichText::new(lang.tr_fmt("for {0}", &[&names.join(", ")])).size(11.5).color(ws.muted));
+        if !ask.note.is_empty() {
+            ui.label(RichText::new(&ask.note).size(12.0).color(ws.text).italics());
+        }
+        for r in &answers {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(icons::icon(icons::CHECK, 12.0, ws.accent));
+                let hits = r.rec.score().unwrap_or(r.roll.hits as i32);
+                let mut t = format!("{}: {}", r.who, lang.tr_fmt("{0} hits", &[&hits]));
+                if r.private {
+                    t = format!("{t} ({})", lang.tr("private"));
+                }
+                ui.label(RichText::new(t).size(12.0).color(ws.text));
+            });
+        }
+        // Ours to roll.
+        for (id, name) in ctx.mine.iter().filter(|(id, _)| ask.characters.contains(id)) {
+            let done = answers.iter().any(|r| r.who == *name);
+            if done {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr_fmt("Roll for {0}", &[name]), widgets::Look::Primary, 26.0).on_hover_text(lang.tr("Everyone at the table sees the result")).clicked() {
+                    todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: false });
+                }
+                if widgets::button(ui, Some(icons::LOCK), &lang.tr("Private"), widgets::Look::Secondary, 26.0).on_hover_text(lang.tr("Only the GM sees the result")).clicked() {
+                    todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: true });
+                }
+            });
+        }
+        if ctx.gm && answers.len() < ask.characters.len() {
+            ui.label(RichText::new(lang.tr_fmt("waiting for {0}", &[&(ask.characters.len() - answers.len())])).size(11.0).color(ws.muted));
+        }
+    });
+    todo
+}
+
+fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<ChatDo> {
+    let ws = theme::ws(ui);
+    let lang = ctx.lang;
+    let mut todo = None;
+    let choices = completions(&st.text, ctx);
+    st.pick = st.pick.min(choices.len().saturating_sub(1));
+    // The suggestions, above the field.
+    if !choices.is_empty() {
+        egui::Frame::new().fill(ws.raised).stroke(egui::Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, (label, full)) in choices.iter().enumerate() {
+                let r = ui.add(egui::Button::selectable(i == st.pick, RichText::new(label).size(12.0)).min_size(egui::vec2(ui.available_width(), 20.0)));
+                if r.clicked() {
+                    st.text = full.clone();
+                    st.pick = 0;
+                    st.to_end = true;
+                    ui.memory_mut(|m| m.request_focus(egui::Id::new("chat_composer")));
+                }
+            }
+            ui.label(RichText::new(lang.tr("Tab completes · ↑↓ choose")).size(10.0).color(ws.muted));
+        });
+    }
+    let id = egui::Id::new("chat_composer");
+    // Keys the field would take, read first.
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (tab, up, down, enter) = if focused {
+        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Tab), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter) && !i.modifiers.shift))
+    } else {
+        (false, false, false, false)
+    };
+    if tab {
+        if let Some((_, full)) = choices.get(st.pick) {
+            st.text = full.clone();
+            st.pick = 0;
+            st.to_end = true;
+        }
+    }
+    if !choices.is_empty() {
+        if up {
+            st.pick = st.pick.saturating_sub(1);
+        }
+        if down {
+            st.pick = (st.pick + 1).min(choices.len() - 1);
+        }
+    } else if up && !st.sent.is_empty() {
+        let i = st.back.map_or(st.sent.len() - 1, |b| b.saturating_sub(1));
+        st.back = Some(i);
+        st.text = st.sent[i].clone();
+    } else if down {
+        if let Some(b) = st.back {
+            if b + 1 < st.sent.len() {
+                st.back = Some(b + 1);
+                st.text = st.sent[b + 1].clone();
+            } else {
+                st.back = None;
+                st.text.clear();
+            }
+        }
+    }
+    let mut send = false;
+    if std::mem::take(&mut st.to_end) {
+        // A completion: the cursor goes after it.
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let end = egui::text::CCursor::new(st.text.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), id);
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (glyph, tip, color) = if st.private { (icons::LOCK, lang.tr("Private: only the GM sees what you send (click for everyone)"), ws.warning) } else { (icons::GLOBE, lang.tr("Public: everyone at the table sees it (click for the GM only)"), ws.muted) };
+        if !ctx.gm || ctx.online {
+            let r = ui.add(egui::Button::new(icons::icon(glyph, 15.0, color)).min_size(egui::vec2(28.0, 28.0)).frame(false)).on_hover_text(tip);
+            if r.clicked() {
+                st.private = !st.private;
+            }
+        }
+        let w = ui.available_width() - 34.0;
+        let hint = if ctx.gm { lang.tr("Message, /r 2d6, /rr name roll…") } else { lang.tr("Message, /r 2d6, /sr 8…") };
+        let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).margin(egui::Margin::symmetric(8, 6)).lock_focus(true));
+        if tab {
+            // Tab completed: stay in the field.
+            r.request_focus();
+        }
+        if r.changed() {
+            st.back = None;
+        }
+        send |= enter && r.lost_focus();
+        send |= widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 28.0).on_hover_text(lang.tr("Send (Enter)")).clicked();
+        if send {
+            r.request_focus();
+        }
+    });
+    if st.private {
+        ui.label(RichText::new(lang.tr("Private: to the GM only")).size(10.5).color(ws.warning));
+    }
+    if send {
+        let text = std::mem::take(&mut st.text);
+        match parse(&text, ctx) {
+            Ok(Some(d)) => {
+                st.sent.push(text);
+                st.back = None;
+                todo = Some(d);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                st.text = if text.trim() == "/help" { String::new() } else { text };
+                st.local.push(LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(e) });
+            }
+        }
+    }
+    todo
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(lang: &Language) -> ChatCtx<'_> {
+        ChatCtx {
+            lang,
+            gm: true,
+            online: true,
+            lines: &[],
+            rolls: &[],
+            pending: 0,
+            characters: vec!["Munin".into(), "Raven Black".into(), "Raven".into()],
+            targets: vec![("attr:AGI".into(), "Agility".into()), ("test:defense".into(), "Defense".into()), ("skill:Pistols".into(), "Pistols".into())],
+            mine: Vec::new(),
+            names: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn commands() {
+        let lang = Language::default();
+        let c = ctx(&lang);
+        assert_eq!(parse("hoi", &c).unwrap(), Some(ChatDo::Text("hoi".into())));
+        assert_eq!(parse("  ", &c).unwrap(), None);
+        assert!(matches!(parse("/r 3d6 + 34", &c).unwrap(), Some(ChatDo::Expr(r)) if r.expr == "3d6 + 34"));
+        assert!(matches!(parse("/r 12", &c).unwrap(), Some(ChatDo::Pool { pool: 12, .. })));
+        assert_eq!(parse("/sr 9 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 9, limit: Some(4), edge: true, label: "Pistols".into() }));
+        assert!(parse("/r 3x6", &c).is_err());
+        assert_eq!(
+            parse("/rr Munin, raven black Agility +2 against 3 hits", &c).unwrap(),
+            Some(ChatDo::Request { characters: vec!["Munin".into(), "Raven Black".into()], key: "attr:AGI".into(), label: "Agility".into(), modifier: 2, note: "against 3 hits".into() })
+        );
+        assert_eq!(parse("/rr Raven Defense", &c).unwrap(), Some(ChatDo::Request { characters: vec!["Raven".into()], key: "test:defense".into(), label: "Defense".into(), modifier: 0, note: String::new() }));
+        assert!(parse("/rr Nobody Agility", &c).is_err());
+        assert!(parse("/rr Munin Juggling", &c).is_err());
+        let player = ChatCtx { gm: false, ..ctx(&lang) };
+        assert!(parse("/rr Munin Agility", &player).is_err(), "players do not ask for rolls");
+        assert!(parse("/nope", &c).is_err());
+    }
+
+    #[test]
+    fn tab_completes_names_then_roll_types() {
+        let lang = Language::default();
+        let c = ctx(&lang);
+        assert!(completions("/r", &c).iter().any(|(l, f)| l == "/rr" && f == "/rr "));
+        let names = completions("/rr Rav", &c);
+        assert_eq!(names.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Raven Black", "Raven"]);
+        assert_eq!(names[0].1, "/rr Raven Black ");
+        let types = completions("/rr Munin Ag", &c);
+        assert_eq!(types, vec![("Agility".to_owned(), "/rr Munin Agility ".to_owned())]);
+        let more = completions("/rr Munin, ", &c);
+        assert!(more.iter().all(|(l, _)| l != "Munin"), "a name is not offered twice");
+        assert!(more.iter().any(|(_, f)| f == "/rr Munin, Raven "), "{more:?}");
+        assert!(completions("/rr Munin Agility ", &c).is_empty());
+        assert!(completions("hello", &c).is_empty());
+    }
+}

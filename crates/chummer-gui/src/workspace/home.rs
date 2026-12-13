@@ -533,7 +533,6 @@ impl App {
             drop(r);
             let (glyph, mut state, color) = match c.session.last_mode() {
                 Some(SyncMode::Online) => (icons::CLOUD_CHECK, lang.tr("Online"), ws.accent),
-                Some(SyncMode::Mailbox) => (icons::ENVELOPE_SIMPLE, lang.tr("Via mailbox"), ws.warning),
                 Some(SyncMode::Offline) => (icons::CLOUD_SLASH, lang.tr("Offline"), ws.muted),
                 None => (icons::CLOUD_ARROW_UP, lang.tr("Connecting…"), ws.muted),
             };

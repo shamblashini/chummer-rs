@@ -1,5 +1,5 @@
-//! Dice rolls at the table: players' rolls reaching the authority (live
-//! and by mail, once each), who is sent which, and the bounded roll log
+//! Dice rolls at the table: players' rolls reaching the authority (once
+//! each), who is sent which, private rolls, and the bounded roll log
 //! across saves. Messages passed by hand, as in `sync.rs`.
 
 use std::path::Path;
@@ -11,8 +11,7 @@ use chummer_core::dice::RollRecord;
 use chummer_core::engine::Engine;
 use chummer_net::invite::{CampaignId, Role};
 use chummer_net::{EndpointId, SecretKey};
-use chummer_sync::mail::{self, Inbox};
-use chummer_sync::msg::{ClientMessage, MailMessage, ServerMessage, TableRoll};
+use chummer_sync::msg::{ClientMessage, ServerMessage, TableRoll};
 use chummer_sync::{Authority, CharacterId, Event, Replica};
 
 fn engine() -> &'static Arc<Engine> {
@@ -90,7 +89,7 @@ fn answer(auth: &mut Authority, peer: EndpointId, msg: ClientMessage) -> ServerM
 }
 
 #[test]
-fn a_player_roll_reaches_the_gm_once_live_and_by_mail() {
+fn a_player_roll_reaches_the_gm_once() {
     let mut t = table();
     let rep = t.r1.roll(&t.c1, pistols(vec![6, 5, 5, 1, 2, 3, 6, 6])).unwrap();
     assert_eq!(t.r1.roll_outbox().len(), 1);
@@ -114,22 +113,11 @@ fn a_player_roll_reaches_the_gm_once_live_and_by_mail() {
     assert_eq!(logged.roll.label, "Pistols · Ares Predator V");
     assert_eq!(logged.roll.outcome().hits, 5, "worked out from the dice, capped by the limit");
 
-    // By mail: chunked, reassembled, delivered twice (a replayed mailbox),
-    // logged once.
+    // Sent twice (a reconnect before the answer came): logged once.
     let rep2 = t.r1.roll(&t.c1, RollRecord { label: "Soak".into(), pool: 3, dice: vec![1, 1, 2], ..Default::default() }).unwrap();
-    let unmailed = t.r1.unmailed_rolls();
-    assert_eq!(unmailed.len(), 1);
-    t.r1.mark_rolls_mailed(&[rep2.id]);
-    assert!(t.r1.unmailed_rolls().is_empty(), "mailed once");
-    let mail = MailMessage::Client(ClientMessage::Rolls(unmailed));
+    let m = t.r1.rolls_message().expect("a roll to send");
     for _ in 0..2 {
-        let mut inbox = Inbox::default();
-        let mut got = None;
-        for b in mail::split(&mail, mail::MIN_BLOB_LIMIT) {
-            got = inbox.accept(t.p1, &b).unwrap();
-        }
-        let Some(MailMessage::Client(m)) = got else { panic!("reassembled") };
-        let reply = answer(&mut t.auth, t.p1, m);
+        let reply = answer(&mut t.auth, t.p1, m.clone());
         assert_eq!(taken(&reply), [rep2.id]);
         t.r1.handle(engine(), reply);
     }
@@ -150,6 +138,25 @@ fn a_player_roll_reaches_the_gm_once_live_and_by_mail() {
     let (taken, _) = t.auth.submit_rolls(t.p1, vec![bad.clone(), theirs.clone()]).unwrap();
     assert_eq!(taken, [bad.id, theirs.id]);
     assert_eq!(t.auth.rolls().len(), 2);
+}
+
+#[test]
+fn private_rolls_reach_only_the_gm() {
+    let mut t = table();
+    let gm = t.auth.gm();
+    let gm_dev = id();
+    t.auth.add_member(gm_dev, Role::Gm, "GM's laptop");
+    let secret = t.r1.roll_as(Some(t.c1.clone()), None, pistols(vec![5, 5]), true, None);
+    let open = t.r1.roll_as(Some(t.c1.clone()), None, pistols(vec![1, 2]), false, Some(7));
+    let m = t.r1.rolls_message().unwrap();
+    answer(&mut t.auth, t.p1, m);
+    let to_bob = sent_rolls(&mut t.auth, t.p2);
+    assert_eq!(to_bob.iter().map(|r| r.id).collect::<Vec<_>>(), [open.id], "Bob sees only the open roll");
+    assert_eq!(to_bob[0].request, Some(7), "it answers the GM's request");
+    let to_gm = sent_rolls(&mut t.auth, gm_dev);
+    assert_eq!(to_gm.iter().map(|r| r.id).collect::<Vec<_>>(), [secret.id, open.id], "the GM sees both");
+    assert!(!to_gm[0].open);
+    let _ = gm;
 }
 
 #[test]

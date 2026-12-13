@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "chummer-rs headless campaign host: serves a GM's campaign file around the clock"
+description = "chummer-rs authority server: hosts online campaigns (run it in a container or on any machine)"
 
 [[bin]]
 name = "chummer-authority"
@@ -14,8 +14,12 @@ path = "src/main.rs"
 chummer-core.workspace = true
 chummer-net.workspace = true
 chummer-sync.workspace = true
+chummer-brand.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 clap.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
