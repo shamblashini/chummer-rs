@@ -1,7 +1,10 @@
 //! Update check and one-click update.
 //!
 //! At start (unless `check_updates=false` in gui.ini) a background thread
-//! asks the GitHub releases API for the latest chummer-rs release. A newer
+//! asks the GitHub releases API for the latest release of this build's
+//! channel ([`chummer_brand::CHANNEL`]): stable builds the latest release
+//! (`/releases/latest`, which never names a pre-release), delta builds the
+//! newest `vX.Y.Z-delta.N` pre-release. Dev builds never check. A newer
 //! version shows a small card: What's new / Update now / Later.
 //!
 //! "Update now" downloads this platform's package from the release,
@@ -31,7 +34,7 @@ use chummer_core::lang::Language;
 use eframe::egui;
 
 /// The GitHub repository releases come from.
-pub const REPO: &str = "shamblashini/chummer-rs";
+pub const REPO: &str = chummer_brand::REPO;
 /// gui.ini key of "Check for updates on start" (shared with first-run setup).
 pub const SETTING_KEY: &str = "check_updates";
 /// Name of the checksum file attached to every release.
@@ -135,6 +138,24 @@ pub struct Release {
 /// A release from the GitHub API's JSON (`/repos/{repo}/releases/latest`).
 pub fn parse_release(json: &str) -> Result<Release, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("bad release data: {e}"))?;
+    release_from(&v)
+}
+
+/// The newest release of `channel` in a list from the GitHub API
+/// (`/repos/{repo}/releases`): drafts and other channels' releases are
+/// skipped.
+pub fn newest_of_channel(json: &str, channel: chummer_brand::Channel) -> Result<Release, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("bad release data: {e}"))?;
+    let list = v.as_array().ok_or("bad release data: not a list")?;
+    list.iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter(|r| r["tag_name"].as_str().is_some_and(|t| channel.owns_tag(t)))
+        .filter_map(|r| release_from(r).ok())
+        .max_by(|a, b| a.version.cmp(&b.version))
+        .ok_or_else(|| format!("no {} release yet", channel.key()))
+}
+
+fn release_from(v: &serde_json::Value) -> Result<Release, String> {
     let tag = v["tag_name"].as_str().ok_or("release without tag_name")?.to_owned();
     let version = Version::parse(&tag).ok_or_else(|| format!("release tag {tag} is not a version"))?;
     let assets = v["assets"]
@@ -188,7 +209,8 @@ pub fn asset_suffix(os: Os, arch: &str) -> Option<&'static str> {
 
 pub fn select_asset<'a>(assets: &'a [Asset], os: Os, arch: &str) -> Option<&'a Asset> {
     let suffix = asset_suffix(os, arch)?;
-    assets.iter().find(|a| a.name.starts_with("chummer-rs-") && a.name.ends_with(suffix))
+    let prefix = format!("{}-v", chummer_brand::APP);
+    assets.iter().find(|a| a.name.starts_with(&prefix) && a.name.ends_with(suffix))
 }
 
 // ---------------------------------------------------------------------------
@@ -304,7 +326,7 @@ pub fn detect_install(exe: &Path, os: Os, exists: &dyn Fn(&Path) -> bool, writab
                 // install.sh put the resources there too (data/ directly in
                 // it): replacing that would take the user's files along, so
                 // such an install is left to install.sh.
-                let share = prefix.join("share/chummer-rs/resources");
+                let share = prefix.join("share").join(chummer_brand::APP).join("resources");
                 if exists(&share.join("data")) {
                     return if system {
                         InstallKind::Manual(ManualReason::SystemPackage)
@@ -350,7 +372,10 @@ pub fn this_install() -> InstallKind {
 // ---------------------------------------------------------------------------
 
 fn api_url() -> String {
-    std::env::var("CHUMMER_UPDATE_URL").unwrap_or_else(|_| format!("https://api.github.com/repos/{REPO}/releases/latest"))
+    std::env::var("CHUMMER_UPDATE_URL").unwrap_or_else(|_| match chummer_brand::CHANNEL {
+        chummer_brand::Channel::Stable => format!("https://api.github.com/repos/{REPO}/releases/latest"),
+        _ => format!("https://api.github.com/repos/{REPO}/releases?per_page=40"),
+    })
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -367,7 +392,11 @@ fn client() -> Result<reqwest::Client, String> {
 async fn fetch_latest(client: &reqwest::Client) -> Result<Release, String> {
     let resp = client.get(api_url()).header("Accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?;
     let resp = resp.error_for_status().map_err(|e| e.to_string())?;
-    parse_release(&resp.text().await.map_err(|e| e.to_string())?)
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    match chummer_brand::CHANNEL {
+        chummer_brand::Channel::Stable => parse_release(&text),
+        channel => newest_of_channel(&text, channel),
+    }
 }
 
 async fn download(client: &reqwest::Client, url: &str, progress: &AtomicU64) -> Result<Vec<u8>, String> {
@@ -419,7 +448,7 @@ fn install(kind: &InstallKind, name: &str, bytes: &[u8]) -> Result<Done, String>
     match kind {
         InstallKind::WindowsInstaller { dir } => run_installer(dir, name, bytes),
         InstallKind::MacApp { app } => replace_app(app, name, bytes),
-        InstallKind::LinuxPrefix { prefix } => replace_unix(&prefix.join("bin"), &prefix.join("share/chummer-rs/resources"), name, bytes),
+        InstallKind::LinuxPrefix { prefix } => replace_unix(&prefix.join("bin"), &prefix.join("share").join(chummer_brand::APP).join("resources"), name, bytes),
         InstallKind::LinuxPortable { dir } => replace_unix(dir, &dir.join("resources"), name, bytes),
         InstallKind::Manual(r) => Err(r.explain().to_owned()),
     }
@@ -493,9 +522,10 @@ fn replace_app(app: &Path, name: &str, bytes: &[u8]) -> Result<Done, String> {
     std::fs::write(&zip, bytes).map_err(|e| io_err("cannot write", &zip, e))?;
     let unpacked = stage.0.join("unpacked");
     run(std::process::Command::new("ditto").arg("-x").arg("-k").arg(&zip).arg(&unpacked))?;
-    let new_app = top_dir(&unpacked, "")?.join("chummer-rs.app");
+    let app_name = format!("{}.app", chummer_brand::APP);
+    let new_app = top_dir(&unpacked, "")?.join(&app_name);
     if !new_app.join("Contents/MacOS/chummer-rs").is_file() {
-        return Err("the downloaded package has no chummer-rs.app".into());
+        return Err(format!("the downloaded package has no {app_name}"));
     }
     // Unsigned: a quarantined app would not start after the swap.
     let _ = run(std::process::Command::new("xattr").arg("-dr").arg("com.apple.quarantine").arg(&new_app));
@@ -508,9 +538,10 @@ fn replace_app(app: &Path, name: &str, bytes: &[u8]) -> Result<Done, String> {
     Ok(Done::Restart(app.to_owned()))
 }
 
-/// Programs the Linux package carries; each replaces one already there
-/// (chummer-rs always).
-const PROGRAMS: [&str; 4] = ["chummer-rs", "chummer-cli", "chummer-authority", "chummer-relay"];
+/// Programs the Linux package carries (with the channel's suffix, see
+/// [`chummer_brand::program`]); each replaces one already there (the app
+/// always).
+const PROGRAMS: [&str; 3] = ["chummer-rs", "chummer-cli", "chummer-authority"];
 
 /// Linux: unpack the release archive, then replace the programs in
 /// `bin_dir` and the resource directory `res_dir`. Each replacement is a
@@ -524,15 +555,16 @@ fn replace_unix(bin_dir: &Path, res_dir: &Path, name: &str, bytes: &[u8]) -> Res
     run(std::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&stage.0))?;
     let top = top_dir(&stage.0, "")?;
     let new_res = top.join("resources");
-    if !new_res.join("data").is_dir() || !top.join("chummer-rs").is_file() {
+    let main = chummer_brand::program("chummer-rs");
+    if !new_res.join("data").is_dir() || !top.join(&main).is_file() {
         return Err("the downloaded package has an unexpected layout".into());
     }
     // Copy the programs next to the old ones first (same file system, so
     // the final step is only renames).
     let mut programs = Vec::new();
-    for p in PROGRAMS {
-        let (src, dst) = (top.join(p), bin_dir.join(p));
-        if src.is_file() && (p == "chummer-rs" || dst.exists()) {
+    for p in PROGRAMS.map(chummer_brand::program) {
+        let (src, dst) = (top.join(&p), bin_dir.join(&p));
+        if src.is_file() && (p == main || dst.exists()) {
             let tmp = bin_dir.join(format!(".{p}.update"));
             std::fs::copy(&src, &tmp).map_err(|e| io_err("cannot write", &tmp, e))?;
             set_executable(&tmp)?;
@@ -552,7 +584,7 @@ fn replace_unix(bin_dir: &Path, res_dir: &Path, name: &str, bytes: &[u8]) -> Res
     for (tmp, dst) in &programs {
         std::fs::rename(tmp, dst).map_err(|e| io_err("cannot replace", dst, e))?;
     }
-    Ok(Done::Restart(bin_dir.join("chummer-rs")))
+    Ok(Done::Restart(bin_dir.join(main)))
 }
 
 #[cfg(unix)]
@@ -584,7 +616,7 @@ fn restart(target: &Path) -> std::io::Result<()> {
 
 /// "Check for updates on start" (gui.ini `check_updates`, default on).
 pub fn check_on_start() -> bool {
-    crate::theme::load_value(SETTING_KEY).is_none_or(|v| !v.eq_ignore_ascii_case("false"))
+    chummer_brand::CHANNEL.updates() && crate::theme::load_value(SETTING_KEY).is_none_or(|v| !v.eq_ignore_ascii_case("false"))
 }
 
 enum Msg {
@@ -970,7 +1002,7 @@ mod tests {
 
     #[test]
     fn release_json_and_asset_choice() {
-        let r = parse_release(RELEASE).unwrap();
+        let r = parse_release(&RELEASE.replace("chummer-rs-v", &format!("{}-v", chummer_brand::APP))).unwrap();
         assert_eq!(r.version, v("0.5.0"));
         assert_eq!(r.notes, "Installers!");
         assert_eq!(r.assets.len(), 7);
@@ -984,6 +1016,26 @@ mod tests {
         assert_eq!(pick(Os::Other, "x86_64"), None);
         assert!(parse_release("{}").is_err());
         assert!(parse_release(r#"{"tag_name": "nightly"}"#).is_err());
+        // Another channel's packages are never picked.
+        let other = if chummer_brand::APP == "chummer-rs" { "chummer-rs-delta" } else { "chummer-rs" };
+        let r = parse_release(&RELEASE.replace("chummer-rs-v", &format!("{other}-v"))).unwrap();
+        assert_eq!(select_asset(&r.assets, Os::Linux, "x86_64"), None);
+    }
+
+    #[test]
+    fn channel_feeds() {
+        use chummer_brand::Channel;
+        let list = r#"[
+            {"tag_name": "v0.8.0-delta.2", "draft": true, "assets": []},
+            {"tag_name": "v0.8.0-delta.1", "prerelease": true, "assets": []},
+            {"tag_name": "v0.7.1", "assets": []},
+            {"tag_name": "v0.8.0-delta.10", "prerelease": true, "assets": []},
+            {"tag_name": "v0.7.0", "assets": []}
+        ]"#;
+        assert_eq!(newest_of_channel(list, Channel::Delta).unwrap().version, v("0.8.0-delta.10"));
+        assert_eq!(newest_of_channel(list, Channel::Stable).unwrap().version, v("0.7.1"));
+        assert!(newest_of_channel("[]", Channel::Delta).is_err());
+        assert!(newest_of_channel(list, Channel::Dev).is_err());
     }
 
     #[test]
@@ -1009,7 +1061,7 @@ mod tests {
         assert_eq!(det("/home/u/src/chummer-rs/target/release/chummer-rs", Os::Linux, &all, &all), InstallKind::Manual(ManualReason::Development));
         assert_eq!(det("/w/target/x86_64-pc-windows-msvc/debug/chummer-rs.exe", Os::Windows, &all, &all), InstallKind::Manual(ManualReason::Development));
         // install.sh in ~/.local
-        let local = |p: &Path| p.ends_with("share/chummer-rs/resources/data");
+        let local = |p: &Path| p.ends_with(format!("share/{}/resources/data", chummer_brand::APP));
         assert_eq!(det("/home/u/.local/bin/chummer-rs", Os::Linux, &local, &all), InstallKind::LinuxPrefix { prefix: "/home/u/.local".into() });
         assert_eq!(det("/home/u/.local/bin/chummer-rs", Os::Linux, &local, &none), InstallKind::Manual(ManualReason::ReadOnly));
         // The old layout (resources in the user's data root) is not replaced.
@@ -1042,41 +1094,43 @@ mod tests {
         let root = std::env::temp_dir().join(format!("chummer-rs-update-test-{}", std::process::id()));
         std::fs::remove_dir_all(&root).ok();
         let prefix = root.join("prefix");
-        let (bin, share) = (prefix.join("bin"), prefix.join("share/chummer-rs/resources"));
+        let app = chummer_brand::APP;
+        let prog = chummer_brand::program;
+        let (bin, share) = (prefix.join("bin"), prefix.join("share").join(app).join("resources"));
         std::fs::create_dir_all(share.join("data")).unwrap();
         // The user's own files next to the resources survive.
-        let user_kit = prefix.join("share/chummer-rs/kits/custom_mine_packs.xml");
+        let user_kit = prefix.join("share").join(app).join("kits/custom_mine_packs.xml");
         std::fs::create_dir_all(user_kit.parent().unwrap()).unwrap();
         std::fs::write(&user_kit, "mine").unwrap();
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("chummer-rs"), "old").unwrap();
-        std::fs::write(bin.join("chummer-cli"), "old").unwrap();
+        std::fs::write(bin.join(prog("chummer-rs")), "old").unwrap();
+        std::fs::write(bin.join(prog("chummer-cli")), "old").unwrap();
         std::fs::write(share.join("data/old.xml"), "old").unwrap();
         // The package.
         let pkg = root.join("pkg/chummer-rs-v9.0.0-linux-x86_64");
         std::fs::create_dir_all(pkg.join("resources/data")).unwrap();
-        for p in ["chummer-rs", "chummer-cli", "chummer-relay"] {
-            std::fs::write(pkg.join(p), "new").unwrap();
+        for p in ["chummer-rs", "chummer-cli", "chummer-authority"] {
+            std::fs::write(pkg.join(prog(p)), "new").unwrap();
         }
         std::fs::write(pkg.join("resources/data/new.xml"), "new").unwrap();
         let tgz = root.join("p.tar.gz");
         let ok = std::process::Command::new("tar").arg("-czf").arg(&tgz).arg("-C").arg(root.join("pkg")).arg("chummer-rs-v9.0.0-linux-x86_64").status().unwrap();
         assert!(ok.success());
         let bytes = std::fs::read(&tgz).unwrap();
-        let kind = detect_install(&bin.join("chummer-rs"), Os::Linux, &|p| p.exists(), &dir_writable);
+        let kind = detect_install(&bin.join(prog("chummer-rs")), Os::Linux, &|p| p.exists(), &dir_writable);
         assert_eq!(kind, InstallKind::LinuxPrefix { prefix: prefix.clone() });
         let done = install(&kind, "chummer-rs-v9.0.0-linux-x86_64.tar.gz", &bytes).unwrap();
-        assert_eq!(done, Done::Restart(bin.join("chummer-rs")));
-        assert_eq!(std::fs::read_to_string(bin.join("chummer-rs")).unwrap(), "new");
-        assert_eq!(std::fs::read_to_string(bin.join("chummer-cli")).unwrap(), "new");
+        assert_eq!(done, Done::Restart(bin.join(prog("chummer-rs"))));
+        assert_eq!(std::fs::read_to_string(bin.join(prog("chummer-rs"))).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(bin.join(prog("chummer-cli"))).unwrap(), "new");
         // Not installed before, so not added.
-        assert!(!bin.join("chummer-relay").exists());
+        assert!(!bin.join(prog("chummer-authority")).exists());
         assert!(share.join("data/new.xml").is_file());
         assert!(!share.join("data/old.xml").exists());
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(bin.join("chummer-rs")).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::metadata(bin.join(prog("chummer-rs"))).unwrap().permissions().mode() & 0o777, 0o755);
         // No leftovers.
-        let mut left: Vec<_> = std::fs::read_dir(prefix.join("share/chummer-rs")).unwrap().flatten().map(|e| e.file_name()).collect();
+        let mut left: Vec<_> = std::fs::read_dir(prefix.join("share").join(app)).unwrap().flatten().map(|e| e.file_name()).collect();
         left.sort();
         assert_eq!(left, vec![std::ffi::OsString::from("kits"), std::ffi::OsString::from("resources")]);
         assert_eq!(std::fs::read_to_string(&user_kit).unwrap(), "mine");

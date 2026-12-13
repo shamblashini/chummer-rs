@@ -96,7 +96,7 @@ pub fn xsltproc_path() -> Option<PathBuf> {
         [
             d.join("xsltproc").join(XSLTPROC_EXE),
             d.join(XSLTPROC_EXE),
-            d.join("../share/chummer-rs/xsltproc").join(XSLTPROC_EXE),
+            d.join("../share").join(crate::paths::APP).join("xsltproc").join(XSLTPROC_EXE),
             d.join("../Resources/xsltproc").join(XSLTPROC_EXE),
         ]
     });

@@ -1069,8 +1069,8 @@ fn main() -> anyhow::Result<()> {
     };
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("chummer-rs")
-            .with_app_id("chummer-rs")
+            .with_title(chummer_brand::DISPLAY)
+            .with_app_id(chummer_brand::APP)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([800.0, 500.0])
             .with_drag_and_drop(true),
@@ -1086,7 +1086,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(icon) = workspace::app_icon() {
         options.viewport = options.viewport.with_icon(icon);
     }
-    eframe::run_native("chummer-rs", options, Box::new(move |cc| {
+    eframe::run_native(chummer_brand::DISPLAY, options, Box::new(move |cc| {
         let mut app = trace::time("startup (App::new)", || App::new(cc, engine, files, tab, theme_arg, join));
         match window.as_deref() {
             Some("sources") => app.show_sources = true,

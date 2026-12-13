@@ -28,7 +28,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The folder name inside each root.
-pub const APP: &str = "chummer-rs";
+pub const APP: &str = chummer_brand::APP;
 
 /// Written into a migrated old folder; its presence means "done".
 pub const MOVED_NOTE: &str = "MOVED.txt";
@@ -67,9 +67,15 @@ fn absolute(v: Option<OsString>) -> Option<PathBuf> {
 impl Roots {
     /// The roots from the XDG overrides and the OS bases.
     pub fn resolve(xdg_data: Option<PathBuf>, xdg_config: Option<PathBuf>, bases: &Bases) -> Option<Roots> {
-        let data = xdg_data.clone().or_else(|| bases.data.clone())?.join(APP);
-        let config = xdg_config.or_else(|| bases.config.clone()).map_or_else(|| data.clone(), |c| c.join(APP));
-        let state = xdg_data.or_else(|| bases.local.clone()).map_or_else(|| data.clone(), |l| l.join(APP));
+        Roots::resolve_for(APP, xdg_data, xdg_config, bases)
+    }
+
+    /// The roots of the app whose folders are named `app` (another
+    /// channel's, see [`chummer_brand::Channel::app`]).
+    pub fn resolve_for(app: &str, xdg_data: Option<PathBuf>, xdg_config: Option<PathBuf>, bases: &Bases) -> Option<Roots> {
+        let data = xdg_data.clone().or_else(|| bases.data.clone())?.join(app);
+        let config = xdg_config.or_else(|| bases.config.clone()).map_or_else(|| data.clone(), |c| c.join(app));
+        let state = xdg_data.or_else(|| bases.local.clone()).map_or_else(|| data.clone(), |l| l.join(app));
         Some(Roots { data, config, state })
     }
 
@@ -259,7 +265,10 @@ fn write_new(path: &Path, text: &str) -> io::Result<()> {
 pub fn init() -> Vec<String> {
     let Some(roots) = Roots::current() else { return Vec::new() };
     let legacy = legacy_roots(&roots);
-    let log = migrate(&roots, &legacy);
+    let mut log = migrate(&roots, &legacy);
+    if let Some(stable) = Roots::resolve_for(chummer_brand::Channel::Stable.app(), env_path("XDG_DATA_HOME"), env_path("XDG_CONFIG_HOME"), &platform_bases()) {
+        log.extend(seed_from(&roots, &stable));
+    }
     if let Err(e) = ensure_layout(&roots) {
         eprintln!("chummer-rs: cannot create {}: {e}", roots.data.display());
     }
@@ -292,6 +301,51 @@ fn record(roots: &Roots, log: &[String]) {
     let _ = std::fs::write(path, text);
 }
 
+// ----- another channel's first start -----
+
+/// What a delta or dev build does not take from the stable app's folders:
+/// its identity, its online settings and joined campaigns (another
+/// protocol), crash state and the installed resources.
+const NOT_SEEDED: [&str; 8] = ["node.key", "online.json", "campaigns", "crashes", "recovery", "resources", "migration.log", "README.txt"];
+
+/// On a delta or dev build's first start (its config root does not exist
+/// yet), copy the stable app's settings and user files, so it starts
+/// with the user's preferences, rulesets, custom data, sheets and kits.
+/// The stable folders are only read. Returns what was copied.
+pub fn seed_from(roots: &Roots, stable: &Roots) -> Vec<String> {
+    if roots == stable || roots.config.exists() || !stable.config.is_dir() {
+        return Vec::new();
+    }
+    let mut log = Vec::new();
+    let mut pairs = vec![(&stable.config, &roots.config)];
+    if stable.data != stable.config {
+        pairs.push((&stable.data, &roots.data));
+    }
+    if stable.state != stable.data && stable.state != stable.config {
+        pairs.push((&stable.state, &roots.state));
+    }
+    for (from, to) in pairs {
+        let Ok(entries) = std::fs::read_dir(from) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if NOT_SEEDED.iter().any(|n| name == *n) {
+                continue;
+            }
+            let dst = to.join(&name);
+            if dst.exists() {
+                continue;
+            }
+            if let Err(err) = std::fs::create_dir_all(to).and_then(|_| copy_all(&e.path(), &dst)) {
+                log.push(format!("could not copy {} to {}: {err}", e.path().display(), dst.display()));
+            } else {
+                log.push(format!("copied {} to {}", e.path().display(), dst.display()));
+            }
+        }
+    }
+    std::fs::create_dir_all(&roots.config).ok();
+    log
+}
+
 // ----- migration -----
 
 /// Folders older versions used, outside the current roots.
@@ -307,7 +361,8 @@ pub struct Legacy {
 /// `$HOME/.local/share/chummer-rs` and `$HOME/.config/chummer-rs`. On
 /// Linux those are the current roots, so nothing moves.
 pub fn legacy_roots(roots: &Roots) -> Legacy {
-    if cfg!(any(target_os = "macos", windows)) {
+    // Only stable builds ever used the old places.
+    if cfg!(any(target_os = "macos", windows)) && chummer_brand::CHANNEL == chummer_brand::Channel::Stable {
         let homes = [absolute(std::env::var_os("HOME")), absolute(std::env::var_os("USERPROFILE")), dirs::home_dir()];
         legacy_for(roots, &homes.into_iter().flatten().collect::<Vec<_>>())
     } else {
@@ -479,11 +534,11 @@ mod tests {
     fn roots_per_os_shape() {
         // Linux: XDG data and config.
         let r = Roots::resolve(None, None, &bases("/home/u/.local/share", "/home/u/.config", "/home/u/.local/share")).unwrap();
-        assert_eq!(r.data, PathBuf::from("/home/u/.local/share/chummer-rs"));
-        assert_eq!(r.config, PathBuf::from("/home/u/.config/chummer-rs"));
+        assert_eq!(r.data, PathBuf::from(format!("/home/u/.local/share/{APP}")));
+        assert_eq!(r.config, PathBuf::from(format!("/home/u/.config/{APP}")));
         assert_eq!(r.state, r.data);
-        assert_eq!(r.dir(UserDir::Settings), PathBuf::from("/home/u/.config/chummer-rs/settings"));
-        assert_eq!(r.dir(UserDir::Kits), PathBuf::from("/home/u/.local/share/chummer-rs/kits"));
+        assert_eq!(r.dir(UserDir::Settings), PathBuf::from(format!("/home/u/.config/{APP}/settings")));
+        assert_eq!(r.dir(UserDir::Kits), PathBuf::from(format!("/home/u/.local/share/{APP}/kits")));
         // macOS: one folder in Application Support.
         let s = "/Users/u/Library/Application Support";
         let r = Roots::resolve(None, None, &bases(s, s, s)).unwrap();
@@ -492,17 +547,17 @@ mod tests {
         // Windows: roaming for data and config, local for crashes.
         let r = Roots::resolve(None, None, &bases("C:/U/AppData/Roaming", "C:/U/AppData/Roaming", "C:/U/AppData/Local")).unwrap();
         assert_eq!(r.config, r.data);
-        assert_eq!(r.dir(UserDir::Crashes), PathBuf::from("C:/U/AppData/Local/chummer-rs/crashes"));
-        assert_eq!(r.dir(UserDir::CustomData), PathBuf::from("C:/U/AppData/Roaming/chummer-rs/customdata"));
+        assert_eq!(r.dir(UserDir::Crashes), PathBuf::from(format!("C:/U/AppData/Local/{APP}/crashes")));
+        assert_eq!(r.dir(UserDir::CustomData), PathBuf::from(format!("C:/U/AppData/Roaming/{APP}/customdata")));
     }
 
     #[test]
     fn xdg_overrides_every_os() {
         let s = "/Users/u/Library/Application Support";
         let r = Roots::resolve(Some("/t/data".into()), Some("/t/config".into()), &bases(s, s, s)).unwrap();
-        assert_eq!(r.data, PathBuf::from("/t/data/chummer-rs"));
+        assert_eq!(r.data, PathBuf::from(format!("/t/data/{APP}")));
         assert_eq!(r.state, r.data);
-        assert_eq!(r.config, PathBuf::from("/t/config/chummer-rs"));
+        assert_eq!(r.config, PathBuf::from(format!("/t/config/{APP}")));
         // Relative or empty values are ignored.
         assert_eq!(absolute(Some("rel/dir".into())), None);
         assert_eq!(absolute(Some("".into())), None);
@@ -519,23 +574,23 @@ mod tests {
             let data = r.data.to_string_lossy().replace('\\', "/");
             let state = r.state.to_string_lossy().replace('\\', "/");
             if cfg!(target_os = "macos") {
-                assert!(data.ends_with("Library/Application Support/chummer-rs"), "{data}");
+                assert!(data.ends_with(&format!("Library/Application Support/{APP}")), "{data}");
                 assert_eq!(r.state, r.data);
             } else if cfg!(windows) {
-                assert!(data.ends_with("AppData/Roaming/chummer-rs"), "{data}");
-                assert!(state.ends_with("AppData/Local/chummer-rs"), "{state}");
+                assert!(data.ends_with(&format!("AppData/Roaming/{APP}")), "{data}");
+                assert!(state.ends_with(&format!("AppData/Local/{APP}")), "{state}");
             } else {
-                assert!(data.ends_with(".local/share/chummer-rs"), "{data}");
+                assert!(data.ends_with(&format!(".local/share/{APP}")), "{data}");
             }
         }
         if xdg_config.is_none() {
             let config = r.config.to_string_lossy().replace('\\', "/");
             if cfg!(target_os = "macos") {
-                assert!(config.ends_with("Library/Application Support/chummer-rs"), "{config}");
+                assert!(config.ends_with(&format!("Library/Application Support/{APP}")), "{config}");
             } else if cfg!(windows) {
-                assert!(config.ends_with("AppData/Roaming/chummer-rs"), "{config}");
+                assert!(config.ends_with(&format!("AppData/Roaming/{APP}")), "{config}");
             } else {
-                assert!(config.ends_with(".config/chummer-rs"), "{config}");
+                assert!(config.ends_with(&format!(".config/{APP}")), "{config}");
             }
         }
     }
@@ -548,8 +603,8 @@ mod tests {
         let s = "/h/Library/Application Support";
         let r = Roots::resolve(None, None, &bases(s, s, s)).unwrap();
         let l = legacy_for(&r, &["/h".into(), "/h".into()]);
-        assert_eq!(l.data, vec![PathBuf::from("/h/.local/share/chummer-rs")]);
-        assert_eq!(l.config, vec![PathBuf::from("/h/.config/chummer-rs")]);
+        assert_eq!(l.data, vec![PathBuf::from(format!("/h/.local/share/{APP}"))]);
+        assert_eq!(l.config, vec![PathBuf::from(format!("/h/.config/{APP}"))]);
         if cfg!(not(any(target_os = "macos", windows))) {
             assert_eq!(legacy_roots(&r), Legacy::default());
         }
@@ -559,8 +614,8 @@ mod tests {
     fn migration_moves_once_and_keeps_newer_files() {
         let t = tmp("migrate");
         let home = t.join("home");
-        let old_data = home.join(".local/share/chummer-rs");
-        let old_config = home.join(".config/chummer-rs");
+        let old_data = home.join(".local/share").join(APP);
+        let old_config = home.join(".config").join(APP);
         for (p, text) in [
             (old_data.join("customdata/My Rules/amend_qualities.xml"), "q"),
             (old_data.join("packs/custom_x_packs.xml"), "k"),
@@ -632,6 +687,37 @@ mod tests {
         assert!(roots.state.join("recovery/12/a.chum5").is_file());
         assert!(!roots.data.join("recovery").exists());
         assert!(roots.data.join("app.ron").is_file() && !roots.data.join("data").exists());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn another_channel_starts_from_the_stable_files() {
+        let t = tmp("seed");
+        let stable = Roots { data: t.join("share/chummer-rs"), config: t.join("config/chummer-rs"), state: t.join("share/chummer-rs") };
+        let dev = Roots { data: t.join("share/chummer-rs-dev"), config: t.join("config/chummer-rs-dev"), state: t.join("share/chummer-rs-dev") };
+        for (p, text) in [
+            (stable.config.join("gui.ini"), "theme=dark\n"),
+            (stable.config.join("node.key"), "stable identity"),
+            (stable.config.join("campaigns/joined.json"), "[]"),
+            (stable.config.join("settings/house.xml"), "<settings/>"),
+            (stable.data.join("customdata/Mine/amend_x.xml"), "x"),
+            (stable.data.join("resources/data/skills.xml"), "res"),
+        ] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let log = seed_from(&dev, &stable);
+        assert!(!log.is_empty());
+        assert!(dev.config.join("gui.ini").is_file() && dev.config.join("settings/house.xml").is_file());
+        assert!(dev.data.join("customdata/Mine/amend_x.xml").is_file());
+        for not in [dev.config.join("node.key"), dev.config.join("campaigns"), dev.data.join("resources")] {
+            assert!(!not.exists(), "{}", not.display());
+        }
+        // Stable is only read, and a second start copies nothing.
+        assert!(stable.config.join("node.key").is_file());
+        std::fs::write(stable.config.join("guide.ini"), "x").unwrap();
+        assert!(seed_from(&dev, &stable).is_empty());
+        assert!(seed_from(&stable, &stable).is_empty());
         let _ = std::fs::remove_dir_all(&t);
     }
 

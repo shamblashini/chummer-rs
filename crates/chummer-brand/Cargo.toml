@@ -1,0 +1,9 @@
+[package]
+name = "chummer-brand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The app's name and release channel (stable, delta, dev), in one place"
+
+[dependencies]

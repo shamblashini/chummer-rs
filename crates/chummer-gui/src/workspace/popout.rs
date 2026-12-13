@@ -479,7 +479,7 @@ fn default_size(panel: PanelId) -> egui::Vec2 {
 #[allow(clippy::too_many_arguments)]
 pub fn window(ctx: &egui::Context, key: PopKey, title: &str, at: Option<egui::Pos2>, size: Option<egui::Vec2>, icon: Option<std::sync::Arc<egui::IconData>>, dock_label: &str, mut add: impl FnMut(&egui::Context, &mut Ui)) -> Shown {
     let size = size.unwrap_or_else(|| default_size(key.panel)).max(egui::vec2(260.0, 180.0));
-    let mut builder = egui::ViewportBuilder::default().with_title(format!("{title} — chummer-rs")).with_app_id("chummer-rs").with_inner_size(size).with_min_inner_size([260.0, 180.0]);
+    let mut builder = egui::ViewportBuilder::default().with_title(format!("{title} — {}", chummer_brand::DISPLAY)).with_app_id(chummer_brand::APP).with_inner_size(size).with_min_inner_size([260.0, 180.0]);
     if let Some(p) = at {
         // Honoured on X11, Windows and macOS; Wayland places windows itself.
         builder = builder.with_position(p);

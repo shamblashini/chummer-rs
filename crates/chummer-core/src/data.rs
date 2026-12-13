@@ -329,13 +329,13 @@ pub fn resource_root_candidates() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("resources"));
-            candidates.push(dir.join("../share/chummer-rs/resources"));
+            candidates.push(dir.join("../share").join(crate::paths::APP).join("resources"));
             // macOS app bundle: Contents/MacOS/chummer-rs, Contents/Resources/resources.
             candidates.push(dir.join("../Resources/resources"));
         }
     }
-    candidates.push(PathBuf::from("/usr/share/chummer-rs/resources"));
-    candidates.push(PathBuf::from("/usr/share/chummer-rs"));
+    candidates.push(PathBuf::from("/usr/share").join(crate::paths::APP).join("resources"));
+    candidates.push(PathBuf::from("/usr/share").join(crate::paths::APP));
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources"));
     candidates
 }
@@ -457,8 +457,8 @@ mod tests {
         assert_eq!(find_resource_root(cands()), Some(bin.join("../share/chummer-rs/resources")));
         // The default list looks in that folder, not in the user root.
         let defaults = resource_root_candidates();
-        assert!(defaults.iter().any(|p| p.ends_with("share/chummer-rs/resources")));
-        assert!(!defaults.iter().any(|p| p.ends_with("share/chummer-rs") && !p.starts_with("/usr")));
+        assert!(defaults.iter().any(|p| p.ends_with(format!("share/{}/resources", crate::paths::APP))));
+        assert!(!defaults.iter().any(|p| p.ends_with(format!("share/{}", crate::paths::APP)) && !p.starts_with("/usr")));
         let _ = std::fs::remove_dir_all(&t);
     }
 }

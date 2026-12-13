@@ -209,7 +209,7 @@ impl App {
                 if let Some(tex) = &self.ws.logo {
                     ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(24.0, 24.0)));
                 }
-                ui.label(RichText::new("chummer-rs").font(widgets::bold(13.5)).color(ws.text));
+                ui.label(RichText::new(chummer_brand::DISPLAY).font(widgets::bold(13.5)).color(ws.text));
                 let r = widgets::icon_button(ui, icons::LIST, 26.0).on_hover_text(self.lang.tr("Menu"));
                 egui::Popup::menu(&r).show(|ui| self.menus(ctx, ui));
                 let used = ui.cursor().min.x - start;
