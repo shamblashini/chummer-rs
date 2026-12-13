@@ -474,6 +474,12 @@ impl Authority {
         self.membership_rev += 1;
     }
 
+    /// Forgets that `peer` was taken out, without making it a member (the
+    /// GM's own node leaving a campaign taken back from a server).
+    pub fn forget_retired(&mut self, peer: &EndpointId) {
+        self.retired.remove(peer);
+    }
+
     /// Whether `peer` was a member and was revoked, removed or replaced.
     pub fn is_retired(&self, peer: &EndpointId) -> bool {
         self.retired.contains(peer)
@@ -933,6 +939,11 @@ impl Authority {
 
     pub fn characters(&self) -> impl Iterator<Item = &CharacterId> {
         self.chars.keys()
+    }
+
+    /// The name the GM's campaign file gave character `id`.
+    pub fn character_name(&self, id: &CharacterId) -> Option<&str> {
+        self.chars.get(id).map(|c| c.name.as_str())
     }
 
     pub fn character(&self, id: &CharacterId) -> Option<&Character> {

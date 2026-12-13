@@ -22,6 +22,8 @@
 //! - [`hosted`]: [`HostedCampaign`], a GM's `.chummercampaign` file with
 //!   its authority sidecar (the glue the GUI and `chummer-authority` share).
 //! - [`joined`]: the campaigns a player has joined, as the app lists them.
+//! - [`server`]: authority servers: moving a campaign to one and back,
+//!   and the campaigns in a server's directory.
 //! - [`journal`]: the authority's journal of acknowledged changes, so a
 //!   crash between saves loses none of them.
 
@@ -39,6 +41,7 @@ pub mod node;
 pub mod persist;
 pub mod player;
 pub mod replica;
+pub mod server;
 
 pub use authority::{Authority, LocalApplied, Member, Reverted, Submitted};
 pub use host::{AuthorityHost, HostEvent, HostNotice, MailReport};
