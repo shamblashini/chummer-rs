@@ -166,12 +166,12 @@ impl CritterWizard {
                     ui.add_space(6.0);
                     ui.label(lang.tr("Choose a Power to gain."));
                     self.picks.resize(count, String::new());
-                    for i in 0..count {
-                        let cur = self.picks[i].clone();
+                    for (i, pick) in self.picks.iter_mut().enumerate().take(count) {
+                        let cur = pick.clone();
                         crate::combo::Combo::from_id_salt(("critter_pick", i)).selected_text(if cur.is_empty() { lang.tr("Choose…") } else { cur.clone() }).width(220.0).show_ui(ui, |ui| {
                             for p in &powers {
                                 if crate::combo::selectable_label(ui, cur == *p, p).clicked() {
-                                    self.picks[i] = p.clone();
+                                    *pick = p.clone();
                                 }
                             }
                         });

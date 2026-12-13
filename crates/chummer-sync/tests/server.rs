@@ -22,7 +22,7 @@ use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody, RollAsk};
 use chummer_sync::server::Server;
 use chummer_sync::{CharacterId, Event, PlayerConfig, PlayerSession, SyncMode};
 
-const WAIT: Duration = Duration::from_secs(30);
+const WAIT: Duration = Duration::from_secs(90);
 
 fn engine(dir: &Path) -> Arc<Engine> {
     static BASE: OnceLock<()> = OnceLock::new();

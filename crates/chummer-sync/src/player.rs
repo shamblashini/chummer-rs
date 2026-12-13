@@ -668,8 +668,10 @@ impl PlayerSession {
             while let Some((_, bytes)) = pushes.recv().await {
                 match msg::decode::<ServerMessage>(&bytes) {
                     Ok(ServerMessage::Denied(d)) => {
-                        me.note_denied(d);
+                        // Hung up first: once the refusal shows, nothing
+                        // counts this connection as live.
                         c2.close();
+                        me.note_denied(d);
                     }
                     Ok(m) => {
                         let resync = me.handle(m);
