@@ -84,6 +84,43 @@ enum Cmd {
     /// Online Settings shows it, or a joined member's name), or back to
     /// the GM with `gm`. A running host takes it in within seconds.
     Assign { campaign: PathBuf, member: String, owner: String },
+    /// On an authority server: serve every campaign in a directory (each
+    /// `<id>.authority` with its `<id>.hostkey`, as `export` makes them),
+    /// until stopped. Campaigns copied in later are picked up. The invite
+    /// commands and `status` take a `<id>.authority` file there too.
+    Serve {
+        dir: PathBuf,
+        /// Relay entries (`https://relay.example.org#<mailbox-id>`); replace
+        /// the ones from online.json.
+        #[arg(long = "relay")]
+        relays: Vec<String>,
+        /// PEM files with extra trusted relay certificates.
+        #[arg(long = "ca")]
+        ca_files: Vec<PathBuf>,
+        /// Seconds between mailbox rounds.
+        #[arg(long, default_value_t = 180)]
+        mail_every: u64,
+    },
+    /// On the GM's machine: move a campaign to an authority server. Writes
+    /// `<id>.authority` and `<id>.hostkey` into OUT (copy both into the
+    /// server's directory) and marks the campaign as moved, so the app
+    /// does not host it too. Stop hosting it in the app first. Prints the
+    /// link the GM's app connects to it with.
+    Export {
+        campaign: PathBuf,
+        /// Where to write the server's files.
+        #[arg(long)]
+        out: PathBuf,
+        /// The server, as you want to be reminded of it ("table.example.org").
+        #[arg(long)]
+        to: String,
+        /// The GM's name as players see it.
+        #[arg(long, default_value = "GM")]
+        name: String,
+    },
+    /// On the GM's machine: take a campaign back from a server. SERVER_COPY
+    /// is the server's `<id>.authority` (stop the server first).
+    TakeBack { campaign: PathBuf, server_copy: PathBuf },
 }
 
 #[derive(Subcommand, Debug)]
@@ -141,12 +178,29 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,iroh=warn".into()))
         .init();
     let args = Args::parse();
-    // Only `run` makes a new key; the others need the GM's existing one.
-    let key = load_key(args.key.as_deref(), matches!(args.cmd, Cmd::Run { .. }));
+    if let Cmd::Serve { dir, relays, ca_files, mail_every } = args.cmd {
+        let mut s = OnlineSettings::load();
+        if !relays.is_empty() {
+            s.relays = relays;
+        }
+        if !ca_files.is_empty() {
+            s.ca_files = ca_files;
+        }
+        return serve(&dir, &s, Duration::from_secs(mail_every.max(10))).await;
+    }
+    // On a server, a campaign's own host key stands in for the GM's.
+    let key = match args.cmd.path().filter(|p| is_server_file(p)) {
+        Some(p) => Ok(server_key(p)?),
+        // Only `run` makes a new key; the others need the GM's existing one.
+        None => load_key(args.key.as_deref(), matches!(args.cmd, Cmd::Run { .. })),
+    };
     let key = match (&args.cmd, key) {
         (Cmd::Status { .. } | Cmd::Assign { .. } | Cmd::Invite { cmd: InviteCmd::List { .. } }, Err(_)) => SecretKey::generate(),
         (_, k) => k?,
     };
+    if let (Cmd::Run { .. } | Cmd::Export { .. } | Cmd::TakeBack { .. } | Cmd::Assign { .. }, Some(p)) = (&args.cmd, args.cmd.path().filter(|p| is_server_file(p))) {
+        bail!("{} is a server's copy: serve it with `chummer-authority serve <its directory>`; run, export, take-back and assign work on the GM's .chummercampaign file", p.display());
+    }
     match args.cmd {
         Cmd::Run { campaign, name, relays, ca_files, port, mail_every, write_back_every } => {
             let mut s = OnlineSettings::load();
@@ -165,7 +219,50 @@ async fn main() -> Result<()> {
         Cmd::RotateKey { campaign } => rotate_key(&campaign, &key),
         Cmd::Status { campaign, feed } => status(&campaign, feed),
         Cmd::Assign { campaign, member, owner } => assign(&campaign, &member, &owner),
+        Cmd::Export { campaign, out, to, name } => {
+            let c = load_campaign(&campaign)?;
+            let engine = Engine::load().context("loading the game data (is the resources folder next to the program?)")?;
+            let e = chummer_sync::server::export(&campaign, &c, &key, &name, &engine, &out, &to)?;
+            eprintln!("wrote {} and {}: copy both into the server's directory, then `chummer-authority serve <dir>` there", e.authority.display(), e.hostkey.display());
+            eprintln!("the campaign's address stays {}; players keep their links", e.host);
+            eprintln!("this link connects the GM's app to it (Home → Join a campaign):");
+            println!("{}", e.gm_link);
+            Ok(())
+        }
+        Cmd::TakeBack { campaign, server_copy } => {
+            let c = load_campaign(&campaign)?;
+            let engine = Engine::load().context("loading the game data (is the resources folder next to the program?)")?;
+            chummer_sync::server::take_back(&campaign, &c, &key, &engine, &server_copy)?;
+            println!("{} is back: host it in the app again", c.name);
+            Ok(())
+        }
+        Cmd::Serve { .. } => unreachable!("handled above"),
     }
+}
+
+impl Cmd {
+    /// The campaign (or server file) the command works on.
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Cmd::Run { campaign, .. } | Cmd::RotateKey { campaign } | Cmd::Status { campaign, .. } | Cmd::Assign { campaign, .. } | Cmd::Export { campaign, .. } | Cmd::TakeBack { campaign, .. } => Some(campaign),
+            Cmd::Invite { cmd } => Some(match cmd {
+                InviteCmd::Create { campaign, .. } | InviteCmd::List { campaign } | InviteCmd::Revoke { campaign, .. } | InviteCmd::Reissue { campaign, .. } | InviteCmd::Remove { campaign, .. } => campaign,
+            }),
+            Cmd::Serve { .. } => None,
+        }
+    }
+}
+
+/// A server's `<id>.authority` rather than a GM's campaign file.
+fn is_server_file(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == chummer_sync::server::AUTHORITY_EXT)
+}
+
+/// The host key next to a server's `<id>.authority`.
+fn server_key(p: &Path) -> Result<SecretKey> {
+    let k = p.with_extension(chummer_sync::server::HOSTKEY_EXT);
+    let text = std::fs::read_to_string(&k).with_context(|| format!("no host key at {}", k.display()))?;
+    chummer_net::identity::parse_key(&text).with_context(|| format!("{} is not a valid key", k.display()))
 }
 
 fn load_key(path: Option<&Path>, create: bool) -> Result<SecretKey> {
@@ -181,7 +278,26 @@ fn load_key(path: Option<&Path>, create: bool) -> Result<SecretKey> {
 }
 
 fn load_campaign(path: &Path) -> Result<Campaign> {
+    if is_server_file(path) {
+        return server_campaign(path);
+    }
     Campaign::load(path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// On a server there is no campaign file: its roster (ids, names) as the
+/// authority has it, for the commands that look characters up.
+fn server_campaign(path: &Path) -> Result<Campaign> {
+    let a = Authority::load(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut c = Campaign::new(a.name());
+    c.id = chummer_core::campaign::CampaignId(a.campaign().0);
+    for cid in a.characters() {
+        let (Some(mid), Some(ch)) = (hosted::member_id(cid), a.character(cid)) else { continue };
+        let mut m = chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Player, ch);
+        m.id = mid;
+        m.name = a.character_name(cid).filter(|n| !n.is_empty()).map(str::to_owned).unwrap_or_else(|| ch.display_name());
+        c.members.push(m);
+    }
+    Ok(c)
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -337,6 +453,103 @@ async fn run(path: &Path, key: SecretKey, name: &str, settings: &OnlineSettings,
     Ok(())
 }
 
+/// `serve`: every campaign in `dir`, each on its own node, with mailbox
+/// rounds, invite changes from its `.invites` file and saves; new
+/// campaigns are picked up every few seconds.
+async fn serve(dir: &Path, settings: &OnlineSettings, mail_every: Duration) -> Result<()> {
+    use chummer_sync::server::{self, Served};
+    std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+    let engine = Arc::new(Engine::load().context("loading the game data (is the resources folder next to the program?)")?);
+    let cfg = settings.net_config().map_err(anyhow::Error::msg)?;
+    let mut served: Vec<(Arc<Served>, tokio::task::JoinHandle<()>)> = Vec::new();
+    let mut failed: std::collections::BTreeSet<PathBuf> = Default::default();
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    tracing::info!("serving the campaigns in {}", dir.display());
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    loop {
+        #[cfg(unix)]
+        let stop = async { term.recv().await };
+        #[cfg(not(unix))]
+        let stop = std::future::pending::<Option<()>>();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = stop => break,
+            _ = tick.tick() => {
+                // New campaigns.
+                for f in server::scan(dir) {
+                    match f {
+                        Ok(f) if served.iter().any(|(s, _)| s.path == f.authority) || failed.contains(&f.authority) => {}
+                        Ok(f) => match Served::start(&f, engine.clone(), cfg.clone()).await {
+                            Ok(s) => {
+                                let s = Arc::new(s);
+                                {
+                                    let a = s.host.authority();
+                                    tracing::info!("serving \"{}\" ({} characters, {} members) as {}", a.name(), a.characters().count(), a.members().len(), s.node.id());
+                                }
+                                let task = tokio::spawn(mail_loop(s.clone(), mail_every));
+                                served.push((s, task));
+                            }
+                            Err(e) => {
+                                tracing::warn!("{e}");
+                                failed.insert(f.authority);
+                            }
+                        },
+                        Err((p, e)) => {
+                            if failed.insert(p.clone()) {
+                                tracing::warn!("{}: {e}", p.display());
+                            }
+                        }
+                    }
+                }
+                // Invite changes (`chummer-authority invite ... <id>.authority`).
+                for (s, _) in &served {
+                    let n = s.merge_invites();
+                    if n > 0 {
+                        tracing::info!("{}: took in {n} invite change(s)", s.host.authority().name());
+                        if let Err(e) = s.node.register_mail_keys(&s.host).await {
+                            tracing::warn!("mailbox: {e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tracing::info!("stopping");
+    for (s, task) in served {
+        task.abort();
+        let _ = task.await;
+        s.node.stop_serving();
+        if let Err(e) = s.host.save() {
+            tracing::warn!("{}: {e}", s.path.display());
+        }
+        if let Ok(s) = Arc::try_unwrap(s) {
+            s.node.shutdown().await;
+        }
+    }
+    Ok(())
+}
+
+/// A served campaign's mailbox rounds, and the relay told at once when a
+/// live claim bound an invite's key to a device.
+async fn mail_loop(s: Arc<chummer_sync::server::Served>, every: Duration) {
+    let mut mail = tokio::time::interval(every);
+    loop {
+        tokio::select! {
+            _ = mail.tick() => match s.node.sync_mail(&s.host).await {
+                Ok(r) if r.fetched + r.sent + r.refused > 0 => tracing::info!("{}: mail: {} read, {} applied, {} dropped, {} joins refused, {} sent", s.host.authority().name(), r.fetched, r.handled, r.dropped, r.refused, r.sent),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("{}: mailbox: {e}", s.host.authority().name()),
+            },
+            _ = s.host.mail_keys_changed() => {
+                if let Err(e) = s.node.register_mail_keys(&s.host).await {
+                    tracing::warn!("mailbox: {e}");
+                }
+            }
+        }
+    }
+}
+
 fn versions(a: &Authority) -> Vec<(String, u64)> {
     a.characters().map(|c| (c.0.clone(), a.version(c).unwrap_or(0))).collect()
 }
@@ -352,7 +565,7 @@ fn write_back(h: &HostedCampaign, campaign: &mut Campaign, path: &Path) -> Resul
 fn print_summary(a: &Authority, c: &Campaign) {
     let member_name = |id: &chummer_net::EndpointId| a.members().get(id).map(|m| if m.name.is_empty() { id.fmt_short().to_string() } else { m.name.clone() }).unwrap_or_else(|| id.fmt_short().to_string());
     println!("Campaign: {} ({})", c.name, a.campaign());
-    println!("GM node:  {}", a.gm());
+    println!("Address:  {} (the campaign's node id)", a.gm());
     println!("Members:");
     for (id, m) in a.members() {
         println!("  {:<20} {:?}  {}", member_name(id), m.role, id);

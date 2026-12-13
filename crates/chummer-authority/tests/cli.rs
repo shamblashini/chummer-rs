@@ -90,3 +90,68 @@ fn invite_assign_status() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("has not been hosted yet"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Moving a campaign to a server (`export`), managing its invites there
+/// (on the server's `<id>.authority`) and taking it back.
+#[test]
+fn export_server_invites_take_back() {
+    let dir = std::env::temp_dir().join(format!("chummer-authority-cli-srv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("gm.key");
+    let gm = chummer_net::SecretKey::generate();
+    chummer_net::identity::write_key(&key, &gm).unwrap();
+    let file = dir.join("Seattle.chummercampaign");
+    let mut c = Campaign::new("Seattle");
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Munin.chum5");
+    let mut m = Member::embedded(MemberKind::Player, &Character::load(&p).unwrap());
+    m.name = "Ghost".into();
+    let mid = c.add(m);
+    c.save(&file).unwrap();
+    let gm_cmd = |args: &[&str]| {
+        let out = bin().arg("--key").arg(&key).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let f = file.to_str().unwrap();
+    let out = dir.join("to-server");
+    // Not hosted yet: nothing to move.
+    let (ok, _, err) = gm_cmd(&["export", f, "--out", out.to_str().unwrap(), "--to", "table"]);
+    assert!(!ok && err.contains("host the campaign once"), "{err}");
+    // Its online state, as the app makes it when the GM goes online.
+    let id = chummer_net::invite::CampaignId(c.id.0);
+    let host = chummer_net::invite::derive_host_key(&gm, id);
+    let mut a = chummer_sync::Authority::new(id, host.public(), "GM");
+    chummer_sync::hosted::reconcile(&mut a, &c, file.parent(), |_| None);
+    assert!(a.characters().any(|x| *x == chummer_sync::hosted::character_id(mid)));
+    a.save(&chummer_sync::hosted::authority_path(&file)).unwrap();
+    let (ok, link, err) = gm_cmd(&["export", f, "--out", out.to_str().unwrap(), "--to", "table", "--name", "Ana"]);
+    assert!(ok, "{err}");
+    let link: InviteLink = link.trim().parse().unwrap();
+    assert_eq!((link.host, link.member.is_none()), (host.public(), true), "the GM's link: the campaign's address, no member key");
+    assert_eq!(chummer_sync::hosted::moved_to(&file).as_deref(), Some("table"));
+    let auth = out.join(format!("{id}.authority"));
+    assert!(auth.exists() && out.join(format!("{id}.hostkey")).exists());
+    // On the server: invites on its copy, with the host key next to it.
+    let srv = |args: &[&str]| {
+        let out = bin().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let a_path = auth.to_str().unwrap();
+    // The server knows the characters by their own names (the roster
+    // stays with the GM).
+    let anna: InviteLink = srv(&["invite", "create", a_path, "--label", "Anna", "--assign", "munin"]).trim().parse().unwrap();
+    assert_eq!(anna.host, host.public());
+    assert!(srv(&["invite", "list", a_path]).contains("gets Munin on joining"));
+    let status = srv(&["status", a_path]);
+    assert!(status.contains("Ana") && status.contains("Munin"), "{status}");
+    // `run` is not for a server's copy.
+    assert!(!bin().args(["run", a_path]).output().unwrap().status.success());
+    // Back home.
+    let (ok, _, err) = gm_cmd(&["take-back", f, a_path]);
+    assert!(ok, "{err}");
+    assert_eq!(chummer_sync::hosted::moved_to(&file), None);
+    let back = chummer_sync::Authority::load(&chummer_sync::hosted::authority_path(&file)).unwrap();
+    assert!(!back.members().contains_key(&gm.public()), "the GM's node is no member at home");
+    let _ = std::fs::remove_dir_all(&dir);
+}
