@@ -18,20 +18,34 @@
 #ifndef OutputName
   #define OutputName "chummer-rs-setup"
 #endif
+; The release channel (crates/chummer-brand): stable by default; the
+; delta channel installs beside it as "chummer-rs (delta)" with an AppId
+; of its own and without taking over file types or invite links.
+#ifndef ChannelName
+  #define ChannelName "chummer-rs"
+#endif
+#ifndef ChannelDir
+  #define ChannelDir "chummer-rs"
+#endif
+#if ChannelDir == "chummer-rs"
+  #define AppGuid "{{EACE9962-C255-4CA6-9377-C9A9322392D1}"
+#else
+  #define AppGuid "{{7B4E2C1A-3D5F-4A8B-9C6E-2F1D0A3B5C7E}"
+#endif
 
 [Setup]
-; Never change AppId: updates find the existing install through it.
-AppId={{EACE9962-C255-4CA6-9377-C9A9322392D1}
-AppName=chummer-rs
+; Never change an AppId: updates find the existing install through it.
+AppId={#AppGuid}
+AppName={#ChannelName}
 AppVersion={#AppVersion}
-AppVerName=chummer-rs {#AppVersion}
+AppVerName={#ChannelName} {#AppVersion}
 AppPublisher=chummer-rs
 AppPublisherURL=https://github.com/shamblashini/chummer-rs
 AppSupportURL=https://github.com/shamblashini/chummer-rs/issues
 AppUpdatesURL=https://github.com/shamblashini/chummer-rs/releases
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\chummer-rs
-DefaultGroupName=chummer-rs
+DefaultDirName={autopf}\{#ChannelDir}
+DefaultGroupName={#ChannelName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -41,7 +55,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
 SetupIconFile=..\chummer-rs.ico
 UninstallDisplayIcon={app}\chummer-rs.exe
-UninstallDisplayName=chummer-rs
+UninstallDisplayName={#ChannelName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -67,9 +81,10 @@ Type: filesandordirs; Name: "{app}\xsltproc"
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\chummer-rs"; Filename: "{app}\chummer-rs.exe"; Comment: "Shadowrun 5th Edition character manager"
-Name: "{autodesktop}\chummer-rs"; Filename: "{app}\chummer-rs.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#ChannelName}"; Filename: "{app}\chummer-rs.exe"; Comment: "Shadowrun 5th Edition character manager"
+Name: "{autodesktop}\{#ChannelName}"; Filename: "{app}\chummer-rs.exe"; Tasks: desktopicon
 
+#if ChannelDir == "chummer-rs"
 [Registry]
 ; HKA: HKCU for a per-user install, HKLM for an all-users one.
 ; chummer-rs's own files.
@@ -94,6 +109,8 @@ Root: HKA; Subkey: "Software\Classes\chummer-rs"; ValueType: string; ValueName: 
 Root: HKA; Subkey: "Software\Classes\chummer-rs"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\chummer-rs\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\chummer-rs.exe,0"
 Root: HKA; Subkey: "Software\Classes\chummer-rs\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\chummer-rs.exe"" ""%1"""
+
+#endif
 
 [Run]
 Filename: "{app}\chummer-rs.exe"; Description: "{cm:LaunchProgram,chummer-rs}"; Flags: nowait postinstall skipifsilent

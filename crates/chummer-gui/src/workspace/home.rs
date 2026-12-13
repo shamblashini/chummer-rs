@@ -523,7 +523,8 @@ impl App {
 
         // Joined campaigns.
         let mut leave_click = None;
-        for (i, c) in self.online.joined.iter().enumerate() {
+        // (The GM's own campaigns are on the GM screen.)
+        for (i, c) in self.online.joined.iter().enumerate().filter(|(_, c)| !c.gm) {
             let name = c.name();
             let r = c.session.replica();
             let pending = r.outbox_len();
@@ -606,7 +607,7 @@ impl App {
                 self.ws.home_page.leave = Some(key);
             }
         }
-        if self.online.joined.is_empty() && self.gm.is_none() {
+        if self.online.joined.iter().all(|c| c.gm) && self.gm.is_none() {
             ui.label(RichText::new(lang.tr("No campaigns joined. Ask your GM for an invite link.")).size(12.0).color(ws.muted));
         }
 
@@ -653,7 +654,7 @@ impl App {
         widgets::rule(ui);
         ui.label(widgets::title(&lang.tr("Recent activity"), &ws));
         let mut feed: Vec<(i64, String, String, bool)> = Vec::new();
-        for c in &self.online.joined {
+        for c in self.online.joined.iter().filter(|c| !c.gm) {
             let name = c.name();
             let r = c.session.replica();
             for e in r.feed().iter().rev().take(ACTIVITY) {

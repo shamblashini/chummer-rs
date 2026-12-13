@@ -5,26 +5,32 @@ project owner on 2026-10-06; this file is the reference for the work.
 
 ## Decisions
 
-- Desktop only (Linux, Windows, macOS). No web or browser client.
-- The authority for a campaign runs in the GM's app, or on an
-  authority server the GM moves the campaign to (`chummer-authority
-  serve`, see "Authority servers" below). There is no central game
-  server run by the project. A small public relay (run by the project
-  owner, and self-hostable by anyone) only connects peers and holds an
-  encrypted mailbox.
-- No VPNs and no port forwarding: peers connect with
-  [iroh](https://www.iroh.computer/) (QUIC, addressed by public key, NAT
-  hole punching, relay fallback).
+- Desktop only (Linux, Windows, macOS). No web or browser client yet.
+- A campaign runs on an **authority server** (`chummer-authority serve`,
+  or the same server inside the GM's app). The GM sets one up once (a
+  container, or any machine that stays on) and controls everything from
+  the app. Decided on 2026-12-13 for the delta channel: the relay, its
+  mailbox and peer-to-peer connections are retired.
+- Apps reach the server over one WebSocket, through the operator's TLS
+  proxy (`https://` → `wss://`), or plain on a LAN. Self-hosters already
+  run such proxies (Traefik, Caddy, Coolify); UDP and hole punching are
+  not needed.
+- No accounts: a device is its ed25519 key, proven against a fresh
+  challenge on every connection. The setup key makes a device a server
+  admin; an invite link's member key makes it a campaign member. Sign-in
+  through an identity provider (OIDC, e.g. Authentik) was considered and
+  left for later: it would give the GM accounts to manage for every
+  player, while a pasted link is all a player needs now. It can be added
+  as a second way to become a member.
+- One server, many campaigns. Every admin is GM of every campaign on it.
 - Logging, not anti-cheat. Every change is recorded and shown; nothing
-  a player does is blocked for being "not allowed". The GM can revert
-  any change.
+  a player does is blocked for being "not allowed". Every change can be
+  taken back.
 - Players see and edit only their own characters. The GM sees and edits
-  every character in the campaign. One GM per campaign (co-GMs may come
-  later).
-- GM edits to a player's character apply at once and are logged ("GM
-  gave you 100 karma: <note>").
-- Changes made while the other side is offline are queued, and go
-  through the relay's mailbox, so play-by-post games work.
+  every character in the campaign.
+- Characters save themselves: every change is on the server at once,
+  with its full history. Changes made offline wait in the app's outbox
+  and are sent when the server can be reached.
 - `.chum5`/`.chum5lz` import and export stay. The storage format does not
   have to match Chummer's (it is `.chumrs`, docs/file-format.md).
 
@@ -111,18 +117,15 @@ A client sends `(command, base_version, base_hash)`.
 4. The client compares its own hash after applying with the authority's.
    A mismatch means its copy drifted: it loads the authority's snapshot.
 
-### 4. Offline and play-by-post
+### 4. Offline
 
-- Each player keeps a full local copy of their characters and can play
-  and level up offline. Their commands go into an outbox.
-- When the GM's app is reachable, the outbox is sent and rebased as
+- Each member keeps a full local copy of their characters and can play
+  and level up offline. Their commands go into an outbox (journaled, so
+  a crash loses none).
+- When the server is reachable, the outbox is sent and rebased as
   above. Rejected commands are listed for the player.
-- When it is not reachable, the outbox goes to the relay's mailbox,
-  encrypted to the GM's key. The GM's app collects it when it next
-  comes online. The same works the other way for GM changes to a player
-  who is offline.
-- The mailbox only holds encrypted blobs, with a size limit and an
-  expiry time. The relay operator cannot read them.
+- The server is always on, so play-by-post needs nothing more: changes
+  wait on the server for whoever is offline.
 
 ### 5. The log
 
@@ -133,92 +136,43 @@ at). The GM can revert any entry.
 
 ### 6. Identity and invites
 
-- Each installation has a key pair (the iroh node key). There are no
-  accounts or passwords, and the relay stores no personal data.
-- Access is by capability: holding a key is the permission. Decided with
-  the owner on 2026-10-08 (before 1.0 the protocol, links, relay and
-  sidecar formats change without migration).
-- The GM makes **one invite per player**, labelled ("Anna"). Each has
-  its own member key (ed25519); the secret is in the link:
-  `chummer-rs://join/<gm-node-id>?campaign=<id>&member=<secret>&gm=<campaign-key>[&relay=<url>]`.
-  Links of the first protocol (`&invite=<token>`) are refused with "ask
-  your GM for a new one".
-- **Claim.** The first node that proves the member key joins and claims
-  the invite: it becomes a member bound to that node id. The same link
-  on another device is refused ("already used on another device").
-- **Re-issue.** A new link for the same member (a new device): a new
-  key; the invite is unclaimed again; the old node is out at once and its
-  key refused ("replaced by a newer link"). Whoever claims the new link
-  takes over the old node's characters.
-- **Revoke.** The invite stays listed as revoked; its node is out (the
-  live connection is closed) and its key no longer joins or mails.
-  **Remove** deletes the invite (and takes its member out). Other members
-  are not affected.
-- **Expiry** (optional): an unclaimed invite stops working at a time the
-  GM chose; claimed ones do not expire.
-- **Assign on claim** (optional): the invite names a character that the
-  claiming player gets.
-- Members the GM adds by node id (a campaign file's owner, or
-  `chummer-authority assign`) have no invite; they prove themselves by
-  their node key. Revoked, removed and replaced nodes are remembered and
-  not made members again from the campaign file.
-- **Proof.** Live: the campaign protocol's hello carries the member
-  key's public half; the host answers a random challenge, which the key
-  signs together with the campaign, both node ids and the nonce
-  (`chummer_net::campaign::hello_message`). By mail (the GM offline): the
-  first mailed `Join` carries a `ClaimProof`, the key's signature over
-  the campaign and both node ids; the mail is sealed to the GM and
-  signed by the joining node, so only the GM sees it and it is no good
-  for another node. The authority (`Authority::admit`) checks both the
-  same way and maps member key -> node id -> member.
-- **The GM's campaign key** signs what the GM's app puts into players'
-  mailboxes. It is derived from the GM's node key, the campaign id and
-  a generation (`derive_campaign_key`, BLAKE3 `derive_key`), so it needs
-  no storage and `chummer-authority` can make links without the running
-  host. Its public half is in the link (a play-by-post player registers
-  it before any contact) and in every membership (current key first, the
-  previous one during a rotation). `rotate-key` moves to the next
-  generation; mail to a member stays signed with the previous key until
-  that member was sent a membership naming the new one.
-- **Relay mailbox access** (see [relay.md](relay.md#who-may-put-mail)):
-  each mailbox owner registers which keys may put mail into its mailbox,
-  per campaign (a scope). The GM's app registers every active invite key
-  (claimed, or unclaimed and not expired, so a first join by mail gets
-  in) and the node keys of members added by node id, at every mailbox
-  round and right after an invite changed. Each player's app registers
-  the GM's campaign keys. Leaving a campaign removes the player's scope.
-- The authority keeps the invites with their secrets (the GM's own
-  file), so the GM can copy an unclaimed link again. Members record when
-  they were last seen (hello or mail).
-- Roles: GM (everything) and player (own characters only). The GM keeps
-  full power over characters; keys only govern who may talk to the
-  campaign.
+- Each installation has a device key (`node.key`, ed25519). Its public
+  half (`EndpointId`) is its identity everywhere; there are no accounts
+  or passwords.
+- **Connecting** (`chummer_net::wire`): the server sends a challenge
+  (JSON: its protocol and app version, a random nonce); the app answers
+  with its versions, its device key and the key's signature over the
+  nonce (under a domain of its own); the server accepts (saying whether
+  the device is an admin) or refuses with a `DenyReason`. Another
+  protocol version is refused here, with both app versions, so the
+  message says whose app is older. Then binary messages: requests with
+  ids, their replies, and the server's pushes.
+- **Setup key.** A server makes one on its first start (or takes the
+  operator's, `CHUMMER_SETUP_KEY`) and prints it. A device that sends it
+  (`ServerRequest::Claim`, compared in constant time) becomes an admin.
+  Admins make and delete campaigns and are GM in all of them.
+- **Invites.** The GM makes **one invite per player**, labelled ("Anna"),
+  with an optional character to give on claim and an expiry. Each has its
+  own member key; the link carries it:
+  `https://<server>/join/<campaign>/<member>`. Opened in a browser, the
+  server's page says how to join with the app.
+- **Claim.** The first device that joins with the member key claims the
+  invite and becomes a member bound to its device key. The same link on
+  another device is refused ("already used on another device").
+- **Re-issue, revoke, remove** as before: a new link moves the
+  characters to the new device and refuses the old key; a revoked or
+  removed member's connection is closed at once (it is told why).
+- The server keeps the invites with their member keys, so the GM can
+  copy an unclaimed link again.
+- A link travels over TLS on the internet. Without TLS (a LAN) a member
+  key can be seen on the wire; the device key's proof cannot be reused.
 
 ### 7. Processes
 
-- `chummer-gui`: client, and the authority when its user hosts a
-  campaign ("Host campaign").
-- `chummer-relay`: the public relay plus mailbox. One small binary
-  (with Docker and systemd examples) so anyone can host one.
-- `chummer-authority` (optional): the authority without a GUI, for
-  groups that want a campaign online all the time.
-
-Implemented (local part):
-
-- `Session::version()` is the number of commands in the log. It is not
-  saved in the `.chum5`. Undo lowers it and redo raises it again, so a
-  version always names one state of this session's history.
-- `state_hash(ch)` is BLAKE3 of the canonical form: the saved XML
-  without `<chummerrsversion>` and the export-only totals (`<totaless>`,
-  attribute `<totalvalue>`), so the hash does not depend on the
-  chummer-rs version or on whether the file was saved. Loading a saved
-  file and saving it again gives the same XML for every test fixture.
-  A saved and reloaded character has the live session's hash.
-- `snapshot(ch)` is the canonical XML, LZMA-compressed as `.chum5lz`;
-  `restore(bytes)` loads it.
-- `replay(ch, engine, &[Envelope])` applies a log; the tests replay a
-  live session's log (with undos and merged edits) onto the original
-  file and get the same hash.
+- `chummer-gui`: the app, for players and GMs. It can also run a server
+  inside itself (Tools → Online Settings → A server in this app).
+- `chummer-authority`: the server (`serve`, `setup-key`, `status`), in
+  a container (`packaging/authority/`) or under systemd.
 
 ### 8. Sync (implemented: `chummer-sync`)
 
@@ -232,11 +186,11 @@ Work-order steps 5 and 7 and the messages for step 6.
   and `Rolls`, see "Dice rolls" below); 3 since the item commands changed (`MoveItem`, `Purchase::location`); 2
   since member keys: `Join` carries an optional `ClaimProof`, the
   membership names the invite's label and the GM's campaign keys, and
-  `ServerMessage::Denied` tells a mailed join why it was refused), then
+  `ServerMessage::Denied` tells a join why it was refused), then
   postcard. `ClientMessage` (Join with the versions the client has,
   Submit, Resync) travels as chummer-net's `Request::Submit` payload and
   `ServerMessage` (Joined, Ack, Push, Membership, Error) as its answer
-  or as a server push. In the mailbox they are wrapped in `MailMessage`.
+  or as a server push.
 - Every command travels as an `Op { id: OpId, env: Envelope }`. `OpId`
   is a random per-replica origin plus a counter; the authority remembers
   the outcome of the last 20000 per character, so a resubmitted outbox
@@ -259,36 +213,19 @@ Work-order steps 5 and 7 and the messages for step 6.
   authority's entries, drops answered commands from the outbox, applies
   the rest again and compares hashes; a mismatch asks for a snapshot.
   Refused commands are kept for the UI until dismissed.
-- Mailbox: outboxes are split into batches that fit one blob, every
-  message is cut into chunks under the relay's blob limit (lowered when
-  the relay answers `TooLarge`) and sealed to the recipient. The
-  receiver checks the signer (a campaign member for the authority, the
-  GM for a player) and reassembles chunks in a saved `Inbox`. Mail from
-  a node that is not a member yet is read only if it is a complete,
-  one-blob `Join` with a valid claim proof; nothing else of theirs is
-  kept. Each put is signed by a key the recipient registered with the
-  relay: the player's member key (or node key), the GM's campaign key.
-  Registered keys are bound to the uploading node where it is known (a
-  claimed invite to the claiming device, the GM's keys to the GM's
-  node), so a copied key cannot put mail from another device. The
-  authority mails offline members everything they were not sent (the
-  membership, answers to mailed submits, pushes since the version last
-  sent).
+- Offline members: the server sends a member, when it connects, the
+  membership and everything it was not sent (pushes since the version
+  last sent, rolls and chat lines after its cursor).
 - Files: `Authority::save` and `Replica::save` write a 4-byte magic
   (`CRSA`, `CRSR`), a u16 format version and postcard; characters are
   stored as snapshots. Written through a temporary file and a rename.
-- Transport: `AuthorityHost` (a chummer-net `CampaignHandler`: invite
-  check, joins, submits, live pushes, mailbox rounds, periodic saves)
-  and `PlayerSession` (connects, falls back to the mailbox, saves the
-  replica after every change). `PlayerSession::edit_now` applies an
-  edit at once and leaves sending it to a background task (for a UI
-  thread); `keep_synced` syncs on start, then every minute and when a
-  live connection drops.
-- One endpoint per app (`chummer_sync::Node`): two endpoints with one
-  key would push each other off the relay. It always accepts the
-  campaign ALPN; a `HostSlot` hands connections to the hosted campaign
-  or hangs up when nothing is hosted (players then use the mailbox).
-  `stop_serving` closes the players' connections.
+- Transport: the server's `CampaignHub` (one per campaign: admits
+  joins, runs requests off the async workers, pushes what changed to the
+  connected members, journals and saves) and the app's `PlayerSession`
+  (one WebSocket per campaign; saves the replica after every change).
+  `PlayerSession::edit_now` applies an edit at once and leaves sending
+  it to a background task (for a UI thread); `keep_synced` connects on
+  start and again whenever the connection drops.
 - Feed lines merge a burst of edits of one value (same author, same
   `coalesce_key`, less than 1.5 s apart, consecutive versions) into one
   line, in the authority and in replicas, as the local `Session` does
@@ -338,13 +275,13 @@ log.
   replica's origin and a counter of its own) and waits in the replica's
   roll outbox, journaled to `<replica>.rolls` until a save has it (as
   edits are to `.outbox`). It travels the way edits do, on a path of its
-  own: live with the outbox flush, by mail otherwise
-  (`ClientMessage::Rolls`), mailed again after `remail_after`. The answer
+  own: with the outbox flush (`ClientMessage::Rolls`), sent again on
+  the next connection until answered. The answer
   `RollsTaken` names every roll the authority has (also those it
   dropped as not fitting, or for a character not theirs, so none is sent
   forever); only then does the roll leave the outbox and join the
   replica's table rolls. The authority remembers the last 10000 roll ids,
-  so a roll sent live and by mail, or resent after a lost answer, is
+  so a roll resent after a lost answer is
   logged once. It writes the rolls it took to its journal (records of
   `journal::Record`) before answering, as it does changes.
 - Why not the command outbox: a roll has no base version or hash and
@@ -354,9 +291,9 @@ log.
   resent until answered, deduplicated by id) without that.
 - The authority keeps the last 200 rolls (`ROLL_LOG`) with who rolled,
   the character (its name as the GM has it), and for the GM's rolls
-  whether they were shown (`open`). The GM's rolls go in through
-  `AuthorityHost::gm_roll`. Members are sent the rolls they may see with
-  everything else they were not sent (`outgoing_for`, live or by mail,
+  whether they were shown (`open`). The GM's rolls are reported by the
+  GM's session like a player's (for an NPC, with the name it goes by). Members are sent the rolls they may see with
+  everything else they were not sent (`outgoing_for`,
   a cursor per member): a GM every roll, a player the GM's open rolls
   and, with the campaign's `players_see_each_other` (on by default), the
   other players' (without the id of a character they do not see).
@@ -391,19 +328,17 @@ carries the presets, so a player never has to import the GM's file.
   (`CharacterSettings::content_hash`). `Join` names the player's built-in
   presets (`builtins`: key and hash); a built-in the player has with the
   same hash goes without its XML. Everything else carries its XML (a few
-  KiB; the mailbox cuts any message into blobs under the relay's limit,
-  so a preset needs no special handling).
-- **GM side.** The host hands the authority the GM's library
-  (`Authority::set_presets`) when it starts and whenever
-  `Engine::settings_rev` moved (checked before every request, live sweep
-  and mailbox round; `AuthorityHost::settings_changed` also sweeps the
-  connected members at once). The authority remembers the presets each
+  KiB).
+- **GM side.** The GM's app uploads the presets its characters use
+  (`AdminRequest::SetPresets`, when the campaign goes online and when
+  the presets change); the server writes them into its settings folder,
+  reloads, and hands the authority its library (`Authority::set_presets`)
+  whenever `Engine::settings_rev` moved (checked before every request),
+  sweeping the connected members. The authority remembers the presets each
   member's last membership carried (`presets_sent`, saved); a membership
   is stale when that differs from what the member's characters use now, so
   a saved preset and a character switched to another preset both reach
-  the member like any membership change, live or by mail. The GUI calls
-  `settings_changed` when the engine's presets change; `chummer-authority`
-  reloads the presets when a file in the settings folder changes.
+  the member like any membership change.
 - **Player side.** The replica puts the membership's presets into the
   engine (`Engine::set_campaign_presets`) under its scope
   (`<campaign id>/<own node id>`), before it applies any push, and marks
@@ -444,198 +379,104 @@ carries the presets, so a player never has to import the GM's file.
 Until 1.0, two versions of chummer-rs need not work together online.
 The apps must say so clearly, and say whose app is older.
 
-- The live handshake compares `chummer_net::campaign::PROTOCOL_VERSION`.
-  It is always equal to `SYNC_VERSION`: chummer-sync does not compile
-  when they differ (a `const` assertion in `lib.rs`; the test
-  `protocol_version_follows_the_sync_format` documents it). When you
-  change the sync messages, bump both to the same number. So an app
-  with other sync messages is refused at the handshake, not on every
-  message after it. Protocol 2 was 0.6.0 and earlier (sync 5);
-  protocol 5 (sync 5) adds the app version.
-- The handshake shape does not change, so every app can read the
-  refusal: the ALPN stays `chummer-rs/campaign/2`, and `Hello`'s first
-  three fields and `DenyReason::Version` stay as they were. `Hello`
-  gets `app_version` at the end (an older host ignores it; postcard
-  ignores trailing bytes). The host reads an older, shorter `Hello` too
-  (`decode_hello`).
-- A client of protocol 5 or later is refused with
-  `DenyReason::VersionGap { client, server, client_app, server_app }`;
-  an older one gets `DenyReason::Version { client, server }`. The text
-  is made where it is shown, from the numbers, so it names the older
-  app: "The GM's chummer-rs is older (version 0.6.0; yours is 0.7.0).
-  Ask your GM to update, or use the same version." or "Your chummer-rs
-  is older than the GM's (…). Update chummer-rs." Without app versions
-  (0.6.0 and older) it gives the protocol numbers. New `DenyReason`
-  variants go at the end.
-- The host's handler hears of each version refusal
-  (`CampaignHandler::wrong_version`, with the proven member key). The
-  GM's app keeps a notice ("Anna tried to join with an older
-  chummer-rs (…)") once per member and version while it runs
-  (`AuthorityHost::notices`, `HostEvent::Notice`). The GM screen shows
-  them in the activity feed.
-- Mail of another sync version cannot be read. As with other mail that
-  cannot be read, it is acked and dropped: the player's app keeps its
-  commands in the outbox until they are answered, and mails them again
-  after `remail_after`. The GM's app adds a notice ("Anna mailed with a
-  newer chummer-rs"), once per member and version, and mails back a
-  version notice, once.
-- Version notice (`msg::VersionNotice`): byte 0 (never a sync
-  version), then JSON `{app_version, sync_version, protocol_version}`.
-  Unknown fields are ignored and missing ones are empty, so every app
-  from now on can read it, whatever its sync version. The GM's app
-  mails it in reply to mail it cannot read, and answers it to a live
-  request it cannot read. 0.6.0 and older drop it (an unknown sync
-  version).
-- The player's app keeps a version refusal (`PlayerSession::denied`,
-  one `Event::Denied` when it changes) from the handshake, from GM mail
-  it cannot read, from a live push or answer it cannot read, or from a
-  notice (which names the GM's app version). It is not saved, so an
-  older app can read the replica file, and it is learnt again on the
-  next connection. It does not stop the mailbox: mail may still work
-  (0.6.0 and protocol 5 share sync 5), and it ends when a live join works,
-  or (if it came from mail) when the GM's mail can be read again.
+- The handshake compares `chummer_net::wire::PROTOCOL_VERSION`. It is
+  always equal to `SYNC_VERSION` (a `const` assertion in chummer-sync's
+  `lib.rs`). The challenge and hello are JSON, so every version reads
+  them; a mismatch is refused there with
+  `DenyReason::VersionGap { client, server, client_app, server_app }`
+  ("Your chummer-rs is older than the campaign's server (version 0.9.0;
+  yours is 0.8.0). Update chummer-rs.").
+- A request in another sync format past the handshake is answered with
+  the server's `msg::VersionNotice` (byte 0, then JSON), which the app
+  keeps as the same refusal.
+- Protocol 7 is the first of the authority servers; apps of the relay
+  era (6 and older) cannot talk to them at all.
 
-### The hosted campaign (implemented: `chummer_sync::hosted`)
+### Authority servers (implemented)
 
-The glue the GUI and `chummer-authority` share between a GM's
-`.chummercampaign` file and the authority.
+- **The server** (`chummer_sync::server::Server`): a folder with its key
+  (`server.key`), setup key, admins (`server.json`), the GMs' presets
+  (`settings/`) and one folder per campaign (`campaigns/<id>/`); deleted
+  campaigns are moved to `deleted/`. HTTP: `/ws` (the protocol),
+  `/health`, `/`, and `/join/...` (a page for a link opened in a
+  browser). Server requests: claim, list, create and delete campaigns,
+  list and remove admins.
+- **A campaign** (`chummer_sync::hub::CampaignHub`): its `Authority` is
+  hosted by the server's key (`Authority::me`); the server's admins
+  join as GM members without an invite. `campaign.authority` is saved
+  every couple of seconds; `campaign.authority.journal` takes every
+  acknowledged change and roll first; `history/` keeps every change of
+  every character for good (`<id>.log`, appended with the journal) and a
+  snapshot every 100 versions (`<id>.<version>.snap`, and one when the
+  character joins).
+- **Administration** (`ClientMessage::Admin`, GMs only unless noted):
+  invites (create, revoke, re-issue, remove), remove a member, add a
+  character (a snapshot) or remove it, set its owner, revert a change,
+  restore a version (also for a player's own character), roll settings,
+  the campaign's name, and the GM's settings presets (house rules),
+  which the server writes into `settings/`, loads, applies changes with
+  and shares with players. GM devices get `ServerMessage::GmState`
+  (invites, members and who is online, the feed, roll settings, how far
+  back each character can be reverted) whenever it changed.
+- **History and going back.** `ClientMessage::History` pages through a
+  character's history (newest first). `AdminRequest::Restore { version }`
+  rebuilds the character at that version (from the log window, else the
+  newest snapshot before it and the entries after it) and applies it as
+  a `Command::Revert` taking back `version+1..=current`: a new version,
+  so nothing is lost and it can itself be reverted. Revert (one change)
+  may now be asked by the character's owner too.
+- **The app.** A campaign file names its server (`Campaign::server`:
+  the address, the address players use, the campaign id). Put online
+  creates the campaign, joins as GM, uploads every member's character
+  (by member id) and the presets they use, and stores the link. Opening
+  the file connects the GM's session (`Online::gm_session`); every
+  member's document is then backed by it like a player's (`Doc` has one
+  online backend). Roster changes on the GM screen go to the server
+  (characters added or removed, owners); the file keeps the roster,
+  encounters, notes and a local copy of the characters.
+- **A server in the app**: the same server on port 7470 (or a free
+  one), its folder in the data root, this device its admin; players on
+  the LAN reach it at the machine's address.
 
-- Files: the GM opens `<name>.chummercampaign` only. The authority
-  lives next to it in `<name>.authority` (format 3: per-player invites),
-  made the first time the campaign is hosted. `<name>.invites` takes
-  invite changes made by `chummer-authority invite ...` (`InviteOp`s,
-  one JSON object per line: create, revoke, reissue, remove, rotate-key;
-  mode 0600, it holds member keys) for a running host, or the next one,
-  to apply. The host moves the file aside, applies the lines (they are
-  idempotent), saves, then deletes it.
-- A claim that gives a player a character (assign on claim, or a
-  re-issued link) is written into the campaign file's owners by the host
-  (`adopt_owner_changes`); until then `reconcile` keeps the authority's
-  owner.
-- Ids: `CharacterId` = the member's `MemberId` (32 hex digits); the
-  campaign id is the same 128 bits in both crates.
-- Once a sidecar exists every change to the campaign's characters goes
-  through the authority, hosted or not, so the authority's characters
-  are the newest. `reconcile` adds members that are new in the file
-  (with the GM's open copy when there is one), drops removed ones, copies
-  the campaign name, and takes an owner the file names (`owner` = a
-  player's node id, or `"gm"` to take a character back); a member
-  without one keeps the authority's owner. `write_back` (on save) puts
-  the authority's characters into embedded members and saves linked
-  ones whose file differs, and writes the owners into the file.
-- Members with an owner are that player's characters; the rest (NPCs,
-  critters, spirits) belong to the GM and are never sent to players.
-- `HostedCampaign::open` loads or makes the authority, reconciles and
-  starts an `AuthorityHost` saving to the sidecar. A sidecar made with
-  another node key is refused (the key is the campaign's address).
+### Chat and roll requests (implemented)
+
+- `ClientMessage::Chat(ChatPost)`: text, a free dice roll
+  (`dice_expr::ExprRoll`, `/r 3d6 + 34`, checked against its
+  expression), or (GM only) a roll request (`RollAsk`: characters, a
+  `roll_targets` key such as `attr:AGI`, `skill:Pistols`,
+  `test:defense`, a modifier and a note). A post may be private (the GM
+  only). The server keeps the last 500 lines (`ChatLine` with its
+  audience: everyone, the GM, or the players of a request's characters)
+  and sends each member the lines it may see; posts are de-duplicated
+  by id.
+- A request's answer is a pool roll (`RollReport::request` names the
+  request's line); `RollReport::private` keeps a roll from the other
+  players. The player's app works the pool out from its own character
+  (`roll_targets::resolve`).
+- Shadowrun pool rolls stay in the roll log (`TableRoll`); the app shows
+  them in the chat with the chat lines, in time order.
 
 ### The GUI (implemented)
 
-- `Doc` (an open character) has three backends: a local `Session`
-  (files, campaigns not online), a GM character of the authority
-  (`AuthorityHost::gm_edit`: applied at once, logged, pushed or mailed),
-  and a player's replica copy (`PlayerSession::edit_now`). Online
-  documents keep a copy of the backend's state (the backends are behind
-  locks) and take the new state each frame when the version, hash or
-  outbox changed.
-- Undo and redo are for local documents only, and say why in a tooltip
-  on online ones: a change is in the campaign log as soon as it is made
-  and may have been sent; an inverse command does not exist for every
-  command, and rolling a replica back would fight the authority. The GM
-  reverts instead (History panel and the GM screen's feed).
-- GM screen: Host online (makes the campaign online the first time,
-  swaps every member's `Doc` to the authority, including tabs it lent),
-  status and relay, Players & invites (an inspector panel that pops
-  out): New invite (label, character on claim, expiry) ->
-  link with Copy; per invite its state (not used yet / expires, joined
-  from device and when, revoked, expired), online or last seen, the
-  characters it plays, mail waiting from it, and Copy link, New link,
-  Revoke and Remove (the last three confirmed); members added by node id
-  with Remove; the mailbox's waiting and refused counts. Played by
-  (owner), the authority's feed with author, character and Revert, Check
-  mail with the last report, and a mailbox round on host start and every
-  three minutes. Opening a
-  campaign that has a sidecar backs it by the authority (not served
-  until Host online).
-- Player: File → Join Campaign (also prefilled from a `chummer-rs://`
-  argument), the Campaigns list on the Workspace home (state, the invite's label, why the GM's app refused
-  the link, pending and refused counts, sync now, leave), characters as normal
-  tabs with a badge (✔, ⟳N, ⚠N, ⏸), and the character's campaign log
-  in History ("GM gave you 100 karma: note", `feed::for_owner`), with
-  refused changes and Dismiss. Joined campaigns are kept in
-  `campaigns/joined.json` and `campaigns/<id>.replica` in the config
-  folder.
-- Tools → Online Settings: name, node id, relay entries, trusted
-  certificates (`chummer_net::config::OnlineSettings`, `online.json`).
-
-### Headless authority (implemented: `chummer-authority`)
-
-`run` serves a campaign file with the same glue; it applies invite
-changes (and registers the new keys with the mailbox at once) and
-re-reads the campaign file when it changes (every 5 s), does a mailbox
-round every 3 minutes, writes owners that claims changed into the
-campaign file, and writes the characters back every 5 minutes when they
-changed and when it stops. `invite create --label --assign --expires`
-prints a new player's link, `invite list` shows every invite's state,
-`invite revoke`, `invite reissue` (prints the new link) and `invite
-remove` name an invite by label or id; they write to the invites file.
-`rotate-key` moves the GM's campaign key on. `assign` sets a member's
-owner in the campaign file, `status` prints the authority's state. A systemd unit is in `packaging/authority/`.
-
-### Authority servers
-
-Decided on 2026-12-13, to prepare for the table tools (VTT, commlink):
-a campaign can run on a machine that is always on, and the GM keeps
-using the app.
-
-- **A campaign has its own address.** A campaign made from now on is
-  hosted with its own key, the *host key*: `derive_host_key(gm node
-  key, campaign id)` (BLAKE3 `derive_key`, so the GM's app can always
-  make it again). Its public half is the campaign's node id; invite
-  links, the handshake and the mailbox use it. The GM's own node key
-  never leaves the GM's machine. The GM's campaign key (mail signing)
-  is derived from the host key.
-- **Existing campaigns keep their address.** A sidecar whose host
-  (`Authority::me`) is the GM's node id stays hosted with the GM's node
-  key, so links already sent keep working. They can be moved to a
-  server only after "New address" (new links for everyone); until
-  then the app says so.
-- **The host is the GM.** `Authority::me` is the host node and has the
-  GM's power, as before. When the GM's app hosts, its local edits go
-  through it as now (`AuthorityHost::gm_edit`); the app runs a second
-  endpoint with the host key next to its own.
-- **The GM connects to a server like a member.** Moving a campaign to
-  a server adds the GM's node id as a member with `Role::Gm` (no
-  invite; it proves itself by its node key). The GM's app then joins
-  the campaign like a player (a link without a member key) and gets and
-  edits every character; the authority already lets GM-role peers do
-  that.
-- **What the server stores.** Only the authority (the sidecar,
-  `<id>.authority`) and the host key (`<id>.hostkey`, mode 0600), in
-  one directory per server. The `.chummercampaign` file (roster,
-  encounters, notes) stays with the GM. A server's operator can read
-  everything it hosts; it is the GM's own machine or one they trust.
-- **One live authority.** Moving a campaign writes a `<name>.moved`
-  marker next to the campaign file (where to, when); the app refuses to
-  host it while the marker is there, and taking it back (copying the
-  server's sidecar home) removes it.
-- **Serving.** `chummer-authority serve <dir>` hosts every campaign in
-  the directory, one endpoint per host key, with the mailbox rounds and
-  saves of `run`. New campaigns appear when their files are copied in.
-  `chummer-authority export <campaign>` makes the files to copy (from
-  the GM's machine, with the GM's node key); `chummer-authority
-  take-back` does the reverse.
-- **Implemented:** `chummer_sync::server` (export, take_back, scan,
-  Served), `chummer-authority serve / export / take-back` (the invite
-  commands and `status` take a server's `<id>.authority`), and the GM
-  screen's Authority server section (Move to a server…, the moved view
-  with Open it as GM and Take back…).
-- **Not yet** (next): the GM's admin work through the network (invites,
-  adding characters, the GM screen against a remote authority), an
-  upload command (until then the files are copied, e.g. with scp), and
-  messages for the table tools.
-- No protocol change: the handshake, links and mailbox are as before;
-  only which key hosts a campaign changes.
+- `Doc` has two backends: a local `Session` and a campaign session's
+  replica (a player's own character, or any character in the GM's
+  session). Online documents keep a copy of the replica's state and take
+  the new one when it changed. Undo on an online character reverts the
+  user's own last change on the server; History has Revert, Back to
+  this, and the server's full history (Load more).
+- The GM screen: the chat (left), a party strip, the encounter and the
+  card (middle), and a drawer (right) with the characters (search,
+  filters, players first, NPCs by kind and folder; a click opens a tab,
+  marked with a cloud and "Live" for online characters), the players and
+  invites (Put online…, the server, who sees rolls), the activity feed
+  with Revert, the award and notes. An NPC's weapon attack offers to
+  ask the players for a Defense roll.
+- Players: File → Join Campaign (paste a link), the Campaigns list on
+  Home, characters as tabs, and the Play screen's Campaign chat with
+  Roll buttons on the GM's requests.
+- Tools → Online Settings: name, device id, the GM's servers (address,
+  setup key), the server in the app, trusted certificates
+  (`online.json`).
 
 ## Campaigns
 
@@ -693,11 +534,11 @@ hashing it gives the `state_hash` it had when saved.
   per-member versions, command logs, snapshots and hashes. Those live in
   chummer-sync, not in the campaign file: the file holds the members'
   current characters only.
-- The GM's app is the authority for every member. In a local campaign
-  each open member is a `Session` (in the GUI a `Doc` with author "GM");
-  once the campaign is online it is a character of the `Authority` (see
-  "The hosted campaign" above).
-- `owner` (node id) is where "players see and edit only their own
+- The server is the authority for every member of an online campaign.
+  In a local campaign each open member is a `Session` (in the GUI a
+  `Doc` with author "GM"); once the campaign is online it is a character
+  on the server, backed in the app by the GM's session.
+- `owner` (device id) is where "players see and edit only their own
   characters" is checked; `visible_to_players` is stored for showing
   NPCs to players later.
 - Encounters stay GM-side state. Players get the feed of their own
@@ -712,7 +553,9 @@ hashing it gives the `state_hash` it had when saved.
    initiative, damage), using commands (done; see Campaigns).
 5. Sync between two local instances: rebasing, hashes, snapshots (done:
    `chummer-sync`).
-6. iroh connections, the relay, invite links (done: `chummer-net`,
-   `chummer-relay`, and in the app: hosting, joining, settings).
-7. Outbox and mailbox (done: `chummer-sync`, wired into the app).
-8. The optional headless authority (done: `chummer-authority`).
+6. Connections, invite links, the outbox (done; first through a relay,
+   since delta through authority servers).
+7. Authority servers, the GM's administration from the app, history and
+   going back, the chat and roll requests (done on delta).
+8. Next: the player dashboard, a VTT and a commlink on the same server
+   connection (new message kinds next to `Chat`).

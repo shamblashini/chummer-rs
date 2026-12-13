@@ -1,0 +1,24 @@
+# The chummer-rs authority server, run once and controlled from the app.
+#   docker compose up -d
+#   docker compose logs chummer-authority   # shows the setup key on the first start
+# Put it behind your TLS proxy (Traefik, Caddy, Coolify...) at a name such
+# as https://chummer.example.org; it speaks plain HTTP/WebSocket on 7470.
+# Then in chummer-rs: Tools → Online Settings → Your servers: the address
+# and the setup key. See docs/authority-server.md.
+services:
+  chummer-authority:
+    image: ghcr.io/shamblashini/chummer-authority:latest
+    # The delta channel's server (for chummer-rs (delta)):
+    # image: ghcr.io/shamblashini/chummer-authority:delta
+    restart: unless-stopped
+    ports:
+      - "7470:7470"
+    environment:
+      # Optional: choose the setup key yourself (else one is made and
+      # printed on the first start, and kept in the volume).
+      # CHUMMER_SETUP_KEY: "a-long-random-phrase"
+      RUST_LOG: info
+    volumes:
+      - chummer-data:/data
+volumes:
+  chummer-data:

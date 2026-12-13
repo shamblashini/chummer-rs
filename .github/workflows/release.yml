@@ -1,13 +1,24 @@
 name: Release
-# Push a tag like v0.5.0 to build the Linux, Windows and macOS packages
-# and installers, publish them as a GitHub release (with SHA256SUMS), and
-# publish the chummer-relay Docker image to ghcr.io.
+# Push a tag to build the Linux, Windows and macOS packages and
+# installers, publish them as a GitHub release (with SHA256SUMS), and
+# publish the chummer-authority server image to ghcr.io:
+# - vX.Y.Z (from master): the stable channel, a normal release;
+# - vX.Y.Z-delta.N (from delta): the delta channel, a pre-release (stable
+#   apps never see it; delta apps update from the newest one).
+# The channel is built into the programs (crates/chummer-brand): their
+# names, folders and update feed.
 on:
   push:
     tags: ["v*"]
   # Manual runs build everything (as workflow artifacts) without
   # publishing a release or pushing the image.
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Channel to build (stable or delta)"
+        type: choice
+        options: [delta, stable]
+        default: delta
 
 permissions:
   contents: write
@@ -22,17 +33,31 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       label: ${{ steps.v.outputs.label }}
+      channel: ${{ steps.v.outputs.channel }}
+      suffix: ${{ steps.v.outputs.suffix }}
+      name: ${{ steps.v.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - id: v
+        env:
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
         run: |
           ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$ver" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match the workspace version $ver in Cargo.toml"
             exit 1
           fi
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            case "$ver" in *-delta*) channel=delta ;; *-*) echo "::error::$ver: a pre-release that is not a delta one"; exit 1 ;; *) channel=stable ;; esac
+          else
+            channel="${INPUT_CHANNEL:-delta}"
+          fi
+          if [ "$channel" = delta ]; then suffix=-delta; name="chummer-rs (delta)"; else suffix=; name=chummer-rs; fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "label=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -40,21 +65,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The Linux package also carries chummer-relay (for servers).
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             name: linux-x86_64
             ext: ""
-            servers: "-p chummer-relay"
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             name: windows-x86_64
             ext: ".exe"
-            servers: ""
     runs-on: ${{ matrix.os }}
     env:
       LABEL: ${{ needs.version.outputs.label }}
       VERSION: ${{ needs.version.outputs.version }}
+      CHUMMER_CHANNEL: ${{ needs.version.outputs.channel }}
+      SUFFIX: ${{ needs.version.outputs.suffix }}
+      CHANNEL_NAME: ${{ needs.version.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -67,7 +92,7 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --locked -p chummer-gui -p chummer-cli -p chummer-authority ${{ matrix.servers }} --target ${{ matrix.target }}
+        run: cargo build --release --locked -p chummer-gui -p chummer-cli -p chummer-authority --target ${{ matrix.target }}
 
       # Windows has no xsltproc for the character sheets: ship MSYS2's
       # build with the DLLs it needs and their licences.
@@ -131,15 +156,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dir="chummer-rs-$LABEL-${{ matrix.name }}"
+          dir="chummer-rs$SUFFIX-$LABEL-${{ matrix.name }}"
           mkdir -p "$dir"
-          cp "target/${{ matrix.target }}/release/chummer-rs${{ matrix.ext }}" "$dir/"
-          cp "target/${{ matrix.target }}/release/chummer-cli${{ matrix.ext }}" "$dir/"
-          cp "target/${{ matrix.target }}/release/chummer-authority${{ matrix.ext }}" "$dir/"
-          if [ -n "${{ matrix.servers }}" ]; then
-            cp "target/${{ matrix.target }}/release/chummer-relay" "$dir/"
+          # Linux: the channel's program names (they share ~/.local/bin
+          # with the other channels); Windows keeps its own folder.
+          psuffix=""
+          if [ "${{ runner.os }}" = Linux ]; then psuffix="$SUFFIX"; fi
+          for p in chummer-rs chummer-cli chummer-authority; do
+            cp "target/${{ matrix.target }}/release/$p${{ matrix.ext }}" "$dir/$p$psuffix${{ matrix.ext }}"
+          done
+          if [ "${{ runner.os }}" = Linux ]; then
             mkdir -p "$dir/packaging"
-            cp -r packaging/relay packaging/authority "$dir/packaging/"
+            cp -r packaging/authority "$dir/packaging/"
           fi
           mkdir -p "$dir/resources"
           cp -r resources/data resources/lang resources/sheets resources/customdata resources/export resources/xml_license.txt "$dir/resources/"
@@ -166,9 +194,9 @@ jobs:
           if [ ! -x "$iscc" ]; then
             choco install innosetup -y --no-progress
           fi
-          name="chummer-rs-$LABEL-${{ matrix.name }}-setup"
+          name="chummer-rs$SUFFIX-$LABEL-${{ matrix.name }}-setup"
           # Git Bash would turn the /D... switches into paths.
-          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DAppVersion=$VERSION" "/DSourceDir=$(cygpath -w "$PWD/$PKGDIR")" "/DOutputDir=$(cygpath -w "$PWD")" "/DOutputName=$name" packaging/windows/chummer-rs.iss
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DAppVersion=$VERSION" "/DSourceDir=$(cygpath -w "$PWD/$PKGDIR")" "/DOutputDir=$(cygpath -w "$PWD")" "/DOutputName=$name" "/DChannelName=$CHANNEL_NAME" "/DChannelDir=chummer-rs$SUFFIX" packaging/windows/chummer-rs.iss
           echo "SETUP=$name.exe" >> "$GITHUB_ENV"
       - name: Test the installer
         if: runner.os == 'Windows'
@@ -180,8 +208,11 @@ jobs:
           foreach ($f in 'chummer-rs.exe','chummer-cli.exe','unins000.exe','xsltproc\xsltproc.exe','resources\data\skills.xml') {
             if (-not (Test-Path "$dir\$f")) { throw "missing $f" }
           }
-          foreach ($k in 'chummer-rs\shell\open\command','.chumrs','.chummercampaign','.chum5\OpenWithProgids') {
-            if (-not (Test-Path "HKCU:\Software\Classes\$k")) { throw "missing registry key $k" }
+          # File types and invite links belong to the stable channel.
+          if ($env:CHUMMER_CHANNEL -eq 'stable') {
+            foreach ($k in 'chummer-rs\shell\open\command','.chumrs','.chummercampaign','.chum5\OpenWithProgids') {
+              if (-not (Test-Path "HKCU:\Software\Classes\$k")) { throw "missing registry key $k" }
+            }
           }
           (Get-Item "$dir\chummer-rs.exe").VersionInfo | Format-List ProductName,ProductVersion,FileDescription
           & "$dir\chummer-cli.exe" sheet "crates\chummer-core\tests\fixtures\Soma (Career).chum5" -o "$env:RUNNER_TEMP\soma.html"
@@ -189,7 +220,7 @@ jobs:
           Start-Process -Wait -FilePath "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
           Start-Sleep -Seconds 3
           if (Test-Path "$dir\chummer-rs.exe") { throw "uninstall left chummer-rs.exe" }
-          if (Test-Path "HKCU:\Software\Classes\chummer-rs") { throw "uninstall left the URL handler" }
+          if (($env:CHUMMER_CHANNEL -eq 'stable') -and (Test-Path "HKCU:\Software\Classes\chummer-rs")) { throw "uninstall left the URL handler" }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -205,6 +236,9 @@ jobs:
     env:
       LABEL: ${{ needs.version.outputs.label }}
       VERSION: ${{ needs.version.outputs.version }}
+      CHUMMER_CHANNEL: ${{ needs.version.outputs.channel }}
+      SUFFIX: ${{ needs.version.outputs.suffix }}
+      CHANNEL_NAME: ${{ needs.version.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -219,14 +253,19 @@ jobs:
       - name: Package
         run: |
           set -e
-          dir="chummer-rs-$LABEL-macos-universal"
-          app="$dir/chummer-rs.app/Contents"
+          dir="chummer-rs$SUFFIX-$LABEL-macos-universal"
+          bundle="chummer-rs$SUFFIX.app"
+          app="$dir/$bundle/Contents"
           mkdir -p "$app/MacOS" "$app/Resources/resources"
           for b in chummer-rs chummer-cli chummer-authority; do
             lipo -create -output "$app/MacOS/$b" \
               "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
           done
-          sed "s/@VERSION@/$VERSION/g" packaging/Info.plist > "$app/Info.plist"
+          sed -e "s/@VERSION@/$VERSION/g" \
+              -e "s|<key>CFBundleName</key><string>chummer-rs</string>|<key>CFBundleName</key><string>$CHANNEL_NAME</string>|" \
+              -e "s|<key>CFBundleDisplayName</key><string>chummer-rs</string>|<key>CFBundleDisplayName</key><string>$CHANNEL_NAME</string>|" \
+              -e "s|<string>io.github.shamblashini.chummer-rs</string>|<string>io.github.shamblashini.chummer-rs$SUFFIX</string>|" \
+              packaging/Info.plist > "$app/Info.plist"
           cp -r resources/data resources/lang resources/sheets resources/customdata resources/export resources/xml_license.txt "$app/Resources/resources/"
           # Icon from the SVG, if librsvg is available.
           if brew install librsvg >/dev/null 2>&1; then
@@ -238,7 +277,7 @@ jobs:
             iconutil -c icns $set -o "$app/Resources/chummer-rs.icns"
           fi
           # Ad-hoc signature: required for Apple Silicon; not notarised.
-          codesign --force --deep -s - "$dir/chummer-rs.app"
+          codesign --force --deep -s - "$dir/$bundle"
           cp LICENSE README.md "$dir/"
           # The sheets use the xsltproc macOS ships in /usr/bin.
           "$app/MacOS/chummer-cli" sheet "crates/chummer-core/tests/fixtures/Soma (Career).chum5" -o soma.html
@@ -247,13 +286,13 @@ jobs:
           # Disk image: drag chummer-rs.app onto Applications.
           stage=dmg-stage
           mkdir -p "$stage"
-          ditto "$dir/chummer-rs.app" "$stage/chummer-rs.app"
+          ditto "$dir/$bundle" "$stage/$bundle"
           cp LICENSE "$stage/"
           ln -s /Applications "$stage/Applications"
           # hdiutil fails now and then with "Resource busy/temporarily
           # unavailable" on CI runners: retry.
           for i in 1 2 3 4 5; do
-            hdiutil create -volname "chummer-rs $VERSION" -srcfolder "$stage" -ov -format UDZO "$dir.dmg" && break
+            hdiutil create -volname "$CHANNEL_NAME $VERSION" -srcfolder "$stage" -ov -format UDZO "$dir.dmg" && break
             sleep 10
           done
           for i in 1 2 3 4 5; do
@@ -269,9 +308,10 @@ jobs:
             ${{ env.ASSET }}
             ${{ env.DMG }}
 
-  relay-image:
-    # ghcr.io/shamblashini/chummer-relay:<version> and :latest, for amd64
-    # and arm64. Manual runs build the image without pushing it.
+  authority-image:
+    # ghcr.io/shamblashini/chummer-authority:<version>, and :latest
+    # (stable) or :delta (delta), for amd64 and arm64. Manual runs build
+    # the image without pushing it.
     needs: version
     runs-on: ubuntu-latest
     steps:
@@ -287,18 +327,17 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/chummer-relay
+          images: ghcr.io/${{ github.repository_owner }}/chummer-authority
           tags: |
             type=raw,value=${{ needs.version.outputs.version }}
-            type=raw,value=latest
+            type=raw,value=${{ needs.version.outputs.channel == 'stable' && 'latest' || 'delta' }}
       - uses: docker/build-push-action@v6
         env:
-          # No build-record artifact: the release job downloads every
-          # artifact of the run, and it cannot unpack that one.
           DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: .
-          file: packaging/relay/Dockerfile
+          file: packaging/authority/Dockerfile
+          build-args: CHUMMER_CHANNEL=${{ needs.version.outputs.channel }}
           platforms: linux/amd64,linux/arm64
           push: ${{ github.ref_type == 'tag' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -307,20 +346,20 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    needs: [build, macos, relay-image]
+    needs: [version, build, macos, authority-image]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: packaging/relay
+          sparse-checkout: packaging/authority
       - uses: actions/download-artifact@v4
         with:
           path: dist
           pattern: "{linux-x86_64,windows-x86_64,macos-universal}"
           merge-multiple: true
-      - name: Relay files and checksums
+      - name: Server files and checksums
         run: |
-          cp packaging/relay/docker-compose.yml packaging/relay/docker-compose.coolify.yml packaging/relay/relay.example.toml dist/
+          cp packaging/authority/docker-compose.yml dist/
           # The in-app updater checks downloads against this file.
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
       # TODO: sign SHA256SUMS (minisign / ed25519) once a signing key is
@@ -333,10 +372,12 @@ jobs:
           path: |
             dist/SHA256SUMS
             dist/docker-compose.yml
-            dist/docker-compose.coolify.yml
-            dist/relay.example.toml
       - uses: softprops/action-gh-release@v2
         if: github.ref_type == 'tag'
         with:
           files: dist/*
           generate_release_notes: true
+          # Delta releases are pre-releases: /releases/latest (what stable
+          # apps ask) never names one.
+          prerelease: ${{ needs.version.outputs.channel == 'delta' }}
+          make_latest: ${{ needs.version.outputs.channel == 'stable' }}

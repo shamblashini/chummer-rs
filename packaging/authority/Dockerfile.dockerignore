@@ -1,0 +1,6 @@
+# BuildKit uses this file for packaging/authority/Dockerfile.
+target
+.git
+**/*.chum5
+**/*.chum5lz
+tests/e2e/out

@@ -61,6 +61,21 @@ Character sheets need `xsltproc`:
 - Linux: install the `xsltproc` (Debian, Ubuntu) or `libxslt` (Fedora,
   Arch) package. Without it, printing says so.
 
+### Channels: stable, delta and dev
+
+chummer-rs comes in three channels that install side by side, each with
+its own programs, launcher, folders and updates:
+
+| Channel | Name | Programs | From |
+|---|---|---|---|
+| stable | chummer-rs | `chummer-rs` | releases (`master`) |
+| delta | chummer-rs (delta) | `chummer-rs-delta` | pre-releases (`delta`, the experimental branch) |
+| dev | chummer-rs (dev) | `chummer-rs-dev` | `./install.sh` from a checkout (never updates itself) |
+
+A delta or dev build starts with a copy of the stable app's settings and
+your custom data, sheets and kits (not its identity, online settings or
+campaigns: online versions do not mix before 1.0).
+
 ### Updates
 
 At start chummer-rs asks GitHub (in the background) whether there is a
@@ -407,15 +422,16 @@ Chummer 5.225.
   - Special → Create PACKS Kit… saves the character's things as a Custom kit in the `kits` user folder (`custom_*_packs.xml`). Custom kits can also be deleted there.
   - Spells & Spirits tab → Create Spell… designs a custom spell (Street Grimoire). Chummer's rules compute its drain value and descriptors. In career mode it costs spell karma.
 - **Languages:** English, German, French, Japanese, Portuguese and Chinese data names and sheets.
-- **Online campaigns:** the GM hosts a campaign from the GM screen (or
-  with `chummer-authority`); each player joins with their own invite
-  link and edits their own characters, live or by play-by-post. Every
-  change is logged with its author, and the GM can revert any of them.
-  A link works on the first device that uses it; the GM can revoke it
-  or give the player a new one, and the relay mailbox only takes mail
-  signed by a current player's key. Before 1.0 the GM and the players
-  must use the same version of chummer-rs; the app warns when they do
-  not. See [Online campaigns](#online-campaigns).
+- **Online campaigns:** a campaign runs on an authority server the GM
+  sets up once (a container, or inside the app) and controls from the
+  GM screen; each player joins with their own invite link and edits
+  their own characters, which save themselves on the server with their
+  full history. Every change is logged with its author and can be taken
+  back. The GM screen has a campaign chat with dice (`/r 3d6 + 2`), roll
+  requests to players (`/rr`), a character drawer and a party strip.
+  Before 1.0 the server and the apps must use the same version of
+  chummer-rs; the app warns when they do not. See
+  [Online campaigns](#online-campaigns).
 
 ### Layout and themes
 
@@ -548,10 +564,12 @@ The parts of the window, for characters, campaigns and data:
   pass; add from the roster or by name); the combatant's card (condition
   monitors, Edge, damage, Matrix and vehicle tracks, dice pools and
   weapons to roll, skills, gear, qualities, notes, the campaign entry,
-  Open, Add Improvement); and in the inspector the players (host online,
-  relay, invite link, mailbox), the activity feed (with Revert for an
-  online campaign), the GM award and the GM's notes. The encounter, the
-  card, the feed and the inspector sections pop out.
+  Open, Add Improvement); the campaign chat on the left (rolls land
+  there; `/r`, `/sr`, `/rr` requests to players); a party strip; and a
+  drawer on the right: the characters (search, filters, players first,
+  NPCs by kind and folder; a click opens a tab), the players and
+  invites (Put online…), the activity feed with Revert, the GM award
+  and notes. The encounter and the card pop out.
 - **Item pages** (Cyberware & Bioware, Gear, Clothing & Armor, Weapons,
   Drugs, Lifestyles, Vehicles & Drones): one item table for every page.
   Each page has its columns (ware: rating, grade, essence, capacity,
@@ -698,7 +716,7 @@ The parts of the window, for characters, campaigns and data:
   folders with a filter and a status filter, the tools (Master Index,
   sourcebooks, dice roller, initiative tracker), the rulesets (character
   settings), and on the right the campaigns: the open one (GM screen),
-  the joined ones with their sync state (online, via mailbox, offline,
+  the joined ones with their sync state (online, offline,
   pending and refused changes), their characters, Sync now, the invite
   link and Leave; a field for an invite link (opens Join Campaign with
   it); and the campaigns' recent activity.
@@ -890,173 +908,103 @@ recovery folder.
 
 ## Online campaigns
 
-The GM's app is the campaign's host. There is no game server and no
-account: peers connect directly (QUIC through [iroh](https://www.iroh.computer/),
-with NAT hole punching) and use a relay only to find each other, or when
-a direct path is not possible. The relay also keeps a sealed mailbox
-for play-by-post. Each installation's identity is its node key
-(`node.key` in the config folder).
+A campaign goes online on an **authority server**: the GM runs one (a
+container, set up once, see [docs/authority-server.md](docs/authority-server.md),
+or the server built into the app for a local game) and does everything
+else from the app. Every change to every character is saved on the
+server at once, with its full history: nothing to remember to save, and
+any change can be taken back. There are no accounts: each installation
+has a device key (`node.key` in the config folder), which the server
+checks on every connection.
 
-> The project's public relay is not running yet. Until it is, run your
-> own (`chummer-relay`, [docs/relay.md](docs/relay.md)) and enter it in
-> Tools → Online Settings.
+> Before 1.0, the server and the apps must run the same version of
+> chummer-rs. If they differ, the app says whose is older ("Your
+> chummer-rs is older than the campaign's server … Update chummer-rs.").
 
-> Before 1.0, the GM and the players must use the same version of
-> chummer-rs online. If the versions differ, the app tells you: the
-> player sees whose app is older ("Your chummer-rs is older than the
-> GM's … Update chummer-rs." or "The GM's chummer-rs is older …"), and
-> the GM's activity feed shows who tried to join or mailed with an older
-> or newer app. An app of 0.6.0 or older says only "update chummer-rs",
-> and its GM screen shows nothing.
+**The GM puts a campaign online**
 
-**The GM hosts a campaign**
+1. Once: **Tools → Online Settings → Your servers**: the server's
+   address and its setup key → **Add server**. (Or start *A server in
+   this app* there.)
+2. Make a campaign (File → New Campaign), add the characters, save it.
+3. GM screen → right drawer → **Players** → **Put online…**, pick the
+   server. The campaign is made there and every character uploaded; the
+   file now names the server and connects when opened.
+4. **New invite…** asks for the player's name ("Anna"), optionally a
+   character to give them when they join, and how long an unused link
+   works. **Create link** makes a link (`https://<server>/join/…`) for
+   that one player. The first device that joins with it claims it.
+5. The list shows every invite: not used yet, joined from which device,
+   online or last seen, the characters the player has. Per row: **Copy
+   link**, **New link** (for a new device: the old link and device stop
+   working), **Revoke** (cut the player off at once) and **Remove**;
+   each asks first. Characters you keep (NPCs, critters) are never sent
+   to players.
+6. Edit characters as usual; the players see your changes as they
+   happen, and you see theirs (the Activity tab, a character's History).
+   **Revert** takes one change back (later changes are applied again on
+   top); **Back to this** in History sets a character to how it was
+   after any change, even long ago. Both are new changes, so nothing is
+   ever lost.
 
-1. Make a campaign (File → New Campaign), add the characters, and save it.
-2. On the GM screen, tick **Host online** (in the inspector).
-   The first time, the campaign becomes an online campaign: its
-   characters move into the campaign's log, kept in
-   `<name>.authority` next to `<name>.chummercampaign`. From then on
-   every change to them is logged, hosted or not. You still open only
-   the `.chummercampaign` file.
-3. **Players & invites** (a panel in the inspector): **New invite…**
-   asks for the player's name ("Anna"), optionally a character to give them when
-   they join, and how long an unused link works. **Create link** makes
-   a link (`chummer-rs://join/…`) for that one player: copy it and send
-   it to them only. The first device that joins with it claims it; the
-   same link then works for nobody else, live or by mail (the relay
-   takes mail signed with its key only from the claiming device).
-4. The list shows every invite: not used yet (and when it expires),
-   joined from which device and when, last seen, online, the characters
-   the player has, and mail from them waiting in your mailbox. Per row:
-   **Copy link**, **New link** (for a new device: the old link and the
-   device that used it stop working, the new device gets the
-   characters), **Revoke** (cut the player off at once: their
-   connection, their joins and their mail) and **Remove**. Revoke, New
-   link and Remove ask first. Select a character in the roster and set
-   **Played by** to give it to a player. NPCs, critters and other
-   characters you keep are never sent to players. **New campaign key…**
-   (next to New invite…) makes a new key for your mail to the players,
-   after a confirmation that explains it; it is only needed if the old
-   one may be known to someone it should not. Players get the new key
-   with their next sync (`chummer-authority rotate-key` does the same).
+**The GM screen**
 
-   ![New campaign key: the confirmation](docs/screenshots/workspace-gm-campaign-key-dark.png)
+![GM screen: chat on the left, the party, the encounter and the card in the middle, the character drawer on the right](docs/screenshots/workspace-gm-chat-dark.png)
 
-   ![Players & invites, Workspace dark: a new link for Carla, Anna online, Bert offline, a revoked and an expired invite](docs/screenshots/workspace-gm-invites-dark.png)
-   ![Players & invites, Workspace light: revoking Bert asks first](docs/screenshots/workspace-gm-invites-light.png)
-5. Edit characters as usual. Your changes reach the player at once ("GM
-   gave you 100 karma: Good run" in their History). Their changes show in
-   the Activity feed with their name.
-6. **Revert** on a line of the Activity feed (or in a character's
-   History) takes that change back. Later changes are applied again on
-   top; the ones that needed the reverted change (a skill bought with
-   the reverted karma) are dropped and named in the status bar.
-7. **Check mail** collects changes players made while you were offline
-   and mails them yours. The app also does this when hosting starts and
-   every three minutes.
+- **Chat** (left): messages and every roll at the table land here. Type
+  to talk; commands start with `/`:
+  - `/r 3d6 + 34`, `/r 2d20kh1`, `/r 4d6kh3`, `/r d100`: dice in the
+    usual notation (`/r 12` rolls a Shadowrun pool of 12);
+  - `/sr 12 limit 4 edge Perception`: a Shadowrun pool (hits on 5+,
+    limit, Rule of Six);
+  - `/rr Anna's Munin, Raven Agility +2 against 3 hits`: asks the
+    players of those characters for a roll. **Tab** completes the
+    character names (comma for more) and the roll types (attributes,
+    skills, Defense, Soak, Composure...);
+  - `/help`. ↑ brings back what you sent.
 
-Undo and Redo are off for online characters: a change is in the
-campaign log as soon as it is made. Use Revert instead.
+  The lock next to the field sends to the GM only. A roll request goes
+  only to the players asked: they get a card with **Roll** and
+  **Private** (only the GM sees the result); the GM's card fills in with
+  each answer. When an NPC attacks (a weapon's Roll on the card), the
+  chat offers to ask the players for a Defense roll.
+- **Party** (top): each player character's Physical and Stun, Edge, its
+  last roll and whether its player is online.
+- **Encounter** and **card** (middle): initiative, damage, dice pools,
+  weapons, as before.
+- **Drawer** (right): **Characters** (search, filters: players, NPCs, in
+  combat, hurt; player characters first, then NPCs by kind and by
+  folder, the member's *Group*); a click opens the character as a tab
+  (a cloud and "Live" on the tab mark one that lives on the server),
+  right click for the card, the encounter, Rename. **Players**: the
+  server, invites, who sees rolls. **Activity**: every change, with
+  Revert. **Notes**: GM award and notes.
 
 **A player joins**
 
-1. File → **Join Campaign…** and paste the link (or open the link: the
-   Linux desktop file registers `chummer-rs://`; on Windows, Tools →
-   Online Settings has a button for it; any system can pass the link as
-   the first argument, `chummer-rs 'chummer-rs://join/…'`). Enter the
-   name the GM sees. The link is yours: it works only on the device that
-   joins with it first.
-2. The campaign shows under **Campaigns** on Home with its state: online, via mailbox, or offline, the name the GM gave
-   your invite ("as Anna"), and how many changes wait to be confirmed.
-   Your characters appear there when the GM gives them to you; click one
-   to open it. If the GM's app refuses the link, the reason shows there
-   (used on another device, revoked, expired, or replaced by a newer
-   link): ask the GM for a new one.
-3. The tab shows a badge: ✔ synced, ⟳N changes waiting, ⚠N changes the
-   GM's app refused (listed in the History tab, with Dismiss), ⏸
-   offline. History shows the character's campaign log.
+1. File → **Join Campaign…** and paste the link. Enter the name the GM
+   sees.
+2. The campaign shows under **Campaigns** on Home with its state
+   (online or offline), the name the GM gave your invite, and changes
+   not saved on the server yet. Your characters appear there when the
+   GM gives them to you. If the server refuses the link, the reason
+   shows there (used on another device, revoked, expired, replaced).
+3. Your character saves itself. **Undo my last change** (History) takes
+   back your last change on the server; **Back to this** goes back
+   further. The Play screen's **Campaign chat** has the table's chat,
+   rolls and the GM's roll requests (with Roll buttons).
 
-**Play-by-post.** Players can always edit. When the GM's app is not
-reachable, changes go to the relay's mailbox, sealed to the GM; the
-GM's app applies them when it next checks mail and mails back the
-results and its own changes. Mail is end-to-end encrypted; the relay
-cannot read it. A player can even join by mail while the GM is
-offline: the join goes into the GM's mailbox and is applied at the GM's
-next mail check. The mailbox only takes mail signed by keys its owner
-registered: the GM's takes the current invite keys, each player's takes
-the GM's campaign key, so strangers cannot fill it.
+Changes made while offline wait on your computer and are sent when the
+server can be reached again.
 
-**Always online: an authority server.** A campaign can run on a machine
-that is always on, so players sync while the GM's app is closed. The
-simplest way, in the GM screen: Players & invites → **Move to a server…**
-writes two files (the campaign's online state and its own key) into a
-folder. Copy them into a directory on the server and run:
+**Settings.** Tools → Online Settings: your name, your device id, your
+servers, the server in this app (port and address for players) and
+trusted certificates for servers with a self-signed certificate. They
+are stored in `online.json` in the config folder.
 
-```bash
-chummer-authority serve /var/lib/chummer-authority/campaigns   # every campaign in it (Ctrl+C / SIGTERM stops)
-```
-
-Players keep their links: a campaign has its own address (its key,
-derived from the GM's), which moves with it; the GM's own `node.key`
-stays home. The GM screen then shows where the campaign runs. **Open it
-as GM** connects the app to it like a player, as the GM, who sees and
-edits every character (they show under Home → Campaigns). **Take back…**
-brings it home (stop the server, pick its `<id>.authority`). The same
-from the command line, on the GM's machine:
-
-```bash
-chummer-authority --key node.key export Seattle.chummercampaign --out for-server --to table.example.org
-chummer-authority --key node.key take-back Seattle.chummercampaign for-server/<id>.authority
-```
-
-On the server, the invite commands and `status` take the campaign's
-`<id>.authority` (its key file is next to it; no `--key`). The server
-knows the characters by their own names; the roster, encounters and
-notes stay in the GM's campaign file. A server's operator can read the
-campaigns it hosts. Campaigns made before campaigns had their own
-address use the GM's node key as their address and cannot move. Moving
-the GM screen's own work (roster changes, encounters, invites from the
-app) to a server comes later.
-
-**Or run the campaign file itself: `chummer-authority run`** (not at the
-same time as the app):
-
-```bash
-chummer-authority --key node.key run Seattle.chummercampaign      # serve it (Ctrl+C / SIGTERM stops)
-chummer-authority --key node.key invite create Seattle.chummercampaign --label Anna --assign Ghost --expires 7d
-chummer-authority --key node.key invite list Seattle.chummercampaign      # state of every invite
-chummer-authority --key node.key invite reissue Seattle.chummercampaign Anna   # a new link (new device)
-chummer-authority --key node.key invite revoke Seattle.chummercampaign Anna    # cut Anna off
-chummer-authority --key node.key invite remove Seattle.chummercampaign Anna
-chummer-authority --key node.key assign Seattle.chummercampaign Ghost Anna   # or a node id, or gm
-chummer-authority --key node.key status Seattle.chummercampaign   # members, owners, activity
-```
-
-For `run`, copy the campaign file, its `.authority` file and the GM's
-`node.key` to the server (`run` derives the campaign's key from it). `invite ...` and
-`assign` work while it runs (it takes the changes in within seconds; the
-app, when it hosts the campaign, at its next mail check; an invite names
-its player by label or id). `rotate-key` makes a new GM
-campaign key, which players get with their next sync. It writes the characters back into the
-campaign file every few minutes and when it stops, so the GM can later
-open the file in the app again. Every change it accepts is journaled
-(`<name>.authority.journal`) before players are told, so a crash or
-power cut loses none. A systemd unit is in
-`packaging/authority/`; relays come from `online.json` or `--relay`.
-
-**Settings.** Tools → Online Settings: your name, your node id (a GM
-can assign you a character with it), the relays
-(`https://relay.example.org#<mailbox node id>`, one per line, as
-`chummer-relay` prints them) and trusted certificates for relays with a
-self-signed certificate. They are stored in `online.json` in the config
-folder.
-
-**Testing on one machine.** `chummer-relay --dev` runs a relay on
-127.0.0.1 with a self-signed certificate (see
-[docs/relay.md](docs/relay.md#local-test-relay)). Give each app
-instance its own `XDG_CONFIG_HOME` (another node key), and in Online
-Settings enter `https://127.0.0.1:3443#<mailbox id>` and its
-`self-signed-cert.pem`.
+**Testing on one machine.** `scripts/try-online.sh` starts a server, a
+GM app and a player app with profiles of their own and says what to
+click.
 
 ## Troubleshooting
 
@@ -1072,8 +1020,8 @@ frame after that many seconds.
 ### "chummer-rs is not responding"
 
 The desktop shows this when the window does not answer for a few
-seconds. Saving, opening, printing, file dialogs, going online, mailbox
-rounds and campaign saves run on their own threads (the status bar shows
+seconds. Saving, opening, printing, file dialogs, going online and
+campaign saves run on their own threads (the status bar shows
 a spinner and what is running), and the online sync no longer
 compresses characters while it holds the campaign's state.
 
@@ -1146,8 +1094,8 @@ Beyond the oracles: fuzzed and mutated character, `.chum5lz`, `.chumrs`, campaig
 and settings files; random command sequences (determinism, round trips,
 undo/redo); a headless run of the GUI over every fixture and
 page; randomised sync with a lossy, reordering network and crashes; and
-`tests/e2e/run.sh`, which runs the relay, a GM and players in Docker
-under packet loss, partitions, kills, a full disk and hostile mail. A
+an authority server end to end over real WebSockets (claims, invites,
+edits both ways, chat, roll requests, history, restarts). A
 performance suite (`scripts/perf.sh`, run nightly by the "Performance"
 workflow) times loading, edits, saves, printing, sync and GUI frames
 against budgets and the previous run. See
@@ -1184,20 +1132,15 @@ against budgets and the previous run. See
   Windows on arm64 have no packages yet (the updater links to the
   release page there).
 - Online campaigns:
-  - The project's public relay (`chummerrs-default-relay.shambla.com`)
-    runs behind a TLS proxy, so it has no QUIC address discovery: fewer
-    live connections go direct than with a relay of your own
-    ([docs/relay.md](docs/relay.md)).
-  - Only the last 256 changes of a character can be reverted, and only
-    by the GM. Undo is off for online characters.
-  - One GM per campaign. A campaign moved to a server is marked so the
-    app will not host it too; `chummer-authority run` and the app must
-    still not host the same campaign file at once (nothing locks it).
-    On a server the GM edits characters through the app but manages
-    invites with `chummer-authority` there.
-  - A `chummer-rs://` link opened while the app runs starts a second
-    app; paste the link into File → Join Campaign instead. On macOS the
-    link is not registered (paste it, or pass it as an argument).
+  - Revert (one change) reaches back over the last 256 changes of a
+    character; Back to this (any version) over its whole history. Undo
+    on an online character takes back your own last change.
+  - One GM device per campaign at a time is the tested case; every
+    admin of a server is GM of all its campaigns. There is no sign-in
+    with an identity provider (OIDC) yet: devices are their keys.
+  - Campaigns from before the authority servers (relay era) cannot be
+    put online with their old links; put the campaign online again and
+    send new invites.
   - Typing in an online character's text box sends each keystroke as a
     change (the feed shows a burst as one line, and Revert takes the
     burst back together).
@@ -1222,16 +1165,13 @@ against budgets and the previous run. See
       saved is gone on reopen.
     - Players' rolls are made on their own machines; there is no
       anti-cheat beyond checking that the dice fit the roll.
-    - The player's Table rolls panel has no GUI test (the sync under it
-      is tested).
+    - The player's Campaign chat panel has no GUI test of its own (the
+      GM's chat and the sync under both are tested).
   - The authority file keeps a compressed copy of each character plus
-    the state 256 changes back, so characters with large mugshots make
-    it large.
+    the state 256 changes back, and the history a snapshot every 100
+    changes, so characters with large mugshots make them large.
   - Until an invite is claimed, its link works for whoever uses it
-    first, and up to 10 messages signed with its key may wait in the
-    GM's mailbox (enough for a join by mail). Once claimed, the relay
-    takes the key only from the claiming device. Invites are for players
-    only (the role GM is accepted but there is no co-GM support).
+    first. Invites are for players only.
 - Some career-mode details:
   - Enchantments, rituals and enhancements learned at a grade.
   - Binding stacked foci (undo of a stacked focus binding works).
@@ -1321,11 +1261,10 @@ against budgets and the previous run. See
 | `crates/chummer-gui` | egui desktop application |
 | `chummer-gui/src/workspace/` | The Workspace layout: shell, widgets, command palette, pop-out windows, At the table (`play.rs`), GM screen (`gm.rs`), build/story/career pages, item pages, inline catalog, item inspector, Home |
 | `crates/chummer-cli` | Command-line tool |
-| `crates/chummer-net` | Online campaigns: iroh endpoints, campaign protocol, invites, mailbox client, sealing |
-| `crates/chummer-sync` | Online campaigns: the GM's authority (with revert), player replicas with an outbox, mailbox play-by-post, the hosted campaign file (`hosted.rs`) and the app's node |
-| `crates/chummer-authority` | Headless campaign host (`packaging/authority/`) |
-| `crates/chummer-relay` | Relay server and mailbox (`packaging/relay/`, [docs/relay.md](docs/relay.md)) |
-| `crates/chummer-testpeer`, `tests/e2e/` | Headless test player and the Docker end-to-end tests ([docs/testing.md](docs/testing.md)) |
+| `crates/chummer-brand` | The app's name and release channel (stable, delta, dev) |
+| `crates/chummer-net` | Online campaigns: device keys, invite links, the WebSocket protocol and its client |
+| `crates/chummer-sync` | Online campaigns: the campaign authority (with revert), the authority server (`hub.rs`, `server.rs`, the history), member replicas with an outbox, the chat |
+| `crates/chummer-authority` | The authority server program (`packaging/authority/`: Docker image, compose file, systemd unit; [docs/authority-server.md](docs/authority-server.md)) |
 | `tools/gen_bonus_table.py` | Generates simple bonus handlers from Chummer5a's C# |
 | `resources/` | Data, translations, custom data, sheets and export templates from Chummer5a |
 
@@ -1333,21 +1272,27 @@ against budgets and the previous run. See
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`)
 when a version tag is pushed. The tag must match the workspace version in
-`Cargo.toml` (the updater compares the two):
+`Cargo.toml` (the updater compares the two). There are two channels:
+
+- **stable** (`master`, tags `vX.Y.Z`): releases;
+- **delta** (`delta`, the experimental branch, tags `vX.Y.Z-delta.N`):
+  pre-releases. Stable apps never see them; delta apps update from the
+  newest one.
 
 ```bash
-git tag v0.5.0 && git push origin v0.5.0
+git tag v0.8.0-delta.1 && git push origin v0.8.0-delta.1
 ```
 
 The workflow builds the Linux, Windows and macOS packages, the Windows
 installer (Inno Setup, `packaging/windows/chummer-rs.iss`) and the macOS
 disk image, checks that the packaged programs render character sheets
 (on Windows with the bundled xsltproc, and the installer installs and
-uninstalls cleanly), and publishes them with `SHA256SUMS`,
-`docker-compose.yml` and `relay.example.toml`. It also pushes the relay
-image `ghcr.io/shamblashini/chummer-relay:<version>` and `:latest` (amd64
-and arm64). Running the workflow by hand (workflow_dispatch) builds
-everything as workflow artifacts without publishing.
+uninstalls cleanly), and publishes them with `SHA256SUMS` and the
+server's `docker-compose.yml`. It also pushes the server image
+`ghcr.io/shamblashini/chummer-authority:<version>` and `:latest`
+(stable) or `:delta` (delta), for amd64 and arm64. Running the workflow
+by hand (workflow_dispatch, with a channel) builds everything as
+workflow artifacts without publishing.
 
 ## License
 

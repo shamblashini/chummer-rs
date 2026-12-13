@@ -18,8 +18,8 @@ fn user_folders_from_the_environment() {
     // The only test in this binary: nothing else reads the environment.
     std::env::set_var("XDG_DATA_HOME", t.join("data"));
     std::env::set_var("XDG_CONFIG_HOME", t.join("config"));
-    let data_root = t.join("data/chummer-rs");
-    let config_root = t.join("config/chummer-rs");
+    let data_root = t.join("data").join(paths::APP);
+    let config_root = t.join("config").join(paths::APP);
     assert_eq!(paths::data_root(), Some(data_root.clone()));
     assert_eq!(paths::config_root(), Some(config_root.clone()));
     assert_eq!(paths::state_root(), Some(data_root.clone()));

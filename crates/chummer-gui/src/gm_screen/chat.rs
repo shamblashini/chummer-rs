@@ -272,7 +272,7 @@ fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bo
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         let color = if role == Some(Role::Gm) { ws.accent } else { ws.text };
-        if role == Some(Role::Gm) {
+        if role == Some(Role::Gm) && !who.eq_ignore_ascii_case("GM") {
             ui.label(RichText::new("GM").font(widgets::bold(9.5)).color(ws.on_badge).background_color(ws.accent));
         }
         ui.add(egui::Label::new(RichText::new(who).font(widgets::bold(12.0)).color(color)).truncate());

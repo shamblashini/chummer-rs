@@ -1,33 +1,26 @@
-# systemd unit for chummer-authority: an authority server, serving every
-# campaign moved to it (GM screen → Move to a server…, or
-# `chummer-authority export`) around the clock.
+# systemd unit for chummer-authority: the authority server for online
+# campaigns, without a container.
 #   useradd --system --home /var/lib/chummer-authority chummer-authority
 #   install -m755 chummer-authority /usr/local/bin/
 #   install -d /usr/local/share/chummer-rs && cp -r resources /usr/local/share/chummer-rs/
-#   install -d -m700 /var/lib/chummer-authority /var/lib/chummer-authority/campaigns /var/lib/chummer-authority/chummer-rs
-#   cp for-server/<id>.authority for-server/<id>.hostkey /var/lib/chummer-authority/campaigns/
-#   cp ~/.config/chummer-rs/online.json /var/lib/chummer-authority/chummer-rs/  (relays; optional)
-#   chown -R chummer-authority: /var/lib/chummer-authority
 #   install -m644 chummer-authority.service /etc/systemd/system/
 #   systemctl enable --now chummer-authority
-# More campaigns: copy their two files into campaigns/; they are picked up
-# within seconds. Invites while it runs:
-#   sudo -u chummer-authority chummer-authority invite list /var/lib/chummer-authority/campaigns/<id>.authority
+#   journalctl -u chummer-authority   # shows the setup key on the first start
+# Put a TLS proxy in front of port 7470 for players on the internet.
 [Unit]
 Description=chummer-rs authority server
-Documentation=https://github.com/shamblashini/chummer-rs#online-campaigns
+Documentation=https://github.com/shamblashini/chummer-rs/blob/delta/docs/authority-server.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=chummer-authority
 Group=chummer-authority
-ExecStart=/usr/local/bin/chummer-authority serve /var/lib/chummer-authority/campaigns
-Environment=RUST_LOG=info,iroh=warn
-# online.json (relays) is read from $XDG_CONFIG_HOME/chummer-rs/.
-Environment=XDG_CONFIG_HOME=/var/lib/chummer-authority
+ExecStart=/usr/local/bin/chummer-authority serve --data /var/lib/chummer-authority --listen 0.0.0.0:7470
+Environment=RUST_LOG=info
 Environment=CHUMMER_RESOURCES=/usr/local/share/chummer-rs/resources
 StateDirectory=chummer-authority
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
