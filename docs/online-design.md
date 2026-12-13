@@ -625,6 +625,11 @@ using the app.
   `chummer-authority export <campaign>` makes the files to copy (from
   the GM's machine, with the GM's node key); `chummer-authority
   take-back` does the reverse.
+- **Implemented:** `chummer_sync::server` (export, take_back, scan,
+  Served), `chummer-authority serve / export / take-back` (the invite
+  commands and `status` take a server's `<id>.authority`), and the GM
+  screen's Authority server section (Move to a server…, the moved view
+  with Open it as GM and Take back…).
 - **Not yet** (next): the GM's admin work through the network (invites,
   adding characters, the GM screen against a remote authority), an
   upload command (until then the files are copied, e.g. with scp), and

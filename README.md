@@ -986,8 +986,40 @@ next mail check. The mailbox only takes mail signed by keys its owner
 registered: the GM's takes the current invite keys, each player's takes
 the GM's campaign key, so strangers cannot fill it.
 
-**Always online: `chummer-authority`.** A campaign can run on a server
-instead of the GM's app (not both at the same time):
+**Always online: an authority server.** A campaign can run on a machine
+that is always on, so players sync while the GM's app is closed. The
+simplest way, in the GM screen: Players & invites → **Move to a server…**
+writes two files (the campaign's online state and its own key) into a
+folder. Copy them into a directory on the server and run:
+
+```bash
+chummer-authority serve /var/lib/chummer-authority/campaigns   # every campaign in it (Ctrl+C / SIGTERM stops)
+```
+
+Players keep their links: a campaign has its own address (its key,
+derived from the GM's), which moves with it; the GM's own `node.key`
+stays home. The GM screen then shows where the campaign runs. **Open it
+as GM** connects the app to it like a player, as the GM, who sees and
+edits every character (they show under Home → Campaigns). **Take back…**
+brings it home (stop the server, pick its `<id>.authority`). The same
+from the command line, on the GM's machine:
+
+```bash
+chummer-authority --key node.key export Seattle.chummercampaign --out for-server --to table.example.org
+chummer-authority --key node.key take-back Seattle.chummercampaign for-server/<id>.authority
+```
+
+On the server, the invite commands and `status` take the campaign's
+`<id>.authority` (its key file is next to it; no `--key`). The server
+knows the characters by their own names; the roster, encounters and
+notes stay in the GM's campaign file. A server's operator can read the
+campaigns it hosts. Campaigns made before campaigns had their own
+address use the GM's node key as their address and cannot move. Moving
+the GM screen's own work (roster changes, encounters, invites from the
+app) to a server comes later.
+
+**Or run the campaign file itself: `chummer-authority run`** (not at the
+same time as the app):
 
 ```bash
 chummer-authority --key node.key run Seattle.chummercampaign      # serve it (Ctrl+C / SIGTERM stops)
@@ -1000,8 +1032,8 @@ chummer-authority --key node.key assign Seattle.chummercampaign Ghost Anna   # o
 chummer-authority --key node.key status Seattle.chummercampaign   # members, owners, activity
 ```
 
-Copy the campaign file, its `.authority` file and the GM's `node.key`
-to the server (the key is the campaign's address). `invite ...` and
+For `run`, copy the campaign file, its `.authority` file and the GM's
+`node.key` to the server (`run` derives the campaign's key from it). `invite ...` and
 `assign` work while it runs (it takes the changes in within seconds; the
 app, when it hosts the campaign, at its next mail check; an invite names
 its player by label or id). `rotate-key` makes a new GM
@@ -1158,10 +1190,11 @@ against budgets and the previous run. See
     ([docs/relay.md](docs/relay.md)).
   - Only the last 256 changes of a character can be reverted, and only
     by the GM. Undo is off for online characters.
-  - One GM per campaign; the GM's node key is the campaign's address, so
-    hosting from another machine needs a copy of `node.key`. The app
-    and `chummer-authority` must not host the same campaign at once
-    (nothing locks the files).
+  - One GM per campaign. A campaign moved to a server is marked so the
+    app will not host it too; `chummer-authority run` and the app must
+    still not host the same campaign file at once (nothing locks it).
+    On a server the GM edits characters through the app but manages
+    invites with `chummer-authority` there.
   - A `chummer-rs://` link opened while the app runs starts a second
     app; paste the link into File → Join Campaign instead. On macOS the
     link is not registered (paste it, or pass it as an argument).
