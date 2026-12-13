@@ -6,10 +6,12 @@ project owner on 2026-10-06; this file is the reference for the work.
 ## Decisions
 
 - Desktop only (Linux, Windows, macOS). No web or browser client.
-- The GM's app is the authority for a campaign. There is no central
-  game server. A small public relay (run by the project owner, and
-  self-hostable by anyone) only connects peers and holds an encrypted
-  mailbox.
+- The authority for a campaign runs in the GM's app, or on an
+  authority server the GM moves the campaign to (`chummer-authority
+  serve`, see "Authority servers" below). There is no central game
+  server run by the project. A small public relay (run by the project
+  owner, and self-hostable by anyone) only connects peers and holds an
+  encrypted mailbox.
 - No VPNs and no port forwarding: peers connect with
   [iroh](https://www.iroh.computer/) (QUIC, addressed by public key, NAT
   hole punching, relay fallback).
@@ -579,6 +581,56 @@ prints a new player's link, `invite list` shows every invite's state,
 remove` name an invite by label or id; they write to the invites file.
 `rotate-key` moves the GM's campaign key on. `assign` sets a member's
 owner in the campaign file, `status` prints the authority's state. A systemd unit is in `packaging/authority/`.
+
+### Authority servers
+
+Decided on 2026-12-13, to prepare for the table tools (VTT, commlink):
+a campaign can run on a machine that is always on, and the GM keeps
+using the app.
+
+- **A campaign has its own address.** A campaign made from now on is
+  hosted with its own key, the *host key*: `derive_host_key(gm node
+  key, campaign id)` (BLAKE3 `derive_key`, so the GM's app can always
+  make it again). Its public half is the campaign's node id; invite
+  links, the handshake and the mailbox use it. The GM's own node key
+  never leaves the GM's machine. The GM's campaign key (mail signing)
+  is derived from the host key.
+- **Existing campaigns keep their address.** A sidecar whose host
+  (`Authority::me`) is the GM's node id stays hosted with the GM's node
+  key, so links already sent keep working. They can be moved to a
+  server only after "New address" (new links for everyone); until
+  then the app says so.
+- **The host is the GM.** `Authority::me` is the host node and has the
+  GM's power, as before. When the GM's app hosts, its local edits go
+  through it as now (`AuthorityHost::gm_edit`); the app runs a second
+  endpoint with the host key next to its own.
+- **The GM connects to a server like a member.** Moving a campaign to
+  a server adds the GM's node id as a member with `Role::Gm` (no
+  invite; it proves itself by its node key). The GM's app then joins
+  the campaign like a player (a link without a member key) and gets and
+  edits every character; the authority already lets GM-role peers do
+  that.
+- **What the server stores.** Only the authority (the sidecar,
+  `<id>.authority`) and the host key (`<id>.hostkey`, mode 0600), in
+  one directory per server. The `.chummercampaign` file (roster,
+  encounters, notes) stays with the GM. A server's operator can read
+  everything it hosts; it is the GM's own machine or one they trust.
+- **One live authority.** Moving a campaign writes a `<name>.moved`
+  marker next to the campaign file (where to, when); the app refuses to
+  host it while the marker is there, and taking it back (copying the
+  server's sidecar home) removes it.
+- **Serving.** `chummer-authority serve <dir>` hosts every campaign in
+  the directory, one endpoint per host key, with the mailbox rounds and
+  saves of `run`. New campaigns appear when their files are copied in.
+  `chummer-authority export <campaign>` makes the files to copy (from
+  the GM's machine, with the GM's node key); `chummer-authority
+  take-back` does the reverse.
+- **Not yet** (next): the GM's admin work through the network (invites,
+  adding characters, the GM screen against a remote authority), an
+  upload command (until then the files are copied, e.g. with scp), and
+  messages for the table tools.
+- No protocol change: the handshake, links and mailbox are as before;
+  only which key hosts a campaign changes.
 
 ## Campaigns
 
