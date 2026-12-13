@@ -420,7 +420,8 @@ impl MagicEditor {
                 let (c1, c2) = entry.clone();
                 let saved_ok = m.get("extrachoice1") == c1 && m.get("extrachoice2") == c2;
                 let complete = (set1.is_empty() || !c1.is_empty()) && (set2.is_empty() || !c2.is_empty());
-                if ui.add_enabled_ui(!saved_ok && complete, |ui| action_button(ui, None, &lang.tr("Apply choices"), true)).inner.clicked() {
+                // Only while there is something to apply.
+                if !saved_ok && ui.add_enabled_ui(complete, |ui| action_button(ui, None, &lang.tr("Apply choices"), true)).inner.on_disabled_hover_text(lang.tr("Pick every choice first")).clicked() {
                     let cmd = Command::SetMentorChoices { mentor: guid.clone(), choice1: Some(c1).filter(|s| !s.is_empty()), choice2: Some(c2).filter(|s| !s.is_empty()) };
                     let r = ch.apply(cmd);
                     changed |= report(status, r, |_| format!("Mentor choices set for {}", m.get("name")));
@@ -692,6 +693,7 @@ fn quicken_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, status: &mut Sta
     let mut karma: i32 = ui.data(|d| d.get_temp(karma_id)).unwrap_or(1);
     let mut changed = false;
     ui.horizontal(|ui| {
+        note(ui, lang.tr("Quicken a spell"));
         let shown = spells.iter().find(|(g, _)| *g == pick).map_or_else(|| lang.tr("Spell…"), |(_, n)| n.clone());
         crate::combo::Combo::from_id_salt("quicken_spell_combo").selected_text(shown).width(220.0).show_ui(ui, |ui| {
             for (g, n) in &spells {
@@ -702,7 +704,9 @@ fn quicken_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, status: &mut Sta
         int_input(ui, "quicken_karma_stepper", &mut karma, 1, 999, lang, &what);
         note(ui, lang.tr("karma"));
         let can = !pick.is_empty() && ch.karma >= karma;
-        if ui.add_enabled_ui(can, |ui| action_button(ui, Some(icons::LIGHTNING), &lang.tr("Quicken"), false)).inner.clicked() {
+        let r = ui.add_enabled_ui(can, |ui| action_button(ui, Some(icons::LIGHTNING), &lang.tr("Quicken"), false)).inner;
+        let r = r.on_disabled_hover_text(if pick.is_empty() { lang.tr("Choose the spell to quicken first") } else { lang.tr("Not enough karma") });
+        if r.clicked() {
             changed = report(status, ch.apply(Command::QuickenSpell { spell: pick.clone(), karma }), |_| lang.tr_fmt("Quickened ({0} karma)", &[&karma]));
         }
     });

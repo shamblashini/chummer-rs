@@ -434,10 +434,11 @@ impl App {
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &avatar, widgets::bold(12.0), ws.accent);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_width(ui.available_width() - 26.0);
-                    ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.5)).color(ws.text)).truncate());
+                    // Room for the campaign's pop-out button only.
+                    ui.set_width(ui.available_width() - if doc == DocKey::Campaign { 26.0 } else { 0.0 });
+                    ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.5)).color(ws.text)).truncate()).on_hover_text(&name);
                     if !about.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(&about).size(11.5).color(ws.muted)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&about).size(11.5).color(ws.muted)).truncate()).on_hover_text(&about);
                     }
                     if !mode.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&mode).size(11.0).color(ws.accent)).truncate());

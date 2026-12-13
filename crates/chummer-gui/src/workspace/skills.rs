@@ -59,7 +59,18 @@ impl CharacterView {
         let note = if career_mode {
             format!("{} · {} {}", lang.tr("career · every button shows its karma cost"), lang.tr("Karma value of skills:"), self.sheet.skill_karma_spent)
         } else {
-            format!("{} {} / {} · {} {}", lang.tr("Knowledge Points:"), self.sheet.knowledge_points_used, self.sheet.knowledge_points, lang.tr("karma spent on skills:"), self.sheet.skill_karma_spent)
+            // The same numbers as the budget strip; knowledge points over
+            // their allowance are paid from skill points, so say so.
+            let overflow = (self.sheet.knowledge_points_used - self.sheet.knowledge_points).max(0);
+            let mut parts = Vec::new();
+            if let Some(b) = &self.budget {
+                parts.push(lang.tr_fmt("{0} / {1} skill points", &[&b.skill_points.1, &b.skill_points.0]));
+            }
+            if overflow > 0 {
+                parts.push(lang.tr_fmt("{0} of them for knowledge skills over their allowance", &[&overflow]));
+            }
+            parts.push(lang.tr_fmt("{0} karma spent on skills", &[&self.sheet.skill_karma_spent]));
+            parts.join(" · ")
         };
         widgets::heading(ui, &lang.tr("Active Skills"), &note, 13.0, |_| {});
         let rows: Vec<SkillValues> = self.sheet.skills.iter().filter(|s| crate::view::skill_matches(&self.skill_filter, self.only_rated, &s.name, s.rating)).cloned().collect();
