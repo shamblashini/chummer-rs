@@ -138,6 +138,10 @@ async fn campaign_moves_to_a_server_and_back() -> Result<()> {
     assert_eq!(moved.host, host_id, "the address does not change");
     assert_eq!(hosted::moved_to(&file).as_deref(), Some("table.example.org"));
     assert!(matches!(HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None), Err(hosted::HostedError::Moved(_))), "the app may not host it now");
+    // A copy of what left, to take back by mistake later.
+    let stale = tmp("server-stale").join("old.authority");
+    std::fs::create_dir_all(stale.parent().unwrap())?;
+    std::fs::copy(&moved.authority, &stale)?;
     let found: Vec<server::Found> = server::scan(&server_dir).into_iter().collect::<Result<_, _>>().map_err(|(p, e)| anyhow::anyhow!("{}: {e}", p.display()))?;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].key.public(), host_id);
@@ -175,7 +179,9 @@ async fn campaign_moves_to_a_server_and_back() -> Result<()> {
     srv.node.stop_serving();
     let server_copy = srv.path.clone();
     drop(srv);
-    server::take_back(&file, &campaign, &gm_key, &engine, &server_copy)?;
+    // The copy that left has nothing newer: refused unless anyway.
+    assert!(matches!(server::take_back(&file, &campaign, &gm_key, &engine, &stale, false), Err(server::MoveError::Unchanged)));
+    server::take_back(&file, &campaign, &gm_key, &engine, &server_copy, false)?;
     assert_eq!(hosted::moved_to(&file), None);
     let (h, _) = HostedCampaign::open(&campaign, &file, engine.clone(), gm_key.clone(), "GM", |_| None)?;
     assert_eq!(h.secret().public(), host_id);

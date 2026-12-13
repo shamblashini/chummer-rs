@@ -3329,11 +3329,26 @@ fn campaign_moves_to_a_server_and_back() {
     // Back.
     let copy = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "authority")).unwrap();
     {
-        let App { gm, online, engine, .. } = &mut h.app;
-        gm.as_mut().unwrap().take_back(online, engine, &copy).unwrap();
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        // Nothing happened on the server: that takes a yes.
+        assert!(matches!(gm.take_back(online, engine, views, &copy, false), Err(crate::gm_screen::online::TakeBack::Unchanged)));
+        gm.take_back(online, engine, views, &copy, true).unwrap();
     }
-    h.frames(2);
+    crate::bg::wait("gm-go-online", std::time::Duration::from_secs(120));
+    for _ in 0..200 {
+        h.frames(1);
+        if h.app.gm.as_ref().unwrap().is_online() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     assert_eq!(chummer_sync::hosted::moved_to(&file), None);
+    assert!(h.app.gm.as_ref().unwrap().is_online(), "online here again: {:?}", h.app.status);
     assert!(h.find_text("Open it as GM").is_none(), "the GM screen again");
+    // The roster's members are backed by the authority that came back.
+    h.app.open_member(first);
+    h.frames(2);
+    assert!(h.app.views.iter().any(|v| v.campaign_member == Some(first) && v.doc().is_online()));
     let _ = std::fs::remove_dir_all(&out);
 }

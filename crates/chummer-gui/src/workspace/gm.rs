@@ -1185,6 +1185,17 @@ impl GmScreen {
         moved
     }
 
+    /// Takes the campaign back from `file`, reporting in the status line;
+    /// a copy with nothing newer asks first (a confirmation next frame).
+    fn take_back_ui(&mut self, ctx: &egui::Context, env: &mut Env, file: std::path::PathBuf, anyway: bool) {
+        let lang = env.lang;
+        match self.take_back(env.net, env.engine, env.views, &file, anyway) {
+            Ok(()) => *env.status = Some((lang.tr("The campaign is back and online here: turn on Host online for players to connect."), false)),
+            Err(crate::gm_screen::online::TakeBack::Unchanged) => ctx.data_mut(|d| d.insert_temp(egui::Id::new("gm_take_back_unchanged"), file)),
+            Err(crate::gm_screen::online::TakeBack::Failed(e)) => *env.status = Some((e, true)),
+        }
+    }
+
     /// The campaign runs on a server: where, connecting to it as GM, and
     /// taking it back.
     fn ws_moved(&mut self, ctx: &egui::Context, env: &mut Env, to: &str) -> Option<Action> {
@@ -1192,11 +1203,36 @@ impl GmScreen {
         let ws = theme::current(ctx).ws;
         let lang = env.lang;
         if let Some(Some(file)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK) {
-            match self.take_back(env.net, env.engine, &file) {
-                Ok(()) => *env.status = Some((lang.tr("The campaign is back: turn on Host online to host it here again."), false)),
-                Err(e) => *env.status = Some((e, true)),
+            self.take_back_ui(ctx, env, file, false);
+        }
+        // "Nothing newer": asked once more.
+        let mut confirm = ctx.data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("gm_take_back_unchanged")));
+        if let Some(file) = confirm.clone() {
+            let mut answer = None;
+            crate::workspace::dialog::modal(ctx, "gm_take_back_unchanged_dialog", 460.0, |ui| {
+                crate::workspace::dialog::heading(ui, &lang.tr("Take back an unchanged copy?"));
+                ui.label(RichText::new(lang.tr("This copy has nothing newer than when the campaign moved. If players played on the server since, it is not the server's current copy, and taking it back loses what happened there.")).size(12.0).color(ws.muted));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if widgets::button(ui, None, &lang.tr("Take it back anyway"), Look::Primary, 28.0).clicked() {
+                        answer = Some(true);
+                    }
+                    if widgets::button(ui, None, &lang.tr("Cancel"), Look::Ghost, 28.0).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if let Some(yes) = answer {
+                confirm = None;
+                if yes {
+                    self.take_back_ui(ctx, env, file, true);
+                }
             }
         }
+        ctx.data_mut(|d| match confirm {
+            Some(f) => d.insert_temp(egui::Id::new("gm_take_back_unchanged"), f),
+            None => d.remove::<std::path::PathBuf>(egui::Id::new("gm_take_back_unchanged")),
+        });
         // The dialog's result page, right after moving.
         self.move_dialog(ctx, env);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
@@ -1221,12 +1257,12 @@ impl GmScreen {
                             Err(e) => (e, true),
                         });
                     }
-                    if widgets::button(ui, Some(icons::CLOUD_ARROW_DOWN), &lang.tr("Take back…"), Look::Secondary, 28.0).on_hover_text(lang.tr("Stop the server, then pick its copy of the campaign (<id>.authority) to host it here again")).clicked() {
+                    if widgets::button(ui, Some(icons::CLOUD_ARROW_DOWN), &lang.tr("Take back…"), Look::Secondary, 28.0).on_hover_text(lang.tr("Stop the server first, then pick its current copy of the campaign (<id>.authority) to host it here again")).clicked() {
                         crate::bg::dialog(ui.ctx(), PICK, || rfd::FileDialog::new().add_filter("Campaign on a server", &[chummer_sync::server::AUTHORITY_EXT]).pick_file());
                     }
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new(lang.tr("The roster, encounters and notes here are as they were when it moved; they come back up to date when you take the campaign back.")).size(11.5).color(ws.muted));
+                ui.label(RichText::new(lang.tr("The roster, encounters and notes here are as they were when it moved; they come back up to date when you take the campaign back. Stop the server before taking it back, and pick the server's current copy.")).size(11.5).color(ws.muted));
             });
         });
         None

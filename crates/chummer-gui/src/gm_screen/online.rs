@@ -837,7 +837,16 @@ impl GmScreen {
 
     /// Where the campaign was moved, if it runs on an authority server.
     pub(crate) fn moved_to(&self) -> Option<String> {
-        self.path.as_deref().and_then(hosted::moved_to)
+        let mut m = self.moved.borrow_mut();
+        if m.0.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2)) {
+            *m = (Some(std::time::Instant::now()), self.path.as_deref().and_then(hosted::moved_to));
+        }
+        m.1.clone()
+    }
+
+    /// Read the moved marker again now (after moving or taking back).
+    pub(crate) fn moved_changed(&self) {
+        self.moved.borrow_mut().0 = None;
     }
 
     /// Whether it can move to a server: saved, and online once (it has
@@ -859,28 +868,59 @@ impl GmScreen {
             o.hosted.host.save().map_err(|e| e.to_string())?;
         }
         self.close_online(net);
+        // The roster's documents were backed by the authority that moves:
+        // drop them (taking the campaign back makes new ones).
+        for l in self.live.values_mut() {
+            if l.doc.as_ref().is_some_and(crate::doc::Doc::is_online) {
+                l.doc = None;
+            }
+        }
         let gm = net.secret()?;
         let name = net.display_name();
         let name = if name.is_empty() { AUTHOR.to_owned() } else { name };
-        chummer_sync::server::export(&path, &self.campaign, &gm, &name, engine, out, to).map_err(|e| e.to_string())
+        let r = chummer_sync::server::export(&path, &self.campaign, &gm, &name, engine, out, to).map_err(|e| e.to_string());
+        self.moved_changed();
+        r
     }
 
     /// The link the GM's app connects to the moved campaign with: its
-    /// address and no member key (the GM's node is a member).
+    /// address and no member key (the GM's node is a member); the
+    /// campaign key of the generation it moved with.
     pub(crate) fn gm_link(&self, net: &mut Online) -> Result<chummer_net::invite::InviteLink, String> {
         let gm = net.secret()?;
         let id = hosted::campaign_id(&self.campaign);
         let host = chummer_net::invite::derive_host_key(&gm, id);
-        let gm_key = chummer_net::invite::derive_campaign_key(&host, id, 0).public();
+        let generation = self.path.as_deref().map(hosted::authority_path).and_then(|p| chummer_sync::Authority::load(&p).ok()).map_or(0, |a| a.key_generation());
+        let gm_key = chummer_net::invite::derive_campaign_key(&host, id, generation).public();
         Ok(chummer_net::invite::InviteLink { host: host.public(), campaign: id, member: None, gm_key: Some(gm_key), relay: None })
     }
 
     /// Takes the campaign back from the server: `server_copy` is the
-    /// server's `<id>.authority` ([`chummer_sync::server::take_back`]).
-    pub(crate) fn take_back(&mut self, net: &mut Online, engine: &Arc<Engine>, server_copy: &Path) -> Result<(), String> {
-        let path = self.path.clone().ok_or_else(|| hosted::HostedError::NoFile.to_string())?;
-        let gm = net.secret()?;
-        chummer_sync::server::take_back(&path, &self.campaign, &gm, engine, server_copy).map_err(|e| e.to_string())
+    /// server's `<id>.authority` ([`chummer_sync::server::take_back`];
+    /// `anyway` for a copy with nothing newer than when it moved). The GM's
+    /// own connection to the server is left first (it would dial this app
+    /// next), then the campaign goes online here again.
+    pub(crate) fn take_back(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], server_copy: &Path, anyway: bool) -> Result<(), TakeBack> {
+        let path = self.path.clone().ok_or_else(|| TakeBack::Failed(hosted::HostedError::NoFile.to_string()))?;
+        let gm = net.secret().map_err(TakeBack::Failed)?;
+        let key = hosted::campaign_id(&self.campaign).to_string();
+        let joined = net.joined.iter().position(|c| c.key == key);
+        if let Some(i) = joined {
+            let r = net.joined[i].session.replica();
+            if r.characters().any(|c| !r.outbox(c).is_empty()) {
+                return Err(TakeBack::Failed("Your app still has changes for the server that it has not sent; let it sync with the server first.".into()));
+            }
+        }
+        match chummer_sync::server::take_back(&path, &self.campaign, &gm, engine, server_copy, anyway) {
+            Ok(()) => {}
+            Err(chummer_sync::server::MoveError::Unchanged) => return Err(TakeBack::Unchanged),
+            Err(e) => return Err(TakeBack::Failed(e.to_string())),
+        }
+        self.moved_changed();
+        if let Some(i) = joined {
+            net.leave(i);
+        }
+        self.go_online(net, engine, views, false).map_err(TakeBack::Failed)
     }
 
     /// Host online on or off; an error goes to the status line.
@@ -987,4 +1027,12 @@ async fn mail_round(node: &chummer_sync::Node, hosted: &HostedCampaign, mail: &M
     let mut m = mail.lock().expect("poisoned");
     m.busy = false;
     m.last = Some((chummer_core::campaign::now_ms(), r));
+}
+
+/// Why taking a campaign back did not happen.
+#[derive(Debug)]
+pub(crate) enum TakeBack {
+    /// The copy has nothing newer than when the campaign moved: ask first.
+    Unchanged,
+    Failed(String),
 }

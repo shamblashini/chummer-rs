@@ -94,6 +94,10 @@ pub enum MoveError {
     WrongCampaign,
     #[error("the server's copy is hosted with another key")]
     OtherHost,
+    #[error("this copy is older than the one that moved to the server (it would lose what happened there); pick the server's current <id>.authority, after stopping the server")]
+    Older,
+    #[error("this copy has nothing newer than when the campaign moved: if players played on the server since, this is not the server's current copy. Take it back anyway only if nothing happened there")]
+    Unchanged,
     #[error("could not write {0}: {1}")]
     Io(PathBuf, std::io::Error),
 }
@@ -140,7 +144,7 @@ pub fn export(campaign_path: &Path, campaign: &Campaign, gm: &SecretKey, gm_name
     a.save(&auth_path).map_err(|e| MoveError::Io(auth_path.clone(), e))?;
     chummer_net::identity::write_key(&key_path, &host).map_err(|e| MoveError::Io(key_path.clone(), e))?;
     hosted::invite_ops_done(&hosted::invites_path(campaign_path));
-    hosted::mark_moved(campaign_path, to).map_err(|e| MoveError::Io(hosted::moved_path(campaign_path), e))?;
+    hosted::mark_moved_at(campaign_path, to, Some(hosted::progress(&a))).map_err(|e| MoveError::Io(hosted::moved_path(campaign_path), e))?;
     let gm_link = InviteLink { host: host.public(), campaign: a.campaign(), member: None, gm_key: a.gm_keys().first().copied().or_else(|| Some(chummer_net::invite::derive_campaign_key(&host, a.campaign(), a.key_generation()).public())), relay: None };
     Ok(Exported { authority: auth_path, hostkey: key_path, host: host.public(), gm_link })
 }
@@ -150,13 +154,25 @@ pub fn export(campaign_path: &Path, campaign: &Campaign, gm: &SecretKey, gm_name
 /// or copy it after it saved). The GM's node stops being a member (the
 /// GM's app hosts again), the local sidecar is replaced (the old one is
 /// kept as `.authority.before-take-back`) and the moved marker goes.
-pub fn take_back(campaign_path: &Path, campaign: &Campaign, gm: &SecretKey, engine: &Engine, server_copy: &Path) -> Result<(), MoveError> {
+/// A copy with nothing newer than the one that moved is refused
+/// ([`MoveError::Unchanged`]: it is often the exported file rather than
+/// the server's) unless `anyway`.
+pub fn take_back(campaign_path: &Path, campaign: &Campaign, gm: &SecretKey, engine: &Engine, server_copy: &Path, anyway: bool) -> Result<(), MoveError> {
     let mut a = load_with_journal(server_copy, engine)?;
     if a.campaign() != hosted::campaign_id(campaign) {
         return Err(MoveError::WrongCampaign);
     }
     if a.gm() != chummer_net::invite::derive_host_key(gm, a.campaign()).public() {
         return Err(MoveError::OtherHost);
+    }
+    if let Some(moved) = hosted::moved_progress(campaign_path) {
+        let now = hosted::progress(&a);
+        if now < moved {
+            return Err(MoveError::Older);
+        }
+        if now == moved && !anyway {
+            return Err(MoveError::Unchanged);
+        }
     }
     if a.gm() != gm.public() && a.members().contains_key(&gm.public()) {
         a.remove_member(&gm.public());

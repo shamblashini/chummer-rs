@@ -145,10 +145,16 @@ fn export_server_invites_take_back() {
     assert!(srv(&["invite", "list", a_path]).contains("gets Munin on joining"));
     let status = srv(&["status", a_path]);
     assert!(status.contains("Ana") && status.contains("Munin"), "{status}");
+    // The GM's file is moved: invites are made on the server now.
+    let (ok, _, err) = gm_cmd(&["invite", "list", f]);
+    assert!(!ok && err.contains("moved to an authority server"), "{err}");
     // `run` is not for a server's copy.
     assert!(!bin().args(["run", a_path]).output().unwrap().status.success());
     // Back home.
+    // Nothing happened on the server: it takes `--anyway`.
     let (ok, _, err) = gm_cmd(&["take-back", f, a_path]);
+    assert!(!ok && err.contains("nothing newer"), "{err}");
+    let (ok, _, err) = gm_cmd(&["take-back", f, a_path, "--anyway"]);
     assert!(ok, "{err}");
     assert_eq!(chummer_sync::hosted::moved_to(&file), None);
     let back = chummer_sync::Authority::load(&chummer_sync::hosted::authority_path(&file)).unwrap();

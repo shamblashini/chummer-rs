@@ -120,7 +120,14 @@ enum Cmd {
     },
     /// On the GM's machine: take a campaign back from a server. SERVER_COPY
     /// is the server's `<id>.authority` (stop the server first).
-    TakeBack { campaign: PathBuf, server_copy: PathBuf },
+    TakeBack {
+        campaign: PathBuf,
+        server_copy: PathBuf,
+        /// Take back a copy with nothing newer than when the campaign moved
+        /// (refused otherwise: it is likely not the server's current copy).
+        #[arg(long)]
+        anyway: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -198,6 +205,11 @@ async fn main() -> Result<()> {
         (Cmd::Status { .. } | Cmd::Assign { .. } | Cmd::Invite { cmd: InviteCmd::List { .. } }, Err(_)) => SecretKey::generate(),
         (_, k) => k?,
     };
+    if let (Cmd::Run { .. } | Cmd::Invite { .. } | Cmd::Assign { .. } | Cmd::RotateKey { .. } | Cmd::Export { .. }, Some(p)) = (&args.cmd, args.cmd.path().filter(|p| !is_server_file(p))) {
+        if let Some(to) = hosted::moved_to(p) {
+            bail!("{} was moved to an authority server ({to}): run this there, on its <id>.authority, or take it back first", p.display());
+        }
+    }
     if let (Cmd::Run { .. } | Cmd::Export { .. } | Cmd::TakeBack { .. } | Cmd::Assign { .. }, Some(p)) = (&args.cmd, args.cmd.path().filter(|p| is_server_file(p))) {
         bail!("{} is a server's copy: serve it with `chummer-authority serve <its directory>`; run, export, take-back and assign work on the GM's .chummercampaign file", p.display());
     }
@@ -229,10 +241,10 @@ async fn main() -> Result<()> {
             println!("{}", e.gm_link);
             Ok(())
         }
-        Cmd::TakeBack { campaign, server_copy } => {
+        Cmd::TakeBack { campaign, server_copy, anyway } => {
             let c = load_campaign(&campaign)?;
             let engine = Engine::load().context("loading the game data (is the resources folder next to the program?)")?;
-            chummer_sync::server::take_back(&campaign, &c, &key, &engine, &server_copy)?;
+            chummer_sync::server::take_back(&campaign, &c, &key, &engine, &server_copy, anyway)?;
             println!("{} is back: host it in the app again", c.name);
             Ok(())
         }
@@ -464,6 +476,7 @@ async fn serve(dir: &Path, settings: &OnlineSettings, mail_every: Duration) -> R
     let mut served: Vec<(Arc<Served>, tokio::task::JoinHandle<()>)> = Vec::new();
     let mut failed: std::collections::BTreeSet<PathBuf> = Default::default();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut ticks: u64 = 0;
     tracing::info!("serving the campaigns in {}", dir.display());
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -476,6 +489,12 @@ async fn serve(dir: &Path, settings: &OnlineSettings, mail_every: Duration) -> R
             _ = tokio::signal::ctrl_c() => break,
             _ = stop => break,
             _ = tick.tick() => {
+                // Campaigns that failed are tried again every minute (a
+                // key copied in late, a file copied in half).
+                ticks += 1;
+                if ticks.is_multiple_of(12) {
+                    failed.clear();
+                }
                 // New campaigns.
                 for f in server::scan(dir) {
                     match f {

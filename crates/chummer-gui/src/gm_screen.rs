@@ -18,7 +18,7 @@
 //! member's `Doc` by the campaign authority instead, and the feed is the
 //! authority's, with Revert.
 
-mod online;
+pub(crate) mod online;
 pub(crate) mod rolls;
 // The Workspace layout's GM screen; a child module so it can use the
 // screen's state.
@@ -212,6 +212,9 @@ pub struct GmScreen {
     online_error: Option<String>,
     /// The "Move to a server" dialog, while open.
     pub(crate) move_form: Option<MoveForm>,
+    /// Where the campaign was moved (the `.moved` marker), and when that
+    /// was last read (it is read again every couple of seconds).
+    moved: std::cell::RefCell<(Option<std::time::Instant>, Option<String>)>,
     check_mail_later: bool,
     /// Start hosting once going online is done (`go_online`).
     serve_when_online: bool,
@@ -271,6 +274,7 @@ impl GmScreen {
             online: None,
             online_error: None,
             move_form: None,
+            moved: Default::default(),
             check_mail_later: false,
             serve_when_online: false,
             adjust_form: Default::default(),

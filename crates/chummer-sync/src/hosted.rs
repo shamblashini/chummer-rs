@@ -122,19 +122,42 @@ pub fn moved_path(campaign: &Path) -> PathBuf {
     campaign.with_extension("moved")
 }
 
-/// Where the campaign at `campaign` was moved (the marker's text), if it
-/// was: it must not be hosted here then, or two authorities would accept
-/// changes.
+/// Where the campaign at `campaign` was moved (the marker's first
+/// line), if it was: it must not be hosted here then, or two authorities
+/// would accept changes.
 pub fn moved_to(campaign: &Path) -> Option<String> {
     let text = std::fs::read_to_string(moved_path(campaign)).ok()?;
-    let t = text.trim();
+    let t = text.lines().next().unwrap_or_default().trim();
     Some(if t.is_empty() { "an authority server".to_owned() } else { t.to_owned() })
 }
 
+/// How far the campaign had got when it moved ([`progress`] of the copy
+/// that left), from the marker; a copy coming back must not be behind it.
+pub fn moved_progress(campaign: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(moved_path(campaign)).ok()?;
+    text.lines().find_map(|l| l.trim().strip_prefix("progress ")).and_then(|n| n.trim().parse().ok())
+}
+
+/// How far an authority has got: the sum of its characters' versions
+/// and its roll count. Every accepted change raises it.
+pub fn progress(a: &Authority) -> u64 {
+    a.characters().map(|c| a.version(c).unwrap_or(0)).sum::<u64>() + a.roll_seq()
+}
+
 /// Marks the campaign at `campaign` as moved to `to` (a server's name or
-/// address, as the GM wrote it).
+/// address, as the GM wrote it), with the [`progress`] of the copy that
+/// moved.
 pub fn mark_moved(campaign: &Path, to: &str) -> std::io::Result<()> {
-    std::fs::write(moved_path(campaign), format!("{}\n", to.trim()))
+    mark_moved_at(campaign, to, None)
+}
+
+/// [`mark_moved`] with the moved copy's [`progress`].
+pub fn mark_moved_at(campaign: &Path, to: &str, progress: Option<u64>) -> std::io::Result<()> {
+    let mut text = format!("{}\n", to.trim());
+    if let Some(p) = progress {
+        text.push_str(&format!("progress {p}\n"));
+    }
+    std::fs::write(moved_path(campaign), text)
 }
 
 /// Removes the moved marker (the campaign was taken back).
