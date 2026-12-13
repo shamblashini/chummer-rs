@@ -30,7 +30,7 @@ pub fn fit<'a>(ctx: &egui::Context, w: egui::Window<'a>, default: Vec2, min: Vec
     let max = max_window_size(ctx);
     let min = min.min(max);
     let default = default.max(min).min(max);
-    w.resizable(true).default_size(default).min_size(min).max_size(max).constrain(true).vscroll(scroll)
+    w.collapsible(false).resizable(true).default_size(default).min_size(min).max_size(max).constrain(true).vscroll(scroll)
 }
 
 /// A window's body that scrolls above a `footer` that stays put (its

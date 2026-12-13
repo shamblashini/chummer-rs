@@ -304,7 +304,8 @@ impl App {
                         None => (String::new(), String::new()),
                     },
                     DocKey::Campaign => (self.gm.as_ref().and_then(|g| g.path.as_ref()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), String::new()),
-                    DocKey::Home => (String::new(), format!("chummer-rs {}", env!("CARGO_PKG_VERSION"))),
+                    // The version is in the top bar.
+                    DocKey::Home => (String::new(), String::new()),
                 };
                 if !left.is_empty() {
                     ui.label(small(left, ws.muted));
@@ -313,7 +314,7 @@ impl App {
                 match &self.status {
                     Some((msg, true)) => ui.label(small(msg.clone(), ws.error)),
                     Some((msg, false)) => ui.label(small(msg.clone(), ws.muted)),
-                    None => ui.label(small(self.lang.tr("Ready"), ws.muted)),
+                    None => ui.label(""),
                 };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(small(right, ws.muted));
@@ -369,7 +370,7 @@ impl App {
                             }
                             match doc {
                                 DocKey::Home => {
-                                    if widgets::nav_item(ui, false, icons::BOOK_OPEN, &self.lang.tr("Sourcebooks (PDFs)…"), None).clicked() {
+                                    if widgets::nav_item(ui, false, icons::BOOK_OPEN, &self.lang.tr("Sourcebooks"), None).on_hover_text(self.lang.tr("Link your sourcebook PDFs")).clicked() {
                                         sources = true;
                                     }
                                 }
@@ -422,7 +423,7 @@ impl App {
                 Some(gm) => (icons::USERS_THREE.to_owned(), gm.title(&self.views), self.lang.tr_fmt("{0} members", &[&gm.campaign.members.len()]), self.lang.tr("GM Screen")),
                 None => return,
             },
-            DocKey::Home => (icons::HOUSE.to_owned(), self.lang.tr("Home"), self.lang.tr("Characters, campaigns and game data"), String::new()),
+            DocKey::Home => (icons::HOUSE.to_owned(), self.lang.tr("Home"), self.lang.tr("Your library"), String::new()),
         };
         let mut pop = false;
         egui::Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
@@ -1000,7 +1001,9 @@ impl App {
 
     /// The pop-out button at the top of a tool window.
     pub(crate) fn ws_pop_button(&self, ui: &mut egui::Ui) -> bool {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(self.lang.tr("Pop out into its own window")).clicked()).inner
+        // A row of its own: a bare right-to-left layout would take the
+        // window's whole height and push the tool below it.
+        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(self.lang.tr("Pop out into its own window")).clicked()).inner).inner
     }
 
     /// Pop a tool panel out when its button was clicked.

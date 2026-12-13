@@ -90,7 +90,7 @@ impl CharacterView {
         let imps = &self.doc.improvements;
         let mods: Vec<_> = imps.list.iter().filter(|i| i.kind.contains("Limit")).collect();
         if mods.is_empty() {
-            ui.label(RichText::new(lang.tr("None.")).size(12.0).color(ws.muted));
+            widgets::empty_state(ui, icons::GAUGE, &lang.tr("No limit modifiers"), &lang.tr("Gear, qualities and powers that raise a limit list here."));
             return false;
         }
         widgets::table_frame(&ws).show(ui, |ui| {
@@ -227,7 +227,7 @@ impl CharacterView {
             changed |= self.doc.set(Command::AddWeek);
         }
         if weeks.is_empty() {
-            ui.label(RichText::new(lang.tr("None.")).size(12.0).color(ws.muted));
+            widgets::empty_state(ui, icons::CALENDAR_BLANK, &lang.tr("No weeks recorded yet"), &lang.tr("Add Week starts the character's calendar; each week can hold notes about what happened."));
             return changed;
         }
         let mut edits = Vec::new();

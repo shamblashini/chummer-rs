@@ -138,7 +138,14 @@ impl RelationshipsPanel {
         crate::trace::time("linked contacts", || self.refresh_linked(ui.ctx(), ch.file.as_deref(), &entries));
         egui::ScrollArea::both().id_salt(("relationships", self.tab)).auto_shrink(false).show(ui, |ui| {
             if entries.is_empty() {
-                ui.label(RichText::new(lang.tr("None.")).size(12.0).color(crate::theme::ws(ui).muted));
+                let (title, hint) = match kind {
+                    ContactType::Enemy => (lang.tr("No enemies"), lang.tr("Enemies are people who want your character gone; Add Enemy records one.")),
+                    ContactType::Pet => (lang.tr("No pets or cohorts"), lang.tr("Pets, cohorts and other companions; Add Pet records one.")),
+                    _ => (lang.tr("No contacts yet"), lang.tr("Add Contact adds one, Add from File imports a saved contact or character.")),
+                };
+                widgets::empty_state(ui, icons::USERS, &title, &hint);
+            } else if kind != ContactType::Pet {
+                contact_header(ui, lang);
             }
             let count = entries.len();
             for (i, c) in entries.iter().enumerate() {
@@ -322,51 +329,54 @@ impl RelationshipsPanel {
                     self.expanded.insert(guid.clone());
                 }
             }
-            self.mugshot(ui, &guid, 32.0);
-            changed |= name_field(ui, ch, c, linked.as_ref(), lang, 150.0);
-            caption(ui, &lang.tr("Location:"));
-            changed |= text_field(ui, ch, &guid, c, "location", 110.0, true);
-            caption(ui, &lang.tr("Archetype:"));
-            changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, 120.0, true);
-            caption(ui, &lang.tr("Connection:"));
+            self.mugshot(ui, &guid, 26.0);
             let max = chummer_core::chargen::connection_maximum(ch);
-            changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang);
-            caption(ui, &lang.tr("Loyalty:"));
             let group = c.get_bool("group").unwrap_or(false);
-            changed |= int_field(ui, ch, &guid, c, "loyalty", 1..=6, !read_only && !group, lang);
+            widgets::cell(ui, COL_NAME, 26.0, |ui| changed |= name_field(ui, ch, c, linked.as_ref(), lang, COL_NAME - 22.0));
+            widgets::cell(ui, COL_LOCATION, 26.0, |ui| changed |= text_field(ui, ch, &guid, c, "location", COL_LOCATION - 22.0, true));
+            widgets::cell(ui, COL_ROLE, 26.0, |ui| changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, COL_ROLE - 26.0, true));
+            widgets::cell(ui, COL_RATING, 26.0, |ui| changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang));
+            widgets::cell(ui, COL_RATING, 26.0, |ui| {
+                let r = int_field(ui, ch, &guid, c, "loyalty", 1..=6, !read_only && !group, lang);
+                changed |= r;
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Link, notes, delete: left to right, Delete last.
+                widgets::cell(ui, 80.0, 26.0, |ui| changed |= self.buttons(ui, ch, c, kind, lang, status, read_only));
+            });
         });
         ui.horizontal(|ui| {
-            ui.add_space(30.0);
+            // Under the name, the flags as small check boxes.
+            ui.add_space(26.0);
+            ui.spacing_mut().item_spacing.x = 14.0;
             changed |= flag_field(ui, ch, &guid, c, "free", &lang.tr("Free"), !read_only);
             let group_enabled = c.get_bool("groupenabled").unwrap_or(true);
             changed |= flag_field(ui, ch, &guid, c, "group", &lang.tr("Group"), !read_only && group_enabled);
             changed |= flag_field(ui, ch, &guid, c, "blackmail", &lang.tr("Blackmail"), !read_only);
             changed |= flag_field(ui, ch, &guid, c, "family", &lang.tr("Family"), !read_only);
-            ui.add_space(12.0);
-            changed |= self.buttons(ui, ch, c, kind, lang, status, read_only);
         });
         if self.expanded.contains(&guid) {
             ui.add_space(4.0);
             egui::Grid::new("stat_block").num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
-                caption(ui, &lang.tr("Type:"));
+                caption(ui, &lang.tr("Type"));
                 ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "contacttype", &lists.fields["contacttype"], "contacts.xml", lang, 140.0, true));
-                caption(ui, &lang.tr("Metatype:"));
+                caption(ui, &lang.tr("Metatype"));
                 ui.horizontal(|ui| match &linked {
                     Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), 158.0),
                     None => changed |= metatype_field(ui, ch, &guid, c, &lists.metatypes, lang, 140.0),
                 });
                 ui.end_row();
-                caption(ui, &lang.tr("Gender:"));
+                caption(ui, &lang.tr("Gender"));
                 ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "gender", linked.as_ref().map(|l| l.gender.clone()), &lists.fields["gender"], lang));
-                caption(ui, &lang.tr("Age:"));
+                caption(ui, &lang.tr("Age"));
                 ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "age", linked.as_ref().map(|l| l.age.clone()), &lists.fields["age"], lang));
                 ui.end_row();
-                caption(ui, &lang.tr("Personal Life:"));
+                caption(ui, &lang.tr("Personal Life"));
                 ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "personallife", &lists.fields["personallife"], "contacts.xml", lang, 140.0, true));
-                caption(ui, &lang.tr("Preferred Payment:"));
+                caption(ui, &lang.tr("Preferred Payment"));
                 ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "preferredpayment", &lists.fields["preferredpayment"], "contacts.xml", lang, 140.0, true));
                 ui.end_row();
-                caption(ui, &lang.tr("Hobbies/Vice:"));
+                caption(ui, &lang.tr("Hobbies/Vice"));
                 ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "hobbiesvice", &lists.fields["hobbiesvice"], "contacts.xml", lang, 140.0, true));
                 ui.end_row();
             });
@@ -382,9 +392,9 @@ impl RelationshipsPanel {
         let mut changed = false;
         ui.horizontal(|ui| {
             self.mugshot(ui, &guid, 48.0);
-            caption(ui, &lang.tr("Name:"));
+            caption(ui, &lang.tr("Name"));
             changed |= name_field(ui, ch, c, linked.as_ref(), lang, 180.0);
-            caption(ui, &lang.tr("Metatype:"));
+            caption(ui, &lang.tr("Metatype"));
             match &linked {
                 Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), 198.0),
                 None => {
@@ -409,13 +419,17 @@ impl RelationshipsPanel {
                 ui.add_sized([18.0, 16.0], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
             })
             .response
-            .on_hover_text(lang.tr("Drag to reorder"));
-            if ui.add_enabled_ui(index > 0, |ui| widgets::icon_button(ui, icons::CARET_UP, 18.0)).inner.on_hover_text(lang.tr("Move Up")).clicked() {
-                changed |= ch.set(Command::MoveContactStep { contact: guid.to_owned(), up: true });
-            }
-            if ui.add_enabled_ui(index + 1 < count, |ui| widgets::icon_button(ui, icons::CARET_DOWN, 18.0)).inner.on_hover_text(lang.tr("Move Down")).clicked() {
-                changed |= ch.set(Command::MoveContactStep { contact: guid.to_owned(), up: false });
-            }
+            .on_hover_text(lang.tr("Drag to reorder; right-click to move up or down"))
+            .context_menu(|ui| {
+                if ui.add_enabled(index > 0, egui::Button::new(lang.tr("Move Up"))).clicked() {
+                    changed |= ch.set(Command::MoveContactStep { contact: guid.to_owned(), up: true });
+                    ui.close();
+                }
+                if ui.add_enabled(index + 1 < count, egui::Button::new(lang.tr("Move Down"))).clicked() {
+                    changed |= ch.set(Command::MoveContactStep { contact: guid.to_owned(), up: false });
+                    ui.close();
+                }
+            });
         });
         changed
     }
@@ -701,7 +715,24 @@ fn sort_menu(ui: &mut egui::Ui, ch: &mut Doc, kind: ContactType, lang: &Language
 }
 
 
-/// A field caption ("Location:"): muted small text in the Workspace.
+const COL_NAME: f32 = 190.0;
+const COL_LOCATION: f32 = 150.0;
+const COL_ROLE: f32 = 170.0;
+const COL_RATING: f32 = 96.0;
+
+/// The column captions over the contact rows (after the drag handle and
+/// the expand arrow), so the rows need no "Location:" labels.
+fn contact_header(ui: &mut egui::Ui, lang: &Language) {
+    let ws = crate::theme::ws(ui);
+    ui.horizontal(|ui| {
+        ui.add_space(2.0 + 18.0 + 6.0 + 22.0 + 6.0);
+        for (text, w) in [(lang.tr("Name"), COL_NAME), (lang.tr("Location"), COL_LOCATION), (lang.tr("Archetype"), COL_ROLE), (lang.tr("Connection"), COL_RATING), (lang.tr("Loyalty"), COL_RATING)] {
+            widgets::cell(ui, w, 18.0, |ui| ui.label(widgets::overline(&text, &ws)));
+        }
+    });
+}
+
+/// A field caption ("Location"): muted small text.
 fn caption(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(crate::theme::ws(ui).muted));
 }

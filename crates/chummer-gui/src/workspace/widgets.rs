@@ -1421,3 +1421,23 @@ mod chip_tests {
         assert_eq!(fit_chips(&w, &prio, 10.0, 18.0, 44.0), vec![false; 9], "nothing fits: all behind +N");
     }
 }
+
+/// An empty list: an icon, what is missing and what to do about it, in
+/// a dashed-looking card the width of the page.
+pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, hint: &str) {
+    let ws = theme::ws(ui);
+    egui::Frame::new().fill(ws.ground).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(CornerRadius::same(7)).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.label(icons::icon(glyph, 20.0, ws.muted));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(title).font(bold(12.5)).color(ws.text));
+                if !hint.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(ws.muted)).wrap());
+                }
+            });
+        });
+    });
+}

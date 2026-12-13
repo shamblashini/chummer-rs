@@ -567,10 +567,9 @@ impl CharacterView {
         let marks: HashMap<String, (String, bool)> = self.item_marks(lang);
         let tree = chummer_core::tree::section_tree(&self.doc.doc, sec);
         if tree.is_empty() {
-            widgets::card_frame(&ws).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(lang.tr("None.")).size(12.0).color(ws.muted));
-            });
+            let what = lang.tr(sec.label);
+            widgets::empty_state(ui, icons::TRAY, &lang.tr_fmt("No {0} yet", &[&what.to_lowercase()]), &lang.tr("The Add button above opens the list to choose from."));
+            let _ = ws;
             return false;
         }
         // Name, up to three more columns, the source and the bin.

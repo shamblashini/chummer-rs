@@ -97,7 +97,11 @@ impl CharacterView {
         }
         let kno: Vec<SkillValues> = self.sheet.knowledge_skills.iter().filter(|s| crate::view::skill_matches(&self.skill_filter, self.only_rated, &s.name, s.rating)).cloned().collect();
         if kno.is_empty() {
-            ui.label(RichText::new(lang.tr("None.")).size(12.0).color(ws.muted));
+            if self.skill_filter.is_empty() && !self.only_rated {
+                widgets::empty_state(ui, icons::BOOKS, &lang.tr("No knowledge skills yet"), &lang.tr("Add one above: languages, academic, street, professional or interest knowledge."));
+            } else {
+                ui.label(RichText::new(lang.tr("No knowledge skills match the filter.")).size(12.0).color(ws.muted));
+            }
         } else {
             self.ws_skill_table(ui, engine, lang, &kno, true, &mut edits);
         }

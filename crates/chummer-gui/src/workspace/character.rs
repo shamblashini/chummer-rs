@@ -360,12 +360,12 @@ impl CharacterView {
         let ws = theme::ws(ui);
         // Issues wrap, so long ones do not widen the inspector.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        if self.issues.iter().any(Issue::is_error) {
-            ui.label(RichText::new(lang.tr("Fix the problems above first")).size(11.5).color(ws.muted));
-        }
         self.issue_list(ui, lang);
         ui.add_space(6.0);
         let ok = !self.issues.iter().any(Issue::is_error);
+        if !ok {
+            ui.label(RichText::new(lang.tr("Fix the problems in red to finish creation.")).size(11.5).color(ws.muted));
+        }
         let r = ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::CHECK), &lang.tr("Finish creation"), Look::Primary, 26.0)).inner;
         if r.on_disabled_hover_text(lang.tr("Fix the problems above first")).clicked() {
             self.confirm_finish = true;

@@ -435,10 +435,29 @@ impl App {
                 }
             });
         });
+        // Your own rulesets first; the many built-in ones fold away.
+        let show_builtin_id = egui::Id::new("home_show_builtin_rulesets");
+        let mut show_builtin = ui.data(|d| d.get_temp::<bool>(show_builtin_id)).unwrap_or(false);
+        let presets = &self.engine.settings().presets;
+        let (own, builtin): (Vec<_>, Vec<_>) = presets.iter().partition(|s| s.file.is_some());
+        let shown: Vec<_> = own.iter().copied().chain(builtin.iter().copied().filter(|_| show_builtin)).collect();
         widgets::card_frame(&ws).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            for s in &self.engine.settings().presets {
+            if own.is_empty() && !show_builtin {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    ui.label(RichText::new(lang.tr("No rulesets of your own yet. Character settings… makes one from a built-in ruleset.")).size(12.0).color(ws.muted));
+                });
+            }
+            let label = if show_builtin { lang.tr("Hide built-in rulesets") } else { lang.tr_fmt("Show {0} built-in rulesets", &[&builtin.len()]) };
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                if widgets::button(ui, Some(if show_builtin { icons::CARET_UP } else { icons::CARET_DOWN }), &label, Look::Ghost, 22.0).clicked() {
+                    show_builtin = !show_builtin;
+                }
+            });
+            for s in shown {
                 ui.horizontal(|ui| {
                     ui.set_min_height(28.0);
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -454,6 +473,7 @@ impl App {
                 });
             }
         });
+        ui.data_mut(|d| d.insert_temp(show_builtin_id, show_builtin));
     }
 
     /// The right column: campaigns, joining one, recent activity.
@@ -616,7 +636,10 @@ impl App {
             let on = self.online.active();
             let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
             ui.painter().circle_filled(rect.center(), 3.5, if on { ws.primary } else { ws.muted });
-            let text = if on { lang.tr_fmt("Online as {0}", &[&self.online.display_name()]) } else { lang.tr_fmt("Offline · {0}", &[&self.online.display_name()]) };
+            let text = if on { lang.tr_fmt("Online as {0}", &[&self.online.display_name()]) } else { {
+                let name = self.online.display_name();
+                if name.trim().is_empty() { lang.tr("Offline") } else { lang.tr_fmt("Offline · {0}", &[&name]) }
+            } };
             ui.label(RichText::new(text).size(12.0).color(ws.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::button(ui, None, &lang.tr("Online settings"), Look::Ghost, 22.0).clicked() {
