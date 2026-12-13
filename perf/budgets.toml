@@ -88,10 +88,10 @@ fail_pct = 50
 # Catch-up: per change replayed (3.0 ms), and by snapshot (71 ms).
 "sync.catchup.entries.*" = 12
 "sync.catchup.snapshot.*" = 300
-# Mail: a batch of 20 edits (0.17 ms each way), a snapshot (11-12.5 ms).
-"sync.mail.*" = 50
-"sync.mail.encode_batch20.*" = 2
-"sync.mail.decode_batch20.*" = 2
+# The wire: a request of 20 edits and a snapshot push, encoded and decoded.
+"sync.wire.*" = 50
+"sync.wire.encode_batch20.*" = 2
+"sync.wire.decode_batch20.*" = 2
 
 # GUI frames, headless, Serpent at 1600x1000. Most pages are 0.4-1.2 ms;
 # the heavy ones get their own budget.

@@ -78,9 +78,10 @@ impl GmRoll {
         self.rec.at
     }
 
-    /// What names this roll for its animation (it runs once).
-    pub fn key(&self) -> (String, i64, u32) {
-        (self.id.clone(), self.rec.at, self.rec.pool)
+    /// What names this roll for its animation (it runs once): not the
+    /// id, which a roll only gets once the server took it.
+    pub fn key(&self) -> (i64, u32, Vec<u8>) {
+        (self.rec.at, self.rec.pool, self.rec.dice.clone())
     }
 
     /// Whose roll, with the player for a player's: "Raven (Anna)".
