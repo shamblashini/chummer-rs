@@ -895,7 +895,7 @@ impl App {
         if !self.ws_out(dice) {
             let mut open = self.show_dice;
             let mut pop = false;
-            crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Dice Roller")).id(egui::Id::new("dice_roller")).open(&mut open), egui::vec2(380.0, 480.0), egui::vec2(300.0, 200.0), true).show(ctx, |ui| {
+            crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Dice Roller")).id(egui::Id::new("dice_roller")).open(&mut open), egui::vec2(380.0, 320.0), egui::vec2(300.0, 200.0), true).show(ctx, |ui| {
                 pop = self.ws_pop_button(ui);
                 self.dice.ui(ui, &self.lang)
             });

@@ -7,7 +7,7 @@ use chummer_core::career;
 use chummer_core::command::Command;
 use chummer_core::engine::Engine;
 use chummer_core::lang::Language;
-use eframe::egui;
+use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 
@@ -19,39 +19,44 @@ pub fn actions_ui(ui: &mut egui::Ui, ch: &mut Doc, engine: &Engine, lang: &Langu
     let rules = career::CareerRules::for_character(engine, ch).rules;
     let edge = calc::attribute_values(ch, "EDG", &rules);
     let used = ch.doc.get_i32("edgeused").unwrap_or(0);
+    use crate::workspace::{icons, widgets};
+    let ws = crate::theme::ws(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!("{} {}/{}", lang.tr("Edge"), (edge.total - used).max(0), edge.total));
-        if ui.add_enabled(used < edge.total, egui::Button::new("−")).on_hover_text(lang.tr("Spend Edge")).clicked() {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new(lang.tr("Edge")).size(12.0).color(ws.muted));
+        ui.label(widgets::mono(format!("{}/{}", (edge.total - used).max(0), edge.total), 13.0, ws.accent));
+        if ui.add_enabled_ui(used < edge.total, |ui| widgets::icon_button(ui, icons::MINUS, 24.0)).inner.on_hover_text(lang.tr("Spend Edge")).clicked() {
             result = Some(Command::SpendEdge);
         }
-        if ui.add_enabled(used > 0, egui::Button::new("+")).on_hover_text(lang.tr("Regain Edge")).clicked() {
+        if ui.add_enabled_ui(used > 0, |ui| widgets::icon_button(ui, icons::PLUS, 24.0)).inner.on_hover_text(lang.tr("Regain Edge")).clicked() {
             result = Some(Command::RegainEdge);
         }
         let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
         if confirming {
-            ui.label(lang.tr("Are you sure you want to Burn this point of Edge?"));
-            if ui.button(lang.tr("Burn a point of Edge")).clicked() {
+            ui.label(RichText::new(lang.tr("Burn a point of Edge for good?")).size(12.0).color(ws.warning));
+            if widgets::button(ui, Some(icons::FIRE), &lang.tr("Burn it"), widgets::Look::Primary, 24.0).clicked() {
                 result = Some(Command::BurnEdge);
                 ui.data_mut(|d| d.insert_temp(confirm_id, false));
             }
-            if ui.button(lang.tr("Cancel")).clicked() {
+            if widgets::button(ui, None, &lang.tr("Cancel"), widgets::Look::Ghost, 24.0).clicked() {
                 ui.data_mut(|d| d.insert_temp(confirm_id, false));
             }
-        } else if ui.add_enabled(edge.value > 0, egui::Button::new(format!("{} {}", crate::theme::glyph(crate::theme::glyph("🔥")), lang.tr("Burn a point of Edge")))).clicked() {
+        } else if ui.add_enabled_ui(edge.value > 0, |ui| widgets::button(ui, Some(icons::FIRE), &lang.tr("Burn a point of Edge"), widgets::Look::Secondary, 24.0)).inner.clicked() {
             ui.data_mut(|d| d.insert_temp(confirm_id, true));
         }
-        ui.separator();
+        ui.add_space(8.0);
         let rep = career::reputation_for(engine, ch);
-        if ui.add_enabled(rep.street_cred >= 2, egui::Button::new(lang.tr("Burn Street Cred"))).on_hover_text(lang.tr_fmt("Burnt Street Cred: {0}", &[&rep.burnt_street_cred])).clicked() {
+        let r = ui.add_enabled_ui(rep.street_cred >= 2, |ui| widgets::button(ui, Some(icons::FIRE), &lang.tr("Burn Street Cred"), widgets::Look::Secondary, 24.0)).inner;
+        if r.on_hover_text(lang.tr_fmt("Burnt Street Cred: {0}", &[&rep.burnt_street_cred])).on_disabled_hover_text(lang.tr("Needs at least 2 Street Cred")).clicked() {
             result = Some(Command::BurnStreetCred);
         }
         if ch.mag_enabled() || ch.res_enabled() {
-            ui.separator();
+            ui.add_space(8.0);
             let member = ch.flag("groupmember");
             let cost = career::group_karma_cost(engine, ch, !member);
             let mut on = member;
             let label = if cost > 0 { format!("{} ({})", lang.tr("Join Group"), lang.tr_fmt("{0} karma", &[&cost])) } else { lang.tr("Join Group") };
-            if ui.checkbox(&mut on, label).changed() {
+            if widgets::check(ui, &mut on, &label).changed() {
                 result = Some(Command::SetGroupMember { member: on });
             }
         }
