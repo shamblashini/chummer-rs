@@ -27,7 +27,7 @@ use crate::theme;
 use crate::view::CharacterView;
 use crate::workspace::popout::{self, Panel as Block, PopKey, PopOuts};
 use crate::workspace::widgets::{self, CmClick, Look, Track};
-use crate::workspace::{icons, DocKey, PanelId};
+use crate::workspace::{controls, icons, DocKey, PanelId};
 
 /// A part of the GM screen that can pop out (the activity feed is
 /// `PanelId::Activity`).
@@ -317,23 +317,20 @@ impl GmScreen {
         let ws = theme::ws(ui);
         let lang = env.lang;
         let mut action = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let w = (ui.available_width() - 64.0).max(80.0);
-            ui.add(egui::TextEdit::singleline(&mut self.drawer.search).hint_text(format!("{}  {}", icons::MAGNIFYING_GLASS, lang.tr("Search characters"))).desired_width(w));
-            let r = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0);
-            egui::Popup::menu(&r).show(|ui| self.add_menu(ui, env.engine, lang, env.views, env.status));
+        // One row: search (opens to the right), the filter, Add.
+        controls::toolbar(ui, |ui| {
+            let on = (self.drawer.filter != Filter::All).then(|| lang.tr(self.drawer.filter.label()));
+            let filter_w = controls::filter_menu_width(ui, on.as_deref());
+            let room = ui.available_width() - filter_w - controls::H - 2.0 * controls::GAP;
+            controls::search_toggle(ui, "ws_gm_drawer_search", &mut self.drawer.search, &lang.tr("Search characters"), room);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = controls::tool_button(ui, icons::PLUS, &lang.tr("Add characters, critters or NPCs"));
+                egui::Popup::menu(&r).show(|ui| self.add_menu(ui, env.engine, lang, env.views, env.status));
+                let options: Vec<(Filter, String)> = Filter::ALL.iter().map(|f| (*f, lang.tr(f.label()))).collect();
+                controls::filter_menu(ui, &mut self.drawer.filter, Filter::All, &options, &lang.tr("Show only some characters"));
+            });
         });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            for f in Filter::ALL {
-                if widgets::chip(ui, &lang.tr(f.label()), self.drawer.filter == f).clicked() {
-                    self.drawer.filter = f;
-                }
-            }
-        });
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         let rows = self.roster_rows(env.views);
         let search = self.drawer.search.trim().to_lowercase();
         let filter = self.drawer.filter;
@@ -421,7 +418,7 @@ impl GmScreen {
                         let at = egui::pos2(out.resp.rect.right() - 58.0, out.resp.rect.center().y);
                         icons::paint(ui.painter(), egui::Rect::from_center_size(at, egui::vec2(12.0, 12.0)), icons::CLOUD, 12.0, ws.accent);
                     }
-                    let resp = if r.notes.is_empty() { out.resp } else { out.resp.on_hover_text(&r.notes) };
+                    let resp = if r.notes.is_empty() { out.resp } else { controls::tip(out.resp, &r.notes) };
                     if let Some(commit) = out.renamed {
                         todo = Some((r.id, RosterDo::Renamed(commit)));
                     } else if out.join {
@@ -488,15 +485,15 @@ impl GmScreen {
         let ws = theme::ws(ui);
         let lang = env.lang;
         let mut action = None;
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 4 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 }).show(ui, |ui| {
             let labels: Vec<String> = DrawerTab::ALL.iter().map(|t| lang.tr(t.label())).collect();
-            let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), l.as_str())).collect();
+            let items: Vec<&str> = labels.iter().map(String::as_str).collect();
             let at = DrawerTab::ALL.iter().position(|t| *t == self.drawer.tab).unwrap_or(0);
-            if let Some(i) = widgets::segmented(ui, &items, at, 26.0) {
+            if let Some(i) = controls::tabs(ui, &items, at) {
                 self.drawer.tab = DrawerTab::ALL[i];
             }
         });
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 2, bottom: 8 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
             match self.drawer.tab {
                 DrawerTab::Characters => action = self.ws_drawer_characters(ui, env),
                 DrawerTab::Players => {
@@ -628,7 +625,7 @@ impl GmScreen {
             ui.close();
             self.kit = Some(crate::campaign_ui::KitForm::new(engine));
         }
-        ui.menu_button(lang.tr("Settings file for new characters"), |ui| self.default_settings_menu(ui, engine, lang));
+        controls::submenu(ui, lang.tr("Settings file for new characters"), 16, |ui| self.default_settings_menu(ui, engine, lang));
         let open: Vec<usize> = (0..views.len()).filter(|&i| views[i].campaign_member.is_none()).collect();
         if !open.is_empty() {
             ui.separator();
@@ -1781,8 +1778,8 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
         }
     }
     let resp = match (&r.error, r.physical) {
-        (Some(e), _) => resp.on_hover_text(e),
-        (None, Some(_)) => resp.on_hover_text(r.condition()),
+        (Some(e), _) => controls::tip(resp, e),
+        (None, Some(_)) => controls::tip(resp, r.condition()),
         _ => resp,
     };
     out.resp = resp.on_hover_cursor(if resp_dragging(ui) { egui::CursorIcon::Grabbing } else { egui::CursorIcon::PointingHand });

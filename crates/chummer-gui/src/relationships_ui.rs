@@ -123,10 +123,10 @@ impl RelationshipsPanel {
                 critters: contacts::metatype_choices(store, "critters.xml"),
             }));
         }
-        // Sub-tabs as a segmented switch with the number of entries.
+        // Sub-tabs with the number of entries.
         let labels: Vec<String> = SUB_TABS.iter().map(|(k, l)| format!("{}  {}", lang.tr(l), contacts::of_type(ch, *k).len())).collect();
-        let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), l.as_str())).collect();
-        if let Some(i) = ui.push_id("relationship_tabs", |ui| widgets::segmented(ui, &items, self.tab.min(2), 26.0)).inner {
+        let items: Vec<&str> = labels.iter().map(String::as_str).collect();
+        if let Some(i) = ui.push_id("relationship_tabs", |ui| crate::workspace::controls::tabs(ui, &items, self.tab.min(2))).inner {
             self.tab = i;
         }
         ui.add_space(4.0);

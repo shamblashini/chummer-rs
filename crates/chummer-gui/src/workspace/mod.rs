@@ -41,6 +41,7 @@
 //! * Item lists use the item [`table`] (columns with priorities, a tree
 //!   with groups and subtotals, sorting, row states and actions).
 
+pub mod controls;
 pub mod dialog;
 mod home;
 pub mod icons;

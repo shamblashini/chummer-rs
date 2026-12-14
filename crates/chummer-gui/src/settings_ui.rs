@@ -582,9 +582,9 @@ fn page_tabs(ui: &mut egui::Ui, page: Page, lang: &Language) -> Option<Page> {
     let font = egui::FontId::proportional(12.5);
     let need: f32 = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x + 15.0).sum();
     if need + 4.0 <= ui.available_width() {
-        let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
+        let items: Vec<&str> = labels.iter().map(String::as_str).collect();
         let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
-        return crate::workspace::widgets::segmented(ui, &items, at, 26.0).map(|i| Page::ALL[i]);
+        return crate::workspace::controls::tabs(ui, &items, at).map(|i| Page::ALL[i]);
     }
     // Too narrow for the segmented switch: buttons that wrap.
     ui.horizontal_wrapped(|ui| {

@@ -90,6 +90,13 @@ fn shots_gm() {
         h.shot(&format!("dark-gm-drawer-{name}"));
     }
     h.app.gm.as_mut().unwrap().drawer.tab = Default::default();
+    // A filter on and a search: the toolbar shows both.
+    h.app.gm.as_mut().unwrap().drawer.filter = crate::gm_screen::drawer::Filter::Players;
+    h.app.gm.as_mut().unwrap().drawer.search = "mun".into();
+    h.frames(10);
+    h.shot("dark-gm-drawer-filtered");
+    h.app.gm.as_mut().unwrap().drawer.filter = Default::default();
+    h.app.gm.as_mut().unwrap().drawer.search.clear();
     h.app.gm.as_mut().unwrap().put_form = Some(None);
     h.frames(3);
     h.shot("dark-gm-put-online");

@@ -198,9 +198,9 @@ impl CharacterView {
         }
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let items: Vec<(&str, &str)> = subs.iter().map(|(_, l)| (l.as_str(), l.as_str())).collect();
+            let items: Vec<&str> = subs.iter().map(|(_, l)| l.as_str()).collect();
             let current = subs.iter().position(|(k, _)| *k == self.info_text).unwrap_or(0);
-            if let Some(i) = ui.push_id("info_text", |ui| widgets::segmented(ui, &items, current, 26.0)).inner {
+            if let Some(i) = ui.push_id("info_text", |ui| crate::workspace::controls::tabs(ui, &items, current)).inner {
                 self.info_text = subs[i].0;
             }
             ui.add_space(6.0);

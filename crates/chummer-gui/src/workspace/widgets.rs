@@ -635,20 +635,6 @@ pub fn ammo_pips(ui: &mut Ui, left: i32, total: i32) -> Response {
     resp
 }
 
-/// A filter chip: a small rounded toggle.
-pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let ws = theme::ws(ui);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.5), if on { ws.on_primary } else { ws.text });
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 18.0, 22.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let hover = resp.hovered();
-        let (fill, edge) = if on { (ws.primary, ws.primary) } else if hover { (ws.raised, ws.control) } else { (Color32::TRANSPARENT, ws.divider) };
-        ui.painter().rect(rect, CornerRadius::same(11), fill, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ws.text);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// A small filled circle (online state), `size` 6 or 7.
 pub fn dot(ui: &mut Ui, color: Color32, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
