@@ -309,8 +309,9 @@ jobs:
             ${{ env.DMG }}
 
   authority-image:
-    # ghcr.io/shamblashini/chummer-authority:<version>, and :latest
-    # (stable) or :delta (delta), for amd64 and arm64. Manual runs build
+    # ghcr.io/shamblashini/chummer-authority:<version>, and :stable and
+    # :latest (stable) or :delta (delta), for amd64 and arm64. A channel's
+    # tag only ever moves to that channel's releases. Manual runs build
     # the image without pushing it.
     needs: version
     runs-on: ubuntu-latest
@@ -330,7 +331,8 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/chummer-authority
           tags: |
             type=raw,value=${{ needs.version.outputs.version }}
-            type=raw,value=${{ needs.version.outputs.channel == 'stable' && 'latest' || 'delta' }}
+            type=raw,value=${{ needs.version.outputs.channel == 'stable' && 'stable' || 'delta' }}
+            type=raw,value=latest,enable=${{ needs.version.outputs.channel == 'stable' }}
       - uses: docker/build-push-action@v6
         env:
           DOCKER_BUILD_RECORD_UPLOAD: false
@@ -359,7 +361,10 @@ jobs:
           merge-multiple: true
       - name: Server files and checksums
         run: |
-          cp packaging/authority/docker-compose.yml dist/
+          # The compose file names this release's channel: :stable or
+          # :delta, so a delta server never pulls a stable image.
+          sed "s|chummer-authority:stable|chummer-authority:${{ needs.version.outputs.channel }}|" packaging/authority/docker-compose.yml > dist/docker-compose.yml
+          grep -q "chummer-authority:${{ needs.version.outputs.channel }}$" dist/docker-compose.yml
           # The in-app updater checks downloads against this file.
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
       # TODO: sign SHA256SUMS (minisign / ed25519) once a signing key is

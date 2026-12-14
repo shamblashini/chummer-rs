@@ -40,15 +40,20 @@ The image is `ghcr.io/shamblashini/chummer-authority`:
 
 | Tag | For |
 |---|---|
-| `latest`, `0.7.1`... | chummer-rs (the stable channel) |
+| `stable` (also `latest`), `0.8.0`... | chummer-rs (the stable channel) |
 | `delta`, `0.8.0-delta.1`... | chummer-rs (delta) |
 
+A channel's tag only moves to that channel's releases, so a delta
+server never pulls a stable image and the other way round. The
+`docker-compose.yml` of each release already names its channel's tag;
+the one in the repository says `:stable`. Prefer the channel tag over
+`latest`: `latest` is Docker's default when no tag is given, and it
+stays on stable.
+
 The server's version must match the apps' (before 1.0, versions do not
-mix); when they differ, the app says whose is older. For chummer-rs
-(delta) use `:delta` in the compose file. Until the first delta release
-is published there is no image to pull: build it from a checkout of the
-`delta` branch with
-`docker build -f packaging/authority/Dockerfile --build-arg CHUMMER_CHANNEL=delta -t ghcr.io/shamblashini/chummer-authority:delta .`
+mix); when they differ, the app says whose is older. When the apps
+update, update the server too: `docker compose pull && docker compose
+up -d`. To stay on one version, use its tag (`:0.8.0-delta.1`).
 
 ### Put it behind TLS
 

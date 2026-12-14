@@ -7,9 +7,11 @@
 # and the setup key. See docs/authority-server.md.
 services:
   chummer-authority:
-    image: ghcr.io/shamblashini/chummer-authority:latest
-    # The delta channel's server (for chummer-rs (delta)):
-    # image: ghcr.io/shamblashini/chummer-authority:delta
+    # :stable for chummer-rs, :delta for chummer-rs (delta). The server
+    # and the apps must be the same version: `docker compose pull` and
+    # `up -d` after the apps update. The release's copy of this file
+    # already names its channel.
+    image: ghcr.io/shamblashini/chummer-authority:stable
     restart: unless-stopped
     ports:
       - "7470:7470"

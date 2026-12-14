@@ -1290,8 +1290,9 @@ disk image, checks that the packaged programs render character sheets
 (on Windows with the bundled xsltproc, and the installer installs and
 uninstalls cleanly), and publishes them with `SHA256SUMS` and the
 server's `docker-compose.yml`. It also pushes the server image
-`ghcr.io/shamblashini/chummer-authority:<version>` and `:latest`
-(stable) or `:delta` (delta), for amd64 and arm64. Running the workflow
+`ghcr.io/shamblashini/chummer-authority:<version>` and `:stable`
+(also `:latest`) or `:delta`, and gives the release a compose file that
+names its channel's tag, for amd64 and arm64. Running the workflow
 by hand (workflow_dispatch, with a channel) builds everything as
 workflow artifacts without publishing.
 
