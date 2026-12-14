@@ -334,7 +334,7 @@ fn martial_arts_karma(ch: &Character, settings: &CharacterSettings) -> i32 {
     let per = karma_technique(settings);
     ch.items("martialarts", "martialart")
         .iter()
-        .filter(|a| !a.get_bool("isquality").unwrap_or(false))
+        .filter(|a| !a.get_bool("isquality").unwrap_or(false) && !a.get_bool("addedfree").unwrap_or(false))
         .map(|a| {
             let techniques = a.child("martialarttechniques").map_or(0, |t| t.elements().count() as i32);
             a.get_i32("cost").unwrap_or(7) + (techniques - 1).max(0) * per

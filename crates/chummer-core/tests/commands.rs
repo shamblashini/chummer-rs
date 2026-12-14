@@ -323,3 +323,33 @@ fn free_items_cost_nothing_and_are_recorded() {
     let marked = ch.to_xml_string().matches("<addedfree>True</addedfree>").count();
     assert_eq!(marked, 3, "each item is marked");
 }
+
+/// Free karma purchases: in career mode the karma comes back and the
+/// ledger says "(free)"; at creation the quality does not count.
+#[test]
+fn free_karma_purchases_cost_nothing() {
+    let engine = Engine::load().unwrap();
+    let mut ch = load("Munin_Career");
+    let karma = ch.karma;
+    for (seed, (tag, name)) in [("quality", "Ambidextrous"), ("martialart", "Aikido")].into_iter().enumerate() {
+        let buy = Command::AddItem { tag: s(tag), record: RecordRef { id: String::new(), name: s(name) }, purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() } };
+        let r = command::apply(&mut ch, &engine, &Envelope::new(buy, 10 + seed as u64, 0, "")).unwrap_or_else(|e| panic!("{name}: {}", e.reason));
+        assert_eq!(r.message.as_deref(), Some(format!("Added {name} for free").as_str()));
+    }
+    assert_eq!(ch.karma, karma, "no karma spent");
+    let ledger = chummer_core::career::entries(&ch);
+    assert!(ledger.iter().any(|e| e.reason.contains("Ambidextrous") && e.reason.ends_with("(free)") && e.amount == 0.0), "{:?}", ledger.iter().map(|e| (&e.reason, e.amount)).collect::<Vec<_>>());
+    // At creation the quality is not counted toward karma or the limit.
+    let mut c = load("Mittens Chargen");
+    let qualities = |c: &Character| {
+        let rules = engine.rules_for(c);
+        let sheet = engine.sheet(c);
+        let lib = engine.settings();
+        let settings = lib.resolve(&c.field("settings")).unwrap();
+        chummer_core::chargen::karma_breakdown(c, &sheet, &rules, settings, Some(&engine.store)).into_iter().find(|(k, _)| *k == "qualities").unwrap().1
+    };
+    let before = qualities(&c);
+    let buy = Command::AddItem { tag: s("quality"), record: RecordRef { id: String::new(), name: s("Ambidextrous") }, purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() } };
+    command::apply(&mut c, &engine, &Envelope::new(buy, 3, 0, "")).unwrap();
+    assert_eq!(qualities(&c), before, "a free quality costs nothing at creation");
+}

@@ -532,7 +532,33 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
 /// The selection dialog's "Add": in career mode karma (qualities, martial
 /// arts, critter powers, programs) or nuyen (equipment) is spent and
 /// logged; an item that cannot be paid for is not added.
+/// Item kinds paid with nuyen (the others: karma, power points...).
+const NUYEN_KINDS: [&str; 12] = ["gear", "cyberware", "bioware", "armor", "armormod", "weapon", "accessory", "vehicle", "mod", "weaponmount", "lifestyle", "drug"];
+
 fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, record: &RecordRef, purchase: &items::Purchase) -> R {
+    // Free karma purchases (a quality, a martial art, a critter power, a
+    // complex form...): added as usual, then nothing is paid: the karma
+    // spent comes back and the ledger says "(free)"; at creation the new
+    // element is marked so it does not count.
+    if purchase.free && !NUYEN_KINDS.contains(&tag) {
+        let kind = items::kind(tag).ok_or_else(|| Rejected::new(format!("unknown item kind {tag}")))?;
+        let before: std::collections::HashSet<String> = ch.items(kind.container, kind.tag).iter().map(|e| e.get("guid")).collect();
+        let ledger = career::expense_guids(ch);
+        let paid = items::Purchase { free: false, ..purchase.clone() };
+        // Whatever the balance: karma lent for the purchase, then given
+        // back with what it spent (a refusal restores the character).
+        const LENT: i32 = 1_000_000;
+        ch.karma += LENT;
+        let r = add_item(ch, engine, store, tag, record, &paid);
+        career::waive_karma_since(ch, &ledger);
+        ch.karma -= LENT;
+        r?;
+        let new: Vec<String> = ch.items(kind.container, kind.tag).iter().map(|e| e.get("guid")).filter(|g| !before.contains(g)).collect();
+        for g in &new {
+            mark_free(ch, tag, g);
+        }
+        return said(format!("Added {} for free", record.name));
+    }
     let kind = items::kind(tag).ok_or_else(|| Rejected::new(format!("unknown item kind {tag}")))?;
     with_record(store, kind.file, kind.data_container, kind.data_item, record, |rec| {
         let name = rec.name();
@@ -571,7 +597,7 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
             edit::set_text(ch, &guid, "location", loc);
         }
         let mut msg = format!("Added {name}");
-        let nuyen_kind = matches!(tag, "gear" | "cyberware" | "bioware" | "armor" | "armormod" | "weapon" | "accessory" | "vehicle" | "mod" | "weaponmount" | "lifestyle" | "drug");
+        let nuyen_kind = NUYEN_KINDS.contains(&tag);
         // Free: at no cost whatever its price or availability, marked on
         // the item and, in career mode, in the ledger (a 0¥ entry).
         if purchase.free && nuyen_kind {
@@ -593,6 +619,25 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         }
         said(msg)
     })
+}
+
+/// Marks a karma purchase as free, the way each kind's cost counting
+/// knows (qualities: not counted toward karma or the limit; spells and
+/// forms: a free bonus; critter powers: no karma).
+fn mark_free(ch: &mut Character, tag: &str, guid: &str) {
+    let Some(kind) = items::kind(tag) else { return };
+    let Some(e) = ch.items_mut(kind.container).elements_mut().find(|e| e.name == kind.tag && e.get_eq_ignore_case("guid", guid)) else { return };
+    e.set_child_text("addedfree", "True");
+    match tag {
+        "quality" => {
+            e.set_child_text("contributetobp", "False");
+            e.set_child_text("contributetolimit", "False");
+        }
+        "spell" | "complexform" => e.set_child_text("freebonus", "True"),
+        "critterpower" => e.set_child_text("karma", "0"),
+        _ => {}
+    }
+    ch.dirty = true;
 }
 
 fn add_custom_drug(ch: &mut Character, store: &DataStore, name: &str, grade: &str, components: &[(String, i32)]) -> R {

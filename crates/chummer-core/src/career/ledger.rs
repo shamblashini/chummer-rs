@@ -256,6 +256,36 @@ pub fn push_entry(ch: &mut Character, entry: &ExpenseEntry) -> String {
     entry.guid.clone()
 }
 
+/// The guids of the ledger's entries now (for [`waive_karma_since`]).
+pub fn expense_guids(ch: &Character) -> std::collections::HashSet<String> {
+    ch.doc.child("expenses").map(|l| l.children_named("expense").map(|e| e.get("guid")).collect()).unwrap_or_default()
+}
+
+/// Gives back the karma spent by entries made since `before` (a free
+/// purchase): each becomes a 0 entry with "(free)" after its reason;
+/// its undo still takes the purchase back.
+pub fn waive_karma_since(ch: &mut Character, before: &std::collections::HashSet<String>) {
+    let mut back = 0.0;
+    if let Some(log) = ch.doc.child_mut("expenses") {
+        for e in log.elements_mut().filter(|e| e.name == "expense" && !before.contains(&e.get("guid"))) {
+            if e.get("type") != "Karma" {
+                continue;
+            }
+            let amount = e.get_f64("amount").unwrap_or(0.0);
+            if amount < 0.0 {
+                back -= amount;
+                e.set_child_text("amount", "0");
+                let reason = e.get("reason");
+                e.set_child_text("reason", format!("{reason} (free)"));
+            }
+        }
+    }
+    if back > 0.0 {
+        ch.karma += back.round() as i32;
+        ch.dirty = true;
+    }
+}
+
 /// Remove an entry from the log without touching the balance or the
 /// object it bought. See [`super::undo`] for reversing a spend.
 pub fn remove_entry(ch: &mut Character, guid: &str) -> Option<ExpenseEntry> {

@@ -174,7 +174,7 @@ pub struct FormCounts {
 }
 
 pub fn complex_form_counts(ch: &Character) -> FormCounts {
-    let forms = ch.items("complexforms", "complexform").iter().filter(|f| f.get_i32("grade").unwrap_or(0) == 0).count() as i32;
+    let forms = ch.items("complexforms", "complexform").iter().filter(|f| f.get_i32("grade").unwrap_or(0) == 0 && !f.get_bool("freebonus").unwrap_or(false)).count() as i32;
     FormCounts { forms, free: ch.doc.get_i32("cfplimit").unwrap_or(0) }
 }
 

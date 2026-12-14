@@ -174,7 +174,11 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             if let Some(x) = purchase.answer.as_deref().filter(|x| !x.is_empty()) {
                 n = format!("{n} ({x})");
             }
-            format!("Added {n}")
+            if purchase.free {
+                format!("Added {n} for free")
+            } else {
+                format!("Added {n}")
+            }
         }
         RemoveItem { guid, .. } | DeleteItem { guid } | RemoveAiProgram { guid } => format!("Removed {}", item_name(b, guid)),
         SellItem { guid, .. } => format!("Sold {}", item_name(b, guid)),
@@ -200,6 +204,7 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
         PayLifestyleMonth { guid } => format!("Paid a month of {}", item_name(b, guid)),
         AddLifestyleQuality { lifestyle, quality, .. } => format!("Added {quality} to {}", item_name(b, lifestyle)),
         RemoveLifestyleQuality { lifestyle, quality } => format!("Removed {} from {}", item_name(b, quality), item_name(b, lifestyle)),
+        AddSpell { record, options, .. } if options.free_bonus => format!("Added spell {} for free", record.name),
         AddSpell { record, .. } => format!("Added spell {}", record.name),
         AddCustomSpell { design } => format!("Created spell {}", design.name),
         QuickenSpell { spell, karma } => format!("Quickened {} ({karma} karma)", item_name(b, spell)),

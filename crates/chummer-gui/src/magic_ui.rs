@@ -293,7 +293,8 @@ impl MagicEditor {
                 select::Outcome::Cancel => self.spell_dialog = None,
                 select::Outcome::Done { index, purchase } => {
                     if let Some(rec) = dlg.record(store, index) {
-                        self.pending_spell = Some(PendingSpell { rec, answer: purchase.answer, opts: spell::SpellOptions::default() });
+                        let opts = spell::SpellOptions { free_bonus: purchase.free, ..Default::default() };
+                        self.pending_spell = Some(PendingSpell { rec, answer: purchase.answer, opts });
                     }
                     self.spell_dialog = None;
                 }

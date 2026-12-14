@@ -246,7 +246,11 @@ impl SelectDialog {
                     self.quality_level(ui, ch, lang, recs[i]);
                 }
                 let needs_parent = parent_of(self.kind.tag).is_some() && self.purchase.parent.is_none();
-                let can = !needs_parent && self.selected.is_some_and(|i| rows.iter().any(|(j, _, w)| *j == i && w.is_empty()));
+                // Free: no cost (karma, nuyen) and whatever its availability
+                // or price; the history and the ledger say so.
+                dialog::check(ui, &mut self.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability. The history (and in career mode the ledger) says it was free."));
+                let free = self.purchase.free;
+                let can = !needs_parent && self.selected.is_some_and(|i| rows.iter().any(|(j, _, w)| *j == i && (free || w.is_empty())));
                 let add = ui.add_enabled_ui(can, |ui| dialog::button(ui, &lang.tr("Add"), true)).inner;
                 let add = if needs_parent { add.on_disabled_hover_text(lang.tr("Choose where to install it")) } else { add };
                 if add.clicked() {
