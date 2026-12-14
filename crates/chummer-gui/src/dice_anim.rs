@@ -1,6 +1,6 @@
 //! Dice, drawn and animated: Shadowrun d6 with pips (hits filled, sixes
 //! glowing, ones burn red), other dice as numbered polygons, a result that
-//! pops in and a glitch banner that shakes.
+//! pops in (the outcome is shown with `widgets::status_pill`).
 //!
 //! A Shadowrun pool folds once it settled: the misses (2 to 4) shrink
 //! away and only the hits and the ones stay, sixes first, with a ghost
@@ -380,30 +380,6 @@ pub fn result(ui: &mut egui::Ui, key: impl Hash, n: usize, text: &str, size: f32
     if ui.is_rect_visible(rect) && alpha > 0.0 {
         let g = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::monospace(size * scale), color.gamma_multiply(alpha));
         ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
-    }
-    resp
-}
-
-/// A banner ("GLITCH", "CRITICAL GLITCH") that shakes in after the dice
-/// of `key` settled.
-pub fn banner(ui: &mut egui::Ui, key: impl Hash, n: usize, text: &str, fill: Color32, ink: Color32, at_ms: i64) -> egui::Response {
-    let id = egui::Id::new(("dice-anim", key));
-    let t = elapsed(ui.ctx(), id, at_ms, total(n) + 0.3);
-    let land = TUMBLE + STAGGER * n.min(30) as f64;
-    let (dx, alpha) = match t {
-        None => (0.0, 1.0),
-        Some(t) if t < land => (0.0, 0.0),
-        Some(t) => {
-            let p = ((t - land) / 0.6).clamp(0.0, 1.0) as f32;
-            (((t - land) as f32 * 46.0).sin() * 5.0 * (1.0 - p), p.min(1.0))
-        }
-    };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), crate::workspace::widgets::bold(11.5), ink);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 16.0, 20.0), egui::Sense::hover());
-    if ui.is_rect_visible(rect) && alpha > 0.0 {
-        let r = rect.translate(egui::vec2(dx, 0.0));
-        ui.painter().rect_filled(r, egui::CornerRadius::same(10), fill.gamma_multiply(alpha));
-        ui.painter().galley(r.center() - galley.size() / 2.0, galley, ink.gamma_multiply(alpha));
     }
     resp
 }

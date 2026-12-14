@@ -35,7 +35,7 @@ pub fn clip_to<R>(ui: &mut Ui, rect: egui::Rect, add: impl FnOnce(&mut Ui) -> R)
 
 /// Small uppercase caption ("BUILD", "ATTRIBUTE PTS").
 pub fn overline(text: &str, ws: &WsPalette) -> RichText {
-    RichText::new(text.to_uppercase()).size(10.5).color(ws.muted)
+    RichText::new(text.to_uppercase()).font(font(Role::Overline)).color(ws.muted)
 }
 
 /// Monospace value text.
@@ -1487,4 +1487,127 @@ mod humanize_tests {
         assert_eq!(super::humanize("MentorSpirit"), "Mentor spirit");
         assert_eq!(super::humanize("bonus_lp"), "Bonus lp");
     }
+}
+
+// ----- cards: the type scale, status pills, metadata (docs/design/ui-guidelines.md) -----
+
+/// The type scale's roles (R6): use these, not sizes of your own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The focal number of a card: 28, monospace.
+    Display,
+    /// Card titles, a roll's label: 14.5, semibold.
+    Title,
+    /// Chat text, rows, buttons: 13.
+    Body,
+    /// Metadata, secondary lines, pills: 11.5.
+    Caption,
+    /// Section captions only (`overline`): 10.5, semibold, upper case.
+    Overline,
+}
+
+/// The font of a type role.
+pub fn font(role: Role) -> FontId {
+    match role {
+        Role::Display => FontId::monospace(28.0),
+        Role::Title => bold(14.5),
+        Role::Body => FontId::proportional(13.0),
+        Role::Caption => FontId::proportional(11.5),
+        Role::Overline => bold(10.5),
+    }
+}
+
+/// Text in a type role.
+pub fn text(s: impl Into<String>, role: Role, color: Color32) -> RichText {
+    RichText::new(s).font(font(role)).color(color)
+}
+
+/// What a status pill says (R9): each with its colour, icon and fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Success,
+    CriticalSuccess,
+    Failed,
+    Glitch,
+    CriticalGlitch,
+}
+
+impl Status {
+    /// (colour, icon, filled)
+    fn look(self, ws: &WsPalette) -> (Color32, &'static str, bool) {
+        match self {
+            Status::Success => (ws.success, icons::CHECK, false),
+            Status::CriticalSuccess => (ws.success, icons::STAR, true),
+            Status::Failed => (ws.muted, icons::X, false),
+            Status::Glitch => (ws.warning, icons::WARNING, false),
+            Status::CriticalGlitch => (ws.error, icons::WARNING, true),
+        }
+    }
+
+    /// The colour a card's focal number takes with this status.
+    pub fn color(self, ws: &WsPalette) -> Color32 {
+        self.look(ws).0
+    }
+}
+
+/// A status pill: icon, the word (semibold) and a detail (regular), 20
+/// high. Tinted, filled (critical) or outlined (failed).
+pub fn status_pill(ui: &mut Ui, status: Status, word: &str, detail: &str) -> Response {
+    let ws = theme::ws(ui);
+    let (color, glyph, filled) = status.look(&ws);
+    let ink = if filled { ws.on_badge } else { color };
+    let word_g = ui.painter().layout_no_wrap(word.to_owned(), bold(11.5), ink);
+    let detail_g = (!detail.is_empty()).then(|| ui.painter().layout_no_wrap(detail.to_owned(), FontId::proportional(11.5), ink));
+    let w = 8.0 + 13.0 + 4.0 + word_g.size().x + detail_g.as_ref().map_or(0.0, |g| 5.0 + g.size().x) + 9.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let (fill, stroke) = match (filled, status) {
+            (true, _) => (color, color),
+            (false, Status::Failed) => (Color32::TRANSPARENT, ws.control),
+            (false, _) => (color.gamma_multiply(0.14), color.gamma_multiply(0.55)),
+        };
+        p.rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+        icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 6.5), Vec2::splat(13.0)), glyph, 12.0, ink);
+        let mut x = rect.left() + 8.0 + 13.0 + 4.0;
+        let y = |h: f32| rect.center().y - h / 2.0;
+        let ww = word_g.size().x;
+        p.galley(egui::pos2(x, y(word_g.size().y)), word_g, ink);
+        x += ww + 5.0;
+        if let Some(g) = detail_g {
+            p.galley(egui::pos2(x, y(g.size().y)), g, ink);
+        }
+    }
+    resp
+}
+
+/// A card's metadata, right-aligned in a right-to-left layout (R12):
+/// the time (`clock`, with `when` as its tooltip), the author (`who_tip`
+/// on hover), then flag icons with their tooltips. Caption, muted.
+pub fn card_meta(ui: &mut Ui, clock: &str, when: &str, who: &str, who_tip: &str, flags: &[(&str, String)]) {
+    let ws = theme::ws(ui);
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.label(RichText::new(clock).font(FontId::monospace(11.0)).color(ws.muted)).on_hover_text(when);
+    if !who.is_empty() {
+        let r = ui.label(text(who, Role::Caption, ws.muted));
+        if !who_tip.is_empty() {
+            r.on_hover_text(who_tip);
+        }
+    }
+    for (glyph, tip) in flags.iter().rev() {
+        ui.label(icons::icon(glyph, 12.0, ws.muted)).on_hover_text(tip);
+    }
+}
+
+/// A card frame (R7): raised, 1px divider, radius 8, padding 8 × 10.
+pub fn card(ws: &WsPalette, tint: Option<Color32>) -> egui::Frame {
+    let fill = tint.map_or(ws.raised, |t| t.gamma_multiply(0.10));
+    let stroke = tint.map_or(ws.divider, |t| t.gamma_multiply(0.45));
+    egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, stroke)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8))
+}
+
+/// "1 hit", "3 hits": the noun agrees with the count (R10). `one` and
+/// `many` are the two forms ("{0} hit", "{0} hits"), translated.
+pub fn count(lang: &chummer_core::lang::Language, n: i64, one: &str, many: &str) -> String {
+    lang.tr_fmt(if n == 1 { one } else { many }, &[&n])
 }

@@ -150,6 +150,9 @@ pub struct WsPalette {
     pub stun: Color32,
     pub warning: Color32,
     pub error: Color32,
+    /// A test passed (roll verdicts): never the primary colour, which
+    /// marks hits and selection.
+    pub success: Color32,
     /// Text on a filled badge or damage box.
     pub on_badge: Color32,
     /// Hovered rows and buttons.
@@ -173,6 +176,7 @@ impl WsPalette {
         physical: hex(0xF2727C),
         stun: hex(0x5FCFDC),
         warning: hex(0xE8B55C),
+        success: hex(0x7FD1A8),
         error: hex(0xFF7B84),
         on_badge: hex(0x121318),
         hover: hex(0x262A34),
@@ -197,6 +201,7 @@ impl WsPalette {
         physical: hex(0xC8303F),
         stun: hex(0x097783),
         warning: hex(0x8F5B00),
+        success: hex(0x1E7A4C),
         error: hex(0xC42B3A),
         on_badge: hex(0xFFFFFF),
         hover: hex(0xE6E9F2),
@@ -816,6 +821,19 @@ mod tests {
             assert!(contrast(p.selection_text, p.selection) >= 4.5, "{k:?}: selected text");
             assert!(contrast(p.on_accent, p.accent) >= 4.5, "{k:?}: text on accent");
             assert!(contrast(p.text, p.surface) >= 4.5, "{k:?}: button text");
+        }
+    }
+
+    #[test]
+    fn workspace_states_are_readable() {
+        for k in ThemeKind::ALL {
+            let w = Theme::of(k).ws;
+            for (name, fg) in [("text", w.text), ("muted", w.muted), ("success", w.success), ("warning", w.warning), ("error", w.error), ("accent", w.accent)] {
+                for (bg_name, bg) in [("raised", w.raised), ("ground", w.ground)] {
+                    let c = contrast(fg, bg);
+                    assert!(c >= 4.5, "{k:?}: {name} on {bg_name} is {c:.2}:1");
+                }
+            }
         }
     }
 

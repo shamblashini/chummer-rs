@@ -76,7 +76,7 @@ fn shots_gm() {
     h.frames(5);
     h.shot("dark-gm-screen");
     // The chat with rolls of every kind, and the drawer's tabs.
-    for cmd in ["/r 1d6 + 10", "/r 12d6 Pistols", "/r 4d6kh3", "hoi chummers"] {
+    for cmd in ["/r 1d6 + 10", "/r 12d6 Pistols", "/r 8 t2 limit 3 Perception", "/r 4d6kh3", "hoi chummers"] {
         h.click_text("Message, /r 2d6, /rr name roll…");
         h.type_text(cmd);
         h.key(egui::Key::Enter, egui::Modifiers::NONE);

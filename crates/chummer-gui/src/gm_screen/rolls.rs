@@ -20,7 +20,7 @@ use super::GmScreen;
 use crate::theme;
 use crate::view::CharacterView;
 use crate::workspace::icons;
-use crate::workspace::widgets;
+use crate::workspace::widgets::{self, Status};
 
 /// Rolls kept (newest first), as many as the campaign file keeps.
 pub(crate) const KEPT: usize = chummer_core::campaign::ROLLS_KEPT;
@@ -105,7 +105,7 @@ impl GmRoll {
     fn result(&self, lang: &Language) -> String {
         match self.rec.score() {
             Some(s) => lang.tr_fmt("initiative {0}", &[&s]),
-            None => lang.tr_fmt("{0} hits", &[&self.roll.hits]),
+            None => widgets::count(lang, self.roll.hits as i64, "{0} hit", "{0} hits"),
         }
     }
 
@@ -131,44 +131,75 @@ impl GmRoll {
     }
 
     /// The glitch as words, `None` without one.
-    /// The verdict against the test's threshold, when it had one:
-    /// "SUCCESS · 2 net hits vs 3".
-    pub(crate) fn verdict(&self, lang: &Language) -> Option<(String, dice::Verdict)> {
+    /// The verdict against the test's threshold, when it had one.
+    pub(crate) fn verdict(&self) -> Option<(dice::Verdict, u32)> {
         if self.rec.initiative.is_some() {
             return None;
         }
         let t = self.rec.threshold()?;
-        let v = dice::verdict(self.roll.hits, t, self.roll.glitch);
-        Some((verdict_text(lang, v, t), v))
+        Some((dice::verdict(self.roll.hits, t, self.roll.glitch), t))
     }
 
-    fn glitch(&self, lang: &Language) -> Option<String> {
+    fn glitch(&self) -> Option<Status> {
         if self.rec.initiative.is_some() {
             return None;
         }
         match self.roll.glitch {
             Glitch::None => None,
-            Glitch::Glitch => Some(lang.tr("GLITCH")),
-            Glitch::Critical => Some(lang.tr("CRITICAL GLITCH")),
+            Glitch::Glitch => Some(Status::Glitch),
+            Glitch::Critical => Some(Status::CriticalGlitch),
+        }
+    }
+
+    /// The status pills (R9): the verdict first, then a glitch; a
+    /// critical glitch replaces "Failed" (it says more).
+    pub(crate) fn pills(&self, lang: &Language) -> Vec<(Status, String, String)> {
+        let mut out = Vec::new();
+        let glitch = self.glitch();
+        if let Some((v, t)) = self.verdict() {
+            let th = lang.tr_fmt("threshold {0}", &[&t]);
+            match v {
+                dice::Verdict::Failure if glitch == Some(Status::CriticalGlitch) => {}
+                dice::Verdict::Failure => out.push((Status::Failed, lang.tr("Failed"), th)),
+                dice::Verdict::Success { net } => out.push((Status::Success, lang.tr("Success"), format!("{}, {th}", widgets::count(lang, net as i64, "{0} net hit", "{0} net hits")))),
+                dice::Verdict::Critical { net } => out.push((Status::CriticalSuccess, lang.tr("Critical success"), format!("{}, {th}", widgets::count(lang, net as i64, "{0} net hit", "{0} net hits")))),
+            }
+        }
+        match glitch {
+            Some(Status::Glitch) => out.push((Status::Glitch, lang.tr("Glitch"), widgets::count(lang, self.roll.ones as i64, "{0} one", "{0} ones"))),
+            Some(Status::CriticalGlitch) => out.push((Status::CriticalGlitch, lang.tr("Critical glitch"), lang.tr("no hits"))),
+            _ => {}
+        }
+        out
+    }
+
+    /// The focal number's colour: the first pill's, else muted for no
+    /// hits, else text.
+    fn focal_color(&self, ws: &theme::WsPalette, lang: &Language) -> egui::Color32 {
+        match self.pills(lang).first() {
+            Some((s, _, _)) => s.color(ws),
+            None if self.rec.initiative.is_none() && self.roll.hits == 0 => ws.muted,
+            None => ws.text,
         }
     }
 }
 
-/// "CRITICAL SUCCESS · 5 net hits vs 2", "FAILED vs 3".
+/// "Success: 2 net hits, threshold 3", "Failed: threshold 3" (a log line).
 pub(crate) fn verdict_text(lang: &Language, v: dice::Verdict, threshold: u32) -> String {
+    let th = lang.tr_fmt("threshold {0}", &[&threshold]);
     match v {
-        dice::Verdict::Failure => lang.tr_fmt("FAILED vs {0}", &[&threshold]),
-        dice::Verdict::Success { net } => lang.tr_fmt("SUCCESS · {0} net vs {1}", &[&net, &threshold]),
-        dice::Verdict::Critical { net } => lang.tr_fmt("CRITICAL SUCCESS · {0} net vs {1}", &[&net, &threshold]),
+        dice::Verdict::Failure => format!("{}: {th}", lang.tr("Failed")),
+        dice::Verdict::Success { net } => format!("{}: {}, {th}", lang.tr("Success"), widgets::count(lang, net as i64, "{0} net hit", "{0} net hits")),
+        dice::Verdict::Critical { net } => format!("{}: {}, {th}", lang.tr("Critical success"), widgets::count(lang, net as i64, "{0} net hit", "{0} net hits")),
     }
 }
 
-/// The colours of a verdict's banner: (fill, ink).
-pub(crate) fn verdict_colors(ws: &theme::WsPalette, v: dice::Verdict) -> (egui::Color32, egui::Color32) {
+/// A verdict's pill.
+pub(crate) fn verdict_status(v: dice::Verdict) -> Status {
     match v {
-        dice::Verdict::Failure => (ws.error, ws.on_badge),
-        dice::Verdict::Success { .. } => (ws.primary, ws.on_primary),
-        dice::Verdict::Critical { .. } => (ws.accent, ws.on_primary),
+        dice::Verdict::Failure => Status::Failed,
+        dice::Verdict::Success { .. } => Status::Success,
+        dice::Verdict::Critical { .. } => Status::CriticalSuccess,
     }
 }
 
@@ -189,7 +220,7 @@ pub(crate) const PLAYER_DICE: &str = "Players roll on their own machines: these 
 
 /// "12:03" of Unix ms.
 /// "21:01" for a roll today, "10-08 21:01" for an older one.
-fn clock(at: i64) -> String {
+pub(crate) fn clock(at: i64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     clock_at(at, now)
 }
@@ -381,95 +412,114 @@ pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (mut open, setting)
 
 /// A roll as a card: who and what, the dice (hits filled, ones outlined
 /// red), the hits large, the glitch, and Push the Limit. `newest`: the
-/// edge in the roll's colour.
+/// A roll as a card (the chat, the GM's roll tray), laid out as
+/// docs/design/ui-guidelines.md has it: the result top-left (Display,
+/// the verdict's colour) with its unit; the label (Title) and the meta
+/// (flags, who, time) on the first line; the dice and their notation on
+/// the second; the status pills below. `newest`: outlined.
 pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: bool) {
-    let ws = theme::ws(ui);
-    let edge = if newest { tone(r, &ws, ws.primary) } else { tone(r, &ws, ws.divider) };
-    egui::Frame::new().fill(ws.raised).stroke(Stroke::new(if newest { 1.5_f32 } else { 1.0 }, edge)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        // What it was rolled for, then whose roll (a player's marked).
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(icons::icon(icons::DICE_FIVE, 14.0, ws.accent));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(widgets::mono(clock(r.at()), 11.0, ws.muted)).on_hover_text(crate::history_ui::short_time(r.at()));
-                if r.waiting {
-                    ui.label(icons::icon(icons::CLOCK, 12.0, ws.muted)).on_hover_text(lang.tr("Not at the GM's app yet: sent when it is reachable"));
-                }
-                if r.open {
-                    ui.label(icons::icon(icons::EYE, 12.0, ws.muted)).on_hover_text(lang.tr("Shown to players"));
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(r.label(lang)).font(widgets::bold(13.0)).color(ws.text)).truncate());
-                });
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if let Some(p) = &r.player {
-                ui.label(icons::icon(icons::USER, 12.0, ws.accent)).on_hover_text(lang.tr(PLAYER_DICE));
-                let mut job = egui::text::LayoutJob::default();
-                job.append(&r.who, 0.0, egui::TextFormat { font_id: widgets::bold(12.0), color: ws.text, ..Default::default() });
-                if *p != r.who {
-                    job.append(&format!("  {} {p}", lang.tr("rolled by")), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(12.0), color: ws.muted, ..Default::default() });
-                }
-                ui.add(egui::Label::new(job).truncate());
-            } else {
-                ui.add(egui::Label::new(RichText::new(&r.who).size(12.0).color(ws.muted)).truncate());
-            }
-        });
-        dice_block(ui, lang, r, 24.0);
-        let edge = match r.rec.edge {
-            Some(e) => Some(format!("{} · {}", lang.tr_fmt("Push the Limit +{0}", &[&e]), lang.tr("Rule of Six"))),
-            None => r.rec.rule_of_six.then(|| lang.tr("Rule of Six")),
-        };
-        if let Some(e) = edge {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(icons::icon(icons::LIGHTNING, 12.0, ws.accent));
-                ui.label(RichText::new(e).size(11.5).color(ws.accent));
-            });
-        }
-    });
-}
-
-/// A pool roll's dice (animated the first time it shows), its result
-/// popping in, how many dice, the ones and the glitch banner.
-pub(crate) fn dice_block(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, size: f32) {
     let ws = theme::ws(ui);
     let key = r.key();
     let n = r.rec.dice.len();
-    crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, size, r.at(), r.rec.initiative.is_none());
-    let settled = !crate::dice_anim::rolling(ui.ctx(), &key, n);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let big = r.rec.score().unwrap_or(r.roll.hits as i32);
-        crate::dice_anim::result(ui, &key, n, &big.to_string(), size + 4.0, tone(r, &ws, ws.accent), r.at());
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            let dice = lang.tr_fmt("{0} dice", &[&r.rec.dice_count()]);
-            let what = if r.rec.initiative.is_some() { lang.tr("initiative") } else { lang.tr("hits") };
-            let mut head = format!("{what} · {dice}");
-            if let Some(l) = r.rec.limit {
-                head = format!("{head} · {}", lang.tr_fmt("Limit {0}", &[&l]));
-            }
-            ui.label(RichText::new(head).font(widgets::bold(12.0)).color(ws.text));
-            let detail = match r.rec.initiative {
-                Some(b) => format!("{b} + {}d6", r.rec.dice.len()),
-                None if settled => lang.tr_fmt(if r.roll.ones == 1 { "{0} one" } else { "{0} ones" }, &[&r.roll.ones]),
-                None => lang.tr("rolling…"),
-            };
-            ui.label(RichText::new(detail).size(11.0).color(ws.muted));
+    let initiative = r.rec.initiative.is_some();
+    let mut frame = widgets::card(&ws, None);
+    if newest {
+        frame = frame.stroke(Stroke::new(1.5_f32, ws.primary));
+    }
+    // The notation: 9d6, 9 + 2d6, with a limit that cut the hits.
+    let raw_hits = r.rec.dice.iter().filter(|d| **d >= 5).count() as u32;
+    let notation = match r.rec.initiative {
+        Some(b) => format!("{b} + {}d6", n),
+        None => format!("{}d6", r.rec.dice_count()),
+    };
+    let limit = r.rec.limit.filter(|_| !initiative).map(|l| if raw_hits > l { lang.tr_fmt("limit {0} ({1} rolled)", &[&l, &raw_hits]) } else { lang.tr_fmt("limit {0}", &[&l]) });
+    let title = match r.rec.title() {
+        "" if initiative => lang.tr("Initiative"),
+        "" => notation.clone(),
+        t => t.to_owned(),
+    };
+    let title_is_notation = title == notation;
+    // The flags (R4): icons with tooltips.
+    let mut flags: Vec<(&str, String)> = Vec::new();
+    if r.request.is_some() {
+        flags.push((icons::ARROW_BEND_DOWN_RIGHT, lang.tr("Answers the GM's request")));
+    }
+    if r.private || (!r.open && r.player.is_none()) {
+        flags.push((icons::LOCK, if r.private { lang.tr("Only the GM sees this") } else { lang.tr("Hidden from the players") }));
+    }
+    match r.rec.edge {
+        Some(e) => flags.push((icons::LIGHTNING, format!("{} ({})", lang.tr_fmt("Push the Limit +{0}", &[&e]), lang.tr("Rule of Six")))),
+        None if r.rec.rule_of_six => flags.push((icons::LIGHTNING, lang.tr("Rule of Six"))),
+        None => {}
+    }
+    if r.player.is_some() {
+        flags.push((icons::USER, lang.tr(PLAYER_DICE)));
+    }
+    let who_tip = match &r.player {
+        Some(p) if *p != r.who => lang.tr_fmt("{0}, rolled by {1}", &[&r.who, p]),
+        _ => String::new(),
+    };
+    let clock = if r.waiting { lang.tr("sending") } else { clock(r.at()) };
+    let when = if r.waiting { lang.tr("Sending: shown to the table once the server has it") } else { crate::history_ui::short_time(r.at()) };
+    if r.waiting {
+        flags.push((icons::CLOCK, lang.tr("Sending")));
+    }
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            // Focal: the result and its unit.
+            let big = r.rec.score().unwrap_or(r.roll.hits as i32);
+            let unit = if initiative { lang.tr("initiative") } else if r.roll.hits == 1 { lang.tr("hit") } else { lang.tr("hits") };
+            let w = ui.painter().layout_no_wrap(big.to_string(), widgets::font(widgets::Role::Display), ws.text).size().x.max(32.0);
+            ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                crate::dice_anim::result(ui, &key, n, &big.to_string(), 28.0, r.focal_color(&ws, lang), r.at());
+                ui.label(widgets::text(unit, widgets::Role::Caption, ws.muted));
+            });
+            // Primary, meta, then the evidence.
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let flag_refs: Vec<(&str, String)> = flags.clone();
+                        widgets::card_meta(ui, &clock, &when, &r.who, &who_tip, &flag_refs);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let t = if title_is_notation { RichText::new(&title).font(egui::FontId::monospace(14.5)).color(ws.text) } else { widgets::text(&title, widgets::Role::Title, ws.text) };
+                            ui.add(egui::Label::new(t).truncate());
+                        });
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let mut note = Vec::new();
+                    if !title_is_notation {
+                        note.push(notation.clone());
+                    }
+                    note.extend(limit.clone());
+                    let note = note.join("  ");
+                    let nw = ui.painter().layout_no_wrap(note.clone(), egui::FontId::monospace(11.0), ws.muted).size().x;
+                    let room = (ui.available_width() - nw - 8.0).max(60.0);
+                    ui.allocate_ui_with_layout(egui::vec2(room, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, 20.0, r.at(), !initiative);
+                    });
+                    if !note.is_empty() {
+                        ui.label(RichText::new(note).font(egui::FontId::monospace(11.0)).color(ws.muted));
+                    }
+                });
+            });
         });
-        if let Some(g) = r.glitch(lang) {
-            crate::dice_anim::banner(ui, &key, n, &g, tone(r, &ws, ws.muted), ws.on_badge, r.at());
+        let pills = r.pills(lang);
+        if !pills.is_empty() && !crate::dice_anim::rolling(ui.ctx(), &key, n) {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                for (s, word, detail) in &pills {
+                    widgets::status_pill(ui, *s, word, detail);
+                }
+            });
         }
     });
-    if let Some((text, v)) = r.verdict(lang) {
-        let (fill, ink) = verdict_colors(&ws, v);
-        crate::dice_anim::banner(ui, (&key, "verdict"), n, &text, fill, ink, r.at());
-    }
 }
 
 /// A roll as one line of the tray: time, who and what, small dice, hits.
@@ -507,7 +557,7 @@ fn roll_row(ui: &mut egui::Ui, lang: &Language, r: &GmRoll) {
         let clip = egui::Rect::from_min_max(rect.min, egui::pos2(dx - 6.0, rect.bottom()));
         painter.with_clip_rect(clip).galley(egui::pos2(rect.left() + 40.0, y(what.size().y)), what, ws.text);
         painter.galley(egui::pos2(hx, y(hits.size().y)), hits, ws.text);
-        if r.glitch(lang).is_some() {
+        if r.glitch().is_some() {
             icons::paint(painter, egui::Rect::from_center_size(egui::pos2(dx - 14.0, rect.center().y), egui::vec2(12.0, 12.0)), icons::WARNING, 12.0, tone(r, &ws, ws.muted));
         }
     }
@@ -548,13 +598,19 @@ mod tests {
         let rec = RollRecord { label: "Pistols".into(), pool: 4, edge: Some(2), rule_of_six: true, dice: vec![6, 5, 1, 2, 6, 3, 4], ..Default::default() };
         let r = GmRoll::new("Ganger 2", None, rec.clone());
         assert_eq!(r.line(&lang), "Ganger 2: Pistols 6d6 → 3 hits  [6 5 1 2 6 3 4]  (Push the Limit +2)");
-        assert_eq!(r.glitch(&lang), None);
+        assert_eq!(r.glitch(), None);
         let g = GmRoll::new("Ganger 2", None, RollRecord { edge: None, rule_of_six: false, pool: 3, dice: vec![1, 1, 2], ..rec });
-        assert_eq!(g.glitch(&lang).as_deref(), Some("CRITICAL GLITCH"));
+        assert_eq!(g.glitch(), Some(Status::CriticalGlitch));
+        assert_eq!(g.pills(&lang).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Critical glitch"]);
+        // A threshold: the verdict first; a critical glitch replaces Failed.
+        let t = GmRoll::new("Sam", None, RollRecord { label: dice::label_with_threshold("Willpower", Some(2)), pool: 3, dice: vec![5, 6, 6], ..Default::default() });
+        assert_eq!(t.pills(&lang)[0], (Status::Success, "Success".into(), "1 net hit, threshold 2".into()));
+        let f = GmRoll::new("Sam", None, RollRecord { label: dice::label_with_threshold("Willpower", Some(2)), pool: 3, dice: vec![1, 1, 2], ..Default::default() });
+        assert_eq!(f.pills(&lang).iter().map(|p| p.0).collect::<Vec<_>>(), [Status::CriticalGlitch]);
         // A player's roll names the player; an initiative roll its score.
         let p = GmRoll { player: Some("Anna".into()), ..GmRoll::new("Raven", None, RollRecord { label: "Initiative".into(), pool: 2, initiative: Some(9), dice: vec![6, 1], ..Default::default() }) };
         assert_eq!(p.line(&lang), "Raven (Anna): Initiative 2d6 → 16  [6 1]");
-        assert_eq!(p.glitch(&lang), None, "initiative does not glitch");
+        assert_eq!(p.glitch(), None, "initiative does not glitch");
         assert_eq!(GmRoll::from_logged(&p.to_logged()), p, "saved and loaded with the campaign");
     }
 }

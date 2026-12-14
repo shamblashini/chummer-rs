@@ -1,9 +1,18 @@
 # UI guidelines: hierarchy, cards and text
 
-This is a proposal. It sets rules for dense cards in chummer-rs. The dice roll
+**Adopted** (December 2026). The rules below are the app's rules. The
+primitives that carry them are in `workspace/widgets.rs` (`Role`/`font`,
+`status_pill`, `card_meta`, `card`, `count`), the `success` colour in
+`theme::WsPalette`, and the toolbar rules in `workspace/controls.rs`.
+Applied so far: the roll card (chat and the GM's roll tray), the free
+roll card, the roll request card, chat messages and help. Other screens
+move to the type scale (R6) and spacing (R7) as they are touched.
+
+It sets rules for dense cards in chummer-rs. The dice roll
 card in the campaign chat is the worked example. The live wrong and right
 examples are in [`roll-card-examples.html`](roll-card-examples.html). Open it in
-a browser. Each numbered callout there refers to a rule below (R1 to R14).
+a browser. Red callouts there (M1 to M16) point to the mistakes in section 2.
+Blue callouts (R1 to R14) point to the rules in section 3.
 
 Scope: the chat cards (`gm_screen/chat.rs`, `gm_screen/rolls.rs`,
 `dice_anim.rs`), and through the rules, every other card and list row.
@@ -274,13 +283,14 @@ or end of a line. Don't join long lists with " · " (use a list).
 
 | Role | Size | Weight | Font | For |
 |---|---|---|---|---|
-| Display | 28 | semibold | mono (tabular digits) | the focal number on a card |
-| Title | 14.5 | semibold | proportional | card titles, the roll label |
+| Display | 28 | regular | mono (tabular digits) | the focal number on a card |
+| Title | 14.5 | semibold (regular when mono) | proportional; mono for a formula title or a compact result number | card titles, the roll label |
 | Body | 13 | regular | proportional | chat text, rows, buttons |
 | Caption | 11.5 | regular | proportional (mono for times and dice notation) | metadata, secondary lines, pills |
 | Overline | 10.5 | semibold, upper case | proportional | section captions only (`widgets::overline`) |
 
-A card uses at most three of them, not counting the overline.
+A card uses at most three of them, not counting the overline. Only one mono
+face is loaded (`Theme::fonts`), so mono text is always regular weight.
 **Why.** M3 and Apple both work from a fixed set of named roles. NN/g's
 advice is about three sizes per design.
 **How.** Add `widgets::font(Role)` (or constants `DISPLAY`, `TITLE`, `BODY`,
@@ -291,7 +301,7 @@ Caption or Body.
 
 **Rule.** Every padding and gap is one of 2, 4, 6, 8, 12, 16. Cards pad
 8 px top and bottom and 10 px left and right (10 is the only exception, kept
-for the existing tray card). The gap inside a card is 4 (tight, inside a
+for the existing tray card). Dice in a row: 20 px with a 4 px gap. The gap inside a card is 4 (tight, inside a
 slot) or 8 (between slots). The gap between cards is 6 (same as
 `controls::GAP`). Corner radius: 8 for cards (`frame_radius`), 6 for
 controls (`controls::RADIUS`), 10 for pills.
@@ -350,8 +360,9 @@ is kept for ones and critical glitches, which are the dangerous outcomes.
   uses it too.
 - When a limit capped the hits, show the capped number and say so in the
   secondary line: "limit 4 (5 rolled)". Show the limit only once.
-- Net hits and threshold go in the status pill: "Success · 2 net vs 3" may
-  keep its one separator (R5). Better: "Success, 2 net (threshold 3)".
+- Net hits and threshold go in the status pill: the word in semibold, then
+  the detail in regular: **Success** 2 net, threshold 3. No separator is
+  needed, because the weight change does the separating.
 - Monospace for numbers that are compared or line up (results, times,
   notation). Proportional for words.
 **Don't:** write "1 dice", "1 hits", or "waiting for 1" (write "Waiting for
@@ -389,8 +400,8 @@ card wider than the column.
 
 ### R14. Show every state on the card itself
 
-**Rule.** A card in a list shows its own state: sending (clock icon, card at
-60% opacity, no time yet), private (lock), answered (reply icon), done (a
+**Rule.** A card in a list shows its own state: sending (a clock icon and
+"sending" in place of the time; text keeps full contrast), private (lock), answered (reply icon), done (a
 request card drops its tint once every answer is in). When a request is
 answered, the request card lists each answer as one compact row in the same
 number style as the roll card (`Sam  1 hit`). The full roll card follows in
@@ -409,7 +420,7 @@ the log.
 │ │  3 │  ■ ■ ■ ▢+9  12d6                          │  line 2: dice (20 px) + notation (Caption, mono)
 │ │hits│                                           │
 │ └────┘                                           │
-│ [check Success, 2 net (threshold 3)] [! Glitch]  │  status row (optional), pills 20 px high
+│ [check Success  2 net, threshold 1]              │  status row (optional), pills 20 px high
 └──────────────────────────────────────────────────┘
   focal   primary / secondary                 meta
 ```
@@ -443,8 +454,9 @@ Variants:
   is the formula `9 + 2d6`.
 - **Free sum:** numbered dice (the current polygons). The breakdown
   `4 + 10` replaces the tooltip-only breakdown.
-- **Still sending:** the card at 60% opacity, a clock icon instead of the
-  time, no animation until it is accepted.
+- **Still sending:** a clock icon and "sending" in place of the time. Do not
+  fade the card: faded text fails the 4.5:1 contrast the theme tests for.
+  The dice animate once the server has taken the roll.
 
 ### 4.2 Roll request card
 

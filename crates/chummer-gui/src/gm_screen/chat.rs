@@ -173,7 +173,13 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
     }
 }
 
-const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label] rolls a Shadowrun pool (hits on 5+, glitches; t3: a threshold of 3) · /r 1d6 + 10, 2d20kh1, d100 add up the dice · /rs <roll type> [+2] [t3] rolls your character's skill or attribute · /rn <NPC>, <NPC> <roll type> [+2] [t3] rolls for NPCs (GM) · /rr <character>, <character> <roll type> [+2] [note] asks players for a roll (GM) · the lock sends to the GM only";
+/// The chat's commands, one per line (R5: a list, not a run of dots).
+const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label]: a Shadowrun pool (hits on 5+; t3 is a threshold of 3)
+/r 1d6 + 10, 2d20kh1, d100: dice that add up
+/rs <roll type> [+2] [t3]: your character's skill or attribute
+/rn <NPC>, <NPC> <roll type> [+2] [t3]: NPCs roll (GM)
+/rr <character>, <character> <roll type> [+2] [note]: ask players for a roll (GM)
+Enter or Tab takes a suggestion; the switch right of the field sends to everyone or to the GM only";
 
 /// The character names at the start of `s` (comma separated), longest
 /// match first; and what follows.
@@ -294,9 +300,9 @@ impl Item<'_> {
     }
 }
 
+/// "21:01" today, "10-08 21:01" before (R12; the GM tray's too).
 fn clock(at: i64) -> String {
-    let t = crate::history_ui::short_time(at);
-    t.get(t.len().saturating_sub(5)..).unwrap_or("").to_owned()
+    super::rolls::clock(at)
 }
 
 /// The chat: lines (scrolling, newest at the bottom) and the composer.
@@ -436,29 +442,26 @@ pub(crate) fn roll_tail(s: &str) -> RollTail {
     t
 }
 
+/// A message's header (R12): the author (a "GM" badge when the name does
+/// not say it), then flags and the time on the right. Caption, no bold.
 fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bool, lang: &Language) {
     let ws = theme::ws(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        let color = if role == Some(Role::Gm) { ws.accent } else { ws.text };
         if role == Some(Role::Gm) && !who.eq_ignore_ascii_case("GM") {
             ui.label(RichText::new("GM").font(widgets::bold(9.5)).color(ws.on_badge).background_color(ws.accent));
         }
-        ui.add(egui::Label::new(RichText::new(who).font(widgets::bold(12.0)).color(color)).truncate());
-        if private {
-            ui.label(icons::icon(icons::LOCK, 11.0, ws.warning)).on_hover_text(lang.tr("Only the GM sees this"));
-        }
+        ui.add(egui::Label::new(widgets::text(who, widgets::Role::Caption, ws.text)).truncate());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(clock(at)).size(10.5).color(ws.muted).monospace());
+            let flags: Vec<(&str, String)> = if private { vec![(icons::LOCK, lang.tr("Only the GM sees this"))] } else { Vec::new() };
+            widgets::card_meta(ui, &clock(at), &crate::history_ui::short_time(at), "", "", &flags);
         });
     });
 }
 
 fn bubble(ui: &mut egui::Ui, tint: Option<Color32>, add: impl FnOnce(&mut egui::Ui)) {
     let ws = theme::ws(ui);
-    let fill = tint.map_or(ws.raised, |t| t.gamma_multiply(0.10));
-    let stroke = tint.map_or(ws.divider, |t| t.gamma_multiply(0.45));
-    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.0_f32, stroke)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
+    widgets::card(&ws, tint).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         add(ui);
@@ -473,17 +476,14 @@ fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx) -> Option<ChatDo> {
     match &l.body {
         ChatBody::System(t) => {
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(format!("{t} · {}", clock(l.at))).size(11.0).color(ws.muted).italics());
+                ui.label(widgets::text(format!("{t} · {}", clock(l.at)), widgets::Role::Caption, ws.muted));
             });
         }
-        ChatBody::Text(t) => bubble(ui, private.then_some(ws.warning), |ui| {
+        ChatBody::Text(t) => bubble(ui, None, |ui| {
             header(ui, &l.who, Some(l.author_role), l.at, private, lang);
-            ui.add(egui::Label::new(RichText::new(t).size(13.0).color(ws.text)).wrap());
+            ui.add(egui::Label::new(widgets::text(t, widgets::Role::Body, ws.text)).wrap());
         }),
-        ChatBody::Dice(r) => bubble(ui, private.then_some(ws.warning), |ui| {
-            header(ui, &l.who, Some(l.author_role), l.at, private, lang);
-            expr_ui(ui, r, (l.id.origin, l.id.seq));
-        }),
+        ChatBody::Dice(r) => expr_card(ui, r, (l.id.origin, l.id.seq), &l.who, l.at, private, lang),
         ChatBody::Request(ask) => {
             todo = request_ui(ui, l, ask, ctx);
         }
@@ -491,8 +491,10 @@ fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx) -> Option<ChatDo> {
     todo
 }
 
-/// A free roll: the dice, the total, the breakdown.
-fn expr_ui(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy) {
+/// A free roll (`/r 1d6 + 10`) as a card, laid out like a pool's: the
+/// total top-left, the formula as the title (mono), the dice and the
+/// breakdown, who and when top-right.
+fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, who: &str, at: i64, private: bool, lang: &Language) {
     let ws = theme::ws(ui);
     let dice: Vec<(u32, u32, bool)> = r
         .terms
@@ -505,119 +507,133 @@ fn expr_ui(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy) {
             Term::Number(_) => Vec::new(),
         })
         .collect();
-    ui.label(RichText::new(&r.expr).size(11.5).color(ws.muted).monospace());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let w = (ui.available_width() - 70.0).max(60.0);
-        ui.allocate_ui(egui::vec2(w, 0.0), |ui| {
-            crate::dice_anim::sum_dice(ui, key, &dice, 22.0, r.at);
+    let flags: Vec<(&str, String)> = if private { vec![(icons::LOCK, lang.tr("Only the GM sees this"))] } else { Vec::new() };
+    widgets::card(&ws, None).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let total = r.total().to_string();
+            let w = ui.painter().layout_no_wrap(total.clone(), widgets::font(widgets::Role::Display), ws.text).size().x.max(32.0);
+            ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                crate::dice_anim::result(ui, key, dice.len(), &total, 28.0, ws.text, at);
+                ui.label(widgets::text(lang.tr("total"), widgets::Role::Caption, ws.muted));
+            });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        widgets::card_meta(ui, &clock(at), &crate::history_ui::short_time(at), who, "", &flags);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&r.expr).font(egui::FontId::monospace(14.5)).color(ws.text)).truncate());
+                        });
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let note = r.breakdown();
+                    let nw = ui.painter().layout_no_wrap(note.clone(), egui::FontId::monospace(11.0), ws.muted).size().x;
+                    let room = (ui.available_width() - nw - 8.0).max(60.0);
+                    ui.allocate_ui_with_layout(egui::vec2(room, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        crate::dice_anim::sum_dice(ui, key, &dice, 20.0, at);
+                    });
+                    ui.label(RichText::new(note).font(egui::FontId::monospace(11.0)).color(ws.muted));
+                });
+            });
         });
-        crate::dice_anim::result(ui, key, dice.len(), &r.total().to_string(), 26.0, ws.accent, r.at).on_hover_text(r.breakdown());
     });
 }
 
 /// A pool roll as a chat card.
 fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, lang: &Language) {
-    let ws = theme::ws(ui);
-    let tint = if r.private || (!r.open && r.player.is_none()) { Some(ws.warning) } else { None };
-    bubble(ui, tint, |ui| {
-        let who = match &r.player {
-            Some(p) if *p != r.who => format!("{} ({p})", r.who),
-            _ => r.who.clone(),
-        };
-        header(ui, &who, Some(if r.player.is_some() { Role::Player } else { Role::Gm }), r.at(), tint.is_some(), lang);
-        let mut what = r.label(lang);
-        if let Some(l) = r.rec.limit {
-            what = format!("{what} · {}", lang.tr_fmt("Limit {0}", &[&l]));
-        }
-        if r.request.is_some() {
-            what = format!("{what} · {}", lang.tr("asked by the GM"));
-        }
-        ui.label(RichText::new(what).size(11.5).color(ws.muted));
-        super::rolls::dice_block(ui, lang, r, 22.0);
-    });
+    super::rolls::roll_card(ui, lang, r, false);
 }
 
 fn local_ui(ui: &mut egui::Ui, l: &LocalLine, lang: &Language) {
     let ws = theme::ws(ui);
     match &l.body {
         ChatBody::System(t) => {
-            ui.add(egui::Label::new(RichText::new(t).size(11.5).color(ws.muted).italics()).wrap());
+            ui.add(egui::Label::new(widgets::text(t, widgets::Role::Caption, ws.muted)).wrap());
         }
         ChatBody::Text(t) => bubble(ui, None, |ui| {
             header(ui, &l.who, None, l.at, false, lang);
-            ui.add(egui::Label::new(RichText::new(t).size(13.0).color(ws.text)).wrap());
+            ui.add(egui::Label::new(widgets::text(t, widgets::Role::Body, ws.text)).wrap());
         }),
-        ChatBody::Dice(r) => bubble(ui, None, |ui| {
-            header(ui, &l.who, None, l.at, false, lang);
-            expr_ui(ui, r, ("local", l.at));
-        }),
+        ChatBody::Dice(r) => expr_card(ui, r, ("local", l.at), &l.who, l.at, false, lang),
         ChatBody::Request(_) => {}
     }
 }
 
 /// A roll request: who must roll what, the answers so far, and (for the
 /// players asked) Roll buttons.
+/// A GM's roll request (docs/design/ui-guidelines.md 4.2): the roll type
+/// (Title) with the GM and time; who was asked; the GM's note; then a
+/// row per character: Roll (yours), the result (answered) or waiting.
+/// Tinted only while you still have to roll.
 fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> Option<ChatDo> {
     let ws = theme::ws(ui);
     let lang = ctx.lang;
     let mut todo = None;
     let answers: Vec<&GmRoll> = ctx.rolls.iter().filter(|r| r.request == Some(l.seq)).collect();
-    bubble(ui, Some(ws.accent), |ui| {
+    // The characters this member knows (never an id), in the order asked.
+    let asked: Vec<(CharacterId, String)> = ask.characters.iter().filter_map(|c| ctx.names.iter().find(|(id, _)| id == c).cloned()).collect();
+    let answered = |name: &str| answers.iter().find(|r| r.who == name).copied();
+    let to_roll = ctx.mine.iter().any(|(id, n)| ask.characters.contains(id) && answered(n).is_none());
+    bubble(ui, to_roll.then_some(ws.accent), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(icons::icon(icons::DICE_FIVE, 15.0, ws.accent));
-            let mut title = lang.tr_fmt("{0} roll requested", &[&ask.label]);
-            if ask.modifier != 0 {
-                title = format!("{title} ({:+})", ask.modifier);
-            }
-            ui.label(RichText::new(title).font(widgets::bold(13.0)).color(ws.text));
+            ui.label(icons::icon(icons::DICE_FIVE, 15.0, ws.accent)).on_hover_text(lang.tr("A roll the GM asks for"));
+            let title = if ask.modifier != 0 { format!("{} {:+}", ask.label, ask.modifier) } else { ask.label.clone() };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(clock(l.at)).size(10.5).color(ws.muted).monospace());
+                widgets::card_meta(ui, &clock(l.at), &crate::history_ui::short_time(l.at), &l.who, "", &[]);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(widgets::text(title, widgets::Role::Title, ws.text)).truncate());
+                });
             });
         });
-        // Only the characters this member knows (a player does not see the
-        // others'): never an id.
-        let names: Vec<String> = ask.characters.iter().filter_map(|c| ctx.names.iter().find(|(id, _)| id == c).map(|(_, n)| n.clone())).collect();
-        if !names.is_empty() {
-            ui.label(RichText::new(lang.tr_fmt("for {0}", &[&names.join(", ")])).size(11.5).color(ws.muted));
-        }
         if !ask.note.is_empty() {
-            ui.label(RichText::new(&ask.note).size(12.0).color(ws.text).italics());
+            ui.add(egui::Label::new(widgets::text(&ask.note, widgets::Role::Body, ws.text).italics()).wrap());
         }
-        for r in &answers {
+        if asked.is_empty() {
+            return;
+        }
+        widgets::hline(ui, ws.divider);
+        for (id, name) in &asked {
             ui.horizontal(|ui| {
+                ui.set_min_height(26.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(icons::icon(icons::CHECK, 12.0, ws.accent));
-                let hits = r.rec.score().unwrap_or(r.roll.hits as i32);
-                let mut t = format!("{}: {}", r.who, lang.tr_fmt("{0} hits", &[&hits]));
-                if r.private {
-                    t = format!("{t} ({})", lang.tr("private"));
-                }
-                ui.label(RichText::new(t).size(12.0).color(ws.text));
+                ui.label(widgets::text(name, widgets::Role::Body, ws.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(r) = answered(name) {
+                        let n = r.rec.score().unwrap_or(r.roll.hits as i32);
+                        let unit = if r.rec.score().is_some() { lang.tr("initiative") } else if n == 1 { lang.tr("hit") } else { lang.tr("hits") };
+                        ui.label(widgets::text(unit, widgets::Role::Caption, ws.muted));
+                        ui.label(RichText::new(n.to_string()).font(egui::FontId::monospace(14.5)).color(ws.text));
+                        if r.private {
+                            ui.label(icons::icon(icons::LOCK, 12.0, ws.muted)).on_hover_text(lang.tr("Only the GM sees this"));
+                        }
+                    } else if ctx.mine.iter().any(|(m, _)| m == id) {
+                        if widgets::icon_button(ui, icons::LOCK, controls_h()).on_hover_text(lang.tr("Roll privately: only the GM sees the result")).clicked() {
+                            todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: true });
+                        }
+                        if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll"), widgets::Look::Primary, controls_h()).on_hover_text(lang.tr("Everyone at the table sees the result")).clicked() {
+                            todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: false });
+                        }
+                    } else {
+                        ui.label(widgets::text(lang.tr("waiting"), widgets::Role::Caption, ws.muted));
+                        ui.label(icons::icon(icons::CLOCK, 12.0, ws.muted));
+                    }
+                });
             });
-        }
-        // Ours to roll.
-        for (id, name) in ctx.mine.iter().filter(|(id, _)| ask.characters.contains(id)) {
-            let done = answers.iter().any(|r| r.who == *name);
-            if done {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr_fmt("Roll for {0}", &[name]), widgets::Look::Primary, 26.0).on_hover_text(lang.tr("Everyone at the table sees the result")).clicked() {
-                    todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: false });
-                }
-                if widgets::button(ui, Some(icons::LOCK), &lang.tr("Private"), widgets::Look::Secondary, 26.0).on_hover_text(lang.tr("Only the GM sees the result")).clicked() {
-                    todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: true });
-                }
-            });
-        }
-        if ctx.gm && answers.len() < ask.characters.len() {
-            ui.label(RichText::new(lang.tr_fmt("waiting for {0}", &[&(ask.characters.len() - answers.len())])).size(11.0).color(ws.muted));
         }
     });
     todo
+}
+
+/// The toolbar control height.
+fn controls_h() -> f32 {
+    crate::workspace::controls::H
 }
 
 fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<ChatDo> {

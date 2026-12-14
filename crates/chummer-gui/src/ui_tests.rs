@@ -850,7 +850,8 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     h.key(Key::Tab, Modifiers::NONE);
     h.frames(1);
     h.key(Key::Enter, Modifiers::NONE);
-    frames_until(&mut h, "the request card", |h| h.find_text("Agility roll requested").is_some());
+    // The GM's request card: the roll type, a row per character asked.
+    frames_until(&mut h, "the request card", |h| h.find_text("waiting").is_some() && h.find_text("Agility").is_some());
     frames_until(&mut h, "Anna's request", |_| anna.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Request(_)))));
     // Anna's app: her character's At the table page has the campaign
     // chat with the GM's request and a Roll button.
@@ -860,14 +861,16 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     hp.app.open_player(0, c.clone());
     let ws_id = hp.app.views.last().expect("her tab").ws_id();
     hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), crate::workspace::Section::Play);
-    let roll_for = format!("Roll for {pc_name}");
-    frames_until(&mut hp, "the Roll button", |hp| hp.find_text(&roll_for).is_some());
-    assert!(hp.find_text("Agility roll requested").is_some(), "{:?}", hp.on_screen());
-    hp.click_text(&roll_for);
+    frames_until(&mut hp, "the Roll button", |hp| hp.find_text("Roll").is_some() && hp.find_text(&pc_name).is_some());
+    assert!(hp.find_text("Agility").is_some(), "{:?}", hp.on_screen());
+    // The Roll button on her character's row of the request card.
+    let names: Vec<Rect> = hp.texts.iter().filter(|(t, _)| t.trim() == pc_name).map(|(_, r)| *r).collect();
+    let roll = hp.texts.iter().filter(|(t, _)| t.trim() == "Roll").map(|(_, r)| *r).find(|r| names.iter().any(|n| (n.center().y - r.center().y).abs() < 8.0)).expect("a Roll button on her row");
+    hp.click_at(roll.center());
     frames_until(&mut hp, "the roll sent", |_| anna.try_replica().is_some_and(|r| r.table_rolls().iter().any(|t| t.request.is_some())));
     frames_until(&mut h, "the answer on the GM's card", |h| h.app.gm.as_ref().unwrap().rolls().iter().any(|r| r.request.is_some()));
-    let answer = h.app.gm.as_ref().unwrap().rolls().iter().find(|r| r.request.is_some()).map(|r| format!("{}: {} hits", r.who, r.roll.hits)).unwrap();
-    frames_until(&mut h, "the answer on the card", |h| h.find_text(&answer).is_some());
+    // The row shows the result instead of "waiting".
+    frames_until(&mut h, "the answer on the card", |h| h.find_text("waiting").is_none());
     hp.app.online.joined.clear();
     sizes(&mut h, FRAMES);
     anna.close();
@@ -889,7 +892,7 @@ fn gm_chat_offline_rolls() {
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     assert_eq!(h.app.gm.as_ref().unwrap().rolls().first().map(|r| (r.rec.pool, r.rec.label.as_str())), Some((6, "Perception")));
-    assert!(h.find_where(|t| t.starts_with("hits · 6 dice")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("6d6").is_some() && h.find_text("Perception").is_some(), "the pool card: {:?}", h.on_screen());
     h.click_text("Message, /r 2d6, /rr name roll…");
     h.type_text("/help");
     h.key(Key::Enter, Modifiers::NONE);
@@ -983,7 +986,7 @@ fn workspace_gm_add_rename_and_roll() {
     assert_eq!(gm.rolls().len(), 1);
     let hits = gm.rolls()[0].roll.hits.to_string();
     assert!(h.count(&hits) >= 2, "the card under the pools and the chat show the hits: {:?}", h.on_screen());
-    assert!(h.find_where(|t| t.starts_with("hits · ")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t == "hits" || t == "hit").is_some(), "the card's unit: {:?}", h.on_screen());
     assert!(h.app.close_campaign(true));
 }
 

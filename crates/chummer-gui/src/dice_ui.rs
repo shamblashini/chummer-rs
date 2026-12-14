@@ -47,7 +47,7 @@ impl Entry {
         }
     }
 
-    /// The result: "3 hits", "1 hits — GLITCH", the initiative score.
+    /// The result: "3 hits", "1 hit · Glitch", the initiative score.
     pub fn result(&self, lang: &Language) -> String {
         match &self.outcome {
             Outcome::Hits(r) => hits_text(lang, r.hits, r.glitch),
@@ -199,10 +199,10 @@ impl DiceRoller {
 pub fn hits_text(lang: &Language, hits: u32, g: Glitch) -> String {
     let glitch = match g {
         Glitch::None => String::new(),
-        Glitch::Glitch => format!(" — {}", lang.tr("GLITCH")),
-        Glitch::Critical => format!(" — {}", lang.tr("CRITICAL GLITCH")),
+        Glitch::Glitch => format!(" · {}", lang.tr("Glitch")),
+        Glitch::Critical => format!(" · {}", lang.tr("Critical glitch")),
     };
-    format!("{}{glitch}", lang.tr_fmt("{0} hits", &[&hits]))
+    format!("{}{glitch}", crate::workspace::widgets::count(lang, i64::from(hits), "{0} hit", "{0} hits"))
 }
 
 #[cfg(test)]

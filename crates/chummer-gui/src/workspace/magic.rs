@@ -102,7 +102,7 @@ impl CharacterView {
                     changed |= self.ws_tradition(ui, lang, status);
                 }
                 if !m.tradition.is_empty() {
-                    cards.push((lang.tr("Drain"), vec![row(m.drain_expression.replace(['{', '}'], ""), lang.tr_fmt("{0} dice", &[&m.drain_pool]), true)]));
+                    cards.push((lang.tr("Drain"), vec![row(m.drain_expression.replace(['{', '}'], ""), format!("{}d6", m.drain_pool), true)]));
                 }
                 if self.doc.mag_enabled() {
                     cards.push((
@@ -112,7 +112,7 @@ impl CharacterView {
                 }
             }
             Tab::Technomancer if !m.stream.is_empty() => {
-                cards.push((lang.tr("Stream"), vec![row(lang.tr("Stream"), m.stream.clone(), false), row(m.fading_expression.replace(['{', '}'], ""), lang.tr_fmt("{0} dice", &[&m.fading_pool]), true)]));
+                cards.push((lang.tr("Stream"), vec![row(lang.tr("Stream"), m.stream.clone(), false), row(m.fading_expression.replace(['{', '}'], ""), format!("{}d6", m.fading_pool), true)]));
             }
             Tab::Adept => {
                 if let Some((total, used)) = m.power_points {

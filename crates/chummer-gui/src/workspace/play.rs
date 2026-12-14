@@ -1111,7 +1111,7 @@ impl CharacterView {
                     t => t.to_owned(),
                 };
                 ui.add(egui::Label::new(RichText::new(title).font(widgets::bold(12.5)).color(ws.text)).wrap());
-                let mut detail = lang.tr_fmt("{0} dice", &[&e.pool]);
+                let mut detail = format!("{}d6", e.pool);
                 if let Some(l) = e.limit {
                     detail = format!("{detail} · {}", lang.tr_fmt("Limit {0}", &[&l]));
                 }
@@ -1128,11 +1128,11 @@ impl CharacterView {
                         crate::dice_anim::result(ui, key, r.dice.len(), &r.hits.to_string(), 24.0, ws.accent, e.at);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(RichText::new(lang.tr("hits")).font(widgets::bold(12.5)).color(ws.text));
+                            ui.label(widgets::text(if r.hits == 1 { lang.tr("hit") } else { lang.tr("hits") }, widgets::Role::Caption, ws.muted));
                             let glitch = match r.glitch {
                                 chummer_core::dice::Glitch::None => lang.tr("no glitch"),
-                                chummer_core::dice::Glitch::Glitch => lang.tr("GLITCH"),
-                                chummer_core::dice::Glitch::Critical => lang.tr("CRITICAL GLITCH"),
+                                chummer_core::dice::Glitch::Glitch => lang.tr("Glitch"),
+                                chummer_core::dice::Glitch::Critical => lang.tr("Critical glitch"),
                             };
                             let color = if r.glitch == chummer_core::dice::Glitch::None { ws.muted } else { ws.error };
                             ui.label(RichText::new(format!("{} · {glitch}", lang.tr_fmt(if r.ones == 1 { "{0} one" } else { "{0} ones" }, &[&r.ones]))).size(11.5).color(color));
@@ -1140,8 +1140,11 @@ impl CharacterView {
                     });
                     if let Some(t) = chummer_core::dice::label_threshold(&e.label) {
                         let v = chummer_core::dice::verdict(r.hits, t, r.glitch);
-                        let (fill, ink) = crate::gm_screen::rolls::verdict_colors(&ws, v);
-                        crate::dice_anim::banner(ui, (key, "verdict"), r.dice.len(), &crate::gm_screen::rolls::verdict_text(lang, v, t), fill, ink, e.at);
+                        if !crate::dice_anim::rolling(ui.ctx(), key, r.dice.len()) {
+                            let text = crate::gm_screen::rolls::verdict_text(lang, v, t);
+                            let (word, detail) = text.split_once(": ").unwrap_or((text.as_str(), ""));
+                            widgets::status_pill(ui, crate::gm_screen::rolls::verdict_status(v), word, detail);
+                        }
                     }
                 }
                 Outcome::Initiative { score, dice } => {

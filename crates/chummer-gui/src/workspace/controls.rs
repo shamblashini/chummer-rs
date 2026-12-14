@@ -1,5 +1,7 @@
 //! The app's toolbar controls: one family with one height, gap and corner
-//! radius, so rows of them line up wherever they are used.
+//! radius, so rows of them line up wherever they are used. The rules for
+//! cards, type and text (R1–R14) are in docs/design/ui-guidelines.md; their
+//! primitives are in `widgets` (`Role`, `status_pill`, `card_meta`).
 //!
 //! Which control for what:
 //! - [`tabs`]: switch between views of a panel (an underline marks the
