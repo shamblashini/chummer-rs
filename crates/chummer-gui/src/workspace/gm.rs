@@ -175,7 +175,7 @@ impl GmScreen {
             });
         });
         let used = ui.cursor().top() - start;
-        let action = egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| self.ws_chat(ui, env, (height - used).max(160.0))).inner;
+        let action = egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| self.ws_chat(ui, env, (height - used - 6.0).max(160.0))).inner;
         self.drag_chip(ui.ctx());
         action
     }

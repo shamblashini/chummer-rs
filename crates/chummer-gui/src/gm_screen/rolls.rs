@@ -427,7 +427,7 @@ pub(crate) fn dice_block(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, size: f
             ui.label(RichText::new(head).font(widgets::bold(12.0)).color(ws.text));
             let detail = match r.rec.initiative {
                 Some(b) => format!("{b} + {}d6", r.rec.dice.len()),
-                None if settled => lang.tr_fmt("{0} ones", &[&r.roll.ones]),
+                None if settled => lang.tr_fmt(if r.roll.ones == 1 { "{0} one" } else { "{0} ones" }, &[&r.roll.ones]),
                 None => lang.tr("rolling…"),
             };
             ui.label(RichText::new(detail).size(11.0).color(ws.muted));

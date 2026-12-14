@@ -889,7 +889,7 @@ fn gm_chat_offline_rolls() {
     h.type_text("/help");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    assert!(h.find_where(|t| t.starts_with("/r 3d6 + 2 rolls dice")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("/r 12 or /r 12d6")).is_some(), "{:?}", h.on_screen());
     sizes(&mut h, FRAMES);
     assert!(h.app.close_campaign(true));
 }

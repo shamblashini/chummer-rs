@@ -427,7 +427,7 @@ Chummer 5.225.
   GM screen; each player joins with their own invite link and edits
   their own characters, which save themselves on the server with their
   full history. Every change is logged with its author and can be taken
-  back. The GM screen has a campaign chat with dice (`/r 3d6 + 2`), roll
+  back. The GM screen has a campaign chat with dice (`/r 12` counts hits), roll
   requests to players (`/rr`), a character drawer and a party strip.
   Before 1.0 the server and the apps must use the same version of
   chummer-rs; the app warns when they do not. See
@@ -953,10 +953,11 @@ checks on every connection.
 
 - **Chat** (left): messages and every roll at the table land here. Type
   to talk; commands start with `/`:
-  - `/r 3d6 + 34`, `/r 2d20kh1`, `/r 4d6kh3`, `/r d100`: dice in the
-    usual notation (`/r 12` rolls a Shadowrun pool of 12);
-  - `/sr 12 limit 4 edge Perception`: a Shadowrun pool (hits on 5+,
-    limit, Rule of Six);
+  - `/r 12`, `/r 12d6`, `/r 12 + 2 limit 4 edge Perception`: a
+    Shadowrun pool: hits on 5+, glitches, the limit, Edge's Rule of Six
+    (`/sr` does the same);
+  - `/r 1d6 + 10`, `/r 2d20kh1`, `/r d100`: dice with a number, or
+    dice that are not d6, add up (initiative, other games);
   - `/rr Anna's Munin, Raven Agility +2 against 3 hits`: asks the
     players of those characters for a roll. **Tab** completes the
     character names (comma for more) and the roll types (attributes,

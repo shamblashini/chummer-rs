@@ -2,8 +2,9 @@
 //! table panel on a player's online character.
 //!
 //! Messages are sent as typed; commands start with `/`:
-//! - `/r 3d6 + 34`, `/roll 2d20kh1`: a free roll in the usual notation;
-//! - `/sr 12`, `/sr 12 limit 4 edge`: a Shadowrun pool (hits on 5+);
+//! - `/r 12`, `/r 12d6 limit 4 edge Pistols` (also `/sr`): a Shadowrun
+//!   pool (hits on 5+, glitches);
+//! - `/r 1d6 + 10`, `/roll 2d20kh1`: other rolls add up the dice;
 //! - `/rr Anna's Munin, Raven Agility +2 note`: (GM) asks the players of
 //!   those characters for a roll; names and roll types complete with Tab;
 //! - `/help`.
@@ -45,6 +46,9 @@ pub(crate) struct ChatState {
     back: Option<usize>,
     /// Put the cursor at the end of the text (after a completion).
     to_end: bool,
+    /// The composer's height last frame: the lines take the rest, so the
+    /// field sits at the bottom.
+    composer_h: f32,
 }
 
 /// What the chat asks for (done by its owner).
@@ -96,23 +100,19 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
     let rest = rest.trim();
     match cmd.to_ascii_lowercase().as_str() {
         "/r" | "/roll" => {
-            if let Ok(n) = rest.parse::<u32>() {
-                return Ok(Some(ChatDo::Pool { pool: n.min(100), limit: None, edge: false, label: String::new() }));
+            // A count of dice is a Shadowrun pool (hits, glitches): `12`,
+            // `12 + 2`, `20d6`, `8d6 limit 4 edge Pistols`. Dice with a
+            // number (`1d6 + 10`, initiative) or other dice add up.
+            let (lead, words) = split_lead(rest);
+            if let Some(pool) = pool_count(&lead) {
+                return Ok(Some(pool_do(pool, words)));
             }
             dice_expr::roll(rest).map(|r| Some(ChatDo::Expr(r))).map_err(|e| e.to_string())
         }
         "/sr" | "/pool" | "/p" => {
-            let mut words = rest.split_whitespace();
-            let pool: u32 = words.next().and_then(|w| w.parse().ok()).ok_or("say how many dice: /sr 12")?;
-            let (mut limit, mut edge, mut label) = (None, false, Vec::new());
-            while let Some(w) = words.next() {
-                match w.to_ascii_lowercase().as_str() {
-                    "limit" | "l" => limit = words.next().and_then(|x| x.parse().ok()),
-                    "edge" | "e" | "!" => edge = true,
-                    _ => label.push(w),
-                }
-            }
-            Ok(Some(ChatDo::Pool { pool: pool.clamp(1, 100), limit, edge, label: label.join(" ") }))
+            let (lead, words) = split_lead(rest);
+            let pool = pool_count(&lead).ok_or("say how many dice: /sr 12")?;
+            Ok(Some(pool_do(pool, words)))
         }
         "/rr" | "/request" => {
             if !ctx.gm {
@@ -139,7 +139,7 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
     }
 }
 
-const HELP: &str = "/r 3d6 + 2 rolls dice (also 2d20kh1, d100) · /sr 12 [limit 4] [edge] rolls a Shadowrun pool · /rr <character>, <character> <roll type> [+2] [note] asks players for a roll (GM) · the lock sends to the GM only";
+const HELP: &str = "/r 12 or /r 12d6 [limit 4] [edge] [label] rolls a Shadowrun pool (hits on 5+, glitches) · /r 1d6 + 10, 2d20kh1, d100 add up the dice · /rr <character>, <character> <roll type> [+2] [note] asks players for a roll (GM) · the lock sends to the GM only";
 
 /// The character names at the start of `s` (comma separated), longest
 /// match first; and what follows.
@@ -237,13 +237,13 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
     let mut todo = None;
     let mut items: Vec<Item> = ctx.lines.iter().map(Item::Line).chain(ctx.rolls.iter().map(Item::Roll)).chain(st.local.iter().map(Item::Local)).collect();
     items.sort_by_key(Item::at);
-    let composer = 96.0;
+    let composer = if st.composer_h > 0.0 { st.composer_h } else { 40.0 };
     egui::ScrollArea::vertical().id_salt("chat_lines").auto_shrink(false).stick_to_bottom(true).max_height((height - composer).max(80.0)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.add_space(4.0);
         if items.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new(lang.tr("Nothing said yet. Type to talk; /r 2d6 rolls dice; /help lists the commands.")).size(11.5).color(ws.muted));
+            ui.label(RichText::new(lang.tr("Nothing said yet. Type to talk; /r 12 rolls 12 dice for hits; /help lists the commands.")).size(11.5).color(ws.muted));
         }
         for it in &items {
             match it {
@@ -260,11 +260,86 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
             ui.label(RichText::new(lang.tr_fmt("{0} sending…", &[&ctx.pending])).size(11.0).color(ws.muted));
         }
     });
+    let top = ui.cursor().top();
     ui.add_space(4.0);
     if let Some(d) = composer_ui(ui, st, ctx) {
         todo = Some(d);
     }
+    let h = ui.min_rect().bottom() - top;
+    if (h - st.composer_h).abs() > 0.5 {
+        // Suggestions came or went: lay out again with the new height.
+        st.composer_h = h;
+        ui.ctx().request_discard("chat composer height");
+    }
     todo
+}
+
+/// The leading words of `rest` that make a dice count (digits, `d`, `+`,
+/// `-`), joined; and the words after them.
+fn split_lead(rest: &str) -> (String, Vec<&str>) {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let n = words.iter().take_while(|w| w.chars().all(|c| c.is_ascii_digit() || matches!(c, 'd' | 'D' | '+' | '-'))).count();
+    (words[..n].concat(), words[n..].to_vec())
+}
+
+/// How many dice `lead` asks for as a Shadowrun pool: whole numbers
+/// (`12`, `12+2-1`) or only d6 terms (`20d6`, `8d6+2d6`). `None` when
+/// it mixes dice and numbers, has other dice, or is no count.
+fn pool_count(lead: &str) -> Option<u32> {
+    let s = lead.to_ascii_lowercase();
+    if s.is_empty() || s.starts_with(['+', '-']) {
+        return None;
+    }
+    let mut total: i64 = 0;
+    let (mut numbers, mut dice) = (false, false);
+    // Split into signed terms.
+    let mut sign = 1i64;
+    let mut cur = String::new();
+    let mut terms = Vec::new();
+    for c in s.chars().chain(std::iter::once('+')) {
+        if c == '+' || c == '-' {
+            if cur.is_empty() {
+                return None;
+            }
+            terms.push((sign, std::mem::take(&mut cur)));
+            sign = if c == '-' { -1 } else { 1 };
+        } else {
+            cur.push(c);
+        }
+    }
+    for (sign, t) in terms {
+        let n: i64 = match t.split_once('d') {
+            None => {
+                numbers = true;
+                t.parse().ok()?
+            }
+            Some((count, "6")) => {
+                dice = true;
+                if count.is_empty() { 1 } else { count.parse().ok()? }
+            }
+            Some(_) => return None,
+        };
+        total += sign * n;
+    }
+    if numbers && dice {
+        return None;
+    }
+    u32::try_from(total.clamp(1, 100)).ok()
+}
+
+/// A pool roll from its count and the words after it (`limit 4`, `edge`,
+/// the rest a label).
+fn pool_do(pool: u32, words: Vec<&str>) -> ChatDo {
+    let mut words = words.into_iter();
+    let (mut limit, mut edge, mut label) = (None, false, Vec::new());
+    while let Some(w) = words.next() {
+        match w.to_ascii_lowercase().as_str() {
+            "limit" | "l" => limit = words.next().and_then(|x| x.parse().ok()),
+            "edge" | "e" | "!" => edge = true,
+            _ => label.push(w),
+        }
+    }
+    ChatDo::Pool { pool, limit, edge, label: label.join(" ") }
 }
 
 fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bool, lang: &Language) {
@@ -525,7 +600,9 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
                 st.private = !st.private;
             }
         }
-        let w = ui.available_width() - 34.0;
+        // The field's width leaves room for its own margin (8 + 8) and
+        // the Send button, so the row never widens the panel.
+        let w = (ui.available_width() - 16.0 - 28.0 - 4.0).max(40.0);
         let hint = if ctx.gm { lang.tr("Message, /r 2d6, /rr name roll…") } else { lang.tr("Message, /r 2d6, /sr 8…") };
         let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).margin(egui::Margin::symmetric(8, 6)).lock_focus(true));
         if tab {
@@ -589,6 +666,14 @@ mod tests {
         assert_eq!(parse("  ", &c).unwrap(), None);
         assert!(matches!(parse("/r 3d6 + 34", &c).unwrap(), Some(ChatDo::Expr(r)) if r.expr == "3d6 + 34"));
         assert!(matches!(parse("/r 12", &c).unwrap(), Some(ChatDo::Pool { pool: 12, .. })));
+        // Only d6 counts are pools; dice with a number add up.
+        assert!(matches!(parse("/r 20d6", &c).unwrap(), Some(ChatDo::Pool { pool: 20, .. })));
+        assert!(matches!(parse("/r 12 + 2", &c).unwrap(), Some(ChatDo::Pool { pool: 14, .. })));
+        assert!(matches!(parse("/r 8d6+2d6 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 10, limit: Some(4), edge: true, label }) if label == "Pistols"));
+        assert!(matches!(parse("/r 1d6 + 10", &c).unwrap(), Some(ChatDo::Expr(r)) if r.expr == "1d6 + 10"));
+        assert!(matches!(parse("/r 2d20kh1", &c).unwrap(), Some(ChatDo::Expr(_))));
+        assert!(matches!(parse("/r d20", &c).unwrap(), Some(ChatDo::Expr(_))));
+        assert!(matches!(parse("/sr 6d6 Sneaking", &c).unwrap(), Some(ChatDo::Pool { pool: 6, .. })));
         assert_eq!(parse("/sr 9 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 9, limit: Some(4), edge: true, label: "Pistols".into() }));
         assert!(parse("/r 3x6", &c).is_err());
         assert_eq!(

@@ -1132,7 +1132,7 @@ impl CharacterView {
                                 chummer_core::dice::Glitch::Critical => lang.tr("CRITICAL GLITCH"),
                             };
                             let color = if r.glitch == chummer_core::dice::Glitch::None { ws.muted } else { ws.error };
-                            ui.label(RichText::new(format!("{} · {glitch}", lang.tr_fmt("{0} ones", &[&r.ones]))).size(11.5).color(color));
+                            ui.label(RichText::new(format!("{} · {glitch}", lang.tr_fmt(if r.ones == 1 { "{0} one" } else { "{0} ones" }, &[&r.ones]))).size(11.5).color(color));
                         });
                     });
                 }
