@@ -204,6 +204,8 @@ pub struct GmScreen {
     pub(crate) chat: crate::gm_screen::chat::ChatState,
     /// The right drawer's tab and filters.
     pub(crate) drawer: crate::gm_screen::drawer::DrawerState,
+    /// The campaign page shown (a tab of the campaign's space).
+    pub(crate) page: crate::gm_screen::drawer::GmPage,
     /// The server's chat lines as last copied: (the replica's chat
     /// revision, the lines, posts not taken yet).
     chat_cache: (u64, Vec<chummer_sync::msg::ChatLine>, usize),
@@ -291,6 +293,7 @@ impl GmScreen {
             put_form: None,
             chat: Default::default(),
             drawer: Default::default(),
+            page: Default::default(),
             chat_cache: (u64::MAX, Vec::new(), 0),
             counter: None,
             chat_focus: false,

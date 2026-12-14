@@ -67,6 +67,27 @@ pub enum DocKey {
     Home,
     Campaign,
     Character(u64),
+    /// A campaign joined as a player: its overview ([`space_key`]).
+    Joined(u64),
+}
+
+/// The number a joined campaign's key is known by in [`DocKey::Joined`].
+pub fn space_key(key: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish()
+}
+
+/// Where a document belongs: the spaces the top bar switches between.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Space {
+    /// Home and the characters outside any campaign.
+    Library,
+    /// The campaign open on the GM screen, its pages and members.
+    Gm,
+    /// A campaign joined as a player (its [`space_key`]).
+    Player(u64),
 }
 
 /// A sidebar entry: what the page shows.
@@ -87,8 +108,12 @@ pub enum Section {
     Home,
     /// Home: the Master Index.
     DataBrowser,
-    /// Campaign: the GM screen.
+    /// Campaign: the GM screen (the Table page).
     Campaign,
+    /// Campaign: another page (Players, Activity, Notes).
+    GmPage(crate::gm_screen::drawer::GmPage),
+    /// A joined campaign's overview.
+    Joined,
 }
 
 impl Section {
@@ -103,7 +128,9 @@ impl Section {
             Section::Review => "Review & Finish",
             Section::Home => "Home",
             Section::DataBrowser => "Master Index",
-            Section::Campaign => "GM Screen",
+            Section::Campaign => "Table",
+            Section::GmPage(p) => p.label(),
+            Section::Joined => "Campaign",
         }
     }
 
@@ -144,6 +171,8 @@ impl Section {
             Section::Home => HOUSE,
             Section::DataBrowser => DATABASE,
             Section::Campaign => USERS_THREE,
+            Section::GmPage(p) => p.icon(),
+            Section::Joined => CLOUD,
         }
     }
 }
@@ -225,6 +254,8 @@ pub struct Workspace {
     pub inspector: Option<bool>,
     /// Where the user has been, for Back and Forward.
     pub nav: NavHistory,
+    /// The document last shown in each space (switching back shows it).
+    pub last_in: HashMap<Space, DocKey>,
 }
 
 /// A place in the app: a document and its section.

@@ -467,9 +467,10 @@ The apps must say so clearly, and say whose app is older.
 - The GM screen: the chat (left), a party strip, the encounter and the
   card (middle), and a drawer (right) with the characters (search,
   filters, players first, NPCs by kind and folder; a click opens a tab,
-  marked with a cloud and "Live" for online characters), the players and
-  invites (Put online…, the server, who sees rolls), the activity feed
-  with Revert, the award and notes. An NPC's weapon attack offers to
+  marked with a cloud and "Live" for online characters). The campaign
+  is a space (the top-left switcher): its pages Table, Players
+  (invites, Put online…, the server, who sees rolls), Activity (with
+  Revert) and Notes (award and notes) are tabs, then its characters. An NPC's weapon attack offers to
   ask the players for a Defense roll.
 - Players: File → Join Campaign (paste a link), the Campaigns list on
   Home, characters as tabs, and the Play screen's Campaign chat with

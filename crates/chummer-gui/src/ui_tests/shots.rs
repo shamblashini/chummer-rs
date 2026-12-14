@@ -84,12 +84,12 @@ fn shots_gm() {
     }
     h.frames(3);
     h.shot("dark-gm-chat");
-    for (tab, name) in [(crate::gm_screen::drawer::DrawerTab::Players, "players"), (crate::gm_screen::drawer::DrawerTab::Activity, "activity"), (crate::gm_screen::drawer::DrawerTab::Notes, "notes")] {
-        h.app.gm.as_mut().unwrap().drawer.tab = tab;
+    for (page, name) in [(crate::gm_screen::drawer::GmPage::Players, "players"), (crate::gm_screen::drawer::GmPage::Activity, "activity"), (crate::gm_screen::drawer::GmPage::Notes, "notes")] {
+        h.app.gm.as_mut().unwrap().page = page;
         h.frames(3);
-        h.shot(&format!("dark-gm-drawer-{name}"));
+        h.shot(&format!("dark-gm-page-{name}"));
     }
-    h.app.gm.as_mut().unwrap().drawer.tab = Default::default();
+    h.app.gm.as_mut().unwrap().page = Default::default();
     // A filter on and a search: the toolbar shows both.
     h.app.gm.as_mut().unwrap().drawer.filter = crate::gm_screen::drawer::Filter::Players;
     h.app.gm.as_mut().unwrap().drawer.search = "mun".into();

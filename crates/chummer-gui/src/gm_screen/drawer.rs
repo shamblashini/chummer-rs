@@ -1,26 +1,40 @@
-//! The GM screen's right drawer: its tab, the character search and the
-//! filters (drawn in `workspace/gm.rs`).
+//! The campaign's pages (tabs of its space) and the GM screen's right
+//! drawer: the character search and filters (drawn in `workspace/gm.rs`).
 
-/// The drawer's tabs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum DrawerTab {
+/// The pages of a campaign's space, shown as its first tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GmPage {
+    /// The GM screen: chat, party, encounter, card and the roster.
     #[default]
-    Characters,
+    Table,
+    /// Players and invites, where the campaign runs.
     Players,
+    /// Every change, with Revert.
     Activity,
+    /// The GM award and the GM's notes.
     Notes,
 }
 
-impl DrawerTab {
-    pub const ALL: [DrawerTab; 4] = [DrawerTab::Characters, DrawerTab::Players, DrawerTab::Activity, DrawerTab::Notes];
+impl GmPage {
+    pub const ALL: [GmPage; 4] = [GmPage::Table, GmPage::Players, GmPage::Activity, GmPage::Notes];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
         match self {
-            DrawerTab::Characters => "Characters",
-            DrawerTab::Players => "Players",
-            DrawerTab::Activity => "Activity",
-            DrawerTab::Notes => "Notes",
+            GmPage::Table => "Table",
+            GmPage::Players => "Players",
+            GmPage::Activity => "Activity",
+            GmPage::Notes => "Notes",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        use crate::workspace::icons;
+        match self {
+            GmPage::Table => icons::USERS_THREE,
+            GmPage::Players => icons::IDENTIFICATION_CARD,
+            GmPage::Activity => icons::CLOCK_COUNTER_CLOCKWISE,
+            GmPage::Notes => icons::NOTE_PENCIL,
         }
     }
 }
@@ -54,10 +68,9 @@ impl Filter {
     }
 }
 
-/// The drawer's tab and filters.
+/// The drawer's search and filters.
 #[derive(Debug, Default)]
 pub(crate) struct DrawerState {
-    pub tab: DrawerTab,
     pub search: String,
     pub filter: Filter,
     /// Groups folded shut (by title).

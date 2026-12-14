@@ -480,41 +480,44 @@ impl GmScreen {
     }
 
     /// The right drawer: its tabs and the tab's contents.
+    /// The drawer: the campaign's characters (the roster).
     fn ws_drawer(&mut self, ui: &mut egui::Ui, env: &mut Env) -> Option<Action> {
-        use super::drawer::DrawerTab;
-        let ws = theme::ws(ui);
-        let lang = env.lang;
         let mut action = None;
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 }).show(ui, |ui| {
-            let labels: Vec<String> = DrawerTab::ALL.iter().map(|t| lang.tr(t.label())).collect();
-            let items: Vec<&str> = labels.iter().map(String::as_str).collect();
-            let at = DrawerTab::ALL.iter().position(|t| *t == self.drawer.tab).unwrap_or(0);
-            if let Some(i) = controls::tabs(ui, &items, at) {
-                self.drawer.tab = DrawerTab::ALL[i];
-            }
-        });
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
-            match self.drawer.tab {
-                DrawerTab::Characters => action = self.ws_drawer_characters(ui, env),
-                DrawerTab::Players => {
-                    egui::ScrollArea::vertical().id_salt("ws_gm_drawer_players").auto_shrink(false).show(ui, |ui| self.ws_players(ui, env));
-                }
-                DrawerTab::Activity => {
-                    egui::ScrollArea::vertical().id_salt("ws_gm_drawer_activity").auto_shrink(false).show(ui, |ui| self.ws_activity(ui, env));
-                }
-                DrawerTab::Notes => {
-                    egui::ScrollArea::vertical().id_salt("ws_gm_drawer_notes").auto_shrink(false).show(ui, |ui| {
-                        ui.label(widgets::overline(&lang.tr("GM award"), &ws));
-                        self.ws_award(ui, env);
-                        ui.add_space(10.0);
-                        ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
-                        let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(14));
-                        self.dirty |= r.changed();
-                    });
-                }
-            }
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 8 }).show(ui, |ui| {
+            action = self.ws_drawer_characters(ui, env);
         });
         action
+    }
+
+    /// A page of the campaign other than the Table: Players, Activity or
+    /// Notes, in a column of readable width.
+    fn ws_page(&mut self, ctx: &egui::Context, env: &mut Env) {
+        use super::drawer::GmPage;
+        let ws = theme::current(ctx).ws;
+        let lang = env.lang;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
+            egui::ScrollArea::vertical().id_salt(("ws_gm_page", self.page)).auto_shrink(false).show(ui, |ui| {
+                let w = ui.available_width().min(760.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.label(RichText::new(lang.tr(self.page.label())).font(widgets::bold(17.0)).color(ws.text));
+                    ui.add_space(10.0);
+                    match self.page {
+                        GmPage::Table => {}
+                        GmPage::Players => self.ws_players(ui, env),
+                        GmPage::Activity => self.ws_activity(ui, env),
+                        GmPage::Notes => {
+                            ui.label(widgets::overline(&lang.tr("GM award"), &ws));
+                            self.ws_award(ui, env);
+                            ui.add_space(14.0);
+                            ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
+                            let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(20));
+                            self.dirty |= r.changed();
+                        }
+                    }
+                });
+            });
+        });
     }
 
     /// The party strip: a card per player character with its tracks,
@@ -674,6 +677,13 @@ impl GmScreen {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));
         }
         self.encounter = self.encounter.min(self.campaign.encounters.len() - 1);
+        if self.page != super::drawer::GmPage::Table {
+            self.ws_page(ctx, env);
+            if self.ws_dialogs.here(ctx) {
+                self.windows(ctx, env.engine, env.lang, env.views, env.status);
+            }
+            return action;
+        }
         egui::SidePanel::right("ws_gm_drawer").exact_width(280.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
             if let Some(a) = self.ws_drawer(ui, env) {
                 action = Some(a);

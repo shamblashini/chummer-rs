@@ -90,7 +90,7 @@ You never need the setup key again on this device.
    server, and opening it connects.
 2. A campaign made "Only on this computer" goes online later: the
    **Put online…** button under the campaign's name (left), or the
-   right drawer's **Players** tab. Every character is uploaded.
+   campaign's **Players** tab. Every character is uploaded.
 3. **New invite…**: the player's name, a character to give them, how
    long an unused link works. **Create link** and send the link
    (`https://chummer.example.org/join/<campaign>/<key>`) to that player

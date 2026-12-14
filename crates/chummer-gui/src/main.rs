@@ -74,6 +74,8 @@ enum Home {
     Roster,
     /// The open campaign's GM screen (`gm_screen`).
     Campaign,
+    /// A joined campaign's overview (its key's [`workspace::space_key`]).
+    Joined(u64),
 }
 
 /// What the MDI tab strip selects.

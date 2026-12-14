@@ -566,10 +566,11 @@ The parts of the window, for characters, campaigns and data:
   weapons to roll, skills, gear, qualities, notes, the campaign entry,
   Open, Add Improvement); the campaign chat on the left (rolls land
   there; `/r`, `/sr`, `/rr` requests to players); a party strip; and a
-  drawer on the right: the characters (search, filters, players first,
-  NPCs by kind and folder; a click opens a tab), the players and
-  invites (Put online…), the activity feed with Revert, the GM award
-  and notes. The encounter and the card pop out.
+  drawer on the right with the characters (search, filters, players
+  first, NPCs by kind and folder; a click opens a tab). The campaign's
+  other pages are tabs beside the Table: Players (invites, Put
+  online…), Activity (every change, with Revert) and Notes (the GM
+  award and notes). The encounter and the card pop out.
 - **Item pages** (Cyberware & Bioware, Gear, Clothing & Armor, Weapons,
   Drugs, Lifestyles, Vehicles & Drones): one item table for every page.
   Each page has its columns (ware: rating, grade, essence, capacity,
@@ -974,13 +975,19 @@ checks on every connection.
   last roll and whether its player is online.
 - **Encounter** and **card** (middle): initiative, damage, dice pools,
   weapons, as before.
-- **Drawer** (right): **Characters** (search, filters: players, NPCs, in
-  combat, hurt; player characters first, then NPCs by kind and by
-  folder, the member's *Group*); a click opens the character as a tab
-  (a cloud and "Live" on the tab mark one that lives on the server),
-  right click for the card, the encounter, Rename. **Players**: the
-  server, invites, who sees rolls. **Activity**: every change, with
-  Revert. **Notes**: GM award and notes.
+- **Drawer** (right): the characters (search, a filter button: players,
+  NPCs, in combat, hurt; player characters first, then NPCs by kind
+  and by folder, the member's *Group*); a click opens the character as
+  a tab (a cloud and "Live" on the tab mark one that lives on the
+  server), right click for the card, the encounter, Rename.
+- **Spaces.** The switcher at the top left picks the library or a
+  campaign; the tabs beside it are that space's. A campaign you run
+  has the pages **Table** (this screen), **Players** (the server,
+  invites, who sees rolls), **Activity** (every change, with Revert)
+  and **Notes** (GM award and notes), then its characters' tabs. A
+  campaign you joined has its overview and your characters. Ctrl+1–9
+  picks a tab; the mouse's back and forward buttons (Alt+←/→) go back
+  and forward through where you were.
 
 **A player joins**
 

@@ -174,6 +174,47 @@ impl App {
                 self.ws_home_library(ui, &mut todo);
             });
         });
+        self.ws_home_do(ctx, todo);
+    }
+
+    /// A joined campaign's index from its [`super::space_key`].
+    pub(crate) fn joined_index(&self, k: u64) -> Option<usize> {
+        self.online.joined.iter().position(|c| !c.gm && super::space_key(&c.key) == k)
+    }
+
+    /// A joined campaign's overview: its card (your characters, sync
+    /// state, Leave), in the middle of the page.
+    pub(super) fn ws_joined(&mut self, ctx: &egui::Context, k: u64) {
+        let ws = theme::current(ctx).ws;
+        let Some(i) = self.joined_index(k) else {
+            self.home = Some(crate::Home::Roster);
+            return;
+        };
+        let mut todo: Vec<Do> = Vec::new();
+        let mut leave = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
+            egui::ScrollArea::vertical().id_salt("ws_joined").auto_shrink(false).show(ui, |ui| {
+                let w = ui.available_width().min(560.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.label(RichText::new(self.online.joined[i].name()).font(widgets::bold(17.0)).color(ws.text));
+                    ui.add_space(10.0);
+                    leave = self.ws_joined_card(ui, i, &mut todo);
+                });
+            });
+        });
+        if let Some((i, key, confirm)) = leave {
+            if confirm {
+                self.ws.home_page.leave = None;
+                todo.push(Do::Leave(i));
+            } else {
+                self.ws.home_page.leave = Some(key);
+            }
+        }
+        self.ws_home_do(ctx, todo);
+    }
+
+    fn ws_home_do(&mut self, ctx: &egui::Context, todo: Vec<Do>) {
         for d in todo {
             match d {
                 Do::Open(p) => self.open(&p),
@@ -478,6 +519,89 @@ impl App {
         ui.data_mut(|d| d.insert_temp(show_builtin_id, show_builtin));
     }
 
+    /// A joined campaign's card: its state, your characters (Open), Sync
+    /// now, the invite link and Leave. Returns a click on Leave.
+    fn ws_joined_card(&self, ui: &mut egui::Ui, i: usize, todo: &mut Vec<Do>) -> Option<(usize, String, bool)> {
+        let ws = theme::ws(ui);
+        let lang = &self.lang;
+        let mut leave_click = None;
+        let c = &self.online.joined[i];
+        let name = c.name();
+        let r = c.session.replica();
+        let pending = r.outbox_len();
+        let refused = r.refused().len();
+        let gm = r.membership().and_then(|m| m.members.iter().find(|x| x.role == chummer_net::invite::Role::Gm).map(|x| x.name.clone()));
+        let chars: Vec<(chummer_sync::CharacterId, String)> = r.characters().map(|id| (id.clone(), r.name(id).unwrap_or_default().to_owned())).collect();
+        drop(r);
+        let (glyph, mut state, color) = match c.session.last_mode() {
+            Some(SyncMode::Online) => (icons::CLOUD_CHECK, lang.tr("Online"), ws.accent),
+            Some(SyncMode::Offline) => (icons::CLOUD_SLASH, lang.tr("Offline"), ws.muted),
+            None => (icons::CLOUD_ARROW_UP, lang.tr("Connecting…"), ws.muted),
+        };
+        let mut color = color;
+        let label = c.session.label();
+        let denied = c.session.denied();
+        if let Some(d) = &denied {
+            state = lang.tr(&d.to_string());
+            color = ws.error;
+        } else if refused > 0 {
+            state = format!("{state} · {}", lang.tr_fmt("{0} refused", &[&refused]));
+            color = ws.error;
+        } else if pending > 0 {
+            state = format!("{state} · {}", lang.tr_fmt("{0} pending", &[&pending]));
+            color = ws.warning;
+        } else if c.session.last_mode() == Some(SyncMode::Online) {
+            state = format!("{state} · {}", lang.tr("all synced"));
+        }
+        card(&ws).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.0)).color(ws.text)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::tag(ui, &lang.tr("Player"), ws.muted, ws.divider);
+                });
+            });
+            let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(label.as_ref().map(|l| lang.tr_fmt("you joined as {0}", &[l]))).collect();
+            if !who.is_empty() {
+                ui.label(RichText::new(who.join(" · ")).size(11.5).color(ws.muted));
+            }
+            let glyph = if denied.is_some() { icons::PROHIBIT } else { glyph };
+            widgets::icon_line(ui, glyph, &state, color, color);
+            if denied.as_ref().is_some_and(|d| d.is_version()) {
+                ui.label(RichText::new(lang.tr("It connects again once you and the GM use the same version of chummer-rs.")).size(11.5).color(ws.muted));
+            } else if denied.is_some() {
+                ui.label(RichText::new(lang.tr("Ask your GM for a new invite link, then join with it.")).size(11.5).color(ws.muted));
+            } else if chars.is_empty() {
+                ui.label(RichText::new(lang.tr("The GM has not given you a character yet.")).size(11.5).color(ws.muted));
+            }
+            for (id, n) in chars {
+                let r = ui.add(egui::Label::new(RichText::new(format!("{n}  ›")).size(12.0).color(ws.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(lang.tr("Open"));
+                if r.clicked() {
+                    todo.push(Do::Player(i, id));
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Sync now"), Look::Secondary, 24.0).clicked() {
+                    c.session.sync_soon();
+                }
+                if widgets::icon_button(ui, icons::LINK, 24.0).on_hover_text(lang.tr("Copy invite link (it only works on this device)")).clicked() {
+                    ui.ctx().copy_text(c.session.link().to_string());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let confirm = self.ws.home_page.leave.as_deref() == Some(c.key.as_str());
+                    let text = if confirm { lang.tr("Click again to leave") } else { lang.tr("Leave") };
+                    let r = widgets::button(ui, Some(icons::SIGN_OUT), &text, if confirm { Look::Outline } else { Look::Ghost }, 24.0);
+                    if r.on_hover_text(lang.tr("Stop syncing it here; your copy file stays")).clicked() {
+                        leave_click = Some((i, c.key.clone(), confirm));
+                    }
+                });
+            });
+        });
+        leave_click
+    }
+
     /// The right column: campaigns, joining one, recent activity.
     fn ws_home_campaigns(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
         let ws = theme::ws(ui);
@@ -524,80 +648,10 @@ impl App {
         // Joined campaigns.
         let mut leave_click = None;
         // (The GM's own campaigns are on the GM screen.)
-        for (i, c) in self.online.joined.iter().enumerate().filter(|(_, c)| !c.gm) {
-            let name = c.name();
-            let r = c.session.replica();
-            let pending = r.outbox_len();
-            let refused = r.refused().len();
-            let gm = r.membership().and_then(|m| m.members.iter().find(|x| x.role == chummer_net::invite::Role::Gm).map(|x| x.name.clone()));
-            let chars: Vec<(chummer_sync::CharacterId, String)> = r.characters().map(|id| (id.clone(), r.name(id).unwrap_or_default().to_owned())).collect();
-            drop(r);
-            let (glyph, mut state, color) = match c.session.last_mode() {
-                Some(SyncMode::Online) => (icons::CLOUD_CHECK, lang.tr("Online"), ws.accent),
-                Some(SyncMode::Offline) => (icons::CLOUD_SLASH, lang.tr("Offline"), ws.muted),
-                None => (icons::CLOUD_ARROW_UP, lang.tr("Connecting…"), ws.muted),
-            };
-            let mut color = color;
-            let label = c.session.label();
-            let denied = c.session.denied();
-            if let Some(d) = &denied {
-                state = lang.tr(&d.to_string());
-                color = ws.error;
-            } else if refused > 0 {
-                state = format!("{state} · {}", lang.tr_fmt("{0} refused", &[&refused]));
-                color = ws.error;
-            } else if pending > 0 {
-                state = format!("{state} · {}", lang.tr_fmt("{0} pending", &[&pending]));
-                color = ws.warning;
-            } else if c.session.last_mode() == Some(SyncMode::Online) {
-                state = format!("{state} · {}", lang.tr("all synced"));
+        for i in (0..self.online.joined.len()).filter(|&i| !self.online.joined[i].gm) {
+            if let Some(l) = self.ws_joined_card(ui, i, todo) {
+                leave_click = Some(l);
             }
-            card(&ws).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.0)).color(ws.text)).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        widgets::tag(ui, &lang.tr("Player"), ws.muted, ws.divider);
-                    });
-                });
-                let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(label.as_ref().map(|l| lang.tr_fmt("you joined as {0}", &[l]))).collect();
-                if !who.is_empty() {
-                    ui.label(RichText::new(who.join(" · ")).size(11.5).color(ws.muted));
-                }
-                let glyph = if denied.is_some() { icons::PROHIBIT } else { glyph };
-                widgets::icon_line(ui, glyph, &state, color, color);
-                if denied.as_ref().is_some_and(|d| d.is_version()) {
-                    ui.label(RichText::new(lang.tr("It connects again once you and the GM use the same version of chummer-rs.")).size(11.5).color(ws.muted));
-                } else if denied.is_some() {
-                    ui.label(RichText::new(lang.tr("Ask your GM for a new invite link, then join with it.")).size(11.5).color(ws.muted));
-                } else if chars.is_empty() {
-                    ui.label(RichText::new(lang.tr("The GM has not given you a character yet.")).size(11.5).color(ws.muted));
-                }
-                for (id, n) in chars {
-                    let r = ui.add(egui::Label::new(RichText::new(format!("{n}  ›")).size(12.0).color(ws.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(lang.tr("Open"));
-                    if r.clicked() {
-                        todo.push(Do::Player(i, id));
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Sync now"), Look::Secondary, 24.0).clicked() {
-                        c.session.sync_soon();
-                    }
-                    if widgets::icon_button(ui, icons::LINK, 24.0).on_hover_text(lang.tr("Copy invite link (it only works on this device)")).clicked() {
-                        ui.ctx().copy_text(c.session.link().to_string());
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let confirm = self.ws.home_page.leave.as_deref() == Some(c.key.as_str());
-                        let text = if confirm { lang.tr("Click again to leave") } else { lang.tr("Leave") };
-                        let r = widgets::button(ui, Some(icons::SIGN_OUT), &text, if confirm { Look::Outline } else { Look::Ghost }, 24.0);
-                        if r.on_hover_text(lang.tr("Stop syncing it here; your copy file stays")).clicked() {
-                            leave_click = Some((i, c.key.clone(), confirm));
-                        }
-                    });
-                });
-            });
         }
         if let Some((i, key, confirm)) = leave_click {
             if confirm {

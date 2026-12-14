@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Sense,
 use super::palette::{self, Cmd, Entry, Kind, Target};
 use super::popout::{self, Panel, PopKey};
 use super::widgets::{self, Look};
-use super::{icons, DocKey, NavGroup, NavItem, PanelId, Section};
+use super::{icons, DocKey, NavGroup, NavItem, PanelId, Section, Space};
 use crate::theme::{self, ThemeKind};
 use crate::view::CharacterView;
 use crate::{App, Home, Mdi};
@@ -24,6 +24,9 @@ const CLUSTER_HEIGHT: f32 = 43.0;
 /// A tab of the top bar.
 struct DocTab {
     doc: DocKey,
+    /// A page tab (the campaign's Table, Players...): the section it
+    /// shows; `None`: the document's tab.
+    section: Option<Section>,
     icon: &'static str,
     name: String,
     /// Small text after the name ("Creation", "Career").
@@ -69,6 +72,7 @@ impl App {
             DocKey::Character(id) => crate::trace::time("character page", || self.ws_character(ctx, id)),
             DocKey::Campaign => crate::trace::time("gm screen", || self.ws_campaign(ctx)),
             DocKey::Home => crate::trace::time("home", || self.ws_home(ctx)),
+            DocKey::Joined(k) => self.ws_joined(ctx, k),
         }
         crate::trace::time("pop-outs", || self.ws_popped(ctx));
         crate::trace::time("palette", || self.ws_palette(ctx));
@@ -82,14 +86,42 @@ impl App {
         if self.gm.is_some() {
             out.push(DocKey::Campaign);
         }
+        out.extend(self.online.joined.iter().filter(|c| !c.gm).map(|c| DocKey::Joined(super::space_key(&c.key))));
         out.extend(self.views.iter().map(|v| DocKey::Character(v.ws_id())));
         out
+    }
+
+    /// The space a document belongs to.
+    fn ws_space_of(&self, doc: DocKey) -> Space {
+        match doc {
+            DocKey::Home => Space::Library,
+            DocKey::Campaign => Space::Gm,
+            DocKey::Joined(k) => Space::Player(k),
+            DocKey::Character(id) => match self.ws_index(id).map(|i| &self.views[i]) {
+                Some(v) if v.campaign_member.is_some() => Space::Gm,
+                Some(v) => match v.doc().player_key() {
+                    Some((key, _)) => Space::Player(super::space_key(&key)),
+                    None => Space::Library,
+                },
+                None => Space::Library,
+            },
+        }
+    }
+
+    /// The space's own page to show when switching to it.
+    fn ws_space_home(space: &Space) -> DocKey {
+        match space {
+            Space::Library => DocKey::Home,
+            Space::Gm => DocKey::Campaign,
+            Space::Player(k) => DocKey::Joined(*k),
+        }
     }
 
     /// The document in front.
     fn ws_doc(&self) -> DocKey {
         match self.mdi() {
             Mdi::Home(Home::Campaign) => DocKey::Campaign,
+            Mdi::Home(Home::Joined(k)) => DocKey::Joined(k),
             Mdi::Home(_) => DocKey::Home,
             Mdi::Character(i) => DocKey::Character(self.views[i].ws_id()),
         }
@@ -122,8 +154,25 @@ impl App {
             self.ws_select(doc);
             self.ws_go(doc, section);
         }
+        // Ctrl+1..9: the space's tabs.
+        let n = ctx.input_mut(|i| {
+            let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
+            keys.iter().position(|k| i.consume_key(egui::Modifiers::COMMAND, *k))
+        });
+        if let Some(n) = n {
+            let doc = self.ws_doc();
+            let space = self.ws_space_of(doc);
+            if let Some(t) = self.ws_tabs(&space).into_iter().nth(n) {
+                self.ws_select(t.doc);
+                if let Some(s) = t.section {
+                    self.ws_go(t.doc, s);
+                }
+            }
+        }
         let doc = self.ws_doc();
         self.ws.nav.visit((doc, self.ws_section(doc)));
+        let space = self.ws_space_of(doc);
+        self.ws.last_in.insert(space, doc);
     }
 
     /// Bring a document to the front.
@@ -131,6 +180,7 @@ impl App {
         match d {
             DocKey::Home => self.home = Some(if self.ws.home == Some(Section::DataBrowser) { Home::MasterIndex } else { Home::Roster }),
             DocKey::Campaign => self.home = Some(Home::Campaign),
+            DocKey::Joined(k) => self.home = Some(Home::Joined(k)),
             DocKey::Character(id) => {
                 if let Some(i) = self.ws_index(id) {
                     self.select(Mdi::Character(i));
@@ -139,12 +189,26 @@ impl App {
         }
     }
 
-    fn ws_tabs(&self) -> Vec<DocTab> {
-        let mut out = vec![DocTab { doc: DocKey::Home, icon: icons::HOUSE, name: self.lang.tr("Home"), note: String::new(), closable: false }];
-        if let Some(gm) = &self.gm {
-            out.push(DocTab { doc: DocKey::Campaign, icon: icons::USERS_THREE, name: gm.title(&self.views), note: String::new(), closable: true });
+    /// The tabs of `space`: its own pages first, then its characters.
+    fn ws_tabs(&self, space: &Space) -> Vec<DocTab> {
+        let mut out = Vec::new();
+        match space {
+            Space::Library => out.push(DocTab { doc: DocKey::Home, section: None, icon: icons::HOUSE, name: self.lang.tr("Home"), note: String::new(), closable: false }),
+            Space::Gm => {
+                if self.gm.is_some() {
+                    for p in crate::gm_screen::drawer::GmPage::ALL {
+                        let section = if p == crate::gm_screen::drawer::GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
+                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name: self.lang.tr(p.label()), note: String::new(), closable: false });
+                    }
+                }
+            }
+            Space::Player(k) => out.push(DocTab { doc: DocKey::Joined(*k), section: None, icon: icons::CLOUD, name: self.lang.tr("Campaign"), note: String::new(), closable: false }),
         }
         for v in &self.views {
+            let doc = DocKey::Character(v.ws_id());
+            if self.ws_space_of(doc) != *space {
+                continue;
+            }
             let mut name = v.doc().display_name();
             if v.ch().dirty {
                 name.push_str(" •");
@@ -153,15 +217,97 @@ impl App {
             // of a player's character, or a player's own): a cloud, and
             // "Live" (its changes show as they happen).
             let (icon, note) = if v.doc().is_online() { (icons::CLOUD, self.lang.tr("Live")) } else { (icons::USER, self.lang.tr(if v.ch().created { "Career" } else { "Creation" })) };
-            out.push(DocTab { doc: DocKey::Character(v.ws_id()), icon, name, note, closable: true });
+            out.push(DocTab { doc, section: None, icon, name, note, closable: true });
         }
         out
+    }
+
+    /// A space's name and icon, for the switcher.
+    fn ws_space_title(&self, space: &Space) -> (&'static str, String) {
+        match space {
+            Space::Library => (icons::BOOKS, self.lang.tr("Library")),
+            Space::Gm => (icons::USERS_THREE, self.gm.as_ref().map(|g| g.campaign.name.clone()).unwrap_or_default()),
+            Space::Player(k) => (icons::CLOUD, self.joined_index(*k).map(|i| self.online.joined[i].name()).unwrap_or_default()),
+        }
+    }
+
+    /// The GM's campaign files in the Campaigns folder, newest first.
+    fn ws_campaign_files() -> Vec<std::path::PathBuf> {
+        let Some(dir) = chummer_core::paths::user_dir(chummer_core::paths::UserDir::Campaigns) else { return Vec::new() };
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == chummer_core::campaign::EXTENSION))
+            .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+            .collect();
+        files.sort_by_key(|f| std::cmp::Reverse(f.0));
+        files.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// The space switcher's menu: the library, the campaigns (yours as GM,
+    /// joined ones), and making, opening or joining one.
+    fn ws_space_menu(&self, ui: &mut egui::Ui, now: &Space) -> Option<SpaceDo> {
+        let mut out = None;
+        let ws = theme::ws(ui);
+        ui.set_min_width(240.0);
+        let item = |ui: &mut egui::Ui, on: bool, glyph: &str, text: &str, note: &str| {
+            let label = if note.is_empty() { format!("{glyph}  {text}") } else { format!("{glyph}  {text}   ·  {note}") };
+            ui.add(egui::Button::selectable(on, RichText::new(label).size(12.5)).min_size(egui::vec2(ui.available_width(), 24.0)))
+        };
+        if item(ui, *now == Space::Library, icons::BOOKS, &self.lang.tr("Library"), "").clicked() {
+            out = Some(SpaceDo::Go(Space::Library));
+        }
+        ui.separator();
+        ui.label(widgets::overline(&self.lang.tr("Your campaigns (GM)"), &ws));
+        let open = self.gm.as_ref().and_then(|g| g.path.clone());
+        if let Some(gm) = &self.gm {
+            if item(ui, *now == Space::Gm, icons::USERS_THREE, &gm.campaign.name, &self.lang.tr("open")).clicked() {
+                out = Some(SpaceDo::Go(Space::Gm));
+            }
+        }
+        for p in Self::ws_campaign_files().into_iter().filter(|p| Some(p) != open.as_ref()).take(12) {
+            let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if item(ui, false, icons::USERS_THREE, &name, "").clicked() {
+                out = Some(SpaceDo::OpenFile(p));
+            }
+        }
+        let joined: Vec<(u64, String)> = self.online.joined.iter().filter(|c| !c.gm).map(|c| (super::space_key(&c.key), c.name())).collect();
+        if !joined.is_empty() {
+            ui.separator();
+            ui.label(widgets::overline(&self.lang.tr("Joined (player)"), &ws));
+            for (k, name) in joined {
+                if item(ui, *now == Space::Player(k), icons::CLOUD, &name, "").clicked() {
+                    out = Some(SpaceDo::Go(Space::Player(k)));
+                }
+            }
+        }
+        ui.separator();
+        for c in [Cmd::NewCampaign, Cmd::OpenCampaign, Cmd::JoinCampaign] {
+            if ui.add(egui::Button::new(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).frame(false).min_size(egui::vec2(ui.available_width(), 24.0))).clicked() {
+                out = Some(SpaceDo::Run(c));
+            }
+        }
+        if self.gm.is_some() && ui.add(egui::Button::new(format!("{}  {}", icons::X, self.lang.tr("Close the GM campaign"))).frame(false).min_size(egui::vec2(ui.available_width(), 24.0))).clicked() {
+            out = Some(SpaceDo::CloseCampaign);
+        }
+        if out.is_some() {
+            ui.close();
+        }
+        out
+    }
+
+    /// Switch to `space`: its page last shown, else its own page.
+    fn ws_go_space(&mut self, space: &Space) {
+        let last = self.ws.last_in.get(space).copied().filter(|d| self.ws_docs().contains(d));
+        self.ws_select(last.unwrap_or_else(|| Self::ws_space_home(space)));
     }
 
     /// Close a document's tab (asks first when it has unsaved changes).
     fn ws_close(&mut self, d: DocKey) {
         match d {
-            DocKey::Home => {}
+            DocKey::Home | DocKey::Joined(_) => {}
             DocKey::Campaign => {
                 self.close_campaign(false);
             }
@@ -197,7 +343,11 @@ impl App {
                     Section::Home
                 }
             }
-            DocKey::Campaign => Section::Campaign,
+            DocKey::Campaign => match self.gm.as_ref().map(|g| g.page) {
+                Some(p) if p != crate::gm_screen::drawer::GmPage::Table => Section::GmPage(p),
+                _ => Section::Campaign,
+            },
+            DocKey::Joined(_) => Section::Joined,
             DocKey::Character(id) => self.ws_index(id).map_or(Section::Page(crate::view::Tab::Common), |i| self.views[i].ws_current(self.ws.special.get(&id).copied())),
         }
     }
@@ -209,7 +359,15 @@ impl App {
                 self.home = Some(if s == Section::DataBrowser { Home::MasterIndex } else { Home::Roster });
                 self.ws.home = Some(s);
             }
-            DocKey::Campaign => {}
+            DocKey::Campaign => {
+                if let Some(gm) = self.gm.as_mut() {
+                    gm.page = match s {
+                        Section::GmPage(p) => p,
+                        _ => crate::gm_screen::drawer::GmPage::Table,
+                    };
+                }
+            }
+            DocKey::Joined(_) => {}
             DocKey::Character(id) => {
                 let Some(i) = self.ws_index(id) else { return };
                 self.views[i].ws_go(s);
@@ -228,6 +386,7 @@ impl App {
         match doc {
             DocKey::Home => vec![NavGroup { title: self.lang.tr("Library"), items: vec![item(Section::Home)] }, NavGroup { title: self.lang.tr("Reference"), items: vec![item(Section::DataBrowser)] }],
             DocKey::Campaign => vec![NavGroup { title: self.lang.tr("Campaign"), items: vec![item(Section::Campaign)] }],
+            DocKey::Joined(_) => Vec::new(),
             DocKey::Character(id) => self.ws_index(id).map(|i| self.views[i].ws_nav(&self.lang)).unwrap_or_default(),
         }
     }
@@ -239,6 +398,7 @@ impl App {
         let mut pick = None;
         let mut close = None;
         let mut run = None;
+        let mut space_do = None;
         egui::TopBottomPanel::top("ws_top").exact_height(40.0).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::symmetric(10, 0))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 let start = ui.cursor().min.x;
@@ -253,19 +413,27 @@ impl App {
                 if used < 190.0 {
                     ui.add_space(190.0 - used);
                 }
+                // The space switcher: the library or a campaign.
+                let space = self.ws_space_of(doc);
+                let (glyph, title) = self.ws_space_title(&space);
+                let r = space_button(ui, glyph, &title).on_hover_text(self.lang.tr("Switch between your library and your campaigns"));
+                egui::Popup::menu(&r).show(|ui| space_do = self.ws_space_menu(ui, &space));
+                widgets::divider(ui, Some(20.0));
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for t in self.ws_tabs() {
-                    let (r, closed) = doc_tab(ui, &t, t.doc == doc, &self.lang.tr("Close"));
+                let section = self.ws_section(doc);
+                for t in self.ws_tabs(&space) {
+                    let on = t.doc == doc && t.section.is_none_or(|s| s == section);
+                    let (r, closed) = doc_tab(ui, &t, on, &self.lang.tr("Close"));
                     if closed {
                         close = Some(t.doc);
                     } else if r.clicked() {
-                        pick = Some(t.doc);
+                        pick = Some((t.doc, t.section));
                     }
                 }
                 ui.add_space(4.0);
                 let r = widgets::icon_button(ui, icons::PLUS, 24.0).on_hover_text(self.lang.tr("Open or create"));
                 egui::Popup::menu(&r).show(|ui| {
-                    for c in [Cmd::NewCharacter, Cmd::Open, Cmd::NewCritter, Cmd::NewCampaign, Cmd::OpenCampaign, Cmd::JoinCampaign] {
+                    for c in [Cmd::NewCharacter, Cmd::Open, Cmd::NewCritter] {
                         if ui.add(egui::Button::new(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).shortcut_text(c.shortcut())).clicked() {
                             run = Some(c);
                         }
@@ -285,11 +453,23 @@ impl App {
         });
         if let Some(d) = close {
             self.ws_close(d);
-        } else if let Some(d) = pick {
+        } else if let Some((d, section)) = pick {
             self.ws_select(d);
+            if let Some(s) = section {
+                self.ws_go(d, s);
+            }
         }
         if let Some(c) = run {
             self.ws_run(ctx, c);
+        }
+        match space_do {
+            Some(SpaceDo::Go(s)) => self.ws_go_space(&s),
+            Some(SpaceDo::OpenFile(p)) => self.open_campaign(&p),
+            Some(SpaceDo::Run(c)) => self.ws_run(ctx, c),
+            Some(SpaceDo::CloseCampaign) => {
+                self.close_campaign(false);
+            }
+            None => {}
         }
     }
 
@@ -319,6 +499,14 @@ impl App {
             }
             DocKey::Campaign => (icons::USERS_THREE, self.gm.as_ref().map(|g| g.title(&self.views)).unwrap_or_default(), ws.muted),
             DocKey::Home => (icons::INFO, format!("chummer-rs {}", env!("CARGO_PKG_VERSION")), ws.muted),
+            DocKey::Joined(k) => match self.joined_index(k) {
+                Some(i) => match self.online.joined[i].session.last_mode() {
+                    Some(chummer_sync::SyncMode::Online) => (icons::CLOUD_CHECK, self.lang.tr("Online"), ws.accent),
+                    Some(chummer_sync::SyncMode::Offline) => (icons::CLOUD_SLASH, self.lang.tr("Offline"), ws.muted),
+                    None => (icons::CLOUD_ARROW_UP, self.lang.tr("Connecting…"), ws.muted),
+                },
+                None => (icons::CLOUD_SLASH, String::new(), ws.muted),
+            },
         }
     }
 
@@ -342,7 +530,7 @@ impl App {
                     },
                     DocKey::Campaign => (self.gm.as_ref().and_then(|g| g.path.as_ref()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), String::new()),
                     // The version is in the top bar.
-                    DocKey::Home => (String::new(), String::new()),
+                    DocKey::Home | DocKey::Joined(_) => (String::new(), String::new()),
                 };
                 if !left.is_empty() {
                     ui.label(small(left, ws.muted));
@@ -421,7 +609,7 @@ impl App {
                                         }
                                     }
                                 }
-                                DocKey::Character(_) => {}
+                                DocKey::Character(_) | DocKey::Joined(_) => {}
                             }
                             ui.add_space(6.0);
                         });
@@ -459,6 +647,10 @@ impl App {
                 None => return,
             },
             DocKey::Home => (icons::HOUSE.to_owned(), self.lang.tr("Home"), self.lang.tr("Your library"), String::new()),
+            DocKey::Joined(k) => match self.joined_index(k) {
+                Some(i) => (icons::CLOUD.to_owned(), self.online.joined[i].name(), self.lang.tr("Joined campaign"), self.lang.tr("Player")),
+                None => return,
+            },
         };
         let mut pop = false;
         egui::Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
@@ -849,7 +1041,7 @@ impl App {
         let doc = match key.doc {
             DocKey::Character(id) => self.ws_index(id).map(|i| self.views[i].doc().display_name()),
             DocKey::Campaign => self.gm.as_ref().map(|g| g.campaign.name.clone()),
-            DocKey::Home => None,
+            DocKey::Home | DocKey::Joined(_) => None,
         };
         match doc {
             Some(d) if !d.is_empty() => format!("{d} · {panel}"),
@@ -866,6 +1058,7 @@ impl App {
     fn ws_saved_doc(&self, d: DocKey) -> Option<popout::SavedDoc> {
         match d {
             DocKey::Home => Some(popout::SavedDoc::Home),
+            DocKey::Joined(_) => None,
             DocKey::Campaign => self.gm.as_ref().and_then(|g| g.path.clone()).map(|p| popout::SavedDoc::Campaign(absolute(p))),
             DocKey::Character(id) => self.ws_index(id).and_then(|i| self.views[i].path()).map(|p| popout::SavedDoc::Character(absolute(p))),
         }
@@ -1046,6 +1239,7 @@ impl App {
                 }
                 _ => {}
             },
+            DocKey::Joined(_) => {}
         }
     }
 
@@ -1125,7 +1319,11 @@ impl App {
             out.push(Entry { kind: Kind::Command, icon: c.icon(), title, detail, hint: c.shortcut().to_owned(), keywords: keywords.to_owned(), enabled, target: Target::Command(c) });
         }
         let active = self.ws_doc();
-        for t in self.ws_tabs().into_iter().filter(|t| t.doc != active) {
+        // Every space's documents (page tabs share their document).
+        let mut spaces = vec![Space::Library, Space::Gm];
+        spaces.extend(self.online.joined.iter().filter(|c| !c.gm).map(|c| Space::Player(super::space_key(&c.key))));
+        let tabs: Vec<DocTab> = spaces.iter().flat_map(|s| self.ws_tabs(s)).filter(|t| t.section.is_none_or(|s| s == Section::Campaign)).collect();
+        for t in tabs.into_iter().filter(|t| t.doc != active) {
             out.push(Entry { kind: Kind::Document, icon: t.icon, title: t.name, detail: t.note, hint: String::new(), keywords: String::new(), enabled: true, target: Target::Document(t.doc) });
         }
         for g in self.ws_nav(active) {
@@ -1252,6 +1450,29 @@ fn member_icon(kind: &MemberKind) -> &'static str {
 
 /// A document tab of the top bar: icon, name, a small note, and a close
 /// button. Returns the response and whether the close button was clicked.
+/// What the space switcher asked for.
+enum SpaceDo {
+    Go(Space),
+    OpenFile(std::path::PathBuf),
+    Run(Cmd),
+    CloseCampaign,
+}
+
+/// The space switcher's button: the space's icon and name, and a caret.
+fn space_button(ui: &mut egui::Ui, glyph: &str, title: &str) -> egui::Response {
+    let ws = theme::ws(ui);
+    let name = ui.painter().layout_no_wrap(title.to_owned(), widgets::bold(12.5), ws.text);
+    let w = (8.0 + 16.0 + 6.0 + name.size().x.min(180.0) + 6.0 + 12.0 + 8.0).max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, super::controls::H + 2.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect(rect, CornerRadius::same(super::controls::RADIUS), if resp.hovered() { ws.hover } else { ws.well }, Stroke::new(1.0_f32, ws.control), egui::StrokeKind::Inside);
+    icons::paint(painter, egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 8.0), egui::Vec2::splat(16.0)), glyph, 14.0, ws.accent);
+    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 26.0, rect.bottom()));
+    painter.with_clip_rect(clip).galley(egui::pos2(rect.left() + 30.0, rect.center().y - name.size().y / 2.0), name, ws.text);
+    icons::paint(painter, egui::Rect::from_min_size(egui::pos2(rect.right() - 22.0, rect.center().y - 7.0), egui::Vec2::splat(14.0)), icons::CARET_DOWN, 12.0, ws.muted);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn doc_tab(ui: &mut egui::Ui, t: &DocTab, selected: bool, close_tip: &str) -> (egui::Response, bool) {
     let ws = theme::ws(ui);
     let painter = ui.painter();
@@ -1262,7 +1483,7 @@ fn doc_tab(ui: &mut egui::Ui, t: &DocTab, selected: bool, close_tip: &str) -> (e
     let width = 10.0 + 14.0 + 6.0 + name.size().x + note_w + close_w + 10.0;
     let (slot, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::hover());
     let rect = egui::Rect::from_min_max(egui::pos2(slot.left(), slot.bottom() - 30.0), egui::pos2(slot.right(), slot.bottom() + 1.0));
-    let resp = ui.interact(rect, ui.id().with(("doc tab", t.doc)), Sense::click());
+    let resp = ui.interact(rect, ui.id().with(("doc tab", t.doc, t.section)), Sense::click());
     let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 10.0 - 5.5, rect.center().y), egui::vec2(16.0, 16.0));
     let over_close = t.closable && resp.hover_pos().is_some_and(|p| close_rect.contains(p));
     let closed = t.closable && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| close_rect.contains(p));

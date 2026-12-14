@@ -745,7 +745,7 @@ fn gm_puts_a_campaign_online_and_invites() {
         let mut h = Harness::new(kind);
         h.size = WIDE;
         let (_file, _server) = online_campaign(&mut h);
-        h.app.gm.as_mut().unwrap().drawer.tab = crate::gm_screen::drawer::DrawerTab::Players;
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Players;
         h.frames(3);
         assert!(h.find_text("Connected to the campaign's server").is_some(), "{:?}", h.on_screen());
         assert!(h.find_text("No invites yet.").is_some(), "{:?}", h.on_screen());
