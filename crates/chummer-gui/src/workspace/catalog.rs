@@ -335,6 +335,22 @@ impl Catalog {
     }
 }
 
+/// Where the availability limit comes from: the settings, then each
+/// Restricted Gear and what uses it.
+pub(crate) fn avail_sources(l: &chummer_core::chargen::issues::AvailLimit, lang: &Language) -> Vec<String> {
+    let mut out = vec![lang.tr_fmt("Character settings: {0}", &[&l.preset])];
+    for r in &l.restricted {
+        let used: Vec<String> = r.used_by.iter().map(|(n, a)| format!("{n} ({a})")).collect();
+        let state = if r.left() > 0 { lang.tr_fmt("{0} of {1} left", &[&r.left(), &r.count]) } else { lang.tr("used") };
+        let mut line = lang.tr_fmt("{0}: up to {1}, {2}", &[&r.source, &r.avail, &state]);
+        if !used.is_empty() {
+            line.push_str(&format!(" — {}", used.join(", ")));
+        }
+        out.push(line);
+    }
+    out
+}
+
 /// `<grades>` of cyberware.xml/bioware.xml (as `select::grades`, with
 /// their cost and availability).
 fn grades(doc: &Element) -> Vec<Grade> {
@@ -512,7 +528,7 @@ impl CharacterView {
     }
 
     fn ws_max_avail(&self) -> Option<i32> {
-        (!self.doc.created).then(|| self.settings.as_ref().map_or(12, |s| chummer_core::chargen::issues::adding_avail_limit(&self.doc, s))).filter(|m| *m > 0)
+        (!self.doc.created).then(|| self.avail_limit.as_ref().map_or(12, |l| l.value)).filter(|m| *m > 0)
     }
 
     /// Recompute the rows when the filters or the character changed.
@@ -821,6 +837,7 @@ impl CharacterView {
         let ws = theme::ws(ui);
         let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
         let max_avail = self.ws_max_avail();
+        let avail_limit = self.avail_limit.clone();
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         // Out while the filters change `c`; back at the end.
         let Some((key, rows)) = c.rows.take() else { return };
@@ -982,6 +999,11 @@ impl CharacterView {
                 heading(ui, &lang.tr("Fits this build"));
                 if let Some(m) = max_avail {
                     count_check(ui, &mut c.fit_avail, &lang.tr_fmt("Availability ≤ {0}", &[&m]), None, right_w);
+                    // Where the limit comes from.
+                    if let Some(l) = avail_limit.as_ref() {
+                        let lines = avail_sources(l, lang);
+                        ui.add(egui::Label::new(RichText::new(lines.join("\n")).size(11.0).color(ws.muted)).wrap());
+                    }
                 }
                 if c.ware() {
                     count_check(ui, &mut c.fit_essence, &lang.tr_fmt("Fits Essence {0}", &[&essence]), None, right_w);
@@ -1812,6 +1834,12 @@ impl CharacterView {
         self.ws_catalog_preview(engine);
         let ws = theme::ws(ui);
         let max_avail = self.ws_max_avail();
+        // The Restricted Gear an item over the settings' limit would use.
+        let limit = self.avail_limit.clone();
+        let restricted_for = |v: i32| -> Option<String> {
+            let l = limit.as_ref()?;
+            (v > l.preset).then(|| l.restricted.iter().find(|r| r.left() > 0 && r.avail >= v).map(|r| r.source.clone())).flatten()
+        };
         let nuyen_now = self.ws_nuyen_now();
         let creating = !self.doc.created;
         let decimals = self.rules.essence_decimals;
@@ -1998,7 +2026,11 @@ impl CharacterView {
         if let Some(a) = &avail {
             let (note, color) = match max_avail {
                 Some(m) if !a.add_to_parent && a.value > m => (lang.tr_fmt("over {0}", &[&m]), ws.warning),
-                Some(m) => (lang.tr_fmt("≤ {0} ok", &[&m]), ws.text),
+                // Over the settings' limit: a Restricted Gear use.
+                Some(m) => match restricted_for(a.value) {
+                    Some(src) => (lang.tr_fmt("uses {0}", &[&src]), ws.text),
+                    None => (lang.tr_fmt("≤ {0} ok", &[&m]), ws.text),
+                },
                 None => (String::new(), ws.text),
             };
             widgets::value_row(ui, &lang.tr("Availability"), &a.to_string(), color, &note);

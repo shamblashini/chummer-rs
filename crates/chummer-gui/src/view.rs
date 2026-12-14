@@ -126,6 +126,8 @@ pub struct CharacterView {
     budget: Option<chargen::Budget>,
     /// Creation issues (`chargen::issues`), recomputed with the budget.
     issues: Vec<chargen::issues::Issue>,
+    /// The availability limit for adding while creating, and its sources.
+    pub(crate) avail_limit: Option<chargen::issues::AvailLimit>,
     /// Issue hint lines closed until their issues change.
     dismissed: issues_ui::Dismissed,
     /// Guided creation, when on.
@@ -329,6 +331,7 @@ impl CharacterView {
             confirm_remove: None,
             budget: None,
             issues: Vec::new(),
+            avail_limit: None,
             dismissed: Default::default(),
             guide: None,
             guide_hidden: false,
@@ -376,10 +379,12 @@ impl CharacterView {
             (Some(st), false) => {
                 let b = chargen::budget_with(&self.doc, &self.sheet, &self.rules, st, Some(&self.store));
                 self.issues = chargen::issues::issues(&self.doc, &b, &self.sheet, st, Some(&self.store));
+                self.avail_limit = Some(chargen::issues::avail_limit(&self.doc, st, Some(&self.store)));
                 self.budget = Some(b);
             }
             _ => {
                 self.budget = None;
+                self.avail_limit = None;
                 self.issues.clear();
             }
         }
@@ -1430,7 +1435,7 @@ impl CharacterView {
     /// Open the add dialog for an item kind (see `items::KINDS`).
     fn open_select(&mut self, tag: &str, _engine: &Engine) {
         let books = self.settings.as_ref().map(|s| s.books()).unwrap_or_default();
-        let max_avail = self.settings.as_ref().map_or(12, |s| chummer_core::chargen::issues::adding_avail_limit(&self.doc, s));
+        let max_avail = self.avail_limit.as_ref().map_or(12, |l| l.value);
         let nuyen_left = self.budget.as_ref().map(|b| b.nuyen_left());
         let double = !self.settings.as_ref().is_some_and(|s| s.flag("dontdoublequalities"));
         self.select = SelectDialog::new(tag, &self.store, books, max_avail, nuyen_left).map(|d| d.with_quality_karma(self.rules.karma_quality, double));

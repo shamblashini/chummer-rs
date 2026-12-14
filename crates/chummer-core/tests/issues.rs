@@ -291,3 +291,33 @@ fn ignored_availability_is_allowed() {
     assert!(find(&list, IssueKind::AvailabilityTooHigh).is_none(), "allowed: {list:?}");
     assert_eq!(find(&list, IssueKind::AvailabilityAllowed).map(|i| i.severity), Some(Severity::Info));
 }
+
+/// Restricted Gear raises the limit for adding while a use is left; an
+/// item over the settings' limit uses it, and the limit falls back.
+#[test]
+fn restricted_gear_is_used_up() {
+    use chummer_core::command::{self, Command, Envelope, RecordRef};
+    use chummer_core::items::Purchase;
+    let engine = Engine::load().unwrap();
+    let mut ch = new_char(&engine, STANDARD, "Human", ['D', 'E', 'A', 'B', 'C'], "Mundane");
+    let store = engine.store_for_character(&ch);
+    let doc = store.doc("qualities.xml").unwrap();
+    let rec = chummer_core::data::records(&doc, "qualities", "quality").into_iter().find(|q| q.name() == "Restricted Gear").unwrap();
+    chummer_core::chargen::add_quality(&mut ch, &store, rec, None);
+    let lib = engine.settings();
+    let settings = lib.resolve(&ch.field("settings")).unwrap();
+    let limit = issues::avail_limit(&ch, settings, Some(&store));
+    assert_eq!((limit.value, limit.preset), (24, 12));
+    assert_eq!(limit.restricted.len(), 1);
+    assert_eq!(limit.restricted[0].source, "Restricted Gear");
+    assert_eq!(limit.restricted[0].left(), 1);
+
+    let buy = Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: "Panther XXL".into() }, purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() } };
+    command::apply(&mut ch, &engine, &Envelope::new(buy, 7, 0, "")).unwrap_or_else(|e| panic!("{}", e.reason));
+    let limit = issues::avail_limit(&ch, settings, Some(&store));
+    assert_eq!(limit.value, 12, "used: {limit:?}");
+    assert_eq!(limit.restricted[0].used_by.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Panther XXL"]);
+    assert_eq!(issues::adding_avail_limit(&ch, settings), 12);
+    let list = issues_of(&engine, &ch);
+    assert!(find(&list, IssueKind::RestrictedGearUsed).is_some());
+}

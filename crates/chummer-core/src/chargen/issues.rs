@@ -418,12 +418,48 @@ fn fmt_num(v: f64) -> String {
 /// set with `Command::SetItemText`).
 pub const IGNORE_AVAIL: &str = "ignoreavail";
 
-/// The highest availability an item may have when added while creating:
-/// the preset's limit, or more with Restricted Gear (which allows one
-/// item, or a few, up to its value; the issues count them).
+/// The highest availability an item may have when added while creating,
+/// and where it comes from: the settings' limit, or more while a
+/// Restricted Gear use is left (each allows a number of items up to its
+/// availability; items already over the limit use them up).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AvailLimit {
+    pub value: i32,
+    /// The character settings' "Maximum Availability".
+    pub preset: i32,
+    pub restricted: Vec<RestrictedGear>,
+}
+
+/// One `restrictedgear` bonus and the items that use it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RestrictedGear {
+    /// The name of what grants it (the quality).
+    pub source: String,
+    pub avail: i32,
+    /// How many items it allows.
+    pub count: i32,
+    /// The items over the limit that use it: (name, availability).
+    pub used_by: Vec<(String, String)>,
+}
+
+impl RestrictedGear {
+    pub fn left(&self) -> i32 {
+        self.count - self.used_by.len() as i32
+    }
+}
+
+/// See [`AvailLimit`].
+pub fn avail_limit(ch: &Character, settings: &CharacterSettings, store: Option<&DataStore>) -> AvailLimit {
+    let mut scratch = Vec::new();
+    let restricted = gear_checks(ch, settings, store, &mut scratch);
+    let preset = settings.max_availability();
+    let value = restricted.iter().filter(|r| r.left() > 0).map(|r| r.avail).fold(preset, i32::max);
+    AvailLimit { value, preset, restricted }
+}
+
+/// [`avail_limit`]'s value.
 pub fn adding_avail_limit(ch: &Character, settings: &CharacterSettings) -> i32 {
-    let max = settings.max_availability();
-    ch.improvements.of_kind("RestrictedGear").filter(|i| i.rating > 0).map(|i| crate::expr::standard_round(i.val)).fold(max, i32::max)
+    avail_limit(ch, settings, None).value
 }
 
 /// The guids of every item that has availability (gear, ware, armor,
@@ -495,12 +531,29 @@ fn total_avail(ch: &Character, store: Option<&DataStore>, e: &Element) -> Option
     Some(a)
 }
 
-fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&DataStore>, out: &mut Vec<Issue>) {
+/// The gear issues; returns the Restricted Gear uses (see [`avail_limit`]).
+fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&DataStore>, out: &mut Vec<Issue>) -> Vec<RestrictedGear> {
     use IssueKind::*;
     let max = settings.max_availability();
-    // Restricted Gear: (availability allowed, how many items).
-    let mut restricted: Vec<(i32, i32)> = ch.improvements.of_kind("RestrictedGear").map(|i| (crate::expr::standard_round(i.val), i.rating)).filter(|(_, c)| *c > 0).collect();
-    restricted.sort();
+    let mut restricted: Vec<RestrictedGear> = ch
+        .improvements
+        .of_kind("RestrictedGear")
+        .filter(|i| i.rating > 0)
+        .map(|i| RestrictedGear {
+            source: ch
+                .items("qualities", "quality")
+                .into_iter()
+                .find(|q| q.get("guid").eq_ignore_ascii_case(&i.source_name))
+                .or_else(|| crate::items::edit::find(ch, &i.source_name))
+                .map(|q| q.get("name"))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| i.source.clone()),
+            avail: crate::expr::standard_round(i.val),
+            count: i.rating,
+            used_by: Vec::new(),
+        })
+        .collect();
+    restricted.sort_by_key(|r| (r.avail, r.count));
     let banned: Vec<String> = settings.raw.child("bannedwaregrades").map(|b| b.children_named("grade").map(Element::text).filter(|g| !g.is_empty()).collect()).unwrap_or_default();
     let enforce_capacity = settings.flag("enforcecapacity");
     let mut stack: Vec<(&Element, Area, bool)> = Vec::new();
@@ -526,9 +579,11 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
             out.push(Issue::new(Severity::Info, AvailabilityAllowed, area, vec![name.clone(), a.to_string()]).on(&guid));
         } else if let Some(a) = total_avail(ch, store, e).filter(|a| !a.add_to_parent && a.value > max) {
             let qty = crate::expr::standard_round(e.get_f64("qty").unwrap_or(1.0)).max(1);
-            match restricted.iter_mut().find(|(avail, count)| *avail >= a.value && *count >= qty) {
+            match restricted.iter_mut().find(|r| r.avail >= a.value && r.left() >= qty) {
                 Some(slot) => {
-                    slot.1 -= qty;
+                    for _ in 0..qty {
+                        slot.used_by.push((name.clone(), a.to_string()));
+                    }
                     out.push(Issue::new(Severity::Info, RestrictedGearUsed, area, vec![name.clone(), a.to_string()]).on(&guid));
                 }
                 None => out.push(Issue::new(Severity::Error, AvailabilityTooHigh, area, vec![name.clone(), a.to_string(), max.to_string()]).on(&guid)),
@@ -548,6 +603,7 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
             }
         }
     }
+    restricted
 }
 
 /// What a capacity string consumes of its parent: `[m]` or `n/[m]`, with
