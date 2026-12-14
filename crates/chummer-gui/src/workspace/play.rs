@@ -1215,6 +1215,7 @@ impl CharacterView {
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names };
         let height = ui.available_height().clamp(260.0, 520.0);
+        self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let private = self.play.chat.private;
         match todo {

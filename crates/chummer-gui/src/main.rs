@@ -221,6 +221,9 @@ impl App {
         if let Some(t) = storage.and_then(|s| s.get_string(workspace::POPOUTS_KEY)) {
             app.ws.pops.restore(&t);
         }
+        if let Some(t) = storage.and_then(|s| s.get_string(gm_screen::chat::FOLDS_KEY)) {
+            gm_screen::chat::load_folds(&t);
+        }
         if let Some(t) = storage.and_then(|s| s.get_string(workspace::GM_TABS_KEY)) {
             app.ws.gm_tabs = workspace::GmTabs::from_text(&t);
         }
@@ -965,6 +968,7 @@ impl eframe::App for App {
         storage.set_string(ROSTER_KEY, folders.join("\n"));
         storage.set_string(workspace::POPOUTS_KEY, self.ws_popouts_text());
         storage.set_string(workspace::GM_TABS_KEY, self.ws.gm_tabs.to_text());
+        storage.set_string(gm_screen::chat::FOLDS_KEY, gm_screen::chat::folds_text());
         storage.set_string(SPACE_KEY, self.ws_space_saved());
     }
 }

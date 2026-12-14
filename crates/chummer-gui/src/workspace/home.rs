@@ -349,7 +349,9 @@ impl App {
         let sheet = mine.first().and_then(|(id, _)| session.try_replica().and_then(|r| r.character(id).map(|ch| self.engine.sheet(ch))));
         let targets: Vec<(String, String)> = sheet.as_ref().map(|s| chummer_core::roll_targets::targets(s).into_iter().map(|t| (t.key, t.label)).collect()).unwrap_or_default();
         let lang = &self.lang;
+        let chat_key = format!("campaign:{}", session.link().campaign);
         let st = self.ws.joined_chat.entry(k).or_default();
+        st.keyed(chat_key);
         let mut todo_chat = None;
         let title = self.online.joined[i].name();
         let ws = theme::ws(ui);

@@ -59,6 +59,42 @@ pub(crate) struct ChatState {
     folded_before: Option<i64>,
     /// The folded lines are shown.
     fold_open: bool,
+    /// Which chat this is (a campaign), for the fold kept between
+    /// sessions; `None`: not kept.
+    key: Option<String>,
+}
+
+/// Where each chat was `/clear`ed (chat key -> time), kept between
+/// sessions (eframe storage, `FOLDS_KEY`).
+static FOLDS: std::sync::Mutex<Vec<(String, i64)>> = std::sync::Mutex::new(Vec::new());
+
+/// The storage key of the folds.
+pub(crate) const FOLDS_KEY: &str = "chat_folds";
+
+fn folds() -> std::sync::MutexGuard<'static, Vec<(String, i64)>> {
+    FOLDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The folds as saved text: a line per chat, "key<TAB>time".
+pub(crate) fn folds_text() -> String {
+    folds().iter().map(|(k, t)| format!("{k}\t{t}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Take the saved folds (at start).
+pub(crate) fn load_folds(text: &str) {
+    *folds() = text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(k, t)| Some((k.to_owned(), t.parse().ok()?))).collect();
+}
+
+impl ChatState {
+    /// Name the chat (a campaign's): its `/clear` is kept between
+    /// sessions.
+    pub(crate) fn keyed(&mut self, key: String) {
+        if self.key.as_deref() != Some(key.as_str()) {
+            self.folded_before = folds().iter().find(|(k, _)| *k == key).map(|(_, t)| *t);
+            self.fold_open = false;
+            self.key = Some(key);
+        }
+    }
 }
 
 /// What the chat asks for (done by its owner).
@@ -768,8 +804,14 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     if send && matches!(st.text.trim().to_ascii_lowercase().as_str(), "/clear" | "/cls") {
         // Fold everything so far away (here only; nothing is deleted).
         st.text.clear();
-        st.folded_before = Some(chummer_core::campaign::now_ms());
+        let now = chummer_core::campaign::now_ms();
+        st.folded_before = Some(now);
         st.fold_open = false;
+        if let Some(k) = &st.key {
+            let mut f = folds();
+            f.retain(|(o, _)| o != k);
+            f.push((k.clone(), now));
+        }
         return todo;
     }
     if send {

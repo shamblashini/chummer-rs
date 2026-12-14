@@ -289,6 +289,9 @@ impl GmScreen {
             ui.add_space(4.0);
         }
         let used = if self.counter.is_some() { 70.0 } else { 0.0 };
+        if let Some(p) = &self.path {
+            self.chat.keyed(format!("gm:{}", p.display()));
+        }
         let todo = super::chat::chat_ui(ui, &mut self.chat, &ctx, height - used);
         self.rolls = rolls;
         if let (Some(chars), Some((who, label, hits))) = (ask_defense, self.counter.take()) {
