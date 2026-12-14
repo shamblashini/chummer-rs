@@ -165,6 +165,8 @@ pub struct GmScreen {
     rng: Rng,
     copies: u32,
     confirm_remove: bool,
+    /// The member whose Delete is being confirmed.
+    pub(crate) delete_asked: Option<MemberId>,
     adhoc: (String, i32, u32),
     award: AwardForm,
     damage: DamageForm,
@@ -272,6 +274,7 @@ impl GmScreen {
             rng: Rng::from_time(),
             copies: 4,
             confirm_remove: false,
+            delete_asked: None,
             adhoc: (String::new(), 8, 1),
             award: Default::default(),
             damage: Default::default(),

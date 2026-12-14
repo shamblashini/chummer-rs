@@ -294,6 +294,8 @@ pub struct Member {
     pub notes: String,
     /// For online campaigns: players may see this member.
     pub visible_to_players: bool,
+    /// Put away: the roster shows it only under its Archived filter.
+    pub archived: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

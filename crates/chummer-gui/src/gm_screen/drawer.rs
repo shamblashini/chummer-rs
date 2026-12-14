@@ -57,10 +57,12 @@ pub(crate) enum Filter {
     Fighting,
     /// Hurt (any damage).
     Hurt,
+    /// Put away (the others leave these out).
+    Archived,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 5] = [Filter::All, Filter::Players, Filter::Npcs, Filter::Fighting, Filter::Hurt];
+    pub const ALL: [Filter; 6] = [Filter::All, Filter::Players, Filter::Npcs, Filter::Fighting, Filter::Hurt, Filter::Archived];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -69,6 +71,7 @@ impl Filter {
             Filter::Npcs => "NPCs",
             Filter::Fighting => "In combat",
             Filter::Hurt => "Hurt",
+            Filter::Archived => "Archived",
         }
     }
 }

@@ -126,6 +126,10 @@ enum CardDo {
 
 /// What a roster row asks for, done after drawing.
 enum RosterDo {
+    /// Archive (true) or bring back.
+    Archive(bool),
+    /// Ask to delete.
+    Delete,
     Select,
     Open,
     Join,
@@ -382,6 +386,7 @@ impl GmScreen {
         let played_ids: std::collections::BTreeSet<MemberId> = self.campaign.members.iter().filter(|m| m.owner.is_some()).map(|m| m.id).collect();
         let folder_of: std::collections::BTreeMap<MemberId, String> = self.campaign.members.iter().map(|m| (m.id, m.group.trim().to_owned())).collect();
         let played = |id: MemberId| played_ids.contains(&id);
+        let archived_ids: std::collections::BTreeSet<MemberId> = self.campaign.members.iter().filter(|m| m.archived).map(|m| m.id).collect();
         // Groups: the player characters first, then each kind (by folder
         // where members have one).
         let mut groups: Vec<(String, &'static str, Vec<&super::RosterRow>)> = Vec::new();
@@ -389,8 +394,10 @@ impl GmScreen {
             let shown: Vec<&super::RosterRow> = members
                 .iter()
                 .filter(|r| search.is_empty() || r.name.to_lowercase().contains(&search) || r.who.to_lowercase().contains(&search))
+                // Archived ones only under their filter.
+                .filter(|r| archived_ids.contains(&r.id) == (filter == Filter::Archived))
                 .filter(|r| match filter {
-                    Filter::All => true,
+                    Filter::All | Filter::Archived => true,
                     Filter::Players => *kind == MemberKind::Player || played(r.id),
                     Filter::Npcs => *kind != MemberKind::Player && !played(r.id),
                     Filter::Fighting => enc.as_ref().is_some_and(|e| e.has_member(r.id)),
@@ -487,6 +494,19 @@ impl GmScreen {
                         if ui.add_enabled(loaded, egui::Button::new(format!("{}  {}", icons::PENCIL_SIMPLE, lang.tr("Rename")))).on_hover_text("F2").clicked() {
                             todo = Some((r.id, RosterDo::Rename));
                         }
+                        ui.separator();
+                        let archived = archived_ids.contains(&r.id);
+                        let (glyph, text, tip) = if archived {
+                            (icons::ARROW_U_UP_LEFT, lang.tr("Back from the archive"), lang.tr("Show it in the roster again"))
+                        } else {
+                            (icons::ARCHIVE, lang.tr("Archive"), lang.tr("Put it away: it shows only under the Archived filter, and nothing is lost"))
+                        };
+                        if ui.button(format!("{glyph}  {text}")).on_hover_text(tip).clicked() {
+                            todo = Some((r.id, RosterDo::Archive(!archived)));
+                        }
+                        if ui.button(RichText::new(format!("{}  {}", icons::TRASH, lang.tr("Delete…"))).color(ws.error)).on_hover_text(lang.tr("Remove it from the campaign")).clicked() {
+                            todo = Some((r.id, RosterDo::Delete));
+                        }
                     });
                 }
             }
@@ -513,7 +533,64 @@ impl GmScreen {
                 self.start_rename(RenameAt::Roster(id));
             }
             Some((_, RosterDo::Renamed(commit))) => self.finish_rename(commit, env.views, env.status),
+            Some((id, RosterDo::Archive(on))) => {
+                if let Some(m) = self.campaign.member_mut(id) {
+                    m.archived = on;
+                    self.dirty = true;
+                }
+                if on && self.selected == Some(id) {
+                    self.selected = None;
+                }
+                let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
+                *env.status = Some((if on { lang.tr_fmt("Archived {0} (the Archived filter shows it)", &[&name]) } else { lang.tr_fmt("{0} is back in the roster", &[&name]) }, false));
+            }
+            Some((id, RosterDo::Delete)) => self.delete_asked = Some(id),
             None => {}
+        }
+        // Delete: asked first (it cannot be undone).
+        if let Some(id) = self.delete_asked {
+            let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
+            let fighting = self.campaign.encounters.iter().any(|e| e.has_member(id));
+            let mut choice = None;
+            super::super::workspace::dialog::modal(ui.ctx(), "ws_gm_delete_member", 400.0, |ui| {
+                super::super::workspace::dialog::heading(ui, &lang.tr_fmt("Delete {0}?", &[&name]));
+                ui.label(lang.tr("It leaves the campaign for good (a player's character leaves the server too; their own copy stays theirs). To only put it away, archive it."));
+                if fighting {
+                    ui.label(RichText::new(lang.tr("It is in an encounter: it leaves that too.")).color(ws.warning));
+                }
+                super::super::workspace::dialog::buttons(ui, |ui| {
+                    if super::super::workspace::dialog::button(ui, &lang.tr("Delete"), true).clicked() {
+                        choice = Some(true);
+                    }
+                    if super::super::workspace::dialog::button(ui, &lang.tr("Archive instead"), false).clicked() {
+                        choice = Some(false);
+                    }
+                    if super::super::workspace::dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                        self.delete_asked = None;
+                    }
+                });
+            });
+            match choice {
+                Some(true) => {
+                    for e in &mut self.campaign.encounters {
+                        if self.combatant.is_some_and(|c| e.combatants.iter().any(|x| x.id == c && x.member == Some(id))) {
+                            self.combatant = None;
+                        }
+                        e.combatants.retain(|c| c.member != Some(id));
+                    }
+                    self.remove(id, env.views);
+                    *env.status = Some((lang.tr_fmt("Deleted {0}", &[&name]), false));
+                    self.delete_asked = None;
+                }
+                Some(false) => {
+                    if let Some(m) = self.campaign.member_mut(id) {
+                        m.archived = true;
+                        self.dirty = true;
+                    }
+                    self.delete_asked = None;
+                }
+                None => {}
+            }
         }
         action
     }

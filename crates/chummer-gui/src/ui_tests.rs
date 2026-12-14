@@ -1052,6 +1052,36 @@ fn workspace_gm_roster_rename_and_menu() {
     assert!(h.app.close_campaign(true));
 }
 
+/// Workspace GM screen: the roster's menu archives a member (it leaves
+/// the list, nothing is lost) and deletes one, after asking.
+#[test]
+fn workspace_gm_roster_archive_and_delete() {
+    let (mut h, members) = gm_with_campaign(ThemeKind::Light);
+    let (npc, npc_name) = members[2].clone();
+    let menu = |h: &mut Harness, name: &str, item: &str| {
+        let row = leftmost(h, name);
+        let b = |pressed| Event::PointerButton { pos: row.center(), button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        h.frame(vec![Event::PointerMoved(row.center())]);
+        h.frame(vec![b(true)]);
+        h.frame(vec![b(false)]);
+        h.frames(1);
+        let item = item.to_owned();
+        h.click_where(&format!("{item} in the menu"), |t| t.ends_with(item.as_str()) && t.chars().count() > item.chars().count());
+        h.frames(2);
+    };
+    menu(&mut h, &npc_name, "Archive");
+    assert!(h.app.gm.as_ref().unwrap().campaign.member(npc).unwrap().archived);
+    assert!(!h.texts.iter().any(|(t, _)| t.trim() == npc_name), "archived: not in the roster: {:?}", h.on_screen());
+    // Delete the player character, after asking.
+    let (pc, pc_name) = members[0].clone();
+    menu(&mut h, &pc_name, "Delete…");
+    h.click_text("Delete");
+    h.frames(2);
+    assert!(h.app.gm.as_ref().unwrap().campaign.member(pc).is_none(), "deleted");
+    assert!(h.app.gm.as_ref().unwrap().campaign.member(npc).is_some(), "the archived one is kept");
+    assert!(h.app.close_campaign(true));
+}
+
 /// A campaign with one player, an adept with Adrenaline Boost.
 fn boost_campaign_file() -> PathBuf {
     use chummer_core::campaign::{Campaign, Encounter, Member, MemberKind};
