@@ -1119,7 +1119,7 @@ impl CharacterView {
             match &e.outcome {
                 Outcome::Hits(r) => {
                     let key = ("play-roller", e.at, r.dice.len());
-                    crate::dice_anim::sr_dice(ui, key, &r.dice, 24.0, e.at);
+                    crate::dice_anim::sr_dice(ui, key, &r.dice, 24.0, e.at, true);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         crate::dice_anim::result(ui, key, r.dice.len(), &r.hits.to_string(), 24.0, ws.accent, e.at);
@@ -1138,7 +1138,7 @@ impl CharacterView {
                 }
                 Outcome::Initiative { score, dice } => {
                     let key = ("play-init", e.at, dice.len());
-                    crate::dice_anim::sr_dice(ui, key, dice, 24.0, e.at);
+                    crate::dice_anim::sr_dice(ui, key, dice, 24.0, e.at, false);
                     crate::dice_anim::result(ui, key, dice.len(), &score.to_string(), 24.0, ws.accent, e.at);
                 }
                 Outcome::Note(t) => {

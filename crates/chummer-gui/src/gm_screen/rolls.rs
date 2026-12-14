@@ -410,7 +410,7 @@ pub(crate) fn dice_block(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, size: f
     let ws = theme::ws(ui);
     let key = r.key();
     let n = r.rec.dice.len();
-    crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, size, r.at());
+    crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, size, r.at(), r.rec.initiative.is_none());
     let settled = !crate::dice_anim::rolling(ui.ctx(), &key, n);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;

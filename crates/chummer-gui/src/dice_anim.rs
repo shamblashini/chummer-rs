@@ -1,6 +1,10 @@
-//! Dice, drawn and animated: Shadowrun d6 with pips (hits glow, ones
-//! burn red), other dice as numbered polygons, a result that pops in and a
-//! glitch banner that shakes.
+//! Dice, drawn and animated: Shadowrun d6 with pips (hits filled, sixes
+//! glowing, ones burn red), other dice as numbered polygons, a result that
+//! pops in and a glitch banner that shakes.
+//!
+//! A Shadowrun pool folds once it settled: the misses (2 to 4) shrink
+//! away and only the hits and the ones stay, sixes first, with a ghost
+//! die counting the misses. Hovering the dice unfolds them.
 //!
 //! A roll animates once, when it first shows within a few seconds of
 //! being made: the dice tumble in (spinning, bouncing, faces flicking),
@@ -96,7 +100,9 @@ fn sr_paint(ws: &theme::WsPalette, value: u8, settled: bool) -> Paint {
         return Paint { fill: ws.raised, edge: ws.control, ink: ws.text, glow: None };
     }
     match value {
-        5 | 6 => Paint { fill: ws.primary, edge: ws.primary, ink: ws.on_primary, glow: Some(ws.primary) },
+        // A six: the best face (and with Edge, one more die).
+        6 => Paint { fill: ws.primary, edge: ws.on_primary.gamma_multiply(0.85), ink: ws.on_primary, glow: Some(ws.primary) },
+        5 => Paint { fill: ws.primary.gamma_multiply(0.82), edge: ws.primary, ink: ws.on_primary, glow: None },
         1 => Paint { fill: ws.error.gamma_multiply(0.16), edge: ws.error, ink: ws.error, glow: None },
         _ => Paint { fill: ws.raised, edge: ws.control, ink: ws.muted, glow: None },
     }
@@ -243,28 +249,94 @@ fn paint_dn(painter: &egui::Painter, ws: &theme::WsPalette, rect: Rect, value: u
     painter.text(c, egui::Align2::CENTER_CENTER, shown.to_string(), egui::FontId::monospace(size), ink);
 }
 
+/// When a pool starts folding, after its dice settled (seconds).
+const FOLD_AFTER: f64 = 0.55;
+/// How long the fold takes.
+const FOLD: f64 = 0.35;
+
+/// The order a folded pool shows its dice in: sixes, fives, then ones
+/// (indexes into `dice`); misses are left out.
+fn folded_order(dice: &[u8]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..dice.len()).filter(|&i| dice[i] >= 5 || dice[i] == 1).collect();
+    idx.sort_by_key(|&i| match dice[i] {
+        6 => 0,
+        5 => 1,
+        _ => 2,
+    });
+    idx
+}
+
 /// A row (wrapping) of Shadowrun dice, `size` points each. `key` names
 /// the roll (its animation runs once); `at_ms` is when it was made.
-pub fn sr_dice(ui: &mut egui::Ui, key: impl Hash, dice: &[u8], size: f32, at_ms: i64) -> egui::Response {
+/// `fold`: a pool (hits count), which folds to its hits and ones; an
+/// initiative roll (the dice add up) keeps every die.
+pub fn sr_dice(ui: &mut egui::Ui, key: impl Hash, dice: &[u8], size: f32, at_ms: i64, fold: bool) -> egui::Response {
     let id = egui::Id::new(("dice-anim", key));
-    let t = elapsed(ui.ctx(), id, at_ms, total(dice.len()));
+    let settle = total(dice.len());
+    let t = elapsed(ui.ctx(), id, at_ms, if fold { settle + FOLD_AFTER + FOLD } else { settle });
     let ws = theme::ws(ui);
     let gap = (size * 0.28).max(3.0);
     let per_row = (((ui.available_width() + gap) / (size + gap)).floor() as usize).max(1);
-    let rows = dice.len().div_ceil(per_row).max(1);
-    let width = (dice.len().min(per_row) as f32) * (size + gap) - gap;
+    // How folded: 0 every die, 1 only the hits and ones.
+    let order = folded_order(dice);
+    let misses = dice.len() - order.len();
+    let folding = fold && misses > 0;
+    let mut f = match t {
+        _ if !folding => 0.0,
+        None => 1.0,
+        Some(t) => (((t - settle - FOLD_AFTER) / FOLD).clamp(0.0, 1.0)) as f32,
+    };
+    let hover_id = id.with("unfold");
+    let hovered = ui.ctx().data(|d| d.get_temp::<bool>(hover_id).unwrap_or(false));
+    if folding {
+        let open = ui.ctx().animate_bool_with_time(hover_id, hovered, 0.2);
+        f *= 1.0 - open;
+    }
+    let f = ease_out_cubic(f);
+    // Slots: every die, or the kept ones and a ghost for the misses.
+    let shown_n = if folding { order.len() + 1 } else { dice.len() };
+    let slots_n = ((dice.len() as f32) + (shown_n as f32 - dice.len() as f32) * f).round().max(1.0) as usize;
+    let rows = slots_n.div_ceil(per_row).max(1);
+    let width = (slots_n.min(per_row) as f32) * (size + gap) - gap;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width.max(size), rows as f32 * (size + gap) - gap), egui::Sense::hover());
+    if folding {
+        ui.ctx().data_mut(|d| d.insert_temp(hover_id, resp.hovered()));
+    }
     if ui.is_rect_visible(rect) {
         // While tumbling the dice may leave their slot a little.
         let painter = ui.painter().with_clip_rect(rect.expand2(egui::vec2(size * 2.0, size)));
         let seed = hash(id.value());
+        let slot = |k: usize| rect.min + egui::vec2((k % per_row) as f32 * (size + gap), (k / per_row) as f32 * (size + gap));
         for (i, d) in dice.iter().enumerate() {
-            let (row, col) = (i / per_row, i % per_row);
-            let r = Rect::from_min_size(rect.min + egui::vec2(col as f32 * (size + gap), row as f32 * (size + gap)), egui::vec2(size, size));
-            paint_d6(&painter, &ws, r, *d, &pose(t, i, size, seed, 6));
+            let from = slot(i);
+            let kept_at = order.iter().position(|&o| o == i);
+            let mut p = pose(t.filter(|t| *t < settle), i, size, seed, 6);
+            let to = match kept_at {
+                Some(k) => slot(k),
+                // A miss shrinks away into the ghost's slot.
+                None => {
+                    p.scale *= 1.0 - f;
+                    slot(order.len())
+                }
+            };
+            let at = from + (to - from) * f;
+            if p.scale > 0.02 {
+                paint_d6(&painter, &ws, Rect::from_min_size(at, egui::vec2(size, size)), *d, &p);
+            }
+        }
+        if folding && f > 0.0 {
+            // The ghost: how many dice missed.
+            let r = Rect::from_min_size(slot(order.len()), egui::vec2(size, size)).shrink(1.0);
+            let a = f;
+            painter.rect_stroke(r, egui::CornerRadius::same((size * 0.22) as u8), Stroke::new(1.0_f32, ws.control.gamma_multiply(a)), egui::StrokeKind::Inside);
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, format!("+{misses}"), egui::FontId::proportional(size * 0.42), ws.muted.gamma_multiply(a));
         }
     }
-    resp
+    if folding && f > 0.5 {
+        resp.on_hover_text(format!("{misses} more dice missed (2 to 4); hover to see every die"))
+    } else {
+        resp
+    }
 }
 
 /// A row of numbered dice: `(value, sides, kept)`.

@@ -178,7 +178,7 @@ impl DiceRoller {
         if let Some(Entry { outcome: Outcome::Hits(r), at, .. }) = self.history.first() {
             ui.separator();
             let key = ("dice-roller", *at, r.dice.len());
-            crate::dice_anim::sr_dice(ui, key, &r.dice, 26.0, *at);
+            crate::dice_anim::sr_dice(ui, key, &r.dice, 26.0, *at, true);
             let color = if r.glitch == Glitch::None { crate::theme::palette(ui).good } else { crate::theme::palette(ui).bad };
             crate::dice_anim::result(ui, key, r.dice.len(), &hits_text(lang, r.hits, r.glitch), 20.0, color, *at);
         }
