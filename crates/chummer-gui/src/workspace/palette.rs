@@ -337,6 +337,15 @@ pub struct Palette {
     pub books: Option<Books>,
     /// The hint of the entry picked last (a record's book code).
     pub last_hint: String,
+    /// A character is in front: records it can buy open in its catalog.
+    pub character: bool,
+}
+
+/// The item kind a `data::BROWSABLE` entry is bought as on a page's
+/// catalog, if any.
+pub fn buy_tag(kind: usize) -> Option<&'static str> {
+    let (_, _, _, item) = data::BROWSABLE.get(kind)?;
+    ["gear", "armor", "weapon", "cyberware", "bioware", "vehicle", "drug", "lifestyle"].into_iter().find(|t| t == item)
 }
 
 /// What the character in front may use (see [`Palette::books`]).
@@ -524,7 +533,7 @@ impl Palette {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(widgets::mono(e.title.clone(), 12.5, ws.text));
                             ui.label(icons::icon(icons::ARROW_RIGHT, 12.0, ws.muted));
-                            ui.label(widgets::mono(preview(e, lang), 12.5, if e.enabled { ws.accent } else { ws.muted }));
+                            ui.label(widgets::mono(preview(e, self.character, lang), 12.5, if e.enabled { ws.accent } else { ws.muted }));
                         });
                         if !e.detail.is_empty() {
                             ui.label(RichText::new(&e.detail).size(11.0).color(ws.muted));
@@ -558,7 +567,7 @@ impl Palette {
 }
 
 /// What picking the entry does, for the preview line.
-fn preview(e: &Entry, lang: &Language) -> String {
+fn preview(e: &Entry, character: bool, lang: &Language) -> String {
     if !e.enabled {
         return lang.tr("Not available now");
     }
@@ -567,6 +576,7 @@ fn preview(e: &Entry, lang: &Language) -> String {
         Target::Section(_) => lang.tr("Go to"),
         Target::Item { .. } => lang.tr("Show in the inspector"),
         Target::Document(_) => lang.tr("Switch to"),
+        Target::Record { kind, .. } if character && buy_tag(*kind).is_some() => lang.tr("Buy from the catalog"),
         Target::Record { .. } => lang.tr("Master Index"),
         Target::Raise { preview, .. } => preview.clone(),
     }
@@ -617,6 +627,19 @@ mod tests {
         assert!(rank("Ares Predator V", "pred ares").is_some(), "words in any order");
         assert_eq!(rank("Ares Predator V", "pred colt"), None, "every word must match");
         assert!(rank("save", "SAVE").is_some(), "case does not matter");
+    }
+
+    /// A category's initials find its records: "rcc", the Rigger Command
+    /// Consoles (named by brand only).
+    #[test]
+    fn records_by_category_initials() {
+        let store = DataStore::discover().unwrap();
+        let entries = record_entries(&store, &Language::default());
+        let hits = search(&entries, "rcc", 500);
+        for n in ["Maersk Spider", "Essy Motors DroneMaster", "Scratch-Built Junk"] {
+            assert!(hits.iter().any(|e| e.title == n), "{n}: {:?}", hits.iter().map(|e| &e.title).collect::<Vec<_>>());
+        }
+        assert!(search(&entries, "rigger command", 500).iter().any(|e| e.title == "Maersk Spider"));
     }
 
     #[test]

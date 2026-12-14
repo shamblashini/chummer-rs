@@ -166,14 +166,32 @@ fn filter(scope: Option<&mut Scope>, atoms: &Atoms) -> Visible {
     Visible::Shown { first: scope.shown == 1 }
 }
 
-/// Every word of the search appears in the entry, in any order.
+/// Every word of the search appears in the entry, in any order, case
+/// ignored; a word of 3 letters or more also matches the initials of
+/// words in a row ("rcc": Rigger Command Consoles).
 pub(crate) fn matches(text: &str, needle: &str) -> bool {
-    needle.split_whitespace().all(|w| text.contains(w))
+    let text = text.to_lowercase();
+    let mut initials: Option<String> = None;
+    needle.to_lowercase().split_whitespace().all(|w| {
+        text.contains(w)
+            || (w.chars().count() >= 3 && initials.get_or_insert_with(|| text.split(|c: char| !c.is_alphanumeric()).filter_map(|x| x.chars().next()).collect()).contains(w))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_ignores_case_and_takes_initials() {
+        assert!(matches("Rigger Command Consoles", "rigger"));
+        assert!(matches("Rigger Command Consoles", "RCC"));
+        assert!(matches("Maersk Spider Rigger Command Consoles SR5", "rcc spider"));
+        assert!(!matches("Rigger Command Consoles", "rc x"));
+        assert!(!matches("Commlinks", "rcc"));
+        // Short words are not initials.
+        assert!(!matches("Rigger Command", "rc"));
+    }
 
     #[test]
     fn list_uses_the_room_of_the_app_window() {

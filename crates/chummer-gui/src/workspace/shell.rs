@@ -1538,6 +1538,7 @@ impl App {
         }
         let entries = crate::trace::time("palette entries", || self.ws_entries());
         self.ws.palette.books = self.ws_palette_books();
+        self.ws.palette.character = self.current().is_some();
         let picked = self.ws.palette.ui(ctx, &entries, &self.lang);
         if self.ws.palette.wants_records() {
             ctx.request_repaint();
@@ -1630,6 +1631,21 @@ impl App {
                     let rec = crate::workspace::palette::Entry { kind: crate::workspace::palette::Kind::Record, hint: self.ws.palette.last_hint.clone(), ..crate::workspace::palette::Entry::blank() };
                     b.outside(&rec).map(|book| (b.who.clone(), book))
                 });
+                // Something the character in front buys: its catalog, at it.
+                if let (Some(i), Some(tag)) = (self.current(), crate::workspace::palette::buy_tag(kind)) {
+                    let (_, file, container, item) = chummer_core::data::BROWSABLE[kind];
+                    let rec = self.engine.store.doc(file).ok().and_then(|d| chummer_core::data::records(&d, container, item).get(index).map(|r| (r.id(), r.name())));
+                    if let Some((id, name)) = rec {
+                        self.ws.special.remove(&self.views[i].ws_id());
+                        let shown = self.lang.data_name(file, &id, &name);
+                        if self.views[i].ws_buy_record(tag, &id, &shown) {
+                            if let Some((who, book)) = picked_entry {
+                                self.status = Some((self.lang.tr_fmt("This is from {0}, which {1}'s settings do not enable, so the menus do not offer it. Turn the book on in Character Settings → Sourcebooks (or use a settings file that has it).", &[&book, &who]), true));
+                            }
+                            return;
+                        }
+                    }
+                }
                 if let Some((who, book)) = picked_entry {
                     self.status = Some((self.lang.tr_fmt("This is from {0}, which {1}'s settings do not enable, so the menus do not offer it. Turn the book on in Character Settings → Sourcebooks (or use a settings file that has it).", &[&book, &who]), true));
                 }

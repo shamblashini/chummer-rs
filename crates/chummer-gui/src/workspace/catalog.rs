@@ -505,6 +505,36 @@ impl CharacterView {
         self.ws_gear.focus_catalog = true;
     }
 
+    /// Go to the page that buys `tag` items and open its catalog at the
+    /// record `id` (searched by its `name`). False when there is no such
+    /// page or record.
+    pub(crate) fn ws_buy_record(&mut self, tag: &str, id: &str, name: &str) -> bool {
+        let (section, page) = match tag {
+            "gear" => (crate::workspace::Section::Gear(0), (super::Tab::StreetGear, 0)),
+            "armor" => (crate::workspace::Section::Gear(1), (super::Tab::StreetGear, 1)),
+            "weapon" => (crate::workspace::Section::Gear(2), (super::Tab::StreetGear, 2)),
+            "drug" => (crate::workspace::Section::Gear(3), (super::Tab::StreetGear, 3)),
+            "lifestyle" => (crate::workspace::Section::Gear(4), (super::Tab::StreetGear, 4)),
+            "cyberware" | "bioware" => (crate::workspace::Section::Page(super::Tab::Cyberware), (super::Tab::Cyberware, 0)),
+            "vehicle" => (crate::workspace::Section::Page(super::Tab::Vehicles), (super::Tab::Vehicles, 0)),
+            _ => return false,
+        };
+        self.ws_go(section);
+        self.ws_open_catalog(page, tag);
+        let Some(c) = self.ws_gear.catalog.as_mut() else { return false };
+        c.search = name.to_owned();
+        c.rows = None;
+        let found = c.slots.iter().enumerate().find(|(_, s)| s.kind.tag == tag).and_then(|(si, s)| {
+            let recs = data::records(&s.doc, s.kind.data_container, s.kind.data_item);
+            recs.iter().position(|r| r.id().eq_ignore_ascii_case(id)).map(|i| (si, i, rating_for(recs[i], c.rating)))
+        });
+        if let Some((si, i, rating)) = found {
+            c.select(si, i, rating);
+            c.scroll = true;
+        }
+        true
+    }
+
     /// The catalog has a record selected and is on the page shown.
     pub(crate) fn ws_catalog_has_selection(&self) -> bool {
         self.ws_gear.catalog.as_ref().is_some_and(|c| c.selected.is_some() && self.ws_item_page(self.tab) == Some(c.page))

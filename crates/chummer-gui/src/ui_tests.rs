@@ -3507,3 +3507,24 @@ fn workspace_vehicle_catalog_stats() {
         h.shot("vehicle-catalog-filters");
     }
 }
+
+/// A record the character buys, picked in the palette, opens the catalog
+/// of its page with it selected; "rcc" finds the Rigger Command Consoles
+/// (by their category's initials), and the catalog search finds them by
+/// their category in any case.
+#[test]
+fn workspace_palette_buys_records() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.frames(2);
+    h.palette_pick("Maersk Spider");
+    h.frames(3);
+    assert_eq!(h.app.views[i].ws_tab(), Tab::StreetGear);
+    assert_eq!(h.app.views[i].ws_catalog_kinds().1, Some("gear"));
+    assert!(h.app.views[i].ws_catalog_has_selection(), "{:?}", h.on_screen());
+    assert!(h.find_text("Maersk Spider").is_some(), "{:?}", h.on_screen());
+    catalog_search(&mut h, i, "rigger command");
+    assert!(h.find_text("Essy Motors DroneMaster").is_some(), "{:?}", h.on_screen());
+    catalog_search(&mut h, i, "RCC");
+    assert!(h.find_text("Essy Motors DroneMaster").is_some(), "{:?}", h.on_screen());
+}
