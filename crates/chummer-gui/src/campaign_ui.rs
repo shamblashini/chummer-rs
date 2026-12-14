@@ -48,6 +48,15 @@ pub struct KitForm {
     error: Option<String>,
 }
 
+#[cfg(test)]
+impl KitForm {
+    /// Picks the first kit of the shown category (for screenshots).
+    pub fn pick_first(&mut self) {
+        let kits = packs::kits(&self.doc);
+        self.kit = kits.into_iter().find(|(_, c)| *c == self.category || self.category.is_empty());
+    }
+}
+
 /// What the kit window asks for.
 pub struct KitRequest {
     pub kit_xml: String,
@@ -83,10 +92,26 @@ impl KitForm {
         if !cats.contains(&self.category) {
             self.category = cats.first().cloned().unwrap_or_default();
         }
-        crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Select a PACKS Kit")).id(egui::Id::new("gm_kit_npc")).open(&mut open).collapsible(false), egui::vec2(620.0, 480.0), egui::vec2(400.0, 280.0), false).show(ctx, |ui| {
-            egui::Grid::new("gm_kit_top").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label(lang.tr("Category"));
-                crate::combo::Combo::from_id_salt("gm_kit_cat").selected_text(self.category.clone()).width(240.0).show_ui(ui, |ui| {
+        use crate::workspace::{controls, dialog, icons, widgets};
+        dialog::window(ctx, "gm_kit_npc", &lang.tr("Add NPCs from a PACKS kit"), &mut open, egui::vec2(720.0, 520.0), true, |ui| {
+            let ws = crate::theme::ws(ui);
+            let picked = self.kit.as_ref().map(|k| k.0.clone());
+            // Name first: what the NPCs are called (the kit's name when empty).
+            controls::toolbar(ui, |ui| {
+                // Right to left: the count, then the name takes what is left.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut count = self.count as i32;
+                    widgets::num_stepper(ui, "gm_kit_count", &mut count, 1, 20, &lang.tr("Fewer"), &lang.tr("More"));
+                    self.count = count.clamp(1, 20) as u32;
+                    ui.label(RichText::new(lang.tr("Count")).size(12.0).color(ws.muted));
+                    let w = ui.available_width() - 16.0;
+                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(picked.clone().unwrap_or_else(|| lang.tr("Name of the NPCs"))).desired_width(w).margin(egui::Margin::symmetric(8, 5)));
+                });
+            });
+            ui.add_space(controls::GAP);
+            controls::toolbar(ui, |ui| {
+                let half = ((ui.available_width() - controls::GAP) / 2.0).floor();
+                crate::combo::Combo::from_id_salt("gm_kit_cat").selected_text(self.category.clone()).width(half).show_ui(ui, |ui| {
                     for c in &cats {
                         if crate::combo::selectable_label(ui, *c == self.category, c).clicked() {
                             self.category = c.clone();
@@ -94,56 +119,60 @@ impl KitForm {
                         }
                     }
                 });
-                ui.end_row();
-                ui.label(lang.tr("Metatype"));
-                crate::combo::Combo::from_id_salt("gm_kit_metatype").selected_text(self.metatype.clone()).width(240.0).show_ui(ui, |ui| {
+                crate::combo::Combo::from_id_salt("gm_kit_metatype").selected_text(self.metatype.clone()).width(half).show_ui(ui, |ui| {
                     for h in chummer_core::chargen::karma_metatypes(&engine.store) {
                         crate::combo::selectable_value(ui, &mut self.metatype, h.metatype.clone(), h.metatype);
                     }
                 });
-                ui.end_row();
-                ui.label(lang.tr("Name"));
-                ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(self.kit.as_ref().map(|k| k.0.clone()).unwrap_or_default()).desired_width(240.0));
-                ui.end_row();
-                ui.label(lang.tr("Count"));
-                ui.add(egui::DragValue::new(&mut self.count).range(1..=20));
-                ui.end_row();
             });
-            ui.separator();
-            ui.columns(2, |cols| {
-                egui::ScrollArea::vertical().id_salt("gm_kit_list").max_height(280.0).show(&mut cols[0], |ui| {
+            ui.add_space(controls::GAP * 1.5);
+            let footer = 40.0 + if self.error.is_some() { 20.0 } else { 0.0 };
+            let height = (ui.available_height() - footer).max(160.0);
+            let kit_now = self.kit.as_ref().and_then(|(n, c)| packs::find_kit(&self.doc, n, c));
+            let mut pick = None;
+            controls::fold_picker(
+                ui,
+                "gm_kit_fold",
+                height,
+                picked.as_deref(),
+                220.0,
+                |ui| {
                     for (n, c) in kits.iter().filter(|(_, c)| *c == self.category) {
-                        let sel = self.kit.as_ref().is_some_and(|(sn, sc)| sn == n && sc == c);
-                        if crate::combo::selectable_label(ui, sel, n).clicked() {
-                            self.kit = Some((n.clone(), c.clone()));
+                        let sel = picked.as_deref() == Some(n.as_str());
+                        if widgets::nav_item(ui, sel, icons::PACKAGE, n, None).clicked() {
+                            pick = Some((n.clone(), c.clone()));
                         }
                     }
-                });
-                let ui = &mut cols[1];
-                let Some(kit) = self.kit.as_ref().and_then(|(n, c)| packs::find_kit(&self.doc, n, c)) else {
-                    ui.weak(lang.tr("Choose a kit."));
-                    return;
-                };
-                egui::ScrollArea::vertical().id_salt("gm_kit_contents").max_height(280.0).show(ui, |ui| {
-                    for (section, lines) in packs::contents(kit) {
-                        ui.label(RichText::new(lang.tr(section)).color(crate::theme::accent(ui)));
-                        for l in lines {
-                            ui.label(format!("  {l}"));
-                        }
+                    pick.is_some()
+                },
+                |ui| match kit_now {
+                    None => {
+                        ui.add_space(8.0);
+                        dialog::note(ui, lang.tr("Choose a kit on the left: its contents show here."));
                     }
-                });
-            });
-            if let Some(e) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, e);
+                    Some(kit) => {
+                        let sections: Vec<(String, Vec<String>)> = packs::contents(kit).into_iter().map(|(h, l)| (lang.tr(h), l)).collect();
+                        egui::ScrollArea::vertical().id_salt("gm_kit_contents").auto_shrink(false).show(ui, |ui| controls::flow_sections(ui, &sections, 190.0));
+                    }
+                },
+            );
+            if let Some(k) = pick {
+                self.kit = Some(k);
             }
+            if let Some(e) = &self.error {
+                dialog::warning(ui, e.clone());
+            }
+            ui.add_space(controls::GAP);
             ui.horizontal(|ui| {
                 let kit = self.kit.as_ref().and_then(|(n, c)| packs::find_kit(&self.doc, n, c));
-                if crate::theme::primary_button_enabled(ui, kit.is_some(), lang.tr("Add")).clicked() {
+                let n = self.count.max(1);
+                let label = if n == 1 { lang.tr("Add") } else { lang.tr_fmt("Add {0}", &[&n]) };
+                if ui.add_enabled_ui(kit.is_some(), |ui| widgets::button(ui, Some(icons::PLUS), &label, widgets::Look::Primary, controls::H)).inner.clicked() {
                     let kit = kit.expect("enabled");
                     let name = if self.name.trim().is_empty() { self.kit.as_ref().map(|k| k.0.clone()).unwrap_or_default() } else { self.name.trim().to_owned() };
                     out = Some(Some(KitRequest { kit_xml: kit.to_xml_string(), metatype: self.metatype.clone(), name, count: self.count }));
                 }
-                if ui.button(lang.tr("Cancel")).clicked() {
+                if widgets::button(ui, None, &lang.tr("Cancel"), widgets::Look::Secondary, controls::H).clicked() {
                     out = Some(None);
                 }
             });

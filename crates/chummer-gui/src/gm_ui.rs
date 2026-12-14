@@ -302,31 +302,36 @@ impl PacksWindow {
         });
         ui.separator();
         let mut changed = false;
-        ui.columns(2, |cols| {
-            egui::ScrollArea::vertical().id_salt("packs_list").max_height(360.0).show(&mut cols[0], |ui| {
+        use crate::workspace::{controls, icons, widgets};
+        let picked = self.selected.as_ref().map(|(n, _)| n.clone());
+        let mut pick = None;
+        let height = (ui.available_height() - 24.0).max(200.0);
+        let selected = self.selected.clone();
+        controls::fold_picker(
+            ui,
+            "packs_fold",
+            height,
+            picked.as_deref(),
+            220.0,
+            |ui| {
                 for (n, c) in kits.iter().filter(|(_, c)| *c == self.category) {
-                    let sel = self.selected.as_ref().is_some_and(|(sn, sc)| sn == n && sc == c);
-                    if crate::combo::selectable_label(ui, sel, n).clicked() {
-                        self.selected = Some((n.clone(), c.clone()));
-                        self.confirm_delete = false;
+                    let sel = selected.as_ref().is_some_and(|(sn, sc)| sn == n && sc == c);
+                    if widgets::nav_item(ui, sel, icons::PACKAGE, n, None).clicked() {
+                        pick = Some((n.clone(), c.clone()));
                     }
                 }
-            });
-            let ui = &mut cols[1];
-            let Some((name, cat)) = self.selected.clone() else {
-                ui.weak(lang.tr("Choose a kit."));
+                pick.is_some()
+            },
+            |ui| {
+            let Some((name, cat)) = selected.clone() else {
+                ui.add_space(8.0);
+                crate::workspace::dialog::note(ui, lang.tr("Choose a kit on the left: its contents show here."));
                 return;
             };
             let Some(kit) = packs::find_kit(&doc, &name, &cat) else { return };
-            ui.label(RichText::new(lang.tr("Contents:")).strong());
-            egui::ScrollArea::vertical().id_salt("packs_contents").max_height(300.0).show(ui, |ui| {
-                for (section, lines) in packs::contents(kit) {
-                    ui.label(RichText::new(lang.tr(section)).color(crate::theme::accent(ui)));
-                    for l in lines {
-                        ui.label(format!("  {l}"));
-                    }
-                }
-            });
+            let sections: Vec<(String, Vec<String>)> = packs::contents(kit).into_iter().map(|(h, l)| (lang.tr(h), l)).collect();
+            let body = (ui.available_height() - 40.0).max(80.0);
+            egui::ScrollArea::vertical().id_salt("packs_contents").max_height(body).auto_shrink([false, true]).show(ui, |ui| controls::flow_sections(ui, &sections, 190.0));
             ui.horizontal(|ui| {
                 if ui.add(crate::theme::primary_button(ui, lang.tr("Add Kit"))).clicked() {
                     if let Some(report) = ch.run(Command::ApplyKit { kit: kit.to_xml_string() }, status) {
@@ -363,7 +368,12 @@ impl PacksWindow {
                     }
                 }
             });
-        });
+            },
+        );
+        if let Some(k) = pick {
+            self.selected = Some(k);
+            self.confirm_delete = false;
+        }
         changed
     }
 

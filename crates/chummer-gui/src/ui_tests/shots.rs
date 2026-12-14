@@ -101,6 +101,14 @@ fn shots_gm() {
     h.frames(3);
     h.shot("dark-gm-put-online");
     h.app.gm.as_mut().unwrap().put_form = None;
+    // The PACKS kit picker: the list, then a kit picked (the list folds).
+    h.app.gm.as_mut().unwrap().kit = Some(crate::campaign_ui::KitForm::new(&h.app.engine));
+    h.frames(30);
+    h.shot("dark-gm-kit-list");
+    h.app.gm.as_mut().unwrap().kit.as_mut().unwrap().pick_first();
+    h.frames(30);
+    h.shot("dark-gm-kit-picked");
+    h.app.gm.as_mut().unwrap().kit = None;
     // Every Campaign section of the sidebar.
     let labels: Vec<String> = h.texts.iter().map(|(t, _)| t.clone()).collect();
     let _ = labels;

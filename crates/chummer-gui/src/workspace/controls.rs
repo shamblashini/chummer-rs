@@ -88,11 +88,15 @@ pub fn search_toggle(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, h
     let id = egui::Id::new(id);
     let field_id = id.with("field");
     let focused = ui.memory(|m| m.has_focus(field_id));
-    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) || !text.is_empty() || focused;
+    // Open while it holds text or has the focus; a click opens it (the
+    // focus arrives a frame later).
+    let now = ui.input(|i| i.time);
+    let clicked_at = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY);
+    let open = !text.is_empty() || focused || now - clicked_at < 0.3;
     let t = ui.ctx().animate_bool_with_time(id.with("anim"), open, 0.14);
     if t <= 0.01 && !open {
         if tool_button(ui, icons::MAGNIFYING_GLASS, hint).clicked() {
-            ui.data_mut(|d| d.insert_temp(id, true));
+            ui.data_mut(|d| d.insert_temp(id, now));
             ui.memory_mut(|m| m.request_focus(field_id));
         }
         return None;
@@ -121,12 +125,11 @@ pub fn search_toggle(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, h
     }
     if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         text.clear();
-        open = false;
         ui.memory_mut(|m| m.surrender_focus(field_id));
-    } else {
-        open = !(resp.lost_focus() && text.is_empty());
     }
-    ui.data_mut(|d| d.insert_temp(id, open));
+    if !open {
+        ui.ctx().request_repaint();
+    }
     Some(resp)
 }
 
@@ -190,4 +193,165 @@ pub fn tip(resp: Response, text: impl Into<egui::WidgetText>) -> Response {
     } else {
         resp.on_hover_text(text)
     }
+}
+
+/// Width of a folded [`fold_picker`] list.
+pub const STRIP: f32 = 30.0;
+
+/// A list and what is picked in it, side by side, in `height`. Until
+/// something is picked the list is `list_width` wide. Once picked it
+/// folds into a strip (the choice written down it) and the detail takes
+/// the room; hovering or clicking the strip slides the list out over the
+/// detail again, and picking folds it. `list` draws the choices and
+/// returns true when one was picked; `detail` gets the room left.
+pub fn fold_picker(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    height: f32,
+    picked: Option<&str>,
+    list_width: f32,
+    list: impl FnOnce(&mut Ui) -> bool,
+    detail: impl FnOnce(&mut Ui),
+) {
+    let ws = theme::ws(ui);
+    let id = egui::Id::new(id);
+    let ctx = ui.ctx().clone();
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    let mut peek = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let folded = picked.is_some() && !peek;
+    let t_pick = ctx.animate_bool_with_time(id.with("picked"), picked.is_some(), 0.2);
+    let t_fold = ctx.animate_bool_with_time(id.with("fold"), folded, 0.2);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    // The detail moves only when something is picked; a peek covers it.
+    let detail_left = rect.left() + lerp(list_width, STRIP, t_pick) + GAP * 1.5;
+    let detail_rect = egui::Rect::from_min_max(egui::pos2(detail_left, rect.top()), rect.max);
+    // Child uis that do not grow the parent: the picker took its room.
+    {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(detail_rect).id_salt(id.with("detail")));
+        ui.set_clip_rect(detail_rect.intersect(ui.clip_rect()));
+        detail(&mut ui);
+    }
+    let list_rect = egui::Rect::from_min_size(
+        rect.min,
+        egui::vec2(lerp(list_width, STRIP, t_fold), height),
+    );
+    // Drawn after the detail: on top of it while it slides out.
+    let painter = ui.painter_at(list_rect.expand(8.0));
+    if t_pick > 0.0 && t_fold < 1.0 && picked.is_some() {
+        painter.rect_filled(
+            list_rect.translate(egui::vec2(0.0, 4.0)).expand(2.0),
+            CornerRadius::same(RADIUS),
+            Color32::from_black_alpha((60.0 * (1.0 - t_fold)) as u8),
+        );
+    }
+    painter.rect(
+        list_rect,
+        CornerRadius::same(RADIUS),
+        ws.well,
+        Stroke::new(1.0_f32, ws.divider),
+        StrokeKind::Inside,
+    );
+    let block = ui.interact(list_rect, id.with("block"), Sense::hover());
+    let mut chose = false;
+    if t_fold > 0.6 {
+        // The strip: the choice written top to bottom.
+        let hover = block.hovered();
+        if hover {
+            painter.rect_filled(list_rect.shrink(1.0), CornerRadius::same(RADIUS), ws.hover);
+        }
+        icons::paint(
+            &painter,
+            egui::Rect::from_min_size(list_rect.min, Vec2::splat(STRIP)),
+            icons::CARET_DOUBLE_RIGHT,
+            13.0,
+            ws.muted,
+        );
+        if let Some(p) = picked {
+            let galley = painter.layout_no_wrap(p.to_owned(), super::widgets::bold(12.5), ws.text);
+            // Turned a quarter clockwise: it runs down, its height to the left.
+            let pos = egui::pos2(
+                list_rect.center().x + galley.size().y / 2.0,
+                list_rect.top() + STRIP + 4.0,
+            );
+            let clip = painter.with_clip_rect(list_rect.shrink(2.0));
+            clip.add(
+                egui::epaint::TextShape::new(pos, galley, ws.text)
+                    .with_angle(std::f32::consts::FRAC_PI_2),
+            );
+        }
+        let hovered_long = hover && ui.input(|i| i.pointer.time_since_last_movement()) > 0.15;
+        if block.clone().interact(Sense::click()).clicked() || hovered_long {
+            peek = true;
+        }
+        if hover {
+            ctx.request_repaint_after(std::time::Duration::from_millis(160));
+        }
+        block.on_hover_cursor(egui::CursorIcon::PointingHand);
+    } else {
+        {
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect.shrink(4.0)).id_salt(id.with("list")));
+            ui.set_clip_rect(list_rect.shrink(1.0).intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical().id_salt(id.with("scroll")).auto_shrink(false).show(&mut ui, |ui| chose = list(ui));
+        }
+        // A peek ends when the pointer leaves the list (or on a pick).
+        let inside = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| list_rect.expand(6.0).contains(p));
+        if peek && (chose || (!inside && t_fold < 0.05)) {
+            peek = false;
+        }
+    }
+    if chose {
+        peek = false;
+    }
+    ui.data_mut(|d| d.insert_temp(id, peek));
+}
+
+/// Sections (a heading and its lines) flowed into as many columns of at
+/// least `min_col` as fit, top to bottom then left to right, each
+/// section kept whole.
+pub fn flow_sections(ui: &mut Ui, sections: &[(String, Vec<String>)], min_col: f32) {
+    let ws = theme::ws(ui);
+    let width = ui.available_width();
+    let cols = ((width + GAP * 2.0) / (min_col + GAP * 2.0))
+        .floor()
+        .max(1.0) as usize;
+    let total: usize = sections.iter().map(|(_, l)| l.len() + 1).sum();
+    let per = total.div_ceil(cols).max(1);
+    let mut columns: Vec<Vec<&(String, Vec<String>)>> = vec![Vec::new(); cols];
+    let (mut c, mut used) = (0, 0);
+    for s in sections {
+        let n = s.1.len() + 1;
+        if used > 0 && used + n > per && c + 1 < cols {
+            c += 1;
+            used = 0;
+        }
+        columns[c].push(s);
+        used += n;
+    }
+    // A little short of the room, so the columns never widen the window.
+    let col_w = ((width - 2.0 - GAP * 2.0 * (cols as f32 - 1.0)) / cols as f32).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP * 2.0;
+        for col in columns {
+            ui.allocate_ui_with_layout(
+                egui::vec2(col_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(col_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (head, lines) in col {
+                        ui.label(super::widgets::overline(head, &ws));
+                        for l in lines {
+                            ui.add(
+                                egui::Label::new(RichText::new(l).size(12.5).color(ws.text)).wrap(),
+                            );
+                        }
+                        ui.add_space(6.0);
+                    }
+                },
+            );
+        }
+    });
 }

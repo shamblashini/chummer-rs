@@ -168,7 +168,7 @@ pub struct GmScreen {
     adhoc: (String, i32, u32),
     award: AwardForm,
     damage: DamageForm,
-    kit: Option<KitForm>,
+    pub(crate) kit: Option<KitForm>,
     critter: Option<crate::gm_ui::CritterWizard>,
     /// New character for the campaign (Add → New character).
     wizard: Option<crate::wizard::Wizard>,
