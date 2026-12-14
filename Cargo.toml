@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/chummer-brand", "crates/chummer-core", "crates/chummer-gui", "crates/chummer-cli", "crates/chummer-net", "crates/chummer-sync", "crates/chummer-authority", "crates/chummer-bench"]
 
 [workspace.package]
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/shamblashini/chummer-rs"

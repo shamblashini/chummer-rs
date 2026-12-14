@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "chummer-authority"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "anyhow",
  "chummer-brand",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "chummer-bench"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "anyhow",
  "chummer-core",
@@ -680,11 +680,11 @@ dependencies = [
 
 [[package]]
 name = "chummer-brand"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 
 [[package]]
 name = "chummer-cli"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "anyhow",
  "chummer-core",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "chummer-core"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "blake3",
  "chummer-brand",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "chummer-gui"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "anyhow",
  "chummer-bench",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "chummer-net"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "blake3",
  "chummer-brand",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "chummer-sync"
-version = "0.8.0-delta.1"
+version = "0.8.0-delta.2"
 dependencies = [
  "anyhow",
  "axum",
