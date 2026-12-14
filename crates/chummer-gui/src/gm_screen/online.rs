@@ -206,6 +206,8 @@ pub struct GmOnline {
     /// Members whose character the server has had: when one goes from
     /// it (its player took it out), it leaves the campaign here too.
     on_server: std::collections::BTreeSet<MemberId>,
+    /// The campaign rules last sent to the server (`Some(None)`: none).
+    rules_sent: Option<Option<msg::CampaignRules>>,
 }
 
 impl GmScreen {
@@ -229,7 +231,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, on_server: Default::default() });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, on_server: Default::default(), rules_sent: None });
         self.online_docs(engine, views);
         Ok(())
     }
@@ -430,6 +432,21 @@ impl GmScreen {
                         }
                     }
                 }
+            }
+        }
+        // The campaign's rules changed here (or were never sent): its
+        // preset first, then the rules.
+        {
+            let want = (!self.campaign.default_settings.is_empty()).then(|| msg::CampaignRules { preset: self.campaign.default_settings.clone(), required: self.campaign.settings_required });
+            let o = self.online.as_mut().expect("online");
+            if o.rules_sent.as_ref() != Some(&want) && o.session.is_online() {
+                if let Some(r) = &want {
+                    if let Some(p) = preset_doc(engine, &r.preset) {
+                        o.session.admin_now(AdminRequest::SetPresets(vec![p]));
+                    }
+                }
+                o.session.admin_now(AdminRequest::SetRules(want.clone()));
+                o.rules_sent = Some(want);
             }
         }
         // The roster changed here: tell the server.
@@ -886,6 +903,13 @@ impl GmScreen {
 
 /// The GM's own presets (not built-ins) the characters use, for the
 /// server.
+/// A settings preset to share (`None`: a built-in, which everyone has).
+pub(crate) fn preset_doc(engine: &Engine, key: &str) -> Option<SharedPreset> {
+    let lib = engine.settings();
+    let p = lib.find(key)?;
+    (!p.is_builtin()).then(|| SharedPreset { key: p.key(), name: p.name(), hash: p.content_hash(), xml: Some(p.raw.to_xml_string()) })
+}
+
 pub(crate) fn presets_for<'a>(engine: &Engine, chars: impl Iterator<Item = &'a Character>) -> Vec<SharedPreset> {
     let lib = engine.settings();
     let mut out: Vec<SharedPreset> = Vec::new();

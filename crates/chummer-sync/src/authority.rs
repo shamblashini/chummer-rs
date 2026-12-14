@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::feed;
 use crate::invites::{Claim, Invite};
-use crate::msg::{
+use crate::msg::{CampaignRules, 
     Accepted, Ack, Audience, CharacterId, CharacterInfo, ChatBody, ChatLine, ChatPost, Entry, FeedEntry, GmState, Hash, Have, InviteInfo, MemberInfo, MemberState, Membership, Op, OpId,
     PresetHash, Push, PushBody, RejectedOp, ResyncRequest, RollId, RollReport, ServerMessage, SharedPreset, SubmitBatch, TableRoll,
 };
@@ -363,6 +363,8 @@ pub struct Authority {
     /// The last roll `seq` each member has been sent.
     roll_cursor: BTreeMap<EndpointId, u64>,
     roll_settings: RollSettings,
+    /// The campaign's rules (its settings preset).
+    rules: Option<CampaignRules>,
     /// Rolls taken since [`Authority::take_rolled`] (for the journal).
     rolled: Vec<TableRoll>,
     /// The chat, oldest first, the last `seq` given out, the post ids
@@ -416,6 +418,7 @@ impl Authority {
             roll_seen_set: Default::default(),
             roll_cursor: BTreeMap::new(),
             roll_settings: RollSettings::default(),
+            rules: None,
             rolled: Vec::new(),
             chat: VecDeque::new(),
             chat_seq: 0,
@@ -719,7 +722,7 @@ impl Authority {
                 SharedPreset { xml: if same { None } else { d.xml.clone() }, ..d.clone() }
             })
             .collect();
-        Some(Membership { campaign: self.campaign, campaign_name: self.name.clone(), you: *peer, role, label, members: self.member_infos(), characters, presets })
+        Some(Membership { campaign: self.campaign, campaign_name: self.name.clone(), you: *peer, role, label, members: self.member_infos(), characters, presets, rules: self.rules.clone() })
     }
 
     // ----- settings presets -----
@@ -743,8 +746,10 @@ impl Authority {
     fn wanted_presets(&self, peer: &EndpointId) -> Vec<&SharedPreset> {
         let Some(lib) = &self.presets else { return Vec::new() };
         let mut out: Vec<&SharedPreset> = Vec::new();
-        for id in self.visible(peer) {
-            let Some(p) = lib.find(&self.chars[&id].ch.field("settings")) else { continue };
+        // The campaign's rules first: players make characters with it.
+        let rules = self.rules.as_ref().map(|r| r.preset.clone());
+        for key in rules.into_iter().chain(self.visible(peer).into_iter().map(|id| self.chars[&id].ch.field("settings"))) {
+            let Some(p) = lib.find(&key) else { continue };
             if let Some(d) = self.preset_docs.get(&p.key()) {
                 if !out.iter().any(|o| o.key == d.key) {
                     out.push(d);
@@ -798,7 +803,11 @@ impl Authority {
     pub fn add_character(&mut self, id: CharacterId, owner: Option<EndpointId>, ch: Character) -> Result<Vec<EndpointId>, command::RestoreError> {
         // `restore(snapshot(ch))` without the compression (seconds for a
         // character with big mugshots): the same canonical text, parsed.
-        let ch = Character::from_str(&command::canonical(&ch)).map_err(command::RestoreError::Load)?;
+        let mut ch = Character::from_str(&command::canonical(&ch)).map_err(command::RestoreError::Load)?;
+        // Required campaign rules apply to every character brought in.
+        if let Some(r) = self.rules.as_ref().filter(|r| r.required) {
+            ch.set_field("settings", r.preset.clone());
+        }
         let name = ch.display_name();
         self.chars.insert(id.clone(), CharState::new(name, owner, ch));
         self.delivered.retain(|(_, c), _| *c != id);
@@ -862,6 +871,12 @@ impl Authority {
     // ----- applying -----
 
     fn run_op(&mut self, engine: &Engine, id: &CharacterId, author: EndpointId, op: &Op, rebased: bool) -> Outcome {
+        // Required campaign rules: a player does not switch away from them.
+        if let (Some(r), command::Command::SwitchSettings { key }) = (self.rules.as_ref().filter(|r| r.required), &op.env.cmd) {
+            if *key != r.preset && self.role(&author) != Some(Role::Gm) {
+                return Outcome::Rejected(RejectedOp { op: op.id, reason: format!("this campaign's characters use the GM's settings ({})", r.preset), confirm: false });
+            }
+        }
         let members = self.member_infos();
         let c = self.chars.get_mut(id).expect("checked by the caller");
         if let Some(o) = c.seen.get(&op.id) {
@@ -1167,6 +1182,22 @@ impl Authority {
     }
 
     /// Who sees which rolls from now on (the campaign file's settings).
+    /// The campaign's rules (`None`: none). Returns the characters that
+    /// required rules must switch (the caller switches them with a
+    /// command, so the change is logged and reaches everyone).
+    pub fn set_rules(&mut self, rules: Option<CampaignRules>) -> Vec<CharacterId> {
+        self.rules = rules.filter(|r| !r.preset.trim().is_empty());
+        self.membership_rev += 1;
+        match self.rules.as_ref().filter(|r| r.required) {
+            Some(r) => self.chars.iter().filter(|(_, c)| c.ch.field("settings") != r.preset).map(|(id, _)| id.clone()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn rules(&self) -> Option<&CampaignRules> {
+        self.rules.as_ref()
+    }
+
     pub fn set_roll_settings(&mut self, s: RollSettings) {
         self.roll_settings = s;
     }
@@ -1697,6 +1728,7 @@ impl Authority {
             roll_seen: self.roll_seen.iter().copied().collect(),
             roll_cursor: self.roll_cursor.iter().map(|(k, v)| (*k, *v)).collect(),
             roll_settings: self.roll_settings,
+            rules: self.rules.clone(),
             chat: self.chat.iter().cloned().collect(),
             chat_seq: self.chat_seq,
             chat_seen: self.chat_seen.iter().copied().collect(),
@@ -1760,6 +1792,7 @@ impl Authority {
             roll_seen: f.roll_seen.into(),
             roll_cursor: f.roll_cursor.into_iter().collect(),
             roll_settings: f.roll_settings,
+            rules: f.rules,
             rolled: Vec::new(),
             chat: f.chat.into(),
             chat_seq: f.chat_seq,
@@ -1824,6 +1857,9 @@ struct AuthorityFile {
     roll_seen: Vec<RollId>,
     roll_cursor: Vec<(EndpointId, u64)>,
     roll_settings: RollSettings,
+    /// Since format 7 (older files have none).
+    #[serde(default)]
+    rules: Option<CampaignRules>,
     chat: Vec<ChatLine>,
     chat_seq: u64,
     chat_seen: Vec<RollId>,

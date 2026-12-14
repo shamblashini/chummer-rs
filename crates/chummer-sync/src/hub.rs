@@ -592,6 +592,17 @@ impl CampaignHub {
                     (AdminReply::Done, everyone())
                 }
                 AdminRequest::State => (AdminReply::Done, Vec::new()),
+                AdminRequest::SetRules(rules) => {
+                    let key = rules.as_ref().map(|r| r.preset.clone()).unwrap_or_default();
+                    let mut notify = everyone();
+                    for id in a.set_rules(rules) {
+                        let env = chummer_core::command::Envelope::new(chummer_core::command::Command::SwitchSettings { key: key.clone() }, now_secs(), now_secs() as i64 * 1000, "");
+                        if let Ok(l) = a.apply_envelope_by(&self.engine, &id, env, peer) {
+                            notify.extend(l.notify);
+                        }
+                    }
+                    (AdminReply::Done, notify)
+                }
             })
         })();
         self.authority().gm_changed();

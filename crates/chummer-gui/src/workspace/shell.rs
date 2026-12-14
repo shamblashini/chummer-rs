@@ -1353,6 +1353,21 @@ impl App {
 
     // ----- palette and commands -----
 
+    /// The books the character in front may use, for the palette.
+    fn ws_palette_books(&self) -> Option<crate::workspace::palette::Books> {
+        let v = &self.views[self.current()?];
+        let settings = self.engine.settings();
+        let preset = settings.find(&v.ch().field("settings"))?;
+        let names: std::collections::HashMap<String, String> = self
+            .engine
+            .store
+            .doc("books.xml")
+            .ok()
+            .map(|d| d.child("books").map(|b| b.children_named("book").map(|k| (k.get("code"), k.get("name"))).collect()).unwrap_or_default())
+            .unwrap_or_default();
+        Some(crate::workspace::palette::Books { who: v.doc().display_name(), enabled: preset.books().into_iter().collect(), names })
+    }
+
     fn ws_palette(&mut self, ctx: &egui::Context) {
         if !self.ws.palette.open {
             return;
@@ -1367,6 +1382,7 @@ impl App {
             crate::bg::spawn(ctx, PALETTE_INDEX, self.lang.tr("Indexing game data…"), move || crate::trace::time("palette index build", || palette::record_entries(&engine.store, &lang)));
         }
         let entries = crate::trace::time("palette entries", || self.ws_entries());
+        self.ws.palette.books = self.ws_palette_books();
         let picked = self.ws.palette.ui(ctx, &entries, &self.lang);
         if self.ws.palette.wants_records() {
             ctx.request_repaint();
@@ -1454,6 +1470,14 @@ impl App {
                 }
             }
             Target::Record { kind, index } => {
+                // From a book the character in front cannot use: say how.
+                let picked_entry = self.ws.palette.books.as_ref().and_then(|b| {
+                    let rec = crate::workspace::palette::Entry { kind: crate::workspace::palette::Kind::Record, hint: self.ws.palette.last_hint.clone(), ..crate::workspace::palette::Entry::blank() };
+                    b.outside(&rec).map(|book| (b.who.clone(), book))
+                });
+                if let Some((who, book)) = picked_entry {
+                    self.status = Some((self.lang.tr_fmt("This is from {0}, which {1}'s settings do not enable, so the menus do not offer it. Turn the book on in Character Settings → Sourcebooks (or use a settings file that has it).", &[&book, &who]), true));
+                }
                 self.home = Some(Home::MasterIndex);
                 self.ws.home = Some(Section::DataBrowser);
                 self.browser.show_record(&self.engine.store, kind, index);

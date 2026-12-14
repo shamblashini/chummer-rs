@@ -18,7 +18,7 @@ use chummer_net::client::Connection;
 use chummer_net::invite::{CampaignId, InviteLink, Role, ServerUrl};
 use chummer_net::wire::{DenyReason, ServerReply, ServerRequest};
 use chummer_net::{NetError, SecretKey};
-use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody, RollAsk, SharedPreset};
+use chummer_sync::msg::{AdminReply, AdminRequest, CampaignRules, ChatBody, RollAsk, SharedPreset};
 use chummer_sync::server::Server;
 use chummer_sync::{CharacterId, Event, PlayerConfig, PlayerSession, SyncMode};
 
@@ -206,6 +206,16 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     admin(&bob, AdminRequest::SetPresets(vec![preset("<settings><name>Bob's rules</name></settings>")])).await?;
     assert!(admin(&bob, AdminRequest::SetPresets(vec![preset("<settings><name>Other</name></settings>")])).await.is_err(), "the same name with other rules");
     admin(&gm, AdminRequest::SetPresets(vec![preset("<settings><name>GM's</name></settings>")])).await?;
+    // Required campaign rules: characters switch to them, and players
+    // cannot switch away.
+    admin(&gm, AdminRequest::SetRules(Some(CampaignRules { preset: "bob-rules.xml".into(), required: true }))).await?;
+    until("Bob to see the rules", || bob.replica().membership().is_some_and(|m| m.rules.as_ref().is_some_and(|r| r.required))).await?;
+    until("his character on them", || bob.replica().character(&own).is_some_and(|c| c.field("settings") == "bob-rules.xml")).await?;
+    assert!(bob.edit_now(&own, Command::SwitchSettings { key: "Standard.xml".into() }).is_err() || {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        bob.replica().character(&own).is_some_and(|c| c.field("settings") == "bob-rules.xml")
+    }, "the server refuses switching away");
+    admin(&gm, AdminRequest::SetRules(None)).await?;
     // ... and takes it out again (but nobody else's).
     assert!(admin(&bob, AdminRequest::RemoveCharacter(pc.clone())).await.is_err(), "not Anna's");
     admin(&bob, AdminRequest::RemoveCharacter(own.clone())).await?;

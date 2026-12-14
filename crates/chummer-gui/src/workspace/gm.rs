@@ -526,7 +526,11 @@ impl GmScreen {
                     ui.add_space(10.0);
                     match self.page {
                         GmPage::Table => {}
-                        GmPage::Players => self.ws_players(ui, env),
+                        GmPage::Players => {
+                            self.ws_rules(ui, env);
+                            ui.add_space(14.0);
+                            self.ws_players(ui, env);
+                        }
                         GmPage::Activity => self.ws_activity(ui, env),
                         GmPage::Notes => {
                             ui.label(widgets::overline(&lang.tr("GM award"), &ws));
@@ -662,6 +666,39 @@ impl GmScreen {
                 }
             }
         }
+    }
+
+    /// The campaign's rules: the settings preset (books, house rules) its
+    /// characters are made with, and whether every character must use it.
+    fn ws_rules(&mut self, ui: &mut egui::Ui, env: &mut Env) {
+        let ws = theme::ws(ui);
+        let lang = env.lang;
+        widgets::card(&ws, None).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(widgets::text(lang.tr("Campaign rules"), widgets::Role::Title, ws.text));
+            ui.label(widgets::text(lang.tr("The settings (sourcebooks, house rules) the campaign's characters are made with. Online, they reach the players with the campaign."), widgets::Role::Caption, ws.muted));
+            let current = if self.campaign.default_settings.is_empty() {
+                lang.tr("None (the wizard's first)")
+            } else {
+                chummer_core::chargen::creation_presets(env.engine).into_iter().find(|p| p.key() == self.campaign.default_settings).map_or_else(|| self.campaign.default_settings.clone(), |p| crate::ruleset_ui::preset_label(&p, lang))
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let r = widgets::button(ui, Some(icons::BOOKS), &current, Look::Secondary, controls::H).on_hover_text(lang.tr("Choose the campaign's settings"));
+                let engine = env.engine.clone();
+                egui::Popup::menu(&r).show(|ui| {
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| self.default_settings_menu(ui, &engine, lang));
+                });
+            });
+            ui.add_enabled_ui(!self.campaign.default_settings.is_empty(), |ui| {
+                let mut req = self.campaign.settings_required;
+                if widgets::check(ui, &mut req, &lang.tr("Required for every character")).on_hover_text(lang.tr("Every character in the campaign uses these settings: characters players bring are switched to them, and they cannot switch away.")).changed() {
+                    self.campaign.settings_required = req;
+                    self.dirty = true;
+                }
+            });
+        });
     }
 
     /// The campaign's settings preset for new characters (the wizards

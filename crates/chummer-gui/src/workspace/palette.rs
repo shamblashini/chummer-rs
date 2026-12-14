@@ -235,6 +235,13 @@ pub struct Entry {
     pub target: Target,
 }
 
+impl Entry {
+    /// An entry with nothing in it (for building one field by field).
+    pub fn blank() -> Entry {
+        Entry { kind: Kind::Command, icon: "", title: String::new(), detail: String::new(), hint: String::new(), keywords: String::new(), enabled: true, target: Target::Command(Cmd::Save) }
+    }
+}
+
 /// How well `text` matches the search: `None` when some word is
 /// missing, else lower is better (whole-text prefix, then a word starting
 /// with the first search word, then anywhere; earlier is better).
@@ -325,6 +332,30 @@ pub struct Palette {
     records: Option<Arc<Vec<Entry>>>,
     /// The last search: (query, number of entries) → results.
     cache: Option<((String, usize), Vec<Entry>)>,
+    /// The character in front: its name, its settings' books and every
+    /// book's name by code. Game-data results from other books say so.
+    pub books: Option<Books>,
+    /// The hint of the entry picked last (a record's book code).
+    pub last_hint: String,
+}
+
+/// What the character in front may use (see [`Palette::books`]).
+#[derive(Debug, Clone, Default)]
+pub struct Books {
+    pub who: String,
+    pub enabled: std::collections::HashSet<String>,
+    pub names: std::collections::HashMap<String, String>,
+}
+
+impl Books {
+    /// The book a record comes from, when the character's settings do not
+    /// enable it ("Run Faster").
+    pub fn outside(&self, e: &Entry) -> Option<String> {
+        if e.kind != Kind::Record || e.hint.is_empty() || self.enabled.contains(&e.hint) {
+            return None;
+        }
+        Some(self.names.get(&e.hint).cloned().unwrap_or_else(|| e.hint.clone()))
+    }
 }
 
 /// Searches shorter than this skip the game data.
@@ -434,7 +465,10 @@ impl Palette {
                     self.selected += 1;
                 }
                 if enter {
-                    picked = results.get(self.selected).filter(|e| e.enabled).map(|e| e.target.clone());
+                    if let Some(e) = results.get(self.selected).filter(|e| e.enabled) {
+                        self.last_hint = e.hint.clone();
+                        picked = Some(e.target.clone());
+                    }
                 }
                 let rule = |ui: &mut egui::Ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
@@ -452,11 +486,25 @@ impl Palette {
                 }
                 egui::ScrollArea::vertical().max_height(ROW * 8.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (i, e) in results.iter().enumerate() {
+                        // Game data from a book the character cannot use:
+                        // said, so it does not look missing from the menus.
+                        let marked = self.books.as_ref().and_then(|b| b.outside(e).map(|book| (b.who.clone(), book)));
+                        let shown;
+                        let e = match marked {
+                            Some((who, book)) => {
+                                let mut m = e.clone();
+                                m.detail = format!("{} · {}", m.detail, lang.tr_fmt("not in {0}'s books ({1})", &[&who, &book]));
+                                shown = m;
+                                &shown
+                            }
+                            None => e,
+                        };
                         let resp = row(ui, e, i == self.selected, width);
                         if i == self.selected && moved {
                             resp.scroll_to_me(None);
                         }
                         if resp.clicked() && e.enabled {
+                            self.last_hint = e.hint.clone();
                             picked = Some(e.target.clone());
                         }
                         if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {

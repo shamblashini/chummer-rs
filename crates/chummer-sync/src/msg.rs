@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 /// commands changed (`SetSpecialization`). 7: authority servers (the
 /// invite's member key in `Join`, no mail), chat, roll requests, the GM's
 /// administration, history.
-pub const SYNC_VERSION: u8 = 7;
+pub const SYNC_VERSION: u8 = 8;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -337,8 +337,23 @@ pub struct Membership {
     pub label: String,
     pub members: Vec<MemberInfo>,
     pub characters: Vec<CharacterInfo>,
-    /// The presets of the characters in `characters`, by key.
+    /// The presets of the characters in `characters`, by key (and the
+    /// campaign's rules preset).
     pub presets: Vec<SharedPreset>,
+    /// The campaign's rules: the settings preset its characters use.
+    #[serde(default)]
+    pub rules: Option<CampaignRules>,
+}
+
+/// The settings preset (house rules) of a campaign: new characters are
+/// made with it; `required`: every character in the campaign uses it
+/// (the server sets it on characters brought in, and refuses switching
+/// away from it).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CampaignRules {
+    /// The preset's key (a character's `<settings>`).
+    pub preset: String,
+    pub required: bool,
 }
 
 /// One line of the activity feed: "<author>: <text>".
@@ -495,6 +510,9 @@ pub enum AdminRequest {
     SetPresets(Vec<SharedPreset>),
     /// Asks for [`ServerMessage::GmState`] now.
     State,
+    /// The campaign's rules (`None`: none). Send its preset first
+    /// ([`AdminRequest::SetPresets`]).
+    SetRules(Option<CampaignRules>),
 }
 
 /// The answer to an [`AdminRequest`].

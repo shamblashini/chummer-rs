@@ -406,7 +406,24 @@ impl App {
 
     /// Sends a copy of `ch` to joined campaign `i` as the player's own;
     /// its tab opens once the server has it.
+    /// Joined campaign `i`'s rules (its settings preset), as the server
+    /// said.
+    pub(crate) fn joined_rules(&self, i: usize) -> Option<chummer_sync::msg::CampaignRules> {
+        self.online.joined.get(i)?.session.try_replica()?.membership()?.rules.clone()
+    }
+
     pub(crate) fn bring_to(&mut self, i: usize, ch: &chummer_core::character::Character) {
+        // Required campaign rules: the copy uses them (the server would
+        // switch it anyway).
+        let mut ch = ch.clone();
+        let switched = match self.joined_rules(i).filter(|r| r.required && ch.field("settings") != r.preset) {
+            Some(r) => {
+                ch.set_field("settings", r.preset.clone());
+                true
+            }
+            None => false,
+        };
+        let ch = &ch;
         let me = match self.online.secret() {
             Ok(k) => k.public(),
             Err(e) => {
@@ -432,7 +449,9 @@ impl App {
             .find(&ch.field("settings"))
             .map(|s| self.engine.enabled_custom_data(s).into_iter().filter(|d| own_dir.as_ref().is_some_and(|o| d.path.starts_with(o))).map(|d| d.name.clone()).collect())
             .unwrap_or_default();
-        self.status = Some(if mine.is_empty() {
+        self.status = Some(if switched {
+            (self.lang.tr_fmt("{0} is on its way to {1}, switched to the campaign's settings (the GM requires them).", &[&ch.display_name(), &c.name()]), false)
+        } else if mine.is_empty() {
             (self.lang.tr_fmt("{0} is on its way to {1}; its tab opens once the server has it.", &[&ch.display_name(), &c.name()]), false)
         } else {
             (self.lang.tr_fmt("{0} is on its way to {1}, but it uses your own custom data ({2}): the campaign's server does not have it, so it calculates without it.", &[&ch.display_name(), &c.name(), &mine.join(", ")]), true)
@@ -514,7 +533,11 @@ impl App {
         let i = form.campaign;
         if new {
             self.ws.bring_new = Some(self.online.joined[i].key.clone());
-            self.wizard = Some(crate::wizard::Wizard::new());
+            // Made with the campaign's rules, when it has some.
+            self.wizard = Some(match self.joined_rules(i) {
+                Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset),
+                None => crate::wizard::Wizard::new(),
+            });
             return;
         }
         match pick {

@@ -396,6 +396,10 @@ pub struct Campaign {
     /// start with; empty for none. Online, the preset reaches the players
     /// with their characters.
     pub default_settings: String,
+    /// Every character of the campaign uses [`Campaign::default_settings`]
+    /// (online, the server holds the players' characters to it too).
+    #[serde(default)]
+    pub settings_required: bool,
     /// The authority server the campaign runs on, once it is online.
     pub server: Option<ServerLink>,
 }
