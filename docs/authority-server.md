@@ -111,11 +111,35 @@ Everything is in its data folder (`/data` in the container):
 | `campaigns/<id>/campaign.authority` | A campaign: its characters, members, invites, rolls, chat. Saved every couple of seconds. |
 | `campaigns/<id>/campaign.authority.journal` | Changes since that save, written before anyone is told (a crash loses nothing). |
 | `campaigns/<id>/history/` | Every change to every character, for good, with a snapshot every 100 versions. |
-| `settings/` | The GMs' settings presets (house rules), uploaded by the app. |
+| `settings/` | The settings presets (house rules) the campaigns' characters use: the GM's, and those of characters players bring (a player only adds new ones; the same name with other rules is refused). |
 | `deleted/` | Campaigns deleted from the app; remove them yourself. |
 
-Back it up like any data folder. The server's operator can read
-everything in it: run it yourself, or where you trust whoever runs it.
+The server's operator can read everything in it: run it yourself, or
+where you trust whoever runs it.
+
+### Backups and exports
+
+- `chummer-authority backup --out /backups` copies the whole folder
+  into a new dated folder (`chummer-authority-backup-2026-12-14-…`).
+  It works while the server runs. The copy holds the admins' and
+  invites' keys: keep it private. To restore, stop the server and put
+  the copy back as its data folder. In the container:
+  `docker compose exec chummer-authority chummer-authority backup --data /data --out /data-backups`
+  with a volume for `/data-backups`.
+- `chummer-authority export --campaign "Seattle 2080" --out DIR` writes
+  every character of a campaign, as it is now, as a `.chumrs` file
+  (chummer-rs opens them, and converts them to Chummer5a's `.chum5`).
+- In the app, a player saves a copy of their character in a campaign
+  with the download button on the campaign's page.
+
+### Upgrades
+
+The server's files are MessagePack with named fields: a newer server
+reads an older server's files (fields added since take their default)
+and writes them back in its own form. The files of 0.8.0-delta.1 (the
+first delta release) are read and upgraded on the first start,
+history included. Make a backup before upgrading anyway: going back to
+an older server after an upgrade is not supported.
 
 ## Security
 
@@ -136,6 +160,8 @@ everything in it: run it yourself, or where you trust whoever runs it.
 chummer-authority serve [--listen 0.0.0.0:7470] [--data DIR] [--setup-key KEY]
 chummer-authority setup-key [--data DIR] [--new]
 chummer-authority status [--data DIR]
+chummer-authority backup [--data DIR] [--out DIR]
+chummer-authority export --campaign ID|NAME --out DIR [--data DIR]
 ```
 
 Environment variables: `CHUMMER_LISTEN`, `CHUMMER_DATA`,

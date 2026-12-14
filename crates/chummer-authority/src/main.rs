@@ -9,6 +9,8 @@
 //! chummer-authority serve [--listen 0.0.0.0:7470] [--data DIR] [--setup-key KEY]
 //! chummer-authority setup-key [--data DIR] [--new]
 //! chummer-authority status [--data DIR]
+//! chummer-authority backup [--data DIR] [--out DIR]
+//! chummer-authority export --campaign ID|NAME --out DIR [--data DIR]
 //! ```
 //!
 //! The setup key is printed on the first start (and kept in
@@ -59,6 +61,60 @@ enum Cmd {
         #[command(flatten)]
         data: Data,
     },
+    /// Copy the whole data folder (campaigns, history, keys) into a new
+    /// dated folder. Safe while the server runs: files are replaced
+    /// whole, and a log's last record cut off mid-write is skipped when
+    /// read back. The copy holds the admins' and invites' keys: keep it
+    /// private.
+    Backup {
+        #[command(flatten)]
+        data: Data,
+        /// Where the dated folder goes (default: the current folder).
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
+    /// Write every character of a campaign, as it is now, as a .chumrs
+    /// file (chummer-rs opens them; they convert to Chummer5a's .chum5).
+    Export {
+        #[command(flatten)]
+        data: Data,
+        /// The campaign: its id or its name.
+        #[arg(long)]
+        campaign: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+/// Copies folder `from` into `to` (made), every file and subfolder.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
+    std::fs::create_dir_all(to)?;
+    let mut n = 0;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            n += copy_dir(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), &target)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// A file name for `name` (no path separators), unique in `taken`.
+fn file_name(name: &str, taken: &mut Vec<String>) -> String {
+    let clean: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let base = if clean.trim().is_empty() { "character".to_owned() } else { clean.trim().to_owned() };
+    let mut out = base.clone();
+    let mut k = 2;
+    while taken.contains(&out) {
+        out = format!("{base} {k}");
+        k += 1;
+    }
+    taken.push(out.clone());
+    out
 }
 
 #[derive(clap::Args)]
@@ -142,6 +198,38 @@ async fn main() -> Result<()> {
                 println!("Campaign {} \"{}\": {} character(s), {} player(s)", sum.id, sum.name, sum.characters, sum.players);
             }
         }
+        Cmd::Backup { data, out } => {
+            let dir = data.dir()?;
+            anyhow::ensure!(dir.is_dir(), "no server folder at {}", dir.display());
+            let stamp = chummer_core::chargen::iso_from_unix(chummer_core::campaign::now_ms() / 1000).replace([':', 'T'], "-");
+            let target = out.join(format!("chummer-authority-backup-{stamp}"));
+            anyhow::ensure!(!target.starts_with(&dir), "the backup cannot go inside the server folder");
+            let n = copy_dir(&dir, &target).with_context(|| format!("could not copy into {}", target.display()))?;
+            println!("Copied {n} file(s) to {}", target.display());
+        }
+        Cmd::Export { data, campaign, out } => {
+            let dir = data.dir()?;
+            let e = engine(&dir)?;
+            let s = Server::open(&dir, e.clone(), None)?;
+            let hub = s
+                .campaigns()
+                .into_iter()
+                .find(|c| {
+                    let sum = c.summary();
+                    sum.id.to_string() == campaign || sum.name.eq_ignore_ascii_case(&campaign)
+                })
+                .with_context(|| format!("no campaign \"{campaign}\" (`status` lists them)"))?;
+            std::fs::create_dir_all(&out)?;
+            let a = hub.authority();
+            let mut taken = Vec::new();
+            for id in a.characters().cloned().collect::<Vec<_>>() {
+                let Some(ch) = a.character(&id) else { continue };
+                let mut ch = ch.clone();
+                let path = out.join(format!("{}.{}", file_name(&ch.display_name(), &mut taken), chummer_core::chumrs::EXTENSION));
+                e.save(&mut ch, &path).with_context(|| format!("could not write {}", path.display()))?;
+                println!("{}", path.display());
+            }
+        }
     }
     Ok(())
 }
@@ -163,6 +251,8 @@ mod tests {
         let a = Args::try_parse_from(["chummer-authority", "serve", "--listen", "127.0.0.1:9000", "--data", "/d"]).unwrap();
         assert!(matches!(a.cmd, Cmd::Serve { listen, .. } if listen.port() == 9000));
         assert!(Args::try_parse_from(["chummer-authority", "setup-key", "--new"]).is_ok());
+        assert!(Args::try_parse_from(["chummer-authority", "export", "--campaign", "Seattle", "--out", "/tmp/x"]).is_ok());
+        assert!(Args::try_parse_from(["chummer-authority", "backup"]).is_ok());
     }
 
     #[test]

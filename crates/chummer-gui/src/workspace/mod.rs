@@ -262,6 +262,8 @@ pub struct Workspace {
     pub bring: Option<home::BringForm>,
     /// The campaign (key) a character being made goes to when done.
     pub bring_new: Option<String>,
+    /// The character a Save a copy dialog is for (campaign, id).
+    pub save_copy: Option<(usize, chummer_sync::CharacterId)>,
     /// Leave was clicked once in this joined campaign's menu.
     pub leave_sure: Option<u64>,
     /// A character brought into a campaign, opened once it arrives.

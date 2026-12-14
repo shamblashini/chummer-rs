@@ -51,9 +51,14 @@ pub struct HomeState {
     remove: Option<chummer_sync::CharacterId>,
 }
 
+/// The Save a copy file dialog (`bg`).
+const SAVE_COPY_DIALOG: &str = "dialog:save-copy";
+
 /// What the joined campaign's page asked for.
 enum JoinedDo {
     Bring,
+    /// Save a copy of this character to a file.
+    SaveCopy(chummer_sync::CharacterId, String),
     ConfirmRemove(chummer_sync::CharacterId),
     Remove(chummer_sync::CharacterId),
 }
@@ -261,6 +266,9 @@ impl App {
                                     if widgets::button(ui, Some(icons::TRASH), &text, if sure { Look::Outline } else { Look::Ghost }, 24.0).on_hover_text(lang.tr("Take this character out of the campaign (for good)")).clicked() {
                                         act = Some(if sure { JoinedDo::Remove(id.clone()) } else { JoinedDo::ConfirmRemove(id.clone()) });
                                     }
+                                    if widgets::icon_button(ui, icons::DOWNLOAD_SIMPLE, 24.0).on_hover_text(lang.tr("Save a copy to a file (as it is on the server now)")).clicked() {
+                                        act = Some(JoinedDo::SaveCopy(id.clone(), name.clone()));
+                                    }
                                     if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &lang.tr("Open"), Look::Primary, 24.0).clicked() {
                                         todo.push(Do::Player(i, id.clone()));
                                     }
@@ -271,7 +279,23 @@ impl App {
                 });
             });
         });
+        // A copy's file picked: written from the campaign's copy now.
+        if let Some(Some(path)) = crate::bg::take::<Option<PathBuf>>(SAVE_COPY_DIALOG) {
+            if let Some((ci, id)) = self.ws.save_copy.take() {
+                let ch = self.online.joined.get(ci).and_then(|c| c.session.try_replica().and_then(|r| r.character(&id).cloned()));
+                match ch.map(|mut ch| self.engine.save(&mut ch, &path)) {
+                    Some(Ok(())) => self.status = Some((self.lang.tr_fmt("Saved a copy to {0}", &[&path.display()]), false)),
+                    Some(Err(e)) => self.status = Some((format!("{}: {e}", path.display()), true)),
+                    None => self.status = Some((self.lang.tr("The character is not here yet; try again in a moment."), true)),
+                }
+            }
+        }
         match act {
+            Some(JoinedDo::SaveCopy(id, name)) => {
+                self.ws.save_copy = Some((i, id));
+                let file = format!("{name}.{}", chummer_core::chumrs::EXTENSION);
+                crate::bg::dialog(ctx, SAVE_COPY_DIALOG, move || rfd::FileDialog::new().add_filter("chummer-rs character", &[chummer_core::chumrs::EXTENSION]).set_file_name(file).save_file());
+            }
             Some(JoinedDo::Bring) => self.ws.bring = Some(BringForm { campaign: i, search: String::new() }),
             Some(JoinedDo::ConfirmRemove(id)) => self.ws.home_page.remove = Some(id),
             Some(JoinedDo::Remove(id)) => {
@@ -392,10 +416,27 @@ impl App {
         };
         let Some(c) = self.online.joined.get(i) else { return };
         let id = chummer_sync::CharacterId::new(chummer_core::campaign::MemberId::random().to_string());
+        // Its house rules go first (the server calculates with them).
+        let presets = crate::gm_screen::online::presets_for(&self.engine, std::iter::once(ch));
+        if !presets.is_empty() {
+            c.session.admin_now(chummer_sync::msg::AdminRequest::SetPresets(presets));
+        }
         c.session.admin_now(chummer_sync::msg::AdminRequest::AddCharacter { id: id.clone(), owner: Some(me), snapshot: chummer_core::command::snapshot(ch) });
         c.session.sync_soon();
         self.ws.open_on_arrival = Some((c.key.clone(), id));
-        self.status = Some((self.lang.tr_fmt("{0} is on its way to {1}; its tab opens once the server has it.", &[&ch.display_name(), &c.name()]), false));
+        // Custom data of the player's own is not on the server.
+        let own_dir = chummer_core::paths::user_dir(chummer_core::paths::UserDir::CustomData);
+        let mine: Vec<String> = self
+            .engine
+            .settings()
+            .find(&ch.field("settings"))
+            .map(|s| self.engine.enabled_custom_data(s).into_iter().filter(|d| own_dir.as_ref().is_some_and(|o| d.path.starts_with(o))).map(|d| d.name.clone()).collect())
+            .unwrap_or_default();
+        self.status = Some(if mine.is_empty() {
+            (self.lang.tr_fmt("{0} is on its way to {1}; its tab opens once the server has it.", &[&ch.display_name(), &c.name()]), false)
+        } else {
+            (self.lang.tr_fmt("{0} is on its way to {1}, but it uses your own custom data ({2}): the campaign's server does not have it, so it calculates without it.", &[&ch.display_name(), &c.name(), &mine.join(", ")]), true)
+        });
     }
 
     /// Each frame: a character brought into a campaign opens once it

@@ -490,6 +490,8 @@ pub enum AdminRequest {
     /// The GM's settings presets (house rules) the campaign's characters
     /// use (`xml` set): the server applies changes with them and shares
     /// them with the players.
+    /// A player may send the presets of a character they bring: new ones
+    /// are added, none replaced.
     SetPresets(Vec<SharedPreset>),
     /// Asks for [`ServerMessage::GmState`] now.
     State,

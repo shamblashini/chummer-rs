@@ -18,7 +18,7 @@ use chummer_net::client::Connection;
 use chummer_net::invite::{CampaignId, InviteLink, Role, ServerUrl};
 use chummer_net::wire::{DenyReason, ServerReply, ServerRequest};
 use chummer_net::{NetError, SecretKey};
-use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody, RollAsk};
+use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody, RollAsk, SharedPreset};
 use chummer_sync::server::Server;
 use chummer_sync::{CharacterId, Event, PlayerConfig, PlayerSession, SyncMode};
 
@@ -200,6 +200,12 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     until("the GM to see it, Bob's", || gm.replica().membership().is_some_and(|m| m.characters.iter().any(|c| c.id == own && c.owner == Some(bob_key.public())))).await?;
     assert!(admin(&bob, AdminRequest::AddCharacter { id: CharacterId::new("for-anna"), owner: Some(anna_key.public()), snapshot: command::snapshot(&munin()) }).await.is_err(), "only their own");
     assert!(admin(&bob, AdminRequest::AddCharacter { id: CharacterId::new("an-npc"), owner: None, snapshot: command::snapshot(&munin()) }).await.is_err(), "no NPCs");
+    // Its house rules come along: added, never replacing others.
+    let preset = |xml: &str| SharedPreset { key: "bob-rules.xml".into(), name: "Bob's rules".into(), hash: [0; 32], xml: Some(xml.into()) };
+    admin(&bob, AdminRequest::SetPresets(vec![preset("<settings><name>Bob's rules</name></settings>")])).await?;
+    admin(&bob, AdminRequest::SetPresets(vec![preset("<settings><name>Bob's rules</name></settings>")])).await?;
+    assert!(admin(&bob, AdminRequest::SetPresets(vec![preset("<settings><name>Other</name></settings>")])).await.is_err(), "the same name with other rules");
+    admin(&gm, AdminRequest::SetPresets(vec![preset("<settings><name>GM's</name></settings>")])).await?;
     // ... and takes it out again (but nobody else's).
     assert!(admin(&bob, AdminRequest::RemoveCharacter(pc.clone())).await.is_err(), "not Anna's");
     admin(&bob, AdminRequest::RemoveCharacter(own.clone())).await?;

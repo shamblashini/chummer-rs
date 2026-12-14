@@ -480,7 +480,8 @@ impl CampaignHub {
         let owner_of = |id: &CharacterId| self.authority().owner(id) == Some(peer);
         // Players may undo their own characters' changes, bring a
         // character of their own into the campaign, and take theirs out.
-        let own_new = matches!(&req, AdminRequest::AddCharacter { owner: Some(o), .. } if *o == peer) && role.is_some();
+        let own_new = (matches!(&req, AdminRequest::AddCharacter { owner: Some(o), .. } if *o == peer) || matches!(req, AdminRequest::SetPresets(_))) && role.is_some();
+        let gm = role == Some(Role::Gm);
         let gm_only = !matches!(&req, AdminRequest::Restore { id, .. } | AdminRequest::Revert { id, .. } | AdminRequest::RemoveCharacter(id) if owner_of(id)) && !matches!(req, AdminRequest::State) && !own_new;
         if gm_only && role != Some(Role::Gm) {
             return (Some(ServerMessage::Error("only the GM may do that".into())), Vec::new());
@@ -586,7 +587,8 @@ impl CampaignHub {
                 }
                 AdminRequest::SetPresets(presets) => {
                     drop(a);
-                    self.install_presets(&presets)?;
+                    // A player's (with the character they bring) only adds.
+                    self.install_presets(&presets, gm)?;
                     (AdminReply::Done, everyone())
                 }
                 AdminRequest::State => (AdminReply::Done, Vec::new()),
@@ -602,7 +604,10 @@ impl CampaignHub {
 
     /// Writes the GM's presets into the server's settings folder and
     /// reloads them (every campaign then uses and shares them).
-    fn install_presets(&self, presets: &[msg::SharedPreset]) -> Result<(), String> {
+    /// Installs settings presets; `replace`: the GM's may change one
+    /// already here, a player's may only add new ones (the same name with
+    /// other rules is refused).
+    fn install_presets(&self, presets: &[msg::SharedPreset], replace: bool) -> Result<(), String> {
         let dir = self.engine.settings_dir().ok_or("this server keeps no settings presets")?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut changed = false;
@@ -612,7 +617,11 @@ impl CampaignHub {
             let name = Path::new(&p.key).file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(".xml") && !n.starts_with('.')).ok_or_else(|| format!("{} is not a settings file name", p.key))?;
             chummer_core::xml::parse(xml).map_err(|e| format!("{name}: {e}"))?;
             let path = dir.join(name);
-            if std::fs::read_to_string(&path).ok().as_deref() != Some(xml.as_str()) {
+            let here = std::fs::read_to_string(&path).ok();
+            if !replace && here.as_deref().is_some_and(|h| h != xml.as_str()) {
+                return Err(format!("the campaign's server already has settings named {name} with other rules: rename yours (Character Settings) and try again"));
+            }
+            if here.as_deref() != Some(xml.as_str()) {
                 crate::persist::write_atomic(&path, xml.as_bytes()).map_err(|e| e.to_string())?;
                 changed = true;
             }

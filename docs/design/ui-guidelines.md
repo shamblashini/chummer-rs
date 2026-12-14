@@ -1,0 +1,488 @@
+# UI guidelines: hierarchy, cards and text
+
+This is a proposal. It sets rules for dense cards in chummer-rs. The dice roll
+card in the campaign chat is the worked example. The live wrong and right
+examples are in [`roll-card-examples.html`](roll-card-examples.html). Open it in
+a browser. Each numbered callout there refers to a rule below (R1 to R14).
+
+Scope: the chat cards (`gm_screen/chat.rs`, `gm_screen/rolls.rs`,
+`dice_anim.rs`), and through the rules, every other card and list row.
+
+---
+
+## 1. Research in short
+
+What current tools and design systems agree on, and what we take from each.
+
+**Hierarchy and scale.** NN/g lists scale, visual hierarchy, contrast,
+balance and Gestalt as the main visual design principles. Its guidance is to
+make the most important element the biggest and to use about three sizes in
+one design. It also warns against low-contrast text as a way to de-emphasise,
+because it costs legibility. ([NN/g, 5 Principles of Visual
+Design](https://www.nngroup.com/articles/principles-visual-design/))
+*Takeaway:* one focal element per card, three sizes per card at most, and
+de-emphasise with size and position before colour.
+
+**Type roles, not sizes.** Material 3 names its type scale by role: display,
+headline, title, body, label. It reserves headline styles for "short,
+important text or numerals" and uses label styles sparingly for annotations.
+([Compose Material 3
+`Typography`](https://developer.android.com/reference/kotlin/androidx/compose/material3/Typography),
+[M3 typography](https://m3.material.io/styles/typography/overview)) Apple's
+HIG also asks apps to use a fixed set of text styles and gives a minimum text
+size per platform. ([Apple HIG,
+Typography](https://developer.apple.com/design/human-interface-guidelines/typography))
+*Takeaway:* a few named sizes, a big number is a role of its own, and do not
+pick a size per call site.
+
+**Spacing on a base unit.** Atlassian builds all spacing on an 8 px base
+(`space.100`). Its tokens are 2, 4, 6, 8, 12, 16, 20 and 24 px, and the small
+ones are for compact UI such as badges and icon buttons. ([Atlassian,
+Spacing](https://atlassian.design/foundations/spacing)) *Takeaway:* our 6 px
+gap and 26 px control height (`workspace/controls.rs`) fit this scale. Card
+padding and inner gaps should use the same steps.
+
+**Card anatomy.** shadcn/ui splits a card into Header (Title, Description,
+Action), Content and Footer. The header's Action sits in the top-right corner.
+([shadcn/ui Card](https://ui.shadcn.com/docs/components/card)) Slack Block Kit
+has a separate *context* block for small supplementary text and images, apart
+from the message content. ([Slack Block Kit
+blocks](https://docs.slack.dev/reference/block-kit/blocks)) *Takeaway:* fixed
+slots. Content gets the room and metadata goes in one small, quiet place.
+
+**Status needs more than colour.** Carbon's status indicators combine shape,
+colour and symbol, add a text label, and do not mix outlined and filled
+indicators on one page. ([Carbon, Status
+indicators](https://carbondesignsystem.com/patterns/status-indicator-pattern))
+WCAG 1.4.1 says colour must not be the only way information is shown.
+([W3C, Understanding 1.4.1 Use of
+Color](https://www.w3.org/WAI/WCAG21/Understanding/Use-of-Color.html))
+*Takeaway:* success, failure and glitch each get a word, an icon and a colour.
+Two states must not share one colour.
+
+**Slashes.** Google's developer style guide says to avoid slashes except in
+code, paths and URLs, and to use "or" instead of a slash for alternatives.
+([Google, Slashes](https://developers.google.com/style/slashes)) Microsoft
+allows a slash for combinations (client/server, On/Off) and for fractions, but
+not as a substitute for "or". ([Microsoft Writing Style Guide,
+Slashes](https://learn.microsoft.com/en-us/style-guide/punctuation/slashes))
+
+**Middle dot as a separator.** There is no formal standard for it. Penn
+Libraries' design system uses " · " (space, middle dot, space) for title
+segments because it is light and easy to scan.
+([Penn Libraries, Page title](https://designsystem.library.upenn.edu/patterns/page-title/))
+Iterable's Aurora uses a dot (the dot operator, ⋅) between metadata items and
+avoids pipes and bullets. ([Aurora, Text
+separators](https://aurora.iterable.com/latest/content/text-separators-b4FZO0oo))
+Observed practice (not from a guideline): YouTube, GitHub, LinkedIn and Google
+search results all use a spaced dot between metadata items such as views and
+age.
+
+**Dice logs.** D&D Beyond's Game Log entries show the action, the result with
+its modifiers and the dice. Selecting an entry expands it to show more detail.
+([D&D Beyond, Game
+Log](https://dndbeyond-support.wizards.com/hc/en-us/articles/46385444116372-Game-Log))
+In Foundry VTT, clicking a roll in chat shows the individual dice behind the
+total. ([Foundry VTT, Dice](https://foundryvtt.com/article/dice/))
+*Observed (not documented):* Roll20, Owlbear Rodeo and Discord dice bots show
+the total as the largest text. The formula and the single dice are smaller or
+hidden behind a hover, and the roller's name is small. Discord and Slack show
+the author and time once for a run of messages by the same author.
+*Takeaway:* the result is the focal point. The dice are the evidence: always
+present, but second. Detail goes behind a hover.
+
+---
+
+## 2. Our mistakes
+
+These come from the screenshots (the roll card, the request card,
+`docs/screenshots/workspace-gm-chat-dark.png`) and from the code.
+
+1. **The eye lands on the wrong thing.** The author's name is the first bold
+   text (`header`, `chat.rs:447`, bold 12). "hits · 1 dice" is the second
+   (`dice_block`, `rolls.rs:457`, bold 12). The roll label ("Willpower") is
+   the smallest and most muted text (11.5 muted, `roll_ui`, `chat.rs:536`),
+   but it says what the roll was for.
+2. **Redundant and empty text.** "asked by the GM" (`chat.rs:534`) repeats
+   what the request card above it already says. "0 ones"
+   (`rolls.rs:460`) prints a zero that means nothing. "hits" sits next to a
+   number that is clearly the hits. A free roll is labelled "Roll"
+   (`GmRoll::label`, `rolls.rs:98`).
+3. **Grammar of counts.** "1 dice" (`rolls.rs:451`), "1 hits"
+   (`chat.rs:589`, `GmRoll::result` at `rolls.rs:108`), "waiting for 1"
+   (`chat.rs:613`). Only "ones" has a singular form.
+4. **The limit is shown twice, and never explained.** `roll_ui` adds
+   "· Limit 4" to the label line (`chat.rs:530`), and `dice_block` adds it
+   again to the result line (`rolls.rs:454`). When the limit cut the hits,
+   the dice show 5 hits highlighted and the number says 4, but nothing says
+   why.
+5. **Three separators in one line.** "Willpower · Limit 4 · asked by the GM",
+   "hits · 12 dice · Limit 4", "SUCCESS · 2 net vs 3". The middle dot is
+   correct, but when a line needs three of them, the items should be in
+   separate slots. The `HELP` text (`chat.rs:176`) is a paragraph joined by
+   " · " that should be a list.
+6. **One colour, two meanings.** A private card is tinted `ws.warning`
+   (`roll_ui` `tint`, `chat.rs:522`, and the lock icon, `chat.rs:449`).
+   `tone()` uses the same amber for a glitch (`rolls.rs:181`). A private roll
+   that glitched cannot be told apart from a public one that did.
+7. **Success has no colour of its own.** `verdict_colors` (`rolls.rs:167`)
+   paints SUCCESS in `ws.primary`. That is the colour of hit dice, of the
+   primary button and of selection. FAILED uses `ws.error`, so failure looks
+   like an app error. `WsPalette` has no green. (`Palette.good` exists in
+   the classic palette, `theme.rs:263`.)
+8. **The status shouts.** "GLITCH", "CRITICAL GLITCH", "SUCCESS", "FAILED"
+   are all caps (`rolls.rs:151`, `rolls.rs:160`). The glitch pill sits
+   inline next to the number. The verdict pill sits on its own row. Two
+   status styles share one card.
+9. **The request card shows an ID.** "for Sam, c35b2a10498a…" comes from the
+   fallback `unwrap_or_else(|| c.to_string())` in `request_ui`
+   (`chat.rs:579`). It runs when a character is not in `ctx.names`. Users
+   must never see an internal ID.
+10. **The answer is shown twice, in two styles.** The request card lists
+    "Sam: 1 hits" (`chat.rs:589`), and the answer also comes as a full roll
+    card. The two use different formats, and the request card stays
+    accent-tinted after every answer is in.
+11. **States the card does not show.** A roll that is still sending has no
+    mark on its chat card (`roll_ui` ignores `GmRoll::waiting`, which
+    `roll_card` shows with a clock at `rolls.rs:397`). The chat has only a
+    global "N sending…" line. Edge (Rule of Six, Push the Limit) is shown in
+    the tray card (`roll_card`, `rolls.rs:423`) but not in the chat card.
+12. **The chat drops the date.** `chat.rs::clock` (`chat.rs:297`) keeps only
+    "HH:MM". `rolls.rs::clock_at` (`rolls.rs:197`) shows "MM-DD HH:MM" for
+    older rolls. A play-by-post roll from yesterday looks like today's.
+13. **Too many text sizes.** About 20 distinct sizes are in use across
+    `chummer-gui` (`.size(…)` and `bold(…)`: 9.5, 10, 10.5, 11, 11.5, 12,
+    12.5, 13, 13.5, 14, 15, 16, 17, 18, 19, 20, plus 22/26/28 for numbers).
+    One roll card uses six: 10.5, 11, 11.5, 12, 26, and the 22 px dice.
+14. **Padding off the grid.** The chat bubble pads 9 × 6 (`bubble`,
+    `chat.rs:461`). The tray card pads 10 (`roll_card`, `rolls.rs:388`).
+    Controls use a 6 px gap. The bubble's 9 is not on any step.
+15. **Misalignment.** The big number's baseline does not line up with the
+    two-line text block beside it. The number is centred and the text sits
+    on top (`dice_block`, `rolls.rs:445`). The dice row starts at the card
+    edge, while the result row is indented by the number's width.
+16. **Player and character in one string.** "Raven (Anna)" (`roll_ui`,
+    `chat.rs:525`) makes the header the widest thing on the card and pushes
+    the time out of a narrow column.
+
+---
+
+## 3. Rules
+
+Each rule has a number. The HTML callouts use these numbers.
+
+### R1. One focal point per card, and it is the answer
+
+**Rule.** Every card has exactly one focal element. It is the thing the
+reader came for. For a roll that is the result: hits, total or initiative
+score. It is the largest text on the card and the first thing in reading
+order (top-left).
+**Why.** NN/g: the biggest element reads as the most important, and without
+a clear order users do not know where to look. VTT logs agree that the total
+leads.
+**Do:** `3` at 28 px, top-left, then everything else.
+**Don't:** start the card with the author's name in bold.
+
+### R2. Order the slots: focal, primary, secondary, meta
+
+**Rule.** Lay out every card in four slots, always in the same places:
+
+| Slot | What | Where | Style |
+|---|---|---|---|
+| Focal | the answer (a number, a state) | top-left, spans two lines | Display |
+| Primary | what it is ("Willpower") | right of the focal point, line 1 | Title |
+| Secondary | the evidence (dice, formula, pool size) | right of the focal point, line 2 | dice + Caption |
+| Meta | who, when, flags (private, edge, reply, sending) | top-right | Caption, muted, icons |
+| Status (optional) | the verdict or glitch | bottom, full width | pills |
+
+**Why.** This follows shadcn (Header, Action top-right, Content) and Slack
+(context apart from content). The eye learns where to look, so scanning a
+long log is fast.
+**Do:** put the name and time in the top-right corner, small and muted.
+**Don't:** move things between slots per variant.
+
+### R3. Name things once
+
+**Rule.** If the reader can see a fact in the card or right next to it, do
+not write it again. Do not print zero counts. Do not label a value whose
+meaning is clear from its slot.
+**Why.** Every extra word costs scan time and pushes the focal point down.
+**Do:** drop "asked by the GM". The reply icon and the request card say it.
+Drop "0 ones". Drop "Roll" as a label.
+**Don't:** write "hits · 1 dice" under a number next to one die.
+
+### R4. Secondary facts become an icon with a tooltip
+
+**Rule.** A fact that is true for only some cards, and that the reader seldom
+needs, is a 12 px icon in the meta slot with a tooltip that says it in full.
+Use one icon per fact and the same icon everywhere. Never use an icon
+without a tooltip.
+
+| Fact | Icon (Phosphor) | Tooltip |
+|---|---|---|
+| answers a GM request | `ARROW_BEND_DOWN_RIGHT` | "Answers the GM's Willpower request (13:46)" |
+| private (GM only) | `LOCK` | "Only the GM sees this" |
+| Edge used | `LIGHTNING` | "Rule of Six" / "Push the Limit +2 (Rule of Six)" |
+| still sending | `CLOCK` | "Sending: shown to the table once the server has it" |
+| player's own dice | `USER` | the `PLAYER_DICE` text |
+
+**Why.** The fact is still there for anyone who looks, but it costs no line.
+Carbon pairs a symbol with a label. The tooltip is the label.
+**Don't:** use an icon for something every reader needs (the result, the
+verdict). Those get words.
+
+### R5. Separators and punctuation
+
+**Decision: keep " · " (spaced middle dot) as the only inline separator. Do
+not switch to "/".** Reduce how often a separator is needed by giving facts
+their own slots.
+
+| Mark | Use for | Example |
+|---|---|---|
+| layout (slot, line break) | facts of different priority | label on one line, dice on the next |
+| ` · ` (U+00B7, spaced) | 2 or 3 peer facts of equal weight on one line | `Quality · Hawk Eye`, `Edit · Ctrl+Z` |
+| `/` (no spaces) | "x of y" only, and chat commands | `Physical 3/10`, `12/15`, `2/4 Edge`, `/r 12` |
+| `:` | name and value in a compact row | `Sam: 3 hits` |
+| `→` | before and after | `karma 14 → 0` |
+| `–` (en dash, no spaces) | ranges | `2–4` |
+| `( )` | qualifies the word before it | `Agility (+2)` |
+| `—` (em dash) | an empty value in a table cell | `—` |
+
+**Why not "/".**
+1. In this app "/" already means "x of y" in many places, for example
+   `"Physical {0}/{1}"` (`workspace/gm.rs:607`), `{available}/{total}`
+   (`workspace/play.rs:499`) and `{cur}/{max}` (`workspace/table.rs:1616`).
+   As a separator it makes strings that read as fractions. `"{title} ·
+   {done}/{total}"` (`workspace/character.rs:224`) would become
+   "Build / 3/7". "hits / 12 dice" reads as "hits per 12 dice".
+2. Every chat command starts with "/". The help text would read
+   "… / /rs <roll type> …", and the composer hint "Message, /r 2d6" would
+   mix both meanings.
+3. Google and Microsoft both keep "/" for combinations, paths and fractions,
+   and say not to use it loosely as "or".
+
+**What the request is really about,** too many separators, is fixed by R2
+and R3. The new roll card has no separator at all. The rule that stops it
+coming back: **at most one " · " per line. If you need two, split the line
+into slots.**
+**Don't:** use "|" or "•" as separators. Don't put a separator at the start
+or end of a line. Don't join long lists with " · " (use a list).
+
+### R6. A small, named type scale
+
+**Rule.** Use five sizes, by role. No other sizes in new code.
+
+| Role | Size | Weight | Font | For |
+|---|---|---|---|---|
+| Display | 28 | semibold | mono (tabular digits) | the focal number on a card |
+| Title | 14.5 | semibold | proportional | card titles, the roll label |
+| Body | 13 | regular | proportional | chat text, rows, buttons |
+| Caption | 11.5 | regular | proportional (mono for times and dice notation) | metadata, secondary lines, pills |
+| Overline | 10.5 | semibold, upper case | proportional | section captions only (`widgets::overline`) |
+
+A card uses at most three of them, not counting the overline.
+**Why.** M3 and Apple both work from a fixed set of named roles. NN/g's
+advice is about three sizes per design.
+**How.** Add `widgets::font(Role)` (or constants `DISPLAY`, `TITLE`, `BODY`,
+`CAPTION`) and move call sites to it over time. 11, 12 and 12.5 fold into
+Caption or Body.
+
+### R7. Spacing on a 2/4/6/8/12/16 scale
+
+**Rule.** Every padding and gap is one of 2, 4, 6, 8, 12, 16. Cards pad
+8 px top and bottom and 10 px left and right (10 is the only exception, kept
+for the existing tray card). The gap inside a card is 4 (tight, inside a
+slot) or 8 (between slots). The gap between cards is 6 (same as
+`controls::GAP`). Corner radius: 8 for cards (`frame_radius`), 6 for
+controls (`controls::RADIUS`), 10 for pills.
+**Why.** Atlassian's scale. Fewer values means things line up without
+trying.
+**Don't:** use 9 × 6 (the current bubble).
+
+### R8. Align to two edges and one baseline
+
+**Rule.** In a card everything aligns either to the left content edge, or to
+the left edge of the primary column (right of the focal point), or to the
+right edge. The title's top lines up with the top of the focal number. The
+dice row starts at the primary column, not at the card edge. Text in the meta
+slot is right-aligned and vertically centred on the title line.
+**Why.** Gestalt proximity and alignment. A slot reads as a group when its
+parts share an edge.
+**How in egui:** `ui.horizontal_top` with a fixed-width focal column (the
+number's galley width, at least 32 px), then `ui.vertical` for primary and
+secondary. Lay out the meta slot first in a `right_to_left` layout, so the
+title truncates and the meta never wraps.
+
+### R9. Colour means state, one colour per state, always with a word or icon
+
+**Rule.** Colours have fixed meanings:
+
+| Meaning | Token | Shown as |
+|---|---|---|
+| a hit (die 5 or 6) | `primary` | filled die |
+| a one | `error` | red outline die |
+| success | **new `success`** (dark `#7FD1A8`, light `#1E7A4C`) | tinted pill: check icon and "Success" |
+| critical success | `success` | filled pill: star icon and "Critical success" |
+| failed | `muted` text, `control` outline | outline pill: x icon and "Failed" |
+| glitch | `warning` | tinted pill: warning icon and "Glitch" |
+| critical glitch | `error` | filled pill: warning icon and "Critical glitch" |
+| private | no colour | `LOCK` icon in meta |
+| needs your action | `accent` | tinted card (request card, only while you still have to roll) |
+
+The focal number takes the colour of the verdict when there is one (success
+green, failed muted, critical glitch red, glitch amber). Otherwise it is
+`text`.
+**Why.** WCAG 1.4.1 and Carbon: never colour alone, and never one colour for
+two meanings. A failed test is a normal game outcome, not an app error. Red
+is kept for ones and critical glitches, which are the dangerous outcomes.
+**Don't:** tint private cards amber. Don't use `primary` for success.
+
+### R10. Numbers: the number leads, the noun follows, counts agree
+
+**Rule.**
+- The focal number is a bare number in Display. Its unit goes directly under
+  it in Caption: "hit" or "hits", "total", "initiative".
+- Pick singular or plural from the count. In translations use a plural-aware
+  key (`"{0} hit"` / `"{0} hits"`, as `"{0} one"` / `"{0} ones"` already
+  does at `rolls.rs:460`).
+- Write dice counts in dice notation, which has no plural: `12d6`, `1d6`,
+  `9 + 2d6`. This is how players already write pools, and `GmRoll::line`
+  uses it too.
+- When a limit capped the hits, show the capped number and say so in the
+  secondary line: "limit 4 (5 rolled)". Show the limit only once.
+- Net hits and threshold go in the status pill: "Success · 2 net vs 3" may
+  keep its one separator (R5). Better: "Success, 2 net (threshold 3)".
+- Monospace for numbers that are compared or line up (results, times,
+  notation). Proportional for words.
+**Don't:** write "1 dice", "1 hits", or "waiting for 1" (write "Waiting for
+Raven" or "1 waiting").
+
+### R11. Sentence case, no shouting
+
+**Rule.** All text is in sentence case: "Critical glitch", "Roll requested".
+Upper case only in the Overline role.
+**Why.** All caps is slower to read and is louder than the number it sits
+beside. The pill's colour and icon already carry the weight.
+
+### R12. Metadata: who and when, small and consistent
+
+**Rule.**
+- The meta slot holds icons (R4), then the author, then the time. Caption
+  size, `muted`.
+- Show the character's name. Put the player in the tooltip ("Raven, rolled
+  by Anna"), not "Raven (Anna)". A GM-role author gets the small "GM" badge
+  only when the name is not already "GM".
+- Time: "HH:MM" today, "MM-DD HH:MM" before today. Use one function for the
+  whole app (`rolls::clock_at`). The full date and time go in the tooltip.
+- In chat, a run of messages (not rolls) by the same author within 5
+  minutes shows the header once (Discord and Slack do the same).
+**Don't:** make the author bold, or show the author in `accent` (accent is
+for links and values).
+
+### R13. Never show internal IDs; name a fallback in words
+
+**Rule.** If a name is missing, show a word ("a character", "someone"), not
+an ID. Better: a request should carry the names it was made with
+(`RollAsk`), so every client can show them.
+**Why.** An ID is noise and leaks implementation details. It also makes the
+card wider than the column.
+
+### R14. Show every state on the card itself
+
+**Rule.** A card in a list shows its own state: sending (clock icon, card at
+60% opacity, no time yet), private (lock), answered (reply icon), done (a
+request card drops its tint once every answer is in). When a request is
+answered, the request card lists each answer as one compact row in the same
+number style as the roll card (`Sam  1 hit`). The full roll card follows in
+the log.
+**Why.** A global "2 sending…" line does not say *which* card is sending.
+
+---
+
+## 4. Proposed anatomy
+
+### 4.1 Roll card (pool, initiative and free sum)
+
+```
+┌──────────────────────────────────────────────────┐  pad 8 / 10, radius 8
+│ ┌────┐  Willpower     [reply][lock] Sam  13:48   │  line 1: Title, Meta right (Caption, muted)
+│ │  3 │  ■ ■ ■ ▢+9  12d6                          │  line 2: dice (20 px) + notation (Caption, mono)
+│ │hits│                                           │
+│ └────┘                                           │
+│ [check Success, 2 net (threshold 3)] [! Glitch]  │  status row (optional), pills 20 px high
+└──────────────────────────────────────────────────┘
+  focal   primary / secondary                 meta
+```
+
+| Slot | Plain pool | Threshold | Glitch | Initiative | Free sum (`1d6+10`) |
+|---|---|---|---|---|---|
+| Focal | hits, `text` | hits, verdict colour | hits, amber or red | score, `text` | total, `text` |
+| Unit | "hit"/"hits" | "hits" | "hits" | "initiative" | "total" |
+| Primary | label ("Perception") | label | label | "Initiative" | label, or the formula in mono when there is none |
+| Secondary | folded dice + `9d6` (+ `limit 4 (5 rolled)`) | same | same | every die + `9 + 2d6` | numbered dice + `4 + 10` |
+| Meta | icons, author, time | same | same | same | same |
+| Status | none | one verdict pill | one glitch pill | none | none |
+
+Variants:
+
+- **Plain pool:** no status row. If there are no hits, the number is "0" in
+  `muted`, and the dice show the ones.
+- **With threshold:** one pill. Success (tinted green), critical success
+  (filled green and star), failed (outline, muted). The number takes the
+  pill's colour.
+- **Glitch / critical glitch:** a glitch pill (amber, tinted) or a critical
+  glitch pill (red, filled). A glitch can come with a verdict: then two
+  pills, verdict first. A critical glitch is always a failure, so the
+  critical glitch pill replaces the "Failed" pill (it says more).
+- **Private:** the lock icon first in meta. No tint.
+- **Answer to a request:** the reply icon in meta. The tooltip names the
+  request. No "asked by the GM" text.
+- **Edge:** the lightning icon in meta. The ghost die counts extra dice
+  normally. The tooltip says "Rule of Six" or "Push the Limit +2".
+- **Initiative:** no fold (every die counts). No glitch. The secondary line
+  is the formula `9 + 2d6`.
+- **Free sum:** numbered dice (the current polygons). The breakdown
+  `4 + 10` replaces the tooltip-only breakdown.
+- **Still sending:** the card at 60% opacity, a clock icon instead of the
+  time, no animation until it is accepted.
+
+### 4.2 Roll request card
+
+```
+┌──────────────────────────────────────────────────┐  accent tint while you still have to roll
+│ [dice] Willpower +2                  GM  13:46   │  Title, Meta
+│        Requested from Sam, Raven and Kim         │  Caption, muted
+│        "against the spirit's gaze"               │  the GM's note, Body italic (if any)
+│        ─────────────────────────────────────     │
+│        Sam                  [dice Roll] [lock]   │  your character: Roll (primary) + private (icon button)
+│        Raven                          1 hit      │  answered: the number in the card's style
+│        Kim                    [clock] waiting    │  GM view: who has not rolled yet
+└──────────────────────────────────────────────────┘
+```
+
+- Title: the roll type and modifier ("Willpower +2"), not "Willpower roll
+  requested". The dice icon and the tint already say it is a request.
+- One row per character asked. The row is the name, then its state: buttons
+  (yours), the result (answered), "waiting" (GM view).
+- The button says "Roll". The row already names the character. The private
+  choice is an icon button with the tooltip "Roll privately: only the GM
+  sees the result".
+- Once every character has answered, the tint goes and the card is a plain
+  card.
+
+---
+
+## 5. Applying this elsewhere
+
+Check these first, using the same rules:
+
+- `HELP` (`chat.rs:176`): a list, one command per line (R5).
+- `roll_row` (`rolls.rs:476`): the result is already right-aligned. Fix
+  "1 hits" (R10), and give the author and label one style each (R12).
+- `verdict_text`, `GmRoll::glitch`: sentence case and the new pills (R9,
+  R11).
+- `theme.rs`: add `success` to `WsPalette` (dark `#7FD1A8`, light
+  `#1E7A4C`, taken from `Palette.good`) and add it to the contrast test.
+- `widgets.rs`: a `font(Role)` helper (R6), a `status_pill(kind, text)`
+  helper (R9), and a `card_meta(ui, icons, who, at)` helper (R12) that every
+  card uses.
