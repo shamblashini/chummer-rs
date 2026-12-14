@@ -30,7 +30,7 @@ pub(crate) fn columns(tag: &str) -> &'static [(&'static str, &'static str)] {
         "weapon" => &[("DV", "damage"), ("AP", "ap"), ("Avail", "avail"), ("Cost", "cost")],
         "accessory" | "mod" => &[("Avail", "avail"), ("Cost", "cost")],
         "weaponmount" => &[("Slots", "slots"), ("Avail", "avail"), ("Cost", "cost")],
-        "vehicle" => &[("Handling", "handling"), ("Speed", "speed"), ("Avail", "avail"), ("Cost", "cost")],
+        "vehicle" => &[("Handl", "handling"), ("Speed", "speed"), ("Accel", "accel"), ("Body", "body"), ("Armor", "armor"), ("Pilot", "pilot"), ("Sensor", "sensor"), ("Seats", "seats"), ("Avail", "avail"), ("Cost", "cost")],
         "spell" => &[("Type", "type"), ("Range", "range"), ("DV", "dv")],
         "power" => &[("PP", "points")],
         "complexform" => &[("Target", "target"), ("FV", "fv")],

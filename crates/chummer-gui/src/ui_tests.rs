@@ -1357,8 +1357,9 @@ fn gear_guid(h: &Harness, name: &str) -> String {
 
 /// Whether the inline catalog shows (its panel title).
 fn catalog_shown(h: &Harness) -> bool {
-    // Its key hints (the folded strip says "Catalog" too).
-    h.find_text(&h.app.lang.tr("to the inventory")).is_some()
+    // Its Free box, at the bottom right (the folded strip says
+    // "Catalog" too; the key hints go when the row is narrow).
+    h.find_text(&h.app.lang.tr("Free")).is_some()
 }
 
 /// Type `search` into the catalog's search field (replacing what is
@@ -3453,4 +3454,46 @@ fn shots_gm() {
     h.shot("gm-encounter");
     h.size = Vec2::new(1800.0, 1000.0);
     h.shot("gm-encounter-wide");
+}
+
+/// The vehicles catalog: a column per stat (Seats among them) and the
+/// selected vehicle's stats as tiles. (`--ignored` also saves a
+/// screenshot.)
+#[test]
+fn workspace_vehicle_catalog_stats() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(2);
+    h.app.views[i].ws_open_catalog((Tab::Vehicles, 0), "vehicle");
+    h.size = Vec2::new(1700.0, 950.0);
+    h.frames(30);
+    catalog_search(&mut h, i, "Americar");
+    h.frames(3);
+    for t in ["Seats", "Speed", "Pilot", "Acceleration"] {
+        assert!(h.find_text(&h.app.lang.tr(t)).is_some(), "{t} shown: {:?}", h.on_screen());
+    }
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("vehicle-catalog");
+    }
+    // The filters: Sort by and At least, for vehicles.
+    let filters = h.app.lang.tr("Filters");
+    h.click_where("the Filters button", |t| t.starts_with(filters.as_str()));
+    h.frames(3);
+    for t in ["Sort by", "At least"] {
+        // (Headings are in capitals.)
+        assert!(h.find_text(&h.app.lang.tr(t).to_uppercase()).is_some(), "{t} in the filters: {:?}", h.on_screen());
+    }
+    // Seats, highest first: the table sorts by the Seats column.
+    // (The popup's first "Seats": its sort list comes before the
+    // stepper; the item's tile, right of the popup, is not it.)
+    let tile = h.texts.iter().filter(|(t, _)| t.trim() == "Seats").map(|(_, r)| r.left()).fold(f32::MIN, f32::max);
+    let seats = h.texts.iter().filter(|(t, r)| t.trim() == "Seats" && r.left() < tile).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Seats to sort by");
+    h.click_at(seats.center());
+    h.frames(3);
+    let id = crate::workspace::table::table_id(("ws_catalog", Tab::Vehicles as u8, 0usize, "vehicle"));
+    assert_eq!(crate::workspace::table::sort_of(&h.ctx, id), Some(("x7".to_owned(), false)), "sorted by Seats, highest first");
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("vehicle-catalog-filters");
+    }
 }

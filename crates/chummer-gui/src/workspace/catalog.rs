@@ -148,6 +148,8 @@ pub struct Catalog {
     purchase: Purchase,
     /// Add whatever the availability (paid as usual); the item is marked.
     ignore_avail: bool,
+    /// Vehicles: the least each stat must be (field -> minimum).
+    at_least: BTreeMap<&'static str, i32>,
     /// The bonus selection being asked before adding: (choices, answer).
     answer: Option<(Vec<Choice>, String)>,
     preview: Option<(u64, Result<Preview, String>)>,
@@ -202,6 +204,7 @@ impl Catalog {
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
+            at_least: BTreeMap::new(),
             answer: None,
             preview: None,
             compare: Vec::new(),
@@ -521,7 +524,7 @@ impl CharacterView {
             &c.categories,
             &c.books_off,
             c.legality,
-            (c.fit_avail, c.fit_essence, c.affordable, c.requirements_met),
+            ((c.fit_avail, c.fit_essence, c.affordable, c.requirements_met), &c.at_least),
             c.rating,
             c.slots.iter().map(|s| (s.kind.tag, s.on)).collect::<Vec<_>>(),
             &c.purchase.grade,
@@ -593,6 +596,8 @@ impl CharacterView {
                 hide |= c.affordable && cost.is_some_and(|v| v > nuyen);
                 hide |= c.requirements_met && !why.is_empty();
                 hide |= c.books_off.contains(&r.source());
+                // Vehicle stats at least (a stat it lacks counts as 0).
+                hide |= slot.kind.tag == "vehicle" && c.at_least.iter().any(|(f, m)| first_num(&r.get(f)).unwrap_or(0.0) < f64::from(*m));
                 if hide {
                     out.hidden += 1;
                     continue;
@@ -741,7 +746,25 @@ impl CharacterView {
         let hints = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - hints_h), inner.max);
         ui.painter().rect_filled(hints, CornerRadius::ZERO, ws.chrome);
         ui.painter().rect_filled(egui::Rect::from_min_size(hints.min, egui::vec2(hints.width(), 1.0)), CornerRadius::ZERO, ws.divider);
-        let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(hints.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        // Free and Ignore availability on the right; the key hints in
+        // what is left, as many as fit (they never run under the boxes).
+        let row = hints.shrink2(egui::vec2(10.0, 0.0));
+        let mut used = 0.0;
+        if let Some(c) = self.ws_gear.catalog.as_mut() {
+            let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            cu.spacing_mut().item_spacing.x = 10.0;
+            // Free: added at no cost, whatever its price or availability.
+            widgets::check(&mut cu, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."));
+            // Paid, but whatever its availability (the GM allowed it, a
+            // quality the rules do not cover).
+            if !c.purchase.free {
+                widgets::check(&mut cu, &mut c.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
+            }
+            used = cu.min_rect().width();
+        }
+        let left = egui::Rect::from_min_max(row.min, egui::pos2((row.right() - used - 14.0).max(row.left()), row.bottom()));
+        let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        hu.set_clip_rect(left.intersect(ui.clip_rect()));
         hu.spacing_mut().item_spacing.x = 5.0;
         let target = self.ws_gear.catalog.as_ref().and_then(|c| c.target()).and_then(|g| edit::find(&self.doc, g)).map(|e| e.get("name"));
         let enter = match &target {
@@ -749,20 +772,13 @@ impl CharacterView {
             None => lang.tr("add"),
         };
         for (k, t) in [("Enter", enter), ("Shift+Enter", lang.tr("add, keep focus")), ("Tab", lang.tr("to the inventory"))] {
+            let need = hu.painter().layout_no_wrap(format!("{k}  {t}"), egui::FontId::proportional(11.0), ws.muted).size().x + 26.0;
+            if hu.available_width() < need {
+                break;
+            }
             widgets::kbd(&mut hu, k);
             hu.label(RichText::new(t).size(11.0).color(ws.muted));
             hu.add_space(6.0);
-        }
-        // Free: added at no cost, whatever its price or availability.
-        if let Some(c) = self.ws_gear.catalog.as_mut() {
-            hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                widgets::check(ui, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."));
-                // Paid, but whatever its availability (the GM allowed it,
-                // a quality the rules do not cover).
-                if !c.purchase.free {
-                    widgets::check(ui, &mut c.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
-                }
-            });
         }
         if let Some(to_inventory) = add {
             let added = self.ws_catalog_add(lang, status, to_inventory);
@@ -926,6 +942,43 @@ impl CharacterView {
                     ui.label(RichText::new(shown).size(12.0).color(ws.muted));
                 });
                 ui.label(RichText::new(lang.tr("Values in the table are at this rating.")).size(11.0).color(ws.muted));
+                // Vehicles: sort by any stat (its column may not fit), best
+                // first; then the least each stat must be.
+                if c.slots.iter().any(|s| s.on && s.kind.tag == "vehicle") {
+                    heading(ui, &lang.tr("Sort by"));
+                    let first = c.slots.iter().find(|s| s.on).map(|s| s.kind.tag).unwrap_or("gear");
+                    let id = table::table_id(("ws_catalog", c.page.0 as u8, c.page.1, first));
+                    let now = table::sort_of(ui.ctx(), id);
+                    let fields: Vec<&str> = select::columns("vehicle").iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
+                    let mut opts: Vec<(Option<(String, bool)>, String)> = vec![(None, lang.tr("Best match"))];
+                    for (f, label) in VEHICLE_STATS {
+                        if let Some(k) = fields.iter().position(|x| *x == f) {
+                            opts.push((Some((EXTRA_KEYS[k].to_owned(), false)), lang.tr(label)));
+                        }
+                    }
+                    opts.push((Some(("cost".to_owned(), true)), lang.tr("Cost (lowest first)")));
+                    ui.label(RichText::new(lang.tr("Stats: highest first")).size(11.0).color(ws.muted));
+                    for (s, label) in opts {
+                        if ui.add(egui::Button::selectable(now == s, RichText::new(label).size(12.0)).min_size(egui::vec2(right_w, 22.0))).clicked() {
+                            table::set_sort(ui.ctx(), id, s);
+                        }
+                    }
+                    heading(ui, &lang.tr("At least"));
+                    for (f, label) in VEHICLE_STATS {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 22.0), egui::Sense::hover());
+                            ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, lang.tr(label), egui::FontId::proportional(12.5), ws.text);
+                            let mut v = c.at_least.get(f).copied().unwrap_or(0);
+                            widgets::num_stepper(ui, ("ws_catalog_at_least", f), &mut v, 0, 50, &lang.tr("Lower"), &lang.tr("Higher"));
+                            if v > 0 {
+                                c.at_least.insert(f, v);
+                            } else {
+                                c.at_least.remove(f);
+                            }
+                        });
+                    }
+                }
                 heading(ui, &lang.tr("Fits this build"));
                 if let Some(m) = max_avail {
                     count_check(ui, &mut c.fit_avail, &lang.tr_fmt("Availability ≤ {0}", &[&m]), None, right_w);
@@ -1076,6 +1129,11 @@ impl CharacterView {
         if !c.books_off.is_empty() {
             chips.push((lang.tr_fmt("{0} books off", &[&c.books_off.len()]), 6));
         }
+        for (k, (f, label)) in VEHICLE_STATS.iter().enumerate() {
+            if let Some(m) = c.at_least.get(f) {
+                chips.push((format!("{} ≥ {m}", lang.tr(label)), 20 + k as u8));
+            }
+        }
         // The categories as one chip: its name when one, else how many.
         let file = c.slots.iter().find(|s| s.on).map_or("", |s| s.kind.file);
         match c.categories.len() {
@@ -1110,6 +1168,11 @@ impl CharacterView {
             Some(5) => c.rating = 0,
             Some(6) => c.books_off.clear(),
             Some(7) => c.categories.clear(),
+            Some(k) if k >= 20 => {
+                if let Some((f, _)) = VEHICLE_STATS.get(usize::from(k - 20)) {
+                    c.at_least.remove(f);
+                }
+            }
             _ => {}
         }
     }
@@ -1463,7 +1526,7 @@ impl CharacterView {
                 set("source", r.source.as_ref().map_or_else(Cell::default, |s| Cell::text(format!("{} {}", s.book, s.page)).tone(Tone::Muted).tip(s.to_string())));
                 for (k, v) in r.extra.iter().enumerate() {
                     if let Some(i) = cols.iter().position(|c| c.key == EXTRA_KEYS.get(k).copied().unwrap_or("")) {
-                        cells[i - 1] = Cell::num(v.clone(), v.trim().parse::<f64>().ok());
+                        cells[i - 1] = Cell::num(v.clone(), first_num(v));
                     }
                 }
                 let sub = match &r.owned {
@@ -1505,10 +1568,20 @@ impl CharacterView {
         let (cols, salt) = {
             let c = self.ws_gear.catalog.as_ref()?;
             let first = c.slots.iter().find(|s| s.on).map(|s| s.kind.tag).unwrap_or("gear");
-            let extra: Vec<&str> = select::columns(first).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating")).map(|(h, _)| *h).collect();
+            let extra: Vec<(&str, &str)> = select::columns(first).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating")).copied().collect();
             let mut cols = vec![Col::name(lang.tr("Name")), Col::new("rating", "R").px(24.0).num().prio(70)];
-            for (k, h) in extra.iter().enumerate().take(EXTRA_KEYS.len()) {
-                cols.push(Col::new(EXTRA_KEYS[k], lang.tr(h)).px(52.0).mono().prio(20 - k as u8));
+            let many = extra.len() > 4;
+            for (k, (h, f)) in extra.iter().enumerate().take(EXTRA_KEYS.len()) {
+                // Vehicles: handling, speed and seats stay longest on a
+                // narrow page.
+                let prio = match *f {
+                    "handling" => 30,
+                    "speed" => 29,
+                    "seats" => 28,
+                    _ => 20 - k as u8,
+                };
+                let col = Col::new(EXTRA_KEYS[k], lang.tr(h)).px(if many { 46.0 } else { 52.0 }).prio(prio);
+                cols.push(if many { col.num() } else { col.mono() });
             }
             if c.ware() {
                 cols.push(Col::new("ess", lang.tr("Ess")).px(40.0).num().prio(80));
@@ -1796,6 +1869,13 @@ impl CharacterView {
                 _ => {}
             }
         });
+
+        // A vehicle's stats, at a glance.
+        if tag == "vehicle" {
+            ui.add_space(4.0);
+            vehicle_tiles(ui, r, lang);
+            ui.add_space(4.0);
+        }
 
         // Choices.
         let max_rating = select::rating_max(r);
@@ -2166,7 +2246,42 @@ fn pool_lines(ui: &mut egui::Ui, lines: &[pool_diff::Line], lang: &Language) {
 }
 
 /// Keys of the kinds' own columns in the results table.
-const EXTRA_KEYS: [&str; 4] = ["x0", "x1", "x2", "x3"];
+const EXTRA_KEYS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
+
+/// A vehicle's stats the catalog filters on (minimums) and shows as
+/// tiles: (data field, label).
+const VEHICLE_STATS: [(&str, &str); 8] = [("handling", "Handling"), ("speed", "Speed"), ("accel", "Acceleration"), ("body", "Body"), ("armor", "Armor"), ("pilot", "Pilot"), ("sensor", "Sensor"), ("seats", "Seats")];
+
+/// The first number in a value ("4/3" is 4, "" is none).
+fn first_num(v: &str) -> Option<f64> {
+    let s = v.trim_start();
+    let end = s.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(s.len());
+    s[..end].parse().ok()
+}
+
+/// A vehicle's stats as tiles (four to a row): what the table's columns
+/// show, readable at once.
+fn vehicle_tiles(ui: &mut egui::Ui, r: Record<'_>, lang: &Language) {
+    let ws = theme::ws(ui);
+    let gap = 6.0;
+    let w = ((ui.available_width() - 3.0 * gap) / 4.0).floor();
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+        for row in VEHICLE_STATS.chunks(4) {
+            ui.horizontal(|ui| {
+                for (f, label) in row {
+                    let v = r.get(f);
+                    let v = if v.trim().is_empty() { "—".to_owned() } else { v };
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 40.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect(rect, egui::CornerRadius::same(6), ws.well, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
+                    p.text(egui::pos2(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, lang.tr(label), egui::FontId::proportional(10.5), ws.muted);
+                    p.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0), egui::Align2::LEFT_BOTTOM, v, egui::FontId::monospace(14.0), ws.text);
+                }
+            });
+        }
+    });
+}
 
 /// "Cyber" for Cyberware in the kind switch.
 fn short_kind(lang: &Language, label: &str) -> String {
