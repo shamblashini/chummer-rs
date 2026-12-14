@@ -63,6 +63,8 @@ pub struct Online {
     /// The Join window, when open: the link and the name to join with.
     pub join: Option<(String, String)>,
     pub error: Option<String>,
+    /// The campaign just joined (its key): the app shows it.
+    pub just_joined: Option<String>,
 }
 
 #[derive(Default)]
@@ -80,7 +82,7 @@ impl Online {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("chummer-net").enable_all().build().expect("a tokio runtime");
         let dir = chummer_sync::joined::dir();
         let list = dir.as_deref().map(JoinedList::load).unwrap_or_default();
-        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None }
+        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, just_joined: None }
     }
 
     /// The runtime, for entering it on another thread.
@@ -314,8 +316,9 @@ impl Online {
                     let ready = parsed.is_ok() && !name.trim().is_empty();
                     if crate::theme::primary_button_enabled(ui, ready, lang.tr("Join")).on_disabled_hover_text(lang.tr("Paste an invite link and enter your name")).clicked() {
                         match self.join(&link, &name, engine) {
-                            Ok(_) => {
-                                *status = Some((lang.tr("Joined. Your characters appear on the start screen once the GM gives them to you."), false));
+                            Ok(i) => {
+                                *status = Some((lang.tr("Joined. Chat here; your characters show on the right once the GM gives you one or you bring one."), false));
+                                self.just_joined = self.joined.get(i).map(|c| c.key.clone());
                                 keep = false;
                             }
                             Err(e) => *status = Some((e, true)),

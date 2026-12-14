@@ -136,7 +136,8 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     assert_eq!(anna.role(), Some(Role::Player));
     until("Anna's character", || anna.replica().character(&pc).is_some()).await?;
     assert!(anna.replica().character(&npc).is_none(), "players never see the GM's NPCs");
-    let bob = session(&SecretKey::generate(), &dir, "Bob", bob_link.clone())?;
+    let bob_key = SecretKey::generate();
+    let bob = session(&bob_key, &dir, "Bob", bob_link.clone())?;
     assert_eq!(bob.sync().await, SyncMode::Online);
     // The link on another device is refused.
     let thief = session(&SecretKey::generate(), &dir, "Thief", anna_link.clone())?;
@@ -191,6 +192,14 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     // Bob may not touch it.
     assert!(admin(&bob, AdminRequest::Restore { id: pc.clone(), version: 0 }).await.is_err());
     assert!(admin(&bob, AdminRequest::CreateInvite { label: "x".into(), assign: None, expires: None }).await.is_err(), "players do not administer");
+
+    // ----- a player brings a character of their own -----
+    let own = CharacterId::new("bob-own");
+    admin(&bob, AdminRequest::AddCharacter { id: own.clone(), owner: Some(bob_key.public()), snapshot: command::snapshot(&munin()) }).await?;
+    until("Bob to have it", || bob.replica().character(&own).is_some()).await?;
+    until("the GM to see it, Bob's", || gm.replica().membership().is_some_and(|m| m.characters.iter().any(|c| c.id == own && c.owner == Some(bob_key.public())))).await?;
+    assert!(admin(&bob, AdminRequest::AddCharacter { id: CharacterId::new("for-anna"), owner: Some(anna_key.public()), snapshot: command::snapshot(&munin()) }).await.is_err(), "only their own");
+    assert!(admin(&bob, AdminRequest::AddCharacter { id: CharacterId::new("an-npc"), owner: None, snapshot: command::snapshot(&munin()) }).await.is_err(), "no NPCs");
 
     // ----- revoking -----
     admin(&gm, AdminRequest::RevokeInvite(bob_invite)).await?;

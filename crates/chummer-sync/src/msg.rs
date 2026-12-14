@@ -473,6 +473,8 @@ pub enum AdminRequest {
     /// Takes a member (and their device) out.
     RemoveMember(EndpointId),
     /// Adds a character (a snapshot, `chummer_core::command::snapshot`).
+    /// A player may add one owned by themselves (bringing their own
+    /// character into the campaign); everything else is the GM's.
     AddCharacter { id: CharacterId, owner: Option<EndpointId>, snapshot: Vec<u8> },
     RemoveCharacter(CharacterId),
     /// Gives a character to a player (`None`: back to the GM).

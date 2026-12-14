@@ -385,6 +385,22 @@ impl GmScreen {
             let o = online.as_mut().expect("online");
             if let Some(r) = o.session.try_replica() {
                 if let Some(ms) = r.membership() {
+                    // A character a player brought: a new member, theirs.
+                    for info in &ms.characters {
+                        let Some(mid) = member_id(&info.id) else { continue };
+                        if campaign.member(mid).is_some() || o.signature.iter().any(|(x, _)| *x == mid) {
+                            continue;
+                        }
+                        let (Some(owner), Some(ch)) = (info.owner, r.character(&info.id)) else { continue };
+                        let mut m = chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Player, ch);
+                        m.id = mid;
+                        m.owner = Some(owner.to_string());
+                        m.player = ms.members.iter().find(|x| x.id == owner).map(|x| x.name.clone()).unwrap_or_default();
+                        campaign.members.push(m);
+                        o.signature.push((mid, Some(owner.to_string())));
+                        *dirty = true;
+                        docs = true;
+                    }
                     for info in &ms.characters {
                         let Some(mid) = member_id(&info.id) else { continue };
                         let server = info.owner.map(|p| p.to_string());

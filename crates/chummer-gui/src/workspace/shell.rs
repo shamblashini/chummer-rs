@@ -45,6 +45,7 @@ impl App {
             }
         }
         self.shortcuts(ctx);
+        self.ws_follow_join();
         self.ws_navigate(ctx);
         self.ws_load_logo(ctx);
         let open = self.ws_docs();
@@ -89,6 +90,38 @@ impl App {
         out.extend(self.online.joined.iter().filter(|c| !c.gm).map(|c| DocKey::Joined(super::space_key(&c.key))));
         out.extend(self.views.iter().map(|v| DocKey::Character(v.ws_id())));
         out
+    }
+
+    /// What to reopen at the next start: `library`, `gm:<campaign file>`
+    /// or `player:<campaign key>` (the space shown now).
+    pub(crate) fn ws_space_saved(&self) -> String {
+        match self.ws_space_of(self.ws_doc()) {
+            Space::Library => "library".into(),
+            Space::Gm => self.gm.as_ref().and_then(|g| g.path.as_ref()).map_or_else(|| "library".into(), |p| format!("gm:{}", p.display())),
+            Space::Player(k) => self.joined_index(k).map_or_else(|| "library".into(), |i| format!("player:{}", self.online.joined[i].key)),
+        }
+    }
+
+    /// Back to the space saved by [`App::ws_space_saved`] (at start).
+    pub(crate) fn ws_space_restore(&mut self, saved: &str) {
+        if let Some(key) = saved.strip_prefix("player:") {
+            let k = super::space_key(key);
+            if self.joined_index(k).is_some() {
+                self.home = Some(Home::Joined(k));
+            }
+        } else if let Some(p) = saved.strip_prefix("gm:") {
+            let p = std::path::PathBuf::from(p);
+            if p.is_file() {
+                self.open_campaign(&p);
+            }
+        }
+    }
+
+    /// Each frame: a campaign just joined comes to the front.
+    pub(crate) fn ws_follow_join(&mut self) {
+        if let Some(key) = self.online.just_joined.take() {
+            self.home = Some(Home::Joined(super::space_key(&key)));
+        }
     }
 
     /// The space a document belongs to.

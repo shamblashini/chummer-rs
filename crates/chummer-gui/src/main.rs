@@ -62,6 +62,8 @@ use eframe::egui;
 use view::CharacterView;
 
 const RECENT_KEY: &str = "recent_files";
+/// The space shown when the app closed (`App::ws_space_saved`).
+const SPACE_KEY: &str = "last_space";
 const LANG_KEY: &str = "language";
 const MAX_RECENT: usize = 10;
 const ROSTER_KEY: &str = "roster_folders";
@@ -221,8 +223,16 @@ impl App {
         }
         app.io.start_tab = tab;
         app.io.startup = true;
+        let asked_files = !files.is_empty();
         for f in files {
             app.open(&f);
+        }
+        // Back where the user was: the last campaign (unless files were
+        // asked for on the command line).
+        if !asked_files && app.io.start_tab.is_none() {
+            if let Some(s) = storage.and_then(|s| s.get_string(SPACE_KEY)) {
+                app.ws_space_restore(&s);
+            }
         }
         app.io.startup = app.io.has_loads();
         app.ux_start(storage.and_then(|s| s.get_string(LANG_KEY)).is_some(), theme_arg.is_some());
@@ -951,6 +961,7 @@ impl eframe::App for App {
         let folders: Vec<String> = self.roster_folders.iter().map(|p| p.display().to_string()).collect();
         storage.set_string(ROSTER_KEY, folders.join("\n"));
         storage.set_string(workspace::POPOUTS_KEY, self.ws_popouts_text());
+        storage.set_string(SPACE_KEY, self.ws_space_saved());
     }
 }
 

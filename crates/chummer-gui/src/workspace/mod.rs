@@ -256,6 +256,8 @@ pub struct Workspace {
     pub nav: NavHistory,
     /// The document last shown in each space (switching back shows it).
     pub last_in: HashMap<Space, DocKey>,
+    /// The chat composer of each joined campaign's page.
+    pub joined_chat: HashMap<u64, crate::gm_screen::chat::ChatState>,
 }
 
 /// A place in the app: a document and its section.

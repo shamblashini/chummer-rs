@@ -469,7 +469,10 @@ impl CampaignHub {
         let peer = caller.device;
         let role = self.authority().role(&peer);
         let owner_of = |id: &CharacterId| self.authority().owner(id) == Some(peer);
-        let gm_only = !matches!(&req, AdminRequest::Restore { id, .. } | AdminRequest::Revert { id, .. } if owner_of(id)) && !matches!(req, AdminRequest::State);
+        // Players may undo their own characters' changes, and bring a
+        // character of their own into the campaign.
+        let own_new = matches!(&req, AdminRequest::AddCharacter { owner: Some(o), .. } if *o == peer) && role.is_some();
+        let gm_only = !matches!(&req, AdminRequest::Restore { id, .. } | AdminRequest::Revert { id, .. } if owner_of(id)) && !matches!(req, AdminRequest::State) && !own_new;
         if gm_only && role != Some(Role::Gm) {
             return (Some(ServerMessage::Error("only the GM may do that".into())), Vec::new());
         }
