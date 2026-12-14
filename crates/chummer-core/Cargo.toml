@@ -21,3 +21,6 @@ dirs.workspace = true
 [dev-dependencies]
 # An independent LZMA decoder to check .chum5lz files against.
 lzma-rs = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation"] }

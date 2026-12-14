@@ -82,9 +82,170 @@ pub fn which(binary: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(binary)).find(|p| p.is_file())
 }
 
-/// Installed viewers, best first.
-pub fn installed_viewers() -> Vec<ViewerPreset> {
-    VIEWERS.iter().copied().filter(|v| which(v.binary).is_some()).collect()
+/// A viewer found on this computer: its name and command template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Viewer {
+    pub name: String,
+    pub template: String,
+}
+
+/// Installed viewers, best first; the system default (an empty command)
+/// first of all.
+pub fn installed_viewers() -> Vec<Viewer> {
+    let mut out = vec![Viewer { name: "System default PDF app".into(), template: String::new() }];
+    out.extend(VIEWERS.iter().filter(|v| v.binary != "xdg-open" && which(v.binary).is_some()).map(|v| Viewer { name: v.name.into(), template: v.template.into() }));
+    // Browsers on the PATH (Linux, macOS) not in the list above.
+    for (name, bin) in [("Waterfox", "waterfox"), ("LibreWolf", "librewolf"), ("Floorp", "floorp"), ("Google Chrome", "google-chrome"), ("Vivaldi", "vivaldi"), ("Vivaldi", "vivaldi-stable"), ("Brave", "brave"), ("Brave", "brave-browser"), ("Microsoft Edge", "microsoft-edge"), ("Opera", "opera")] {
+        if which(bin).is_some() && !out.iter().any(|v| v.name == name) {
+            out.push(Viewer { name: name.into(), template: format!("{bin} \"{{url}}\"") });
+        }
+    }
+    #[cfg(windows)]
+    out.extend(windows::installed());
+    out
+}
+
+/// Browsers open a PDF at a page from a `file:` URL ending in
+/// `#page=N` (`{url}`); these program names are such browsers.
+const BROWSERS: &[&str] = &["firefox", "waterfox", "librewolf", "floorp", "zen", "chrome", "google-chrome", "chromium", "chromium-browser", "msedge", "microsoft-edge", "vivaldi", "brave", "brave-browser", "opera", "thorium"];
+
+/// `path` at `page` as a `file:` URL (`#page=N`), for browsers.
+pub fn file_url(path: &str, page: &str) -> String {
+    let slashed = path.replace('\\', "/");
+    let mut enc = String::new();
+    for c in slashed.chars() {
+        match c {
+            ' ' => enc.push_str("%20"),
+            '#' => enc.push_str("%23"),
+            '%' => enc.push_str("%25"),
+            '?' => enc.push_str("%3F"),
+            c => enc.push(c),
+        }
+    }
+    // file:///C:/... on Windows, file:///home/... elsewhere.
+    let lead = if enc.starts_with('/') { "file://" } else { "file:///" };
+    format!("{lead}{enc}#page={page}")
+}
+
+/// The command that opens `path` at `page` with program `exe`, when it
+/// is one we know how to tell the page (a browser, SumatraPDF, Acrobat,
+/// the viewers in [`VIEWERS`]).
+pub fn page_command(exe: &Path, path: &str, page: &str) -> Option<Vec<String>> {
+    let stem = exe.file_stem()?.to_string_lossy().to_lowercase();
+    let stem = stem.strip_suffix("-stable").unwrap_or(&stem).to_owned();
+    let exe_s = exe.display().to_string();
+    if BROWSERS.contains(&stem.as_str()) {
+        return Some(vec![exe_s, file_url(path, page)]);
+    }
+    match stem.as_str() {
+        "sumatrapdf" => Some(vec![exe_s, "-page".into(), page.into(), path.into()]),
+        "acrobat" | "acrord32" => Some(vec![exe_s, "/A".into(), format!("page={page}"), path.into()]),
+        _ => {
+            let v = VIEWERS.iter().find(|v| v.binary == stem && v.binary != "xdg-open")?;
+            let mut argv = split_command(v.template);
+            argv[0] = exe_s;
+            Some(argv.into_iter().map(|a| a.replace("{page}", page).replace("{path}", path)).collect())
+        }
+    }
+}
+
+/// The command that opens `path` in the system's default PDF app, at
+/// `page` when that app is one [`page_command`] knows.
+pub fn default_command(path: &str, page: &str) -> Vec<String> {
+    if let Some(cmd) = default_pdf_app().and_then(|exe| page_command(&exe, path, page)) {
+        return cmd;
+    }
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    vec![opener.into(), path.into()]
+}
+
+/// The program the system opens PDFs with, where it says.
+fn default_pdf_app() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::default_pdf_app()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // xdg-mime names a .desktop file; its Exec line names the program.
+        let out = Command::new("xdg-mime").args(["query", "default", "application/pdf"]).stderr(Stdio::null()).output().ok()?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if id.is_empty() {
+            return None;
+        }
+        let home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+        let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+        let file = home.into_iter().chain(dirs.split(':').map(PathBuf::from)).map(|d| d.join("applications").join(&id)).find(|p| p.is_file())?;
+        let text = std::fs::read_to_string(file).ok()?;
+        let exec = text.lines().find_map(|l| l.strip_prefix("Exec="))?;
+        let prog = split_command(exec).into_iter().next()?;
+        let p = PathBuf::from(&prog);
+        if p.is_absolute() { Some(p) } else { which(&prog) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::Viewer;
+    use std::path::PathBuf;
+
+    /// The program Windows opens .pdf files with.
+    pub fn default_pdf_app() -> Option<PathBuf> {
+        use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE};
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (ext, verb) = (wide(".pdf"), wide("open"));
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: the strings are NUL-terminated; `len` is the buffer's size.
+        let hr = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ext.as_ptr(), verb.as_ptr(), buf.as_mut_ptr(), &mut len) };
+        if hr != 0 || len == 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+        let p = PathBuf::from(s);
+        p.is_file().then_some(p)
+    }
+
+    /// Browsers and PDF viewers at their usual install places.
+    pub fn installed() -> Vec<Viewer> {
+        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let roots: Vec<PathBuf> = [env("ProgramFiles"), env("ProgramFiles(x86)"), env("LOCALAPPDATA"), env("LOCALAPPDATA").map(|p| p.join("Programs"))].into_iter().flatten().collect();
+        let known: [(&str, &str); 12] = [
+            ("SumatraPDF", "SumatraPDF\\SumatraPDF.exe"),
+            ("Adobe Acrobat", "Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe"),
+            ("Adobe Acrobat Reader", "Adobe\\Acrobat Reader DC\\Reader\\AcroRd32.exe"),
+            ("Microsoft Edge", "Microsoft\\Edge\\Application\\msedge.exe"),
+            ("Google Chrome", "Google\\Chrome\\Application\\chrome.exe"),
+            ("Firefox", "Mozilla Firefox\\firefox.exe"),
+            ("Waterfox", "Waterfox\\waterfox.exe"),
+            ("LibreWolf", "LibreWolf\\librewolf.exe"),
+            ("Vivaldi", "Vivaldi\\Application\\vivaldi.exe"),
+            ("Brave", "BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+            ("Opera", "Opera\\opera.exe"),
+            ("Floorp", "Floorp\\floorp.exe"),
+        ];
+        let mut out = Vec::new();
+        for (name, rel) in known {
+            if let Some(exe) = roots.iter().map(|r| r.join(rel)).find(|p| p.is_file()) {
+                if let Some(argv) = super::page_command(&exe, "{path}", "{page}") {
+                    // As a template: the browser's URL is `{url}`.
+                    let args: Vec<String> = argv.into_iter().map(|a| if a.starts_with("file:") { "{url}".into() } else { a }).collect();
+                    out.push(Viewer { name: name.into(), template: args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ") });
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -111,17 +272,9 @@ impl SourcebookLibrary {
         crate::paths::config_root().map(|p| p.join("sourcebooks.xml"))
     }
 
-    /// Load the user's library. Picks an installed viewer if none is set.
+    /// Load the user's library. No viewer set: the system's PDF app.
     pub fn load() -> SourcebookLibrary {
-        let mut lib = Self::config_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| xml::parse(&s).ok())
-            .map(|root| Self::from_xml(&root))
-            .unwrap_or_default();
-        if lib.viewer.trim().is_empty() {
-            lib.viewer = installed_viewers().first().map(|v| v.template.to_owned()).unwrap_or_default();
-        }
-        lib
+        Self::config_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| xml::parse(&s).ok()).map(|root| Self::from_xml(&root)).unwrap_or_default()
     }
 
     pub fn from_xml(root: &Element) -> SourcebookLibrary {
@@ -176,14 +329,17 @@ impl SourcebookLibrary {
         if !path.is_file() {
             return Err(OpenError::Missing { book: r.book.clone(), path: path.clone() });
         }
-        if self.viewer.trim().is_empty() {
-            return Err(OpenError::NoViewer);
-        }
         let page = (r.page + offset).max(1).to_string();
         let path = path.display().to_string();
+        // No viewer set: the system's PDF app (at the page, when it is
+        // a browser or a viewer we know).
+        if self.viewer.trim().is_empty() {
+            return Ok(default_command(&path, &page));
+        }
+        let url = file_url(&path, &page);
         let argv: Vec<String> = split_command(&self.viewer)
             .into_iter()
-            .map(|a| a.replace("{page}", &page).replace("{path}", &path).replace("{localpath}", &path).replace("{absolutepath}", &path))
+            .map(|a| a.replace("{url}", &url).replace("{page}", &page).replace("{path}", &path).replace("{localpath}", &path).replace("{absolutepath}", &path))
             .collect();
         if argv.is_empty() {
             return Err(OpenError::NoViewer);
@@ -658,5 +814,24 @@ mod tests {
         assert_eq!(why("Shadowrun 5e - Coyotes.pdf"), Some(Unmatched::NoBook));
         assert_eq!(why("Zz Data Trails.pdf"), Some(Unmatched::Duplicate("DT".into())));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+
+    #[test]
+    fn known_programs_open_at_the_page() {
+        let firefox = page_command(Path::new("/usr/bin/firefox"), "/books/Run Faster.pdf", "12").unwrap();
+        assert_eq!(firefox, vec!["/usr/bin/firefox".to_string(), "file:///books/Run%20Faster.pdf#page=12".into()]);
+        let vivaldi = page_command(Path::new("/usr/bin/vivaldi-stable"), "/b.pdf", "3").unwrap();
+        assert_eq!(vivaldi[1], "file:///b.pdf#page=3");
+        assert_eq!(file_url("C:\\Books\\SR5 #1.pdf", "7"), "file:///C:/Books/SR5%20%231.pdf#page=7");
+        let sumatra = page_command(Path::new("C:/Tools/SumatraPDF.exe"), "C:\\b.pdf", "5").unwrap();
+        assert_eq!(sumatra[1..], ["-page".to_string(), "5".into(), "C:\\b.pdf".into()]);
+        let zathura = page_command(Path::new("/usr/bin/zathura"), "/b.pdf", "9").unwrap();
+        assert_eq!(zathura[1..], ["--page=9".to_string(), "/b.pdf".into()]);
+        assert!(page_command(Path::new("/usr/bin/gimp"), "/b.pdf", "1").is_none(), "unknown: no page");
     }
 }
