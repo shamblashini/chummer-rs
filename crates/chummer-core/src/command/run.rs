@@ -572,6 +572,17 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         }
         let mut msg = format!("Added {name}");
         let nuyen_kind = matches!(tag, "gear" | "cyberware" | "bioware" | "armor" | "armormod" | "weapon" | "accessory" | "vehicle" | "mod" | "weaponmount" | "lifestyle" | "drug");
+        // Free: at no cost whatever its price or availability, marked on
+        // the item and, in career mode, in the ledger (a 0¥ entry).
+        if purchase.free && nuyen_kind {
+            edit::set_text(ch, &guid, "cost", "0");
+            edit::set_text(ch, &guid, "addedfree", "True");
+            if ch.created {
+                let parent_tag = purchase.parent.as_ref().and_then(|p| items::find_by_guid_mut(&mut ch.doc, p).map(|e| e.name.clone()));
+                career::record_free_item(ch, tag, parent_tag.as_deref(), &guid).map_err(reject)?;
+            }
+            return said(format!("Added {name} for free"));
+        }
         if ch.created && nuyen_kind {
             let cost = edit::total_cost(ch, store, &guid);
             let parent_tag = purchase.parent.as_ref().and_then(|p| items::find_by_guid_mut(&mut ch.doc, p).map(|e| e.name.clone()));

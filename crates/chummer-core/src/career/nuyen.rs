@@ -66,6 +66,16 @@ pub fn pay_for_item(ch: &mut Character, tag: &str, parent_tag: Option<&str>, gui
     spend_nuyen(ch, cost, &reason, undo, guid, qty)
 }
 
+/// Logs an item added for free: a 0¥ entry ("Received <Kind> <name>
+/// (free)"), so the ledger shows where it came from. Undoing it removes
+/// the item, as for a purchase.
+pub fn record_free_item(ch: &mut Character, tag: &str, parent_tag: Option<&str>, guid: &str) -> Result<String, CareerError> {
+    let item = find_item_deep(&ch.doc, guid).ok_or_else(|| CareerError::NotFound(format!("item {guid}")))?;
+    let (undo, label) = item_expense_kind(tag, parent_tag);
+    let reason = format!("Received {label} {} (free)", item.get("name"));
+    spend_nuyen(ch, 0.0, &reason, undo, guid, 0.0)
+}
+
 /// Sell an item at a percentage of its cost (`ICanSell.Sell`; `fraction`
 /// is `SellItem.SellPercent`, e.g. 0.5). The item and its improvements are
 /// removed and the proceeds logged as `Sold <Kind> <name>` without undo.

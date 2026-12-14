@@ -455,6 +455,10 @@ impl Ctx<'_> {
         if el.name == "drug" {
             tags.clear();
         }
+        // Added for free (a GM's gift, a find): said on the row.
+        if el.get_bool("addedfree").unwrap_or(false) {
+            tags.push(Tag::chip(lang.tr("Free"), Tone::Teal, Some(icons::GIFT)));
+        }
         let n_kids = item_children(kids).len();
         let kids_label = if n_kids == 0 {
             String::new()

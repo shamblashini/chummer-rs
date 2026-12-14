@@ -750,6 +750,12 @@ impl CharacterView {
             hu.label(RichText::new(t).size(11.0).color(ws.muted));
             hu.add_space(6.0);
         }
+        // Free: added at no cost, whatever its price or availability.
+        if let Some(c) = self.ws_gear.catalog.as_mut() {
+            hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::check(ui, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The item is marked Free; in career mode the ledger records it."));
+            });
+        }
         if let Some(to_inventory) = add {
             let added = self.ws_catalog_add(lang, status, to_inventory);
             if added && to_inventory {

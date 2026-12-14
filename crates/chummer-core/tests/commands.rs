@@ -303,3 +303,23 @@ fn revert_restores_a_snapshot_exactly() {
     assert!(sess.apply(&engine, Command::Revert { snapshot: vec![1, 2, 3], what: s("x"), from: 1, to: 1 }).is_err());
     assert_eq!(sess.state_hash(), before);
 }
+
+/// Free: an item added at no cost whatever the money (even with none),
+/// marked on the item and, in career mode, logged as a 0¥ entry.
+#[test]
+fn free_items_cost_nothing_and_are_recorded() {
+    let engine = Engine::load().unwrap();
+    let mut ch = load("Munin_Career");
+    ch.nuyen = 0.0;
+    for (seed, (tag, name)) in [("gear", "Medkit"), ("weapon", "Ares Predator V"), ("vehicle", "Ford Americar (Sedan)")].into_iter().enumerate() {
+        let buy = Command::AddItem { tag: s(tag), record: RecordRef { id: String::new(), name: s(name) }, purchase: Purchase { rating: 3, qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() } };
+        let r = command::apply(&mut ch, &engine, &Envelope::new(buy, seed as u64 + 1, 0, "")).unwrap_or_else(|e| panic!("{name}: {}", e.reason));
+        assert_eq!(r.message.as_deref(), Some(format!("Added {name} for free").as_str()));
+        let ledger = chummer_core::career::entries(&ch);
+        let e = ledger.iter().find(|e| e.reason.contains(name) && e.reason.ends_with("(free)")).unwrap_or_else(|| panic!("{name} in the ledger: {:?}", ledger.iter().map(|e| &e.reason).collect::<Vec<_>>()));
+        assert_eq!(e.amount, 0.0);
+    }
+    assert_eq!(ch.nuyen, 0.0, "nothing paid");
+    let marked = ch.to_xml_string().matches("<addedfree>True</addedfree>").count();
+    assert_eq!(marked, 3, "each item is marked");
+}
