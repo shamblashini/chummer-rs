@@ -6,14 +6,11 @@ players, saves it at once with its full history, and sends it to whoever
 else sees that character. The GM sets a server up once and then does
 everything from the app.
 
-You can run one in two ways:
-
-- **In a container**, on a machine that stays on (a home server, a VPS,
-  Coolify, Unraid...). Players can then play whenever they like, also
-  while the GM's computer is off. This is the usual way.
-- **In the GM's app** (Tools → Online Settings → *A server in this app*).
-  Good for a game on your local network or for trying things out. It runs
-  only while the app is open.
+Run it in a container on a machine that stays on (a home server, a
+VPS, Coolify, Unraid...): players can then play whenever they like, also
+while the GM's computer is off. To try things out on one computer, run
+`chummer-authority serve --listen 127.0.0.1:7470` and add
+`http://127.0.0.1:7470` in the app.
 
 One server can host many campaigns.
 
@@ -87,12 +84,14 @@ You never need the setup key again on this device.
 
 ## Put a campaign online
 
-1. Open the campaign on the GM screen (File → Open Campaign, or make a
-   new one and save it).
-2. Right drawer → **Players** → **Put online…**, pick the server.
-3. The campaign is made on the server and every character is uploaded.
-   From then on the campaign file names the server; opening it connects.
-4. **New invite…**: the player's name, a character to give them, how
+1. **File → New Campaign**: a name, and the server it runs on (your
+   first server is picked already). **Create**: the campaign is made on
+   the server and saved in your Campaigns folder; the file names the
+   server, and opening it connects.
+2. A campaign made "Only on this computer" goes online later: the
+   **Put online…** button under the campaign's name (left), or the
+   right drawer's **Players** tab. Every character is uploaded.
+3. **New invite…**: the player's name, a character to give them, how
    long an unused link works. **Create link** and send the link
    (`https://chummer.example.org/join/<campaign>/<key>`) to that player
    only. Opened in a browser, the link says how to join.

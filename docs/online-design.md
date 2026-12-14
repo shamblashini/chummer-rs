@@ -169,8 +169,7 @@ at). The GM can revert any entry.
 
 ### 7. Processes
 
-- `chummer-gui`: the app, for players and GMs. It can also run a server
-  inside itself (Tools → Online Settings → A server in this app).
+- `chummer-gui`: the app, for players and GMs.
 - `chummer-authority`: the server (`serve`, `setup-key`, `status`), in
   a container (`packaging/authority/`) or under systemd.
 
@@ -434,9 +433,10 @@ The apps must say so clearly, and say whose app is older.
   online backend). Roster changes on the GM screen go to the server
   (characters added or removed, owners); the file keeps the roster,
   encounters, notes and a local copy of the characters.
-- **A server in the app**: the same server on port 7470 (or a free
-  one), its folder in the data root, this device its admin; players on
-  the LAN reach it at the machine's address.
+- **New campaigns** are made with their server (File → New Campaign:
+  the name and the server, or this computer only) and saved in the
+  Campaigns folder (`my-campaigns` in the data root), so putting one
+  online never waits for a Save As.
 
 ### Chat and roll requests (implemented)
 
@@ -474,9 +474,8 @@ The apps must say so clearly, and say whose app is older.
 - Players: File → Join Campaign (paste a link), the Campaigns list on
   Home, characters as tabs, and the Play screen's Campaign chat with
   Roll buttons on the GM's requests.
-- Tools → Online Settings: name, device id, the GM's servers (address,
-  setup key), the server in the app, trusted certificates
-  (`online.json`).
+- Tools → Online Settings: name, the GM's servers (address, setup key),
+  trusted certificates (`online.json`).
 
 ## Campaigns
 

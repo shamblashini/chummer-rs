@@ -617,7 +617,12 @@ fn home_and_campaign(kind: ThemeKind) {
     sizes(&mut h, FRAMES);
     // A new, empty campaign; then one with members.
     h.app.new_campaign();
+    h.frames(2);
+    assert!(h.find_text("Only on this computer").is_some(), "{:?}", h.on_screen());
+    h.app.new_campaign_form = None;
+    h.app.create_campaign("Test Run", None);
     assert_eq!(h.app.home, Some(Home::Campaign));
+    assert!(h.app.gm.as_ref().unwrap().path.is_some(), "saved in the Campaigns folder");
     sizes(&mut h, FRAMES);
     assert!(h.app.close_campaign(true));
     h.app.open_campaign(&campaign_file());
@@ -712,7 +717,7 @@ fn online_campaign(h: &mut Harness) -> (std::path::PathBuf, chummer_sync::server
     h.app.open_campaign(&file);
     {
         let App { gm, online, engine, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().put_online(online, engine, views, crate::gm_screen::online::Target::Server(url)).unwrap();
+        gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
     }
     frames_until(h, "the campaign online", |h| h.app.gm.as_ref().unwrap().is_online());
     assert!(h.app.gm.as_ref().unwrap().campaign.server.is_some(), "the file names the server");

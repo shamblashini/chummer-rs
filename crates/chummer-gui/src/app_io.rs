@@ -74,7 +74,7 @@ pub struct Io {
 }
 
 const ROSTER_SCAN: &str = "roster-scan";
-const CAMPAIGN_SAVE: &str = "save:campaign";
+pub(crate) const CAMPAIGN_SAVE: &str = "save:campaign";
 
 
 impl Io {

@@ -168,10 +168,22 @@ impl GmScreen {
                 } else if view.online {
                     (ws.warning, view.error.clone().unwrap_or_else(|| lang.tr("Connecting to the campaign's server…")))
                 } else {
-                    (ws.muted, lang.tr("Offline campaign: the chat stays on this computer"))
+                    (ws.muted, lang.tr("Only on this computer"))
                 };
                 widgets::dot(ui, color, 7.0);
-                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(ws.muted)).truncate());
+                if view.online {
+                    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(ws.muted)).truncate());
+                    return;
+                }
+                // Offline: the way online, in plain sight.
+                ui.label(RichText::new(text).size(11.5).color(ws.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::bg::busy(&super::online::put_online_job(&self.campaign.id)) {
+                        ui.spinner();
+                    } else if widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 22.0).on_hover_text(lang.tr("Put the campaign on your server and invite players")).clicked() {
+                        self.put_form = Some(env.net.settings.servers.first().map(|s| s.url.clone()));
+                    }
+                });
             });
         });
         let used = ui.cursor().top() - start;
@@ -1420,23 +1432,22 @@ impl GmScreen {
         let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
         let mut close = false;
         let mut go = None;
+        let mut open_settings = false;
         crate::workspace::dialog::modal(ctx, "gm_put_online", 500.0, |ui| {
             let ws = theme::ws(ui);
             ui.label(RichText::new(lang.tr("Put the campaign online")).font(widgets::bold(16.0)).color(ws.text));
             ui.label(RichText::new(lang.tr("The campaign is made on an authority server and every character is uploaded. From then on each change is saved there at once (with its full history), and players join with the links you make.")).size(12.0).color(ws.muted));
             ui.add_space(6.0);
             for s in &env.net.settings.servers {
-                let t = super::online::Target::Server(s.url.clone());
-                if ui.radio(pick.as_ref() == Some(&t), format!("{}  ({})", s.title(), s.url)).clicked() {
-                    pick = Some(t);
+                if ui.radio(pick.as_ref() == Some(&s.url), format!("{}  ({})", s.title(), s.url)).clicked() {
+                    pick = Some(s.url.clone());
                 }
             }
-            let this = super::online::Target::ThisApp;
-            if ui.radio(pick.as_ref() == Some(&this), lang.tr("This computer (a server in this app: for your local network, or while you try it out)")).clicked() {
-                pick = Some(this);
-            }
             if env.net.settings.servers.is_empty() {
-                ui.label(RichText::new(lang.tr("To use your own server (a container on your server, see the guide), add it in Tools → Online Settings with its address and setup key.")).size(11.5).color(ws.muted));
+                ui.label(RichText::new(lang.tr("No server yet. Set one up (a container on your server, see the guide), then add it in Online Settings with its address and setup key.")).size(11.5).color(ws.muted));
+                if widgets::button(ui, Some(icons::CLOUD_CHECK), &lang.tr("Online Settings…"), Look::Ghost, 24.0).clicked() {
+                    open_settings = true;
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1459,6 +1470,10 @@ impl GmScreen {
             }
             close = true;
         }
+        if open_settings {
+            env.net.show_settings = true;
+            close = true;
+        }
         self.put_form = if close { None } else { Some(pick) };
     }
 
@@ -1474,11 +1489,8 @@ impl GmScreen {
         if !v.online {
             ui.label(small(lang.tr("This campaign is on this computer only. Put it online to invite players: their characters then live on the campaign's server, save themselves there, and every change shows here."), ws.muted));
             let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
-            let saved = self.path.is_some();
-            let r = ui.add_enabled_ui(saved && !busy, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 26.0)).inner;
-            let r = if saved { r } else { r.on_disabled_hover_text(lang.tr("Save the campaign to a file first")) };
-            if r.clicked() {
-                self.put_form = Some(env.net.settings.servers.first().map(|s| super::online::Target::Server(s.url.clone())));
+            if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 26.0)).inner.clicked() {
+                self.put_form = Some(env.net.settings.servers.first().map(|s| s.url.clone()));
             }
             if busy {
                 ui.horizontal(|ui| {

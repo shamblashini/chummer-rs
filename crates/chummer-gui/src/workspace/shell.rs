@@ -55,7 +55,9 @@ impl App {
                 gm.begin_frame(&engine, &mut self.views, &mut self.online);
             }
             // Put online: the file keeps where the campaign now runs.
-            if self.gm.as_mut().is_some_and(|g| std::mem::take(&mut g.save_now)) {
+            // (After a save still running: a second save now would be
+            // refused, and the server's address must reach the file.)
+            if !crate::bg::busy(crate::app_io::CAMPAIGN_SAVE) && self.gm.as_mut().is_some_and(|g| std::mem::take(&mut g.save_now)) {
                 self.save_campaign(false);
             }
         }

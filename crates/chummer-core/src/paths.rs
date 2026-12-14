@@ -124,6 +124,10 @@ pub enum Root {
 /// The folders the user may want to open, in the order they are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UserDir {
+    /// The GM's campaign files (new campaigns are saved here). Not
+    /// `campaigns`: on macOS the config and data roots are one folder,
+    /// and the config root's `campaigns` holds joined campaigns.
+    Campaigns,
     CustomData,
     Sheets,
     Kits,
@@ -134,10 +138,11 @@ pub enum UserDir {
 }
 
 impl UserDir {
-    pub const ALL: [UserDir; 7] = [UserDir::CustomData, UserDir::Sheets, UserDir::Kits, UserDir::Settings, UserDir::Backups, UserDir::Crashes, UserDir::Recovery];
+    pub const ALL: [UserDir; 8] = [UserDir::Campaigns, UserDir::CustomData, UserDir::Sheets, UserDir::Kits, UserDir::Settings, UserDir::Backups, UserDir::Crashes, UserDir::Recovery];
 
     pub fn folder(self) -> &'static str {
         match self {
+            UserDir::Campaigns => "my-campaigns",
             UserDir::CustomData => "customdata",
             UserDir::Sheets => "sheets",
             UserDir::Kits => "kits",
@@ -150,7 +155,7 @@ impl UserDir {
 
     pub fn root(self) -> Root {
         match self {
-            UserDir::CustomData | UserDir::Sheets | UserDir::Kits => Root::Data,
+            UserDir::Campaigns | UserDir::CustomData | UserDir::Sheets | UserDir::Kits => Root::Data,
             UserDir::Settings => Root::Config,
             UserDir::Backups | UserDir::Crashes | UserDir::Recovery => Root::State,
         }
@@ -159,6 +164,7 @@ impl UserDir {
     /// English label (translate with `lang.tr`).
     pub fn label(self) -> &'static str {
         match self {
+            UserDir::Campaigns => "Campaigns",
             UserDir::CustomData => "Custom data",
             UserDir::Sheets => "Character sheets",
             UserDir::Kits => "PACKS kits",
@@ -173,6 +179,13 @@ impl UserDir {
     /// app manages alone.
     pub fn readme(self) -> Option<&'static str> {
         Some(match self {
+            UserDir::Campaigns => {
+                "Campaigns for chummer-rs\n\n\
+                 New campaigns made on the GM screen are saved here, one\n\
+                 .chummercampaign file each. A campaign on a server keeps its\n\
+                 characters there; the file holds the roster, encounters and notes,\n\
+                 and where the campaign runs. Open one with Open Campaign.\n"
+            }
             UserDir::CustomData => {
                 "Custom data for chummer-rs\n\n\
                  Put Chummer5a-style custom data folders here: one folder per set of\n\
@@ -306,7 +319,7 @@ fn record(roots: &Roots, log: &[String]) {
 /// What a delta or dev build does not take from the stable app's folders:
 /// its identity, its online settings and joined campaigns (another
 /// protocol), crash state and the installed resources.
-const NOT_SEEDED: [&str; 8] = ["node.key", "online.json", "campaigns", "crashes", "recovery", "resources", "migration.log", "README.txt"];
+const NOT_SEEDED: [&str; 9] = ["node.key", "online.json", "campaigns", "my-campaigns", "crashes", "recovery", "resources", "migration.log", "README.txt"];
 
 /// On a delta or dev build's first start (its config root does not exist
 /// yet), copy the stable app's settings and user files, so it starts

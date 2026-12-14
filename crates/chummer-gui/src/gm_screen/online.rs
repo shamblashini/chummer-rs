@@ -182,15 +182,6 @@ fn when(secs: u64) -> String {
     crate::history_ui::short_time(secs as i64 * 1000)
 }
 
-/// Where to put a campaign online.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Target {
-    /// One of the GM's servers.
-    Server(ServerUrl),
-    /// The server in this app.
-    ThisApp,
-}
-
 /// What putting a campaign online made: where it runs.
 pub(crate) type PutOnline = Result<ServerLink, String>;
 
@@ -233,13 +224,6 @@ impl GmScreen {
         let url: ServerUrl = s.url.parse().map_err(|e| format!("The campaign's server address is not valid: {e}"))?;
         let public: ServerUrl = if s.public_url.trim().is_empty() { url.clone() } else { s.public_url.parse().map_err(|e| format!("{e}"))? };
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
-        // The server in this app hosts it: running again before the GM
-        // connects.
-        if net.local.is_none() && url.host().starts_with("127.0.0.1") && net.local_server_has(&campaign) {
-            if let Err(e) = net.start_local_server(engine) {
-                self.notice = Some((e, true));
-            }
-        }
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
         self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX });
@@ -247,22 +231,19 @@ impl GmScreen {
         Ok(())
     }
 
-    /// Puts the campaign on `target` (on another thread: it uploads every
-    /// character). [`GmScreen::take_put_online`] takes the answer.
-    pub(crate) fn put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], target: Target) -> Result<(), String> {
+    /// Puts the campaign on the server at `url` (on another thread: it
+    /// uploads every character). [`GmScreen::take_put_online`] takes the
+    /// answer. A campaign without a file gets one in the Campaigns folder,
+    /// which keeps where it runs.
+    pub(crate) fn put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], url: ServerUrl) -> Result<(), String> {
         if self.campaign.server.is_some() {
             return Err("The campaign is online already.".into());
         }
         if self.path.is_none() {
-            return Err("Save the campaign first: the file keeps where it runs.".into());
+            self.path = Some(super::campaign_file_for(&self.campaign.name)?);
+            self.save_now = true;
         }
-        let (url, public) = match target {
-            Target::Server(u) => (u.clone(), u),
-            Target::ThisApp => {
-                let u = net.start_local_server(engine)?;
-                (u.clone(), net.public_url(&u))
-            }
-        };
+        let public = url.clone();
         let connect = net.connect_job(url.clone())?;
         let rt = net.handle();
         let id: CampaignId = self.campaign.id.to_string().parse().map_err(|e| format!("{e}"))?;

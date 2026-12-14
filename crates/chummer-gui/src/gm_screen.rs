@@ -199,7 +199,7 @@ pub struct GmScreen {
     /// What the online side has to say (shown in the status bar).
     pub(crate) notice: Option<(String, bool)>,
     /// The Put online dialog, while open: the server picked.
-    pub(crate) put_form: Option<Option<online::Target>>,
+    pub(crate) put_form: Option<Option<chummer_net::invite::ServerUrl>>,
     /// The chat's composer and its state.
     pub(crate) chat: crate::gm_screen::chat::ChatState,
     /// The right drawer's tab and filters.
@@ -227,6 +227,26 @@ fn doc_mut<'a>(live: &'a mut BTreeMap<MemberId, Live>, views: &'a mut [Character
 
 fn doc_ref<'a>(live: &'a BTreeMap<MemberId, Live>, views: &'a [CharacterView], id: MemberId) -> Option<&'a Doc> {
     live.get(&id).and_then(|l| l.doc.as_ref()).or_else(|| views.iter().find(|v| v.campaign_member == Some(id)).map(CharacterView::doc))
+}
+
+/// A new file for campaign `name` in the Campaigns folder (made if
+/// missing): `<name>.chummercampaign`, numbered when taken.
+pub(crate) fn campaign_file_for(name: &str) -> Result<PathBuf, String> {
+    let dir = chummer_core::paths::user_dir(chummer_core::paths::UserDir::Campaigns).ok_or("no folder for campaigns")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    Ok(free_file(&dir, name))
+}
+
+fn free_file(dir: &Path, name: &str) -> PathBuf {
+    let clean: String = name.trim().chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let stem = if clean.trim_matches(['.', ' ']).is_empty() { "Campaign".to_owned() } else { clean };
+    let mut p = dir.join(format!("{stem}.{}", campaign::EXTENSION));
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{stem} {n}.{}", campaign::EXTENSION));
+        n += 1;
+    }
+    p
 }
 
 impl GmScreen {

@@ -119,6 +119,9 @@ struct App {
     critter: Option<gm_ui::CritterWizard>,
     /// The open campaign, shown as the GM Screen tab.
     gm: Option<gm_screen::GmScreen>,
+    /// The New Campaign dialog, while open: the name, and the server to
+    /// make it on (`None`: this computer only).
+    new_campaign_form: Option<(String, Option<chummer_net::invite::ServerUrl>)>,
     pdfs: SourcebookLibrary,
     sources_window: pdf_ui::SourcesWindow,
     browser: browser::DataBrowser,
@@ -176,6 +179,7 @@ impl App {
             settings_rev: 0,
             critter: None,
             gm: None,
+            new_campaign_form: None,
             pdfs: SourcebookLibrary::load(),
             sources_window,
             engine: Arc::new(engine),
@@ -304,13 +308,93 @@ impl App {
         }
     }
 
-    /// File → New Campaign.
+    /// File → New Campaign: asks for the name and the server.
     fn new_campaign(&mut self) {
         if !self.close_campaign(false) {
             return;
         }
-        self.gm = Some(gm_screen::GmScreen::new_campaign(&self.lang.tr("New Campaign")));
+        self.new_campaign_form = Some((self.lang.tr("New Campaign"), self.online.settings.servers.first().map(|s| s.url.clone())));
+    }
+
+    /// Makes campaign `name`, saved in the Campaigns folder; on `server`,
+    /// it is put online there at once.
+    fn create_campaign(&mut self, name: &str, server: Option<chummer_net::invite::ServerUrl>) {
+        if !self.close_campaign(false) {
+            return;
+        }
+        let name = if name.trim().is_empty() { self.lang.tr("New Campaign") } else { name.trim().to_owned() };
+        let mut gm = gm_screen::GmScreen::new_campaign(&name);
+        match gm_screen::campaign_file_for(&name) {
+            Ok(p) => gm.path = Some(p),
+            Err(e) => self.status = Some((e, true)),
+        }
+        self.gm = Some(gm);
         self.home = Some(Home::Campaign);
+        if self.gm.as_ref().is_some_and(|g| g.path.is_some()) {
+            self.save_campaign(false);
+        }
+        if let Some(url) = server {
+            let App { gm, online, engine, views, status, .. } = self;
+            if let Some(gm) = gm.as_mut() {
+                if let Err(e) = gm.put_online(online, engine, views, url) {
+                    *status = Some((format!("Could not put the campaign online: {e}"), true));
+                }
+            }
+        }
+    }
+
+    /// The New Campaign dialog.
+    fn new_campaign_dialog(&mut self, ctx: &egui::Context) {
+        let Some((mut name, mut pick)) = self.new_campaign_form.take() else { return };
+        let lang = &self.lang;
+        let servers = &self.online.settings.servers;
+        let (mut create, mut cancel, mut settings) = (false, false, false);
+        workspace::dialog::modal(ctx, "new_campaign", 460.0, |ui| {
+            let ws = theme::ws(ui);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(egui::RichText::new(lang.tr("New Campaign")).font(workspace::widgets::bold(16.0)).color(ws.text));
+            workspace::dialog::caption(ui, &lang.tr("Name"));
+            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                create = true;
+            }
+            ui.add_space(4.0);
+            workspace::dialog::caption(ui, &lang.tr("Where it runs"));
+            for s in servers {
+                if ui.radio(pick.as_ref() == Some(&s.url), format!("{}  ({})", s.title(), s.url)).clicked() {
+                    pick = Some(s.url.clone());
+                }
+            }
+            if ui.radio(pick.is_none(), lang.tr("Only on this computer")).clicked() {
+                pick = None;
+            }
+            let note = match (&pick, servers.is_empty()) {
+                (Some(_), _) => lang.tr("Players join with invite links you make on the GM screen. Their characters live on the server, save there by themselves, and every change shows here."),
+                (None, true) => lang.tr("No server yet: the campaign stays here (encounters, initiative, NPCs, rolls). To invite players, add your server in Online Settings; you can put the campaign online later."),
+                (None, false) => lang.tr("The campaign stays here; you can put it online later from the GM screen."),
+            };
+            workspace::dialog::note(ui, note);
+            if servers.is_empty() && workspace::widgets::button(ui, Some(workspace::icons::CLOUD_CHECK), &lang.tr("Online Settings…"), workspace::widgets::Look::Ghost, 24.0).clicked() {
+                settings = true;
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if workspace::widgets::button(ui, Some(workspace::icons::PLUS), &lang.tr("Create"), workspace::widgets::Look::Primary, 28.0).clicked() {
+                    create = true;
+                }
+                if workspace::widgets::button(ui, None, &lang.tr("Cancel"), workspace::widgets::Look::Secondary, 28.0).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+            });
+        });
+        if settings {
+            self.online.show_settings = true;
+        }
+        if create {
+            self.create_campaign(&name, pick);
+        } else if !cancel && !settings {
+            self.new_campaign_form = Some((name, pick));
+        }
     }
 
     fn open_campaign_dialog(&mut self) {
@@ -986,6 +1070,7 @@ impl App {
         }
         let engine = self.engine.clone();
         trace::time("online windows", || self.online.windows(ctx, &engine, &self.lang, &mut self.status));
+        self.new_campaign_dialog(ctx);
         self.dialogs(ctx);
     }
 

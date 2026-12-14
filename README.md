@@ -423,7 +423,7 @@ Chummer 5.225.
   - Spells & Spirits tab → Create Spell… designs a custom spell (Street Grimoire). Chummer's rules compute its drain value and descriptors. In career mode it costs spell karma.
 - **Languages:** English, German, French, Japanese, Portuguese and Chinese data names and sheets.
 - **Online campaigns:** a campaign runs on an authority server the GM
-  sets up once (a container, or inside the app) and controls from the
+  sets up once (a container) and controls from the
   GM screen; each player joins with their own invite link and edits
   their own characters, which save themselves on the server with their
   full history. Every change is logged with its author and can be taken
@@ -924,12 +924,13 @@ checks on every connection.
 **The GM puts a campaign online**
 
 1. Once: **Tools → Online Settings → Your servers**: the server's
-   address and its setup key → **Add server**. (Or start *A server in
-   this app* there.)
-2. Make a campaign (File → New Campaign), add the characters, save it.
-3. GM screen → right drawer → **Players** → **Put online…**, pick the
-   server. The campaign is made there and every character uploaded; the
-   file now names the server and connects when opened.
+   address and its setup key → **Add server**.
+2. **File → New Campaign**: a name and the server (picked already) →
+   **Create**. The campaign is made on the server and saved in your
+   Campaigns folder; the file names the server and connects when
+   opened. Add the characters on the GM screen.
+3. A campaign made "Only on this computer" (or an older file) goes
+   online with **Put online…** under its name on the GM screen.
 4. **New invite…** asks for the player's name ("Anna"), optionally a
    character to give them when they join, and how long an unused link
    works. **Create link** makes a link (`https://<server>/join/…`) for
@@ -998,8 +999,7 @@ checks on every connection.
 Changes made while offline wait on your computer and are sent when the
 server can be reached again.
 
-**Settings.** Tools → Online Settings: your name, your device id, your
-servers, the server in this app (port and address for players) and
+**Settings.** Tools → Online Settings: your name, your servers, and
 trusted certificates for servers with a self-signed certificate. They
 are stored in `online.json` in the config folder.
 

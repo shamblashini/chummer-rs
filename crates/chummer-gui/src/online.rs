@@ -1,7 +1,7 @@
 //! Online campaigns in the app: the device key, the campaigns this app
 //! has joined (as a player, or as the GM of a campaign on a server), the
-//! authority servers the GM manages, a server run inside the app, and the
-//! Join and Online Settings windows. The GM screen's online side is in
+//! authority servers the GM manages, and the Join and Online Settings
+//! windows. The GM screen's online side is in
 //! `gm_screen::online`.
 //!
 //! Networking runs on a tokio runtime owned by [`Online`]; the UI thread
@@ -21,7 +21,6 @@ use chummer_net::invite::{CampaignId, InviteLink, ServerUrl};
 use chummer_net::wire::ServerRequest;
 use chummer_net::SecretKey;
 use chummer_sync::joined::{Joined, JoinedList};
-use chummer_sync::server::Server;
 use chummer_sync::{PlayerConfig, PlayerSession};
 use eframe::egui::{self, RichText};
 
@@ -52,16 +51,6 @@ impl JoinedCampaign {
     }
 }
 
-/// The server running inside this app.
-pub struct LocalServer {
-    pub server: Server,
-    /// Where players reach it (for invite links).
-    pub url: ServerUrl,
-    /// Where this app reaches it.
-    pub local_url: ServerUrl,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
 pub struct Online {
     rt: tokio::runtime::Runtime,
     pub settings: OnlineSettings,
@@ -74,7 +63,6 @@ pub struct Online {
     /// The Join window, when open: the link and the name to join with.
     pub join: Option<(String, String)>,
     pub error: Option<String>,
-    pub local: Option<LocalServer>,
 }
 
 #[derive(Default)]
@@ -87,20 +75,12 @@ struct SettingsForm {
     message: Option<(String, bool)>,
 }
 
-/// The local IP address other machines on the network reach this one at
-/// (no packet is sent: a UDP socket is only pointed somewhere).
-pub fn lan_address() -> Option<std::net::IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
-}
-
 impl Online {
     pub fn new() -> Online {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("chummer-net").enable_all().build().expect("a tokio runtime");
         let dir = chummer_sync::joined::dir();
         let list = dir.as_deref().map(JoinedList::load).unwrap_or_default();
-        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, local: None }
+        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None }
     }
 
     /// The runtime, for entering it on another thread.
@@ -136,7 +116,7 @@ impl Online {
     /// Whether anything online is running (the UI then repaints now and
     /// then).
     pub fn active(&self) -> bool {
-        !self.joined.is_empty() || self.local.is_some()
+        !self.joined.is_empty()
     }
 
     /// Starts the sessions of the joined campaigns (at app start). The
@@ -236,13 +216,12 @@ impl Online {
         }
     }
 
-    /// Ends every session and the local server (at exit).
+    /// Ends every session (at exit).
     pub fn shutdown(&mut self) {
         for c in self.joined.drain(..) {
             let _ = c.session.save();
             c.session.close();
         }
-        self.stop_local_server();
     }
 
     // ----- servers -----
@@ -282,57 +261,7 @@ impl Online {
         }))
     }
 
-    /// Starts the server inside this app (its folder in the data root),
-    /// with this device as its admin. Players on the same network reach it
-    /// at the machine's address; from the internet, only with a port
-    /// forwarded or a tunnel.
-    pub fn start_local_server(&mut self, engine: &Arc<Engine>) -> Result<ServerUrl, String> {
-        if let Some(l) = &self.local {
-            return Ok(l.local_url.clone());
-        }
-        let dir = chummer_core::paths::data_root().ok_or("no data folder")?.join("server");
-        let server = Server::open(&dir, engine.clone(), None).map_err(|e| format!("Could not open the server folder {}: {e}", dir.display()))?;
-        let me = self.secret()?.public();
-        server.add_admin(me, &self.name_or("GM")).map_err(|e| e.to_string())?;
-        let port = self.settings.local_port.unwrap_or(chummer_net::config::DEFAULT_PORT);
-        // The port stays the same (it is in the links players have):
-        // another program on it is an error, not a reason to move.
-        let listener = self.rt.block_on(tokio::net::TcpListener::bind(("0.0.0.0", port))).map_err(|e| format!("Could not listen for players on port {port} ({e}). Is another server running on this computer? Choose another port in Online Settings."))?;
-        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
-        self.rt.spawn(server.clone().serve(listener, async move {
-            let _ = rx.await;
-        }));
-        let host = lan_address().map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string());
-        let public = if self.settings.local_url.trim().is_empty() { format!("http://{host}:{port}") } else { self.settings.local_url.trim().to_owned() };
-        let url: ServerUrl = public.parse().map_err(|e| format!("{e}"))?;
-        let local_url: ServerUrl = format!("http://127.0.0.1:{port}").parse().map_err(|e| format!("{e}"))?;
-        self.local = Some(LocalServer { server, url: url.clone(), local_url: local_url.clone(), stop: Some(stop) });
-        Ok(local_url)
-    }
 
-    /// Whether the server in this app hosts campaign `id` (its folder is
-    /// in the app's server folder).
-    pub fn local_server_has(&self, id: &chummer_net::invite::CampaignId) -> bool {
-        chummer_core::paths::data_root().is_some_and(|d| d.join("server").join("campaigns").join(id.to_string()).is_dir())
-    }
-
-    pub fn stop_local_server(&mut self) {
-        if let Some(mut l) = self.local.take() {
-            if let Some(s) = l.stop.take() {
-                let _ = s.send(());
-            }
-            l.server.save_all();
-        }
-    }
-
-    /// The address players use for a server this app reaches at `url`
-    /// (the local server's network address; else `url` itself).
-    pub fn public_url(&self, url: &ServerUrl) -> ServerUrl {
-        match &self.local {
-            Some(l) if l.local_url == *url => l.url.clone(),
-            _ => url.clone(),
-        }
-    }
 
     // ----- windows -----
 
@@ -409,7 +338,7 @@ impl Online {
             }
             let mut open = true;
             crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Online Settings")).id(egui::Id::new("online_settings")).open(&mut open), egui::vec2(640.0, 600.0), egui::vec2(380.0, 240.0), true).show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings_ui(ui, engine, lang));
+                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings_ui(ui, lang));
             });
             if !open {
                 self.show_settings = false;
@@ -418,29 +347,13 @@ impl Online {
         }
     }
 
-    fn settings_ui(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language) {
+    fn settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
         if let Some(Some(p)) = crate::bg::take::<Option<PathBuf>>(PEM_DIALOG) {
             self.form.ca_files.push(p);
         }
         egui::Grid::new("online_settings_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(lang.tr("Your name"));
             ui.add(egui::TextEdit::singleline(&mut self.form.name).hint_text(lang.tr("Shown to your GM")).desired_width(260.0));
-            ui.end_row();
-            ui.label(lang.tr("Device id"));
-            match self.secret() {
-                Ok(k) => {
-                    let id = k.public().to_string();
-                    ui.horizontal(|ui| {
-                        ui.monospace(&id[..16]).on_hover_text(&id);
-                        if ui.small_button(lang.tr("Copy")).on_hover_text(lang.tr("This device's identity in campaigns")).clicked() {
-                            ui.ctx().copy_text(id.clone());
-                        }
-                    });
-                }
-                Err(e) => {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                }
-            }
             ui.end_row();
         });
         ui.add_space(8.0);
@@ -453,7 +366,7 @@ impl Online {
                 }
             }
         });
-        ui.weak(lang.tr("GMs only. Campaigns run on an authority server you set up once (a container on your server, or this app). Add it here with its address and setup key; then put campaigns on it from the GM screen."));
+        ui.weak(lang.tr("GMs only. Campaigns run on an authority server you set up once (see the guide). Add it here with its address and setup key; new campaigns are then made on it."));
         let mut remove = None;
         for (i, s) in self.settings.servers.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -493,36 +406,6 @@ impl Online {
                 ui.spinner();
             }
         });
-        ui.add_space(8.0);
-        ui.label(RichText::new(lang.tr("A server in this app")).strong());
-        ui.weak(lang.tr("For a game on your local network, or to try things out: the app hosts your campaigns while it runs. Players elsewhere need the port forwarded (or a tunnel)."));
-        match &self.local {
-            Some(l) => {
-                ui.horizontal(|ui| {
-                    widgets_dot(ui);
-                    ui.label(lang.tr_fmt("Running at {0}", &[&l.url.as_str()]));
-                });
-                if ui.button(lang.tr("Stop")).clicked() {
-                    self.stop_local_server();
-                }
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr("Port"));
-                    let mut port = self.settings.local_port.unwrap_or(chummer_net::config::DEFAULT_PORT);
-                    if ui.add(egui::DragValue::new(&mut port).range(1024..=65535)).changed() {
-                        self.settings.local_port = Some(port);
-                        let _ = self.settings.save();
-                    }
-                });
-                if ui.button(lang.tr("Start the server")).clicked() {
-                    self.form.message = Some(match self.start_local_server(engine) {
-                        Ok(_) => (lang.tr("The server runs. Put a campaign on it from the GM screen (This computer)."), false),
-                        Err(e) => (e, true),
-                    });
-                }
-            }
-        }
         ui.add_space(8.0);
         ui.label(RichText::new(lang.tr("Trusted certificates")).strong());
         ui.weak(lang.tr("For a server with a private or self-signed certificate: its certificate (.pem)."));
@@ -564,7 +447,3 @@ impl Online {
     }
 }
 
-fn widgets_dot(ui: &mut egui::Ui) {
-    let ws = crate::theme::ws(ui);
-    crate::workspace::widgets::dot(ui, ws.primary, 7.0);
-}

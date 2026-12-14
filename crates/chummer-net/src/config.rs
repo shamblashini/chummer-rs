@@ -48,11 +48,6 @@ pub struct OnlineSettings {
     /// PEM files with extra trusted certificates, for servers with a
     /// private or self-signed certificate.
     pub ca_files: Vec<PathBuf>,
-    /// The port of the server run inside the app (default [`DEFAULT_PORT`]).
-    pub local_port: Option<u16>,
-    /// The address players reach the app's server at (default: this
-    /// machine's network address and the port).
-    pub local_url: String,
 }
 
 /// File name of [`OnlineSettings`] in the config directory.
@@ -88,8 +83,10 @@ impl OnlineSettings {
         }
     }
 
-    /// The TLS settings for `wss://` servers: the usual web roots and the
-    /// certificates in [`OnlineSettings::ca_files`].
+    /// The TLS settings for `https://` servers: the usual web roots and
+    /// the certificates in [`OnlineSettings::ca_files`]. (Older settings
+    /// files may still have `local_port` and `local_url`, for the server
+    /// the app used to run; they are ignored.)
     pub fn tls(&self) -> Result<Arc<rustls::ClientConfig>, String> {
         let mut extra = Vec::new();
         for f in &self.ca_files {
