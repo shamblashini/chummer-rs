@@ -54,6 +54,11 @@ pub(crate) struct ChatState {
     /// The composer's height last frame: the lines take the rest, so the
     /// field sits at the bottom.
     composer_h: f32,
+    /// `/clear`: lines up to this time fold into one line at the top
+    /// (here only; nothing is deleted).
+    folded_before: Option<i64>,
+    /// The folded lines are shown.
+    fold_open: bool,
 }
 
 /// What the chat asks for (done by its owner).
@@ -180,6 +185,7 @@ const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label]: a Shadowrun 
 /rs <roll type> [+2] [t3]: your character's skill or attribute
 /rn <NPC>, <NPC> <roll type> [+2] [t3]: NPCs roll (GM)
 /rr <character>, <character> <roll type> [+2] [note]: ask players for a roll (GM)
+/clear: fold the messages so far into one line at the top (they are kept; only for you)
 Enter or Tab takes a suggestion; the switch right of the field sends to everyone or to the GM only";
 
 /// The character names at the start of `s` (comma separated), longest
@@ -241,7 +247,7 @@ fn target_or_free<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(Strin
 pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
     let lower = text.to_ascii_lowercase();
     if text.starts_with('/') && !text.contains(char::is_whitespace) {
-        let cmds: &[&str] = if ctx.gm { &["/r ", "/sr ", "/rn ", "/rr ", "/help"] } else { &["/r ", "/rs ", "/sr ", "/help"] };
+        let cmds: &[&str] = if ctx.gm { &["/r ", "/sr ", "/rn ", "/rr ", "/clear", "/help"] } else { &["/r ", "/rs ", "/sr ", "/clear", "/help"] };
         return cmds.iter().filter(|c| c.starts_with(&lower) && c.trim() != lower).map(|c| (c.trim().to_owned(), (*c).to_owned())).collect();
     }
     // A roll type alone: /rs <type>.
@@ -322,7 +328,24 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
             ui.add_space(12.0);
             ui.label(RichText::new(lang.tr("Nothing said yet. Type to talk; /r 12 rolls 12 dice for hits; /help lists the commands.")).size(11.5).color(ws.muted));
         }
-        for it in &items {
+        // `/clear`: the earlier lines, folded into one line at the top.
+        let cut = st.folded_before.map_or(0, |t| items.iter().take_while(|it| it.at() <= t).count());
+        if cut > 0 {
+            let open = st.fold_open;
+            let text = if open { lang.tr("Fold the earlier messages") } else { lang.tr_fmt("{0} earlier messages", &[&cut]) };
+            let glyph = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+            let r = ui.add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(11.5).color(ws.muted)).fill(ws.well).min_size(egui::vec2(ui.available_width(), 22.0)));
+            if r.on_hover_text(lang.tr("Cleared with /clear: the messages are kept, folded away")).clicked() {
+                st.fold_open = !open;
+            }
+        }
+        let shown = if st.fold_open { &items[..] } else { &items[cut..] };
+        for (i, it) in shown.iter().enumerate() {
+            if st.fold_open && cut > 0 && i == cut {
+                // Where the clear was.
+                ui.add_space(2.0);
+                ui.separator();
+            }
             match it {
                 Item::Line(l) => {
                     if let Some(d) = line_ui(ui, l, ctx) {
@@ -742,6 +765,13 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
             r.request_focus();
         }
     });
+    if send && matches!(st.text.trim().to_ascii_lowercase().as_str(), "/clear" | "/cls") {
+        // Fold everything so far away (here only; nothing is deleted).
+        st.text.clear();
+        st.folded_before = Some(chummer_core::campaign::now_ms());
+        st.fold_open = false;
+        return todo;
+    }
     if send {
         let text = std::mem::take(&mut st.text);
         match parse(&text, ctx) {
