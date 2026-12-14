@@ -42,6 +42,7 @@ impl App {
             }
         }
         self.shortcuts(ctx);
+        self.ws_navigate(ctx);
         self.ws_load_logo(ctx);
         let open = self.ws_docs();
         self.ws.pops.retain_docs(|d| open.contains(&d));
@@ -96,6 +97,33 @@ impl App {
 
     fn ws_index(&self, id: u64) -> Option<usize> {
         self.views.iter().position(|v| v.ws_id() == id)
+    }
+
+    /// Back and Forward (the mouse's side buttons, Alt+Left and
+    /// Alt+Right) move through the places visited; the place shown now
+    /// is recorded.
+    fn ws_navigate(&mut self, ctx: &egui::Context) {
+        let typing = ctx.wants_keyboard_input();
+        let (back, forward) = ctx.input_mut(|i| {
+            let back = i.pointer.button_pressed(egui::PointerButton::Extra1) || (!typing && i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft));
+            let forward = i.pointer.button_pressed(egui::PointerButton::Extra2) || (!typing && i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight));
+            (back, forward)
+        });
+        let open = self.ws_docs();
+        let exists = |p: &super::Place| open.contains(&p.0);
+        let to = if back {
+            self.ws.nav.back(exists)
+        } else if forward {
+            self.ws.nav.forward(exists)
+        } else {
+            None
+        };
+        if let Some((doc, section)) = to {
+            self.ws_select(doc);
+            self.ws_go(doc, section);
+        }
+        let doc = self.ws_doc();
+        self.ws.nav.visit((doc, self.ws_section(doc)));
     }
 
     /// Bring a document to the front.

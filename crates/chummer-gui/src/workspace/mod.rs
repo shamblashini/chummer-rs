@@ -223,7 +223,70 @@ pub struct Workspace {
     /// user; None: shown when the window is wide enough
     /// ([`INSPECTOR_AUTO_WIDTH`]).
     pub inspector: Option<bool>,
+    /// Where the user has been, for Back and Forward.
+    pub nav: NavHistory,
 }
+
+/// A place in the app: a document and its section.
+pub type Place = (DocKey, Section);
+
+/// Back and Forward, as in a browser: every place the user went to.
+#[derive(Debug, Default)]
+pub struct NavHistory {
+    back: Vec<Place>,
+    forward: Vec<Place>,
+    /// The place shown last frame.
+    at: Option<Place>,
+}
+
+/// The most places kept behind.
+const NAV_KEEP: usize = 100;
+
+impl NavHistory {
+    /// The place shown now: a new one goes on the Back list and drops the
+    /// Forward list.
+    pub fn visit(&mut self, p: Place) {
+        match self.at {
+            Some(a) if a == p => {}
+            Some(a) => {
+                self.back.push(a);
+                if self.back.len() > NAV_KEEP {
+                    self.back.remove(0);
+                }
+                self.forward.clear();
+                self.at = Some(p);
+            }
+            None => self.at = Some(p),
+        }
+    }
+
+    /// The place to go Back to (`exists`: still open), moving along.
+    pub fn back(&mut self, exists: impl Fn(&Place) -> bool) -> Option<Place> {
+        while let Some(p) = self.back.pop() {
+            if exists(&p) && Some(p) != self.at {
+                if let Some(a) = self.at.replace(p) {
+                    self.forward.push(a);
+                }
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// The place to go Forward to.
+    pub fn forward(&mut self, exists: impl Fn(&Place) -> bool) -> Option<Place> {
+        while let Some(p) = self.forward.pop() {
+            if exists(&p) && Some(p) != self.at {
+                if let Some(a) = self.at.replace(p) {
+                    self.back.push(a);
+                }
+                return Some(p);
+            }
+        }
+        None
+    }
+}
+
 
 /// Below this window width the inspector starts hidden, so the page keeps
 /// room for its tables; the page header's button brings it back.
@@ -248,4 +311,29 @@ pub fn app_icon() -> Option<std::sync::Arc<egui::IconData>> {
         Some(std::sync::Arc::new(egui::IconData { rgba: img.into_raw(), width, height }))
     })
     .clone()
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    #[test]
+    fn back_and_forward_like_a_browser() {
+        let mut n = NavHistory::default();
+        let (a, b, c) = ((DocKey::Home, Section::Home), (DocKey::Campaign, Section::Campaign), (DocKey::Home, Section::DataBrowser));
+        n.visit(a);
+        n.visit(b);
+        n.visit(b);
+        n.visit(c);
+        assert_eq!(n.back(|_| true), Some(b));
+        assert_eq!(n.back(|_| true), Some(a));
+        assert_eq!(n.back(|_| true), None);
+        assert_eq!(n.forward(|_| true), Some(b));
+        // Going somewhere new drops what was ahead.
+        n.visit(c);
+        n.visit(a);
+        assert_eq!(n.forward(|_| true), None);
+        // Closed documents are skipped.
+        assert_eq!(n.back(|p| p.0 != DocKey::Home), Some(b));
+    }
 }

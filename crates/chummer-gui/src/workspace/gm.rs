@@ -1688,17 +1688,28 @@ fn row_icon(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, glyph: &str, colo
 
 /// The in-place name editor in `rect`: `Some(true)` on Enter or clicking
 /// away, `Some(false)` on Esc.
+/// A name edited in place: it takes the focus once; Enter or a click (or
+/// anything else) elsewhere keeps the name, Escape drops it.
 fn rename_field(ui: &mut egui::Ui, rect: egui::Rect, text: &mut String, size: f32) -> Option<bool> {
     let te = ui.put(rect, egui::TextEdit::singleline(text).font(egui::FontId::proportional(size)).margin(egui::vec2(4.0, 1.0)));
-    te.request_focus();
+    let started = te.id.with("rename-started");
+    if !ui.data(|d| d.get_temp::<bool>(started).unwrap_or(false)) {
+        te.request_focus();
+        ui.data_mut(|d| d.insert_temp(started, true));
+        return None;
+    }
     let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-    if esc {
+    let done = if esc {
         Some(false)
-    } else if enter || te.lost_focus() {
+    } else if enter || te.lost_focus() || !te.has_focus() {
         Some(true)
     } else {
         None
+    };
+    if done.is_some() {
+        ui.data_mut(|d| d.remove::<bool>(started));
     }
+    done
 }
 
 /// One member of the roster: name, player in small text, damage bars;
