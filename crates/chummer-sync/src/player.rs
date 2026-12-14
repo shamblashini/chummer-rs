@@ -113,13 +113,13 @@ fn read_outbox_log<T: for<'de> serde::Deserialize<'de>>(path: &std::path::Path) 
     let mut out = Vec::new();
     let mut rest = &bytes[..];
     while rest.len() >= 4 {
-        let len = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        let (len, named) = crate::persist::split_len(u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]));
         if rest.len() < 4 + len {
             break;
         }
-        match postcard::from_bytes(&rest[4..4 + len]) {
-            Ok(r) => out.push(r),
-            Err(_) => break,
+        match crate::persist::decode_record(named, &rest[4..4 + len]) {
+            Some(r) => out.push(r),
+            None => break,
         }
         rest = &rest[4 + len..];
     }
@@ -764,8 +764,8 @@ impl PlayerSession {
 /// use; `seq` is the newest sequence number it holds.
 fn append_log<T: serde::Serialize>(log: &Mutex<OutboxLog>, path: &std::path::Path, record: &T, seq: u64) -> std::io::Result<()> {
     use std::io::Write;
-    let bytes = postcard::to_stdvec(record).map_err(std::io::Error::other)?;
-    let mut rec = (bytes.len() as u32).to_be_bytes().to_vec();
+    let bytes = crate::persist::encode(record);
+    let mut rec = crate::persist::record_len(bytes.len()).to_be_bytes().to_vec();
     rec.extend(bytes);
     let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
     if log.file.is_none() {

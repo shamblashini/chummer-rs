@@ -74,8 +74,8 @@ impl Journal {
         let mut buf = Vec::new();
         let records = entries.iter().map(|(c, e)| Record::Entry(c.clone(), e.clone())).chain(rolls.iter().map(|r| Record::Roll(r.clone())));
         for r in records {
-            let bytes = postcard::to_stdvec(&r).map_err(io::Error::other)?;
-            buf.extend((bytes.len() as u32).to_be_bytes());
+            let bytes = crate::persist::encode(&r);
+            buf.extend(crate::persist::record_len(bytes.len()).to_be_bytes());
             buf.extend(bytes);
         }
         if self.file.is_none() {
@@ -132,14 +132,14 @@ impl Journal {
             }
             let mut rest = &bytes[..];
             while rest.len() >= 4 {
-                let len = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+                let (len, named) = crate::persist::split_len(u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]));
                 if len > MAX_RECORD || rest.len() < 4 + len {
                     break;
                 }
-                match postcard::from_bytes(&rest[4..4 + len]) {
-                    Ok(Record::Entry(c, e)) => out.push((c, e)),
-                    Ok(Record::Roll(r)) => rolls.push(r),
-                    Err(_) => break,
+                match crate::persist::decode_record(named, &rest[4..4 + len]) {
+                    Some(Record::Entry(c, e)) => out.push((c, e)),
+                    Some(Record::Roll(r)) => rolls.push(r),
+                    None => break,
                 }
                 rest = &rest[4 + len..];
             }

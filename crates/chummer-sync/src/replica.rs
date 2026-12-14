@@ -884,7 +884,7 @@ impl Replica {
     /// Loads a saved replica; the outbox is applied again on the confirmed
     /// states, which needs the engine.
     pub fn from_bytes(engine: &Engine, bytes: &[u8]) -> Result<Replica, PersistError> {
-        let f: ReplicaFile = persist::from_bytes(MAGIC, "campaign replica", FORMAT, bytes)?;
+        let f: ReplicaFile = persist::from_bytes(MAGIC, "campaign replica", FORMAT, LEGACY, bytes)?;
         let scope = f.membership.as_ref().map(presets_scope);
         // Before the outbox is applied again: its commands need them.
         if let Some(m) = &f.membership {
@@ -978,7 +978,10 @@ const MAGIC: &[u8; 4] = b"CRSR";
 /// 3: dice rolls (the roll outbox and the table's rolls).
 /// 4: settings presets (the membership's campaign id and presets).
 /// 5: authority servers (no mail inbox; the chat).
-const FORMAT: u16 = 5;
+/// 6: MessagePack with named fields (see `persist`; 5 still loads).
+const FORMAT: u16 = 6;
+/// The last postcard format.
+const LEGACY: u16 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct ReplicaFile {

@@ -5,8 +5,10 @@
 //!
 //! Per character, in `<campaign>/history/`:
 //! - `<id>.log`: every log entry, appended in version order (a u32 length,
-//!   then postcard), written with the journal before the change is
-//!   acknowledged (by [`crate::hub`]);
+//!   little endian, then the entry: MessagePack when the length has
+//!   [`crate::persist::NAMED`], else postcard from before), written with
+//!   the journal before the change is acknowledged (by [`crate::hub`]);
+//!   [`History::upgrade`] rewrites older logs in the new form;
 //! - `<id>.<version>.snap`: the character at that version, written when a
 //!   character joins and then every [`SNAPSHOT_EVERY`] versions, so going
 //!   back replays at most that many entries.
@@ -19,6 +21,34 @@ use chummer_core::command;
 use chummer_core::engine::Engine;
 
 use crate::msg::{CharacterId, Entry};
+
+/// One entry as a log record: its length (with the named mark), then
+/// MessagePack.
+fn record(e: &Entry) -> Vec<u8> {
+    let bytes = crate::persist::encode(e);
+    let mut out = crate::persist::record_len(bytes.len()).to_le_bytes().to_vec();
+    out.extend(bytes);
+    out
+}
+
+/// The entries of a log (up to a damaged tail), and whether any was in
+/// the older postcard form.
+fn read_log(bytes: &[u8]) -> (Vec<Entry>, bool) {
+    let (mut out, mut legacy) = (Vec::new(), false);
+    let mut at = 0;
+    while at + 4 <= bytes.len() {
+        let (len, named) = crate::persist::split_len(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")));
+        at += 4;
+        let Some(chunk) = bytes.get(at..at + len) else { break };
+        match crate::persist::decode_record::<Entry>(named, chunk) {
+            Some(e) => out.push(e),
+            None => break,
+        }
+        legacy |= !named;
+        at += len;
+    }
+    (out, legacy)
+}
 
 /// A snapshot every this many versions.
 pub const SNAPSHOT_EVERY: u64 = 100;
@@ -58,9 +88,7 @@ impl History {
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.log_path(id))?;
             let mut buf = Vec::new();
             for e in list {
-                let bytes = postcard::to_stdvec(e).map_err(io::Error::other)?;
-                buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-                buf.extend_from_slice(&bytes);
+                buf.extend(record(e));
             }
             f.write_all(&buf)?;
             f.sync_data()?;
@@ -70,28 +98,40 @@ impl History {
 
     /// Every entry of `id`, oldest first (a damaged tail is ignored).
     pub fn entries(&self, id: &CharacterId) -> Vec<Entry> {
-        let mut out = Vec::new();
-        let Ok(mut f) = std::fs::File::open(self.log_path(id)) else { return out };
+        let Ok(mut f) = std::fs::File::open(self.log_path(id)) else { return Vec::new() };
         let mut bytes = Vec::new();
         if f.read_to_end(&mut bytes).is_err() {
-            return out;
+            return Vec::new();
         }
-        let mut at = 0;
-        while at + 4 <= bytes.len() {
-            let len = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")) as usize;
-            at += 4;
-            let Some(chunk) = bytes.get(at..at + len) else { break };
-            match postcard::from_bytes::<Entry>(chunk) {
-                Ok(e) => out.push(e),
-                Err(_) => break,
-            }
-            at += len;
-        }
+        let (mut out, _) = read_log(&bytes);
         // In version order; a version written twice (a journal replayed
         // after a crash) is kept once.
         out.sort_by_key(|e| e.version);
         out.dedup_by_key(|e| e.version);
         out
+    }
+
+    /// Rewrites logs that hold postcard entries (from before) in the
+    /// MessagePack form, so they stay readable when entries change.
+    /// Returns how many logs it rewrote.
+    pub fn upgrade(&self) -> io::Result<usize> {
+        let mut n = 0;
+        let Ok(dir) = std::fs::read_dir(&self.dir) else { return Ok(0) };
+        for e in dir.flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "log") {
+                continue;
+            }
+            let bytes = std::fs::read(&p)?;
+            let (entries, legacy) = read_log(&bytes);
+            if !legacy {
+                continue;
+            }
+            let body: Vec<u8> = entries.iter().flat_map(record).collect();
+            crate::persist::write_atomic_private(&p, &body)?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// Keeps `ch` as `id` at `version`.
@@ -148,5 +188,43 @@ impl History {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::msg::OpId;
+    use chummer_core::command::{Command, Envelope};
+
+    fn entry(v: u64) -> Entry {
+        let cmd = Command::ManualExpense { karma: true, gain: true, expense: Default::default() };
+        Entry { version: v, op: OpId { origin: [1; 16], seq: v }, env: Envelope::new(cmd, v, 0, "GM"), author: chummer_net::SecretKey::generate().public(), description: format!("change {v}") }
+    }
+
+    #[test]
+    fn older_logs_still_read_and_upgrade() {
+        let dir = std::env::temp_dir().join(format!("chummer-history-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let h = History::new(dir.clone());
+        let id = CharacterId::new("c1");
+        // A log as 0.8.0-delta.1 wrote it: postcard, plain lengths.
+        let mut old = Vec::new();
+        for v in [1, 2] {
+            let b = postcard::to_stdvec(&entry(v)).unwrap();
+            old.extend((b.len() as u32).to_le_bytes());
+            old.extend(b);
+        }
+        std::fs::write(h.log_path(&id), &old).unwrap();
+        // New entries go after them in the new form; all read back.
+        h.append(&[(id.clone(), entry(3))]).unwrap();
+        assert_eq!(h.entries(&id).iter().map(|e| e.version).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(h.upgrade().unwrap(), 1);
+        assert_eq!(h.upgrade().unwrap(), 0, "once");
+        let (all, legacy) = read_log(&std::fs::read(h.log_path(&id)).unwrap());
+        assert_eq!((all.len(), legacy), (3, false));
+        assert_eq!(all[1].description, "change 2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

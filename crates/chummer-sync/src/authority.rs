@@ -1706,7 +1706,7 @@ impl Authority {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Authority, PersistError> {
-        let f: AuthorityFile = persist::from_bytes(MAGIC, "campaign authority", FORMAT, bytes)?;
+        let f: AuthorityFile = persist::from_bytes(MAGIC, "campaign authority", FORMAT, LEGACY, bytes)?;
         let mut chars = BTreeMap::new();
         for s in f.characters {
             let ch = command::restore(&s.snapshot)?;
@@ -1792,8 +1792,13 @@ const MAGIC: &[u8; 4] = b"CRSA";
 /// key generation. 4: the roll log. 5: settings presets (what each
 /// member was sent, the members' built-ins; the membership in queued
 /// mail carries presets). 6: authority servers (no mail, no campaign
-/// keys; the chat; private rolls and roll requests).
-const FORMAT: u16 = 6;
+/// keys; the chat; private rolls and roll requests). 7: MessagePack with
+/// named fields (see `persist`; 6 still loads).
+const FORMAT: u16 = 7;
+/// The last postcard format.
+const LEGACY: u16 = 6;
+/// [`FORMAT`] as it starts a file (after the magic).
+pub(crate) const FORMAT_BYTES: [u8; 2] = FORMAT.to_be_bytes();
 
 /// The authority file: everything above, characters as snapshots.
 #[derive(Serialize, Deserialize)]

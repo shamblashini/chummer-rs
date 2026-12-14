@@ -26,7 +26,7 @@ use chummer_net::wire::{self, CampaignSummary, DenyReason, Frame};
 use chummer_net::EndpointId;
 use tokio::sync::mpsc;
 
-use crate::authority::{Authority, SnapshotJob};
+use crate::authority::{Authority, SnapshotJob, FORMAT_BYTES};
 use crate::history::{History, SNAPSHOT_EVERY};
 use crate::journal::Journal;
 use crate::lockwatch::{self, Guard};
@@ -127,13 +127,22 @@ impl CampaignHub {
     fn with(dir: &Path, engine: Arc<Engine>, mut a: Authority, dirty: bool) -> CampaignHub {
         a.set_presets(engine.settings());
         let path = dir.join(AUTHORITY_FILE);
+        // Older logs are rewritten in the current form, and the campaign
+        // is saved once (in the current form too).
+        let history = History::new(dir.join("history"));
+        match history.upgrade() {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("{}: upgraded the history of {n} character(s)", a.campaign()),
+            Err(e) => tracing::warn!("{}: could not upgrade the history: {e}", a.campaign()),
+        }
+        let dirty = dirty || std::fs::read(&path).ok().is_some_and(|b| b.get(4..6) != Some(&FORMAT_BYTES));
         CampaignHub {
             id: a.campaign(),
             authority: Mutex::new(a),
             presets_rev: AtomicU64::new(engine.settings_rev()),
             engine,
             journal: Mutex::new(Journal::new(&path)),
-            history: History::new(dir.join("history")),
+            history,
             path,
             saving: Mutex::new(()),
             commit: Mutex::new(()),

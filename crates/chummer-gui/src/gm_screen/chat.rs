@@ -576,8 +576,12 @@ fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> 
                 ui.label(RichText::new(clock(l.at)).size(10.5).color(ws.muted).monospace());
             });
         });
-        let names: Vec<String> = ask.characters.iter().map(|c| ctx.names.iter().find(|(id, _)| id == c).map(|(_, n)| n.clone()).unwrap_or_else(|| c.to_string())).collect();
-        ui.label(RichText::new(lang.tr_fmt("for {0}", &[&names.join(", ")])).size(11.5).color(ws.muted));
+        // Only the characters this member knows (a player does not see the
+        // others'): never an id.
+        let names: Vec<String> = ask.characters.iter().filter_map(|c| ctx.names.iter().find(|(id, _)| id == c).map(|(_, n)| n.clone())).collect();
+        if !names.is_empty() {
+            ui.label(RichText::new(lang.tr_fmt("for {0}", &[&names.join(", ")])).size(11.5).color(ws.muted));
+        }
         if !ask.note.is_empty() {
             ui.label(RichText::new(&ask.note).size(12.0).color(ws.text).italics());
         }
