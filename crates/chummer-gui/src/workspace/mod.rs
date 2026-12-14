@@ -229,6 +229,48 @@ pub struct NavGroup {
 /// The eframe storage key of the pop-outs kept between sessions
 /// ([`popout::PopOuts::to_text`]).
 pub const POPOUTS_KEY: &str = "workspace_popouts";
+/// The GM's open page tabs (`GmTabs::to_text`).
+pub const GM_TABS_KEY: &str = "gm_tabs";
+
+/// The campaign's page tabs that are open, in order. The Table is always
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GmTabs(pub Vec<crate::gm_screen::drawer::GmPage>);
+
+impl Default for GmTabs {
+    fn default() -> Self {
+        use crate::gm_screen::drawer::GmPage;
+        GmTabs(vec![GmPage::Table, GmPage::Encounter, GmPage::Players])
+    }
+}
+
+impl GmTabs {
+    pub fn to_text(&self) -> String {
+        self.0.iter().map(|p| p.label()).collect::<Vec<_>>().join(",")
+    }
+
+    pub fn from_text(t: &str) -> GmTabs {
+        use crate::gm_screen::drawer::GmPage;
+        let mut v: Vec<GmPage> = t.split(',').filter_map(|w| GmPage::ALL.into_iter().find(|p| p.label() == w.trim())).collect();
+        v.dedup();
+        if !v.contains(&GmPage::Table) {
+            v.insert(0, GmPage::Table);
+        }
+        GmTabs(v)
+    }
+
+    pub fn open(&mut self, p: crate::gm_screen::drawer::GmPage) {
+        if !self.0.contains(&p) {
+            self.0.push(p);
+        }
+    }
+
+    pub fn close(&mut self, p: crate::gm_screen::drawer::GmPage) {
+        if p != crate::gm_screen::drawer::GmPage::Table {
+            self.0.retain(|q| *q != p);
+        }
+    }
+}
 
 /// The Workspace's state (in `App`).
 #[derive(Default)]
@@ -256,6 +298,13 @@ pub struct Workspace {
     pub nav: NavHistory,
     /// The document last shown in each space (switching back shows it).
     pub last_in: HashMap<Space, DocKey>,
+    /// The campaign's page tabs that are open, in their order (the
+    /// others come back from +); kept between sessions.
+    pub gm_tabs: GmTabs,
+    /// The tabs' order where it was changed by dragging.
+    pub tab_order: Vec<(DocKey, Option<Section>)>,
+    /// The tab being dragged.
+    pub tab_drag: Option<(DocKey, Option<Section>)>,
     /// The message shown as a toast, and since when (`ws_toasts`).
     pub toast: (Option<(String, bool)>, f64),
     /// The chat composer of each joined campaign's page.

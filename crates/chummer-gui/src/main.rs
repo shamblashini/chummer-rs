@@ -221,6 +221,9 @@ impl App {
         if let Some(t) = storage.and_then(|s| s.get_string(workspace::POPOUTS_KEY)) {
             app.ws.pops.restore(&t);
         }
+        if let Some(t) = storage.and_then(|s| s.get_string(workspace::GM_TABS_KEY)) {
+            app.ws.gm_tabs = workspace::GmTabs::from_text(&t);
+        }
         app.io.start_tab = tab;
         app.io.startup = true;
         let asked_files = !files.is_empty();
@@ -961,6 +964,7 @@ impl eframe::App for App {
         let folders: Vec<String> = self.roster_folders.iter().map(|p| p.display().to_string()).collect();
         storage.set_string(ROSTER_KEY, folders.join("\n"));
         storage.set_string(workspace::POPOUTS_KEY, self.ws_popouts_text());
+        storage.set_string(workspace::GM_TABS_KEY, self.ws.gm_tabs.to_text());
         storage.set_string(SPACE_KEY, self.ws_space_saved());
     }
 }

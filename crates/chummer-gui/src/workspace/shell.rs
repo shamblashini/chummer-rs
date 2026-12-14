@@ -69,7 +69,10 @@ impl App {
         }
         crate::trace::time("top bar", || self.ws_top_bar(ctx, doc));
         crate::trace::time("toasts", || self.ws_toasts(ctx));
-        crate::trace::time("sidebar", || self.ws_sidebar(ctx, doc));
+        // The GM's chat in its own window: no sidebar.
+        if !(doc == DocKey::Campaign && self.ws_gm_out(crate::gm_screen::workspace::Panel::Chat)) {
+            crate::trace::time("sidebar", || self.ws_sidebar(ctx, doc));
+        }
         match doc {
             DocKey::Character(id) => crate::trace::time("character page", || self.ws_character(ctx, id)),
             DocKey::Campaign => crate::trace::time("gm screen", || self.ws_campaign(ctx)),
@@ -231,9 +234,14 @@ impl App {
             Space::Library => out.push(DocTab { doc: DocKey::Home, section: None, icon: icons::HOUSE, name: self.lang.tr("Home"), note: String::new(), closable: false }),
             Space::Gm => {
                 if self.gm.is_some() {
-                    for p in crate::gm_screen::drawer::GmPage::ALL {
-                        let section = if p == crate::gm_screen::drawer::GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
-                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name: self.lang.tr(p.label()), note: String::new(), closable: false });
+                    use crate::gm_screen::drawer::GmPage;
+                    for &p in &self.ws.gm_tabs.0 {
+                        // A page in its own window is not a tab.
+                        if p != GmPage::Table && self.ws.pops.is_out(PopKey::new(DocKey::Campaign, PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p)))) {
+                            continue;
+                        }
+                        let section = if p == GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
+                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name: self.lang.tr(p.label()), note: String::new(), closable: p != GmPage::Table });
                     }
                 }
             }
@@ -254,6 +262,9 @@ impl App {
             let (icon, note) = if v.doc().is_online() { (icons::CLOUD, self.lang.tr("Live")) } else { (icons::USER, self.lang.tr(if v.ch().created { "Career" } else { "Creation" })) };
             out.push(DocTab { doc, section: None, icon, name, note, closable: true });
         }
+        // The order the tabs were dragged into (new ones at the end).
+        let order = &self.ws.tab_order;
+        out.sort_by_key(|t| order.iter().position(|k| *k == (t.doc, t.section)).unwrap_or(usize::MAX));
         out
     }
 
@@ -400,6 +411,8 @@ impl App {
                         Section::GmPage(p) => p,
                         _ => crate::gm_screen::drawer::GmPage::Table,
                     };
+                    // Going to a closed page opens its tab again.
+                    self.ws.gm_tabs.open(gm.page);
                 }
             }
             DocKey::Joined(_) => {}
@@ -432,6 +445,7 @@ impl App {
         let ws = theme::current(ctx).ws;
         let mut pick = None;
         let mut close = None;
+        let mut pop_page = None;
         let mut run = None;
         let mut space_do = None;
         egui::TopBottomPanel::top("ws_top").exact_height(40.0).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::symmetric(10, 0))).show(ctx, |ui| {
@@ -450,25 +464,102 @@ impl App {
                 let r = widgets::icon_button(ui, icons::LIST, 26.0).on_hover_text(self.lang.tr("Menu"));
                 egui::Popup::menu(&r).show(|ui| self.menus(ctx, ui));
                 // The tabs start over the page, past the sidebar.
-                let sidebar = if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) { 300.0 } else { SIDEBAR_WIDTH - 10.0 };
+                let sidebar = if doc == DocKey::Campaign && self.ws_gm_out(crate::gm_screen::workspace::Panel::Chat) {
+                    0.0
+                } else if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) {
+                    300.0
+                } else {
+                    SIDEBAR_WIDTH - 10.0
+                };
                 let used = ui.cursor().min.x - start;
                 if used < sidebar {
                     ui.add_space(sidebar - used);
                 }
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let section = self.ws_section(doc);
-                for t in self.ws_tabs(&space) {
+                let tabs = self.ws_tabs(&space);
+                let mut rects = Vec::new();
+                for t in &tabs {
                     let on = t.doc == doc && t.section.is_none_or(|s| s == section);
-                    let (r, closed) = doc_tab(ui, &t, on, &self.lang.tr("Close"));
+                    let (r, closed) = doc_tab(ui, t, on, &self.lang.tr("Close"));
+                    let k = (t.doc, t.section);
                     if closed {
-                        close = Some(t.doc);
+                        close = Some(k);
                     } else if r.clicked() {
-                        pick = Some((t.doc, t.section));
+                        pick = Some(k);
+                    }
+                    if r.drag_started() {
+                        self.ws.tab_drag = Some(k);
+                    }
+                    // Right click: a window of its own (a campaign page
+                    // but the Table), close.
+                    let page = match t.section {
+                        Some(Section::GmPage(p)) if p != crate::gm_screen::drawer::GmPage::Table => Some(p),
+                        _ => None,
+                    };
+                    if page.is_some() || t.closable {
+                        r.context_menu(|ui| {
+                            if let Some(p) = page {
+                                if ui.button(format!("{}  {}", icons::ARROW_SQUARE_OUT, self.lang.tr("Open in a window"))).clicked() {
+                                    pop_page = Some(p);
+                                    ui.close();
+                                }
+                            }
+                            if t.closable && ui.button(format!("{}  {}", icons::X, self.lang.tr("Close"))).clicked() {
+                                close = Some(k);
+                                ui.close();
+                            }
+                        });
+                    }
+                    rects.push((k, r.rect));
+                }
+                // Dragging a tab over another moves it there.
+                if let Some(k) = self.ws.tab_drag {
+                    if ui.input(|i| i.pointer.any_down()) {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if let Some(x) = ui.ctx().pointer_interact_pos().map(|p| p.x) {
+                            let from = rects.iter().position(|(t, _)| *t == k);
+                            let to = rects.iter().position(|(_, r)| x >= r.left() && x <= r.right());
+                            if let (Some(from), Some(to)) = (from, to) {
+                                if from != to {
+                                    let mut order: Vec<_> = rects.iter().map(|(t, _)| *t).collect();
+                                    let t = order.remove(from);
+                                    order.insert(to, t);
+                                    // Other spaces' tabs keep their places after.
+                                    let rest: Vec<_> = self.ws.tab_order.iter().filter(|o| !order.contains(o)).copied().collect();
+                                    order.extend(rest);
+                                    self.ws.tab_order = order;
+                                    // The page tabs' order is kept between sessions.
+                                    let pages: Vec<_> = self.ws.tab_order.iter().filter_map(|(d, s)| match (d, s) {
+                                        (DocKey::Campaign, Some(Section::Campaign)) => Some(crate::gm_screen::drawer::GmPage::Table),
+                                        (DocKey::Campaign, Some(Section::GmPage(p))) => Some(*p),
+                                        _ => None,
+                                    }).collect();
+                                    let mut open = self.ws.gm_tabs.0.clone();
+                                    open.sort_by_key(|p| pages.iter().position(|q| q == p).unwrap_or(usize::MAX));
+                                    self.ws.gm_tabs.0 = open;
+                                }
+                            }
+                        }
+                    } else {
+                        self.ws.tab_drag = None;
                     }
                 }
                 ui.add_space(4.0);
                 let r = widgets::icon_button(ui, icons::PLUS, 24.0).on_hover_text(self.lang.tr("Open or create"));
                 egui::Popup::menu(&r).show(|ui| {
+                    // The campaign's closed pages.
+                    if space == Space::Gm {
+                        let closed: Vec<_> = crate::gm_screen::drawer::GmPage::ALL.into_iter().filter(|p| !self.ws.gm_tabs.0.contains(p)).collect();
+                        for p in &closed {
+                            if ui.button(format!("{}  {}", p.icon(), self.lang.tr(p.label()))).clicked() {
+                                pick = Some((DocKey::Campaign, Some(Section::GmPage(*p))));
+                            }
+                        }
+                        if !closed.is_empty() {
+                            ui.separator();
+                        }
+                    }
                     if let Space::Player(k) = space {
                         if ui.button(format!("{}  {}", icons::USER_PLUS, self.lang.tr("Add a character to this campaign…"))).clicked() {
                             space_do = self.joined_index(k).map(SpaceDo::Bring);
@@ -523,8 +614,24 @@ impl App {
                 });
             });
         });
-        if let Some(d) = close {
-            self.ws_close(d);
+        if let Some(p) = pop_page {
+            self.ws.gm_tabs.open(p);
+            self.ws.pops.pop_out_near(PopKey::new(DocKey::Campaign, PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p))), ctx);
+            if self.gm.as_ref().is_some_and(|g| g.page == p) {
+                self.ws_go(DocKey::Campaign, Section::Campaign);
+            }
+        }
+        if let Some((d, section)) = close {
+            match section {
+                // A page tab: it goes (+ brings it back).
+                Some(Section::GmPage(p)) => {
+                    self.ws.gm_tabs.close(p);
+                    if self.gm.as_ref().is_some_and(|g| g.page == p) {
+                        self.ws_go(DocKey::Campaign, Section::Campaign);
+                    }
+                }
+                _ => self.ws_close(d),
+            }
         } else if let Some((d, section)) = pick {
             self.ws_select(d);
             if let Some(s) = section {
@@ -675,7 +782,9 @@ impl App {
         // The campaign chats (GM screen, a joined campaign) are wider.
         let width = if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) { 310.0 } else { SIDEBAR_WIDTH };
         let mut gm_action = None;
-        egui::SidePanel::left("ws_sidebar").exact_width(width).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
+        // Exactly its width: a chat card a few pixels too wide would
+        // otherwise widen the panel past its fill (an unpainted strip).
+        egui::SidePanel::left("ws_sidebar").exact_width(width).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| super::controls::contain(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
             if let (DocKey::Campaign, Some(gm)) = (doc, self.gm.as_mut()) {
                 let height = (ui.available_height() - CLUSTER_HEIGHT).max(40.0);
@@ -741,7 +850,7 @@ impl App {
             }
             rule(ui, ws.divider);
             self.ws_cluster(ctx, ui);
-        });
+        }));
         if let Some(s) = go {
             self.ws_go(doc, s);
         }
@@ -1351,7 +1460,11 @@ impl App {
                         _ => None,
                     };
                     let mut env = gm_env(&engine, &self.lang, &mut self.views, &mut self.status, &mut self.online, &mut self.ws.pops);
-                    scroll(ui, &mut |ui| action = gm.ws_panel(ui, panel, &mut env));
+                    if crate::gm_screen::GmScreen::scrolls_itself(panel) {
+                        action = gm.ws_panel(ui, panel, &mut env);
+                    } else {
+                        scroll(ui, &mut |ui| action = gm.ws_panel(ui, panel, &mut env));
+                    }
                     gm.ws_dialogs_in(vctx, &mut env);
                 }
                 self.gm_action(action);
@@ -1366,6 +1479,11 @@ impl App {
             },
             DocKey::Joined(_) => {}
         }
+    }
+
+    /// Whether a part of the GM screen is in its own window.
+    pub(crate) fn ws_gm_out(&self, p: crate::gm_screen::workspace::Panel) -> bool {
+        self.ws.pops.is_out(PopKey::new(DocKey::Campaign, PanelId::Gm(p)))
     }
 
     /// Whether an app-wide tool panel (dice, initiative) is in its own
@@ -1636,7 +1754,8 @@ fn doc_tab(ui: &mut egui::Ui, t: &DocTab, selected: bool, close_tip: &str) -> (e
     let width = 10.0 + 14.0 + 6.0 + name.size().x + note_w + close_w + 10.0;
     let (slot, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::hover());
     let rect = egui::Rect::from_min_max(egui::pos2(slot.left(), slot.bottom() - 30.0), egui::pos2(slot.right(), slot.bottom() + 1.0));
-    let resp = ui.interact(rect, ui.id().with(("doc tab", t.doc, t.section)), Sense::click());
+    // Drag to reorder (the strip moves it).
+    let resp = ui.interact(rect, ui.id().with(("doc tab", t.doc, t.section)), Sense::click_and_drag());
     let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 10.0 - 5.5, rect.center().y), egui::vec2(16.0, 16.0));
     let over_close = t.closable && resp.hover_pos().is_some_and(|p| close_rect.contains(p));
     let closed = t.closable && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| close_rect.contains(p));

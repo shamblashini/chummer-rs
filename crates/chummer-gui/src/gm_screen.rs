@@ -161,7 +161,7 @@ pub struct GmScreen {
     errors: BTreeMap<MemberId, String>,
     pub(crate) selected: Option<MemberId>,
     encounter: usize,
-    combatant: Option<CombatantId>,
+    pub(crate) combatant: Option<CombatantId>,
     rng: Rng,
     copies: u32,
     confirm_remove: bool,

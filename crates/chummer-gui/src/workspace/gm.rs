@@ -43,6 +43,12 @@ pub enum Panel {
     Rolls,
     Award,
     Notes,
+    /// The chat (the sidebar).
+    Chat,
+    /// The characters (the right drawer).
+    Roster,
+    /// A page tab in its own window.
+    Page(super::drawer::GmPage),
 }
 
 impl Panel {
@@ -55,6 +61,9 @@ impl Panel {
             Panel::Rolls => "Dice rolls",
             Panel::Award => "GM award",
             Panel::Notes => "GM Notes",
+            Panel::Chat => "Chat",
+            Panel::Roster => "Characters",
+            Panel::Page(p) => p.label(),
         }
     }
 }
@@ -142,6 +151,11 @@ impl GmScreen {
                 let name = self.title(env.views);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let r = widgets::icon_button(ui, icons::DOTS_THREE, 22.0).on_hover_text(lang.tr("Campaign"));
+                    let out = env.pops.is_out(key(Panel::Chat));
+                    let tip = lang.tr(if out { "Back into the main window" } else { "Open the chat in its own window" });
+                    if widgets::icon_button(ui, if out { icons::ARROW_SQUARE_IN } else { icons::ARROW_SQUARE_OUT }, 22.0).on_hover_text(tip).clicked() {
+                        env.pops.toggle(key(Panel::Chat), ui.ctx());
+                    }
                     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.label(lang.tr("Campaign"));
                         if ui.add(egui::TextEdit::singleline(&mut self.campaign.name).desired_width(200.0)).changed() {
@@ -347,9 +361,10 @@ impl GmScreen {
         controls::toolbar(ui, |ui| {
             let on = (self.drawer.filter != Filter::All).then(|| lang.tr(self.drawer.filter.label()));
             let filter_w = controls::filter_menu_width(ui, on.as_deref());
-            let room = ui.available_width() - filter_w - controls::H - 2.0 * controls::GAP;
+            let room = ui.available_width() - filter_w - 2.0 * controls::H - 3.0 * controls::GAP;
             controls::search_toggle(ui, "ws_gm_drawer_search", &mut self.drawer.search, &lang.tr("Search characters"), room);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                pop_button(ui, env.pops, key(Panel::Roster), lang);
                 let r = controls::tool_button(ui, icons::PLUS, &lang.tr("Add characters, critters or NPCs"));
                 egui::Popup::menu(&r).show(|ui| self.add_menu(ui, env.engine, lang, env.views, env.status));
                 let options: Vec<(Filter, String)> = Filter::ALL.iter().map(|f| (*f, lang.tr(f.label()))).collect();
@@ -513,7 +528,6 @@ impl GmScreen {
     /// A page of the campaign other than the Table: Players, Activity or
     /// Notes, in a column of readable width.
     fn ws_page(&mut self, ctx: &egui::Context, env: &mut Env) {
-        use super::drawer::GmPage;
         let ws = theme::current(ctx).ws;
         let lang = env.lang;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
@@ -523,26 +537,35 @@ impl GmScreen {
                     ui.set_width(w);
                     ui.label(RichText::new(lang.tr(self.page.label())).font(widgets::bold(17.0)).color(ws.text));
                     ui.add_space(10.0);
-                    match self.page {
-                        GmPage::Table | GmPage::Encounter => {}
-                        GmPage::Players => {
-                            self.ws_rules(ui, env);
-                            ui.add_space(14.0);
-                            self.ws_players(ui, env);
-                        }
-                        GmPage::Activity => self.ws_activity(ui, env),
-                        GmPage::Notes => {
-                            ui.label(widgets::overline(&lang.tr("GM award"), &ws));
-                            self.ws_award(ui, env);
-                            ui.add_space(14.0);
-                            ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
-                            let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(20));
-                            self.dirty |= r.changed();
-                        }
-                    }
+                    self.page_body(ui, self.page, env);
                 });
             });
         });
+    }
+
+    /// A page's contents (Players, Activity, Notes; the Table and the
+    /// Encounter are laid out by `ws_ui`).
+    fn page_body(&mut self, ui: &mut egui::Ui, page: super::drawer::GmPage, env: &mut Env) {
+        use super::drawer::GmPage;
+        let ws = theme::ws(ui);
+        let lang = env.lang;
+        match page {
+            GmPage::Table | GmPage::Encounter => {}
+            GmPage::Players => {
+                self.ws_rules(ui, env);
+                ui.add_space(14.0);
+                self.ws_players(ui, env);
+            }
+            GmPage::Activity => self.ws_activity(ui, env),
+            GmPage::Notes => {
+                ui.label(widgets::overline(&lang.tr("GM award"), &ws));
+                self.ws_award(ui, env);
+                ui.add_space(14.0);
+                ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
+                let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(20));
+                self.dirty |= r.changed();
+            }
+        }
     }
 
     /// The Add menu: character files, a critter, PACKS
@@ -657,11 +680,15 @@ impl GmScreen {
             }
             return action;
         }
-        egui::SidePanel::right("ws_gm_drawer").exact_width(280.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
-            if let Some(a) = self.ws_drawer(ui, env) {
-                action = Some(a);
-            }
-        });
+        if !env.pops.is_out(key(Panel::Roster)) {
+            egui::SidePanel::right("ws_gm_drawer").exact_width(280.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
+                controls::contain(ui, |ui| {
+                    if let Some(a) = self.ws_drawer(ui, env) {
+                        action = Some(a);
+                    }
+                })
+            });
+        }
         if self.page == super::drawer::GmPage::Table {
             // The dashboard: empty for now.
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 40, bottom: 8 })).show(ctx, |ui| {
@@ -673,63 +700,74 @@ impl GmScreen {
             return action;
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 8 })).show(ctx, |ui| {
-            let h = ui.available_height();
-            let w = ui.available_width();
-            // Wide: the board beside the card; else the board above it.
-            let (enc, card) = if w >= 880.0 { (egui::vec2((w * 0.36).clamp(280.0, 400.0), h), None) } else { (egui::vec2(w, (h * 0.42).max(180.0)), Some(())) };
-            let layout = if card.is_none() { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
-            ui.ctx().data_mut(|d| d.remove::<Option<egui::Rect>>(egui::Id::new("ws_gm_selected_row")));
-            let mut card_rect = None;
-            ui.with_layout(layout, |ui| {
-                ui.allocate_ui_with_layout(enc, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    egui::ScrollArea::vertical().id_salt("ws_gm_encounter_scroll").auto_shrink(false).max_height(enc.y).show(ui, |ui| {
-                        self.block(ui, Panel::Encounter, env, &mut action);
-                    });
-                });
-                ui.add_space(6.0);
-                let rest = egui::vec2(ui.available_width(), ui.available_height());
-                card_rect = Some(egui::Rect::from_min_size(ui.cursor().min, rest));
-                ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    if env.pops.is_out(key(Panel::Card)) {
-                        widgets::card_frame(&ws).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if popout::placeholder(ui, env.lang) {
-                                env.pops.dock(key(Panel::Card));
-                            }
-                        });
-                    } else {
-                        // Within its column: nothing runs under the drawer.
-                        controls::contain(ui, |ui| {
-                            egui::ScrollArea::vertical().id_salt("ws_gm_card_scroll").auto_shrink(false).show(ui, |ui| {
-                                ui.set_max_width(ui.available_width());
-                                if let Some(a) = self.ws_card(ui, env, true) {
-                                    action = Some(a);
-                                }
-                            });
-                        });
-                    }
-                });
-            });
-            // Beside each other: a band from the selected combatant's row
-            // to its card, so the card reads as that row's.
-            let row = ui.ctx().data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::new("ws_gm_selected_row"))).flatten();
-            if let (Some(row), Some(card), true) = (row, card_rect, w >= 880.0) {
-                if self.combatant.is_some() {
-                    let p = ui.painter();
-                    let y = row.center().y;
-                    let x0 = row.right();
-                    let x1 = card.left() + 1.0;
-                    let stroke = egui::Stroke::new(2.0_f32, ws.primary);
-                    p.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
-                    p.line_segment([egui::pos2(x1, card.top() + 6.0), egui::pos2(x1, (card.bottom() - 6.0).max(y))], stroke);
-                    p.circle_filled(egui::pos2(x0, y), 3.0, ws.primary);
-                }
-            }
+            self.encounter_view(ui, env, &mut action);
         });
         if self.ws_dialogs.here(ctx) {
             self.windows(ctx, env.engine, env.lang, env.views, env.status);
         }
         action
+    }
+
+    /// The Encounter tab (and its window): the board and, beside it on a
+    /// wide page (else under it), the selected combatant's card. The
+    /// card is a sheet the selected row opens into, like a tab into its
+    /// page, so it reads as that row's.
+    pub(crate) fn encounter_view(&mut self, ui: &mut egui::Ui, env: &mut Env, action: &mut Option<Action>) {
+        let ws = theme::ws(ui);
+        let h = ui.available_height();
+        let w = ui.available_width();
+        let wide = w >= 820.0;
+        let enc = if wide { egui::vec2((w * 0.38).clamp(300.0, 420.0), h) } else { egui::vec2(w, (h * 0.42).max(180.0)) };
+        let layout = if wide { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+        let row_id = egui::Id::new("ws_gm_selected_row");
+        ui.ctx().data_mut(|d| d.remove::<Option<egui::Rect>>(row_id));
+        let mut sheet = egui::Rect::NOTHING;
+        let mut bg = None;
+        ui.with_layout(layout, |ui| {
+            let gap = ui.spacing().item_spacing;
+            ui.allocate_ui_with_layout(enc, egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt("ws_gm_encounter_scroll").auto_shrink(false).max_height(enc.y).show(ui, |ui| {
+                    // Room on the right for the row's join to the sheet.
+                    egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 2, top: 0, bottom: 0 }).show(ui, |ui| self.block(ui, Panel::Encounter, env, action));
+                });
+            });
+            ui.add_space(if wide { (10.0 - gap.x).max(0.0) } else { (8.0 - gap.y).max(0.0) });
+            let rest = egui::vec2(ui.available_width(), ui.available_height());
+            let (rect, _) = ui.allocate_exact_size(rest, egui::Sense::hover());
+            sheet = rect;
+            bg = Some(ui.painter().add(egui::Shape::Noop));
+            let inner = rect.shrink2(egui::vec2(14.0, 12.0));
+            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+            cui.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
+            if env.pops.is_out(key(Panel::Card)) {
+                if popout::placeholder(&mut cui, env.lang) {
+                    env.pops.dock(key(Panel::Card));
+                }
+            } else {
+                egui::ScrollArea::vertical().id_salt("ws_gm_card_scroll").auto_shrink(false).show(&mut cui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    if let Some(a) = self.ws_card(ui, env, true) {
+                        *action = Some(a);
+                    }
+                });
+            }
+        });
+        let row = ui.ctx().data(|d| d.get_temp::<Option<egui::Rect>>(row_id)).flatten();
+        let joined = wide && self.combatant.is_some() && row.is_some_and(|r| r.top() >= sheet.top() && r.bottom() <= sheet.bottom());
+        let edge = if joined { ws.primary } else { ws.divider };
+        if let Some(i) = bg {
+            ui.painter().set(i, egui::Shape::rect_filled(sheet, egui::CornerRadius::same(8), ws.raised));
+        }
+        let p = ui.painter();
+        p.rect_stroke(sheet, egui::CornerRadius::same(8), egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+        if let (true, Some(r)) = (joined, row) {
+            // The row runs into the sheet: one shape, open between them.
+            let join = egui::Rect::from_min_max(egui::pos2(r.right() - 6.0, r.top()), egui::pos2(sheet.left() + 1.5, r.bottom()));
+            p.rect_filled(join, egui::CornerRadius::ZERO, ws.raised);
+            let line = egui::Stroke::new(1.0_f32, ws.primary);
+            p.hline(join.x_range(), r.top() + 0.5, line);
+            p.hline(join.x_range(), r.bottom() - 0.5, line);
+        }
     }
 
     /// Whether a dialog (new critter, PACKS kit, improvement) is open.
@@ -837,7 +875,32 @@ impl GmScreen {
                 let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(10));
                 self.dirty |= r.changed();
             }
+            Panel::Chat => {
+                let h = ui.available_height();
+                if let Some(a) = self.ws_sidebar(ui, env, h) {
+                    *action = Some(a);
+                }
+            }
+            Panel::Roster => {
+                if let Some(a) = self.ws_drawer(ui, env) {
+                    *action = Some(a);
+                }
+            }
+            Panel::Page(super::drawer::GmPage::Encounter) => {
+                egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| self.encounter_view(ui, env, action));
+            }
+            Panel::Page(p) => {
+                egui::ScrollArea::vertical().id_salt(("ws_gm_page_window", p)).auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| self.page_body(ui, p, env));
+                });
+            }
         }
+    }
+
+    /// Whether the panel scrolls by itself in its window (the chat, the
+    /// characters and the pages do).
+    pub fn scrolls_itself(panel: Option<Panel>) -> bool {
+        matches!(panel, Some(Panel::Chat | Panel::Roster | Panel::Page(_)))
     }
 
     // ----- encounter -----
@@ -2037,6 +2100,15 @@ fn damage_entry(ui: &mut egui::Ui, form: &mut crate::campaign_ui::DamageForm, la
     out
 }
 
+/// A panel's button to its own window (and, in it, back).
+fn pop_button(ui: &mut egui::Ui, pops: &mut PopOuts, k: PopKey, lang: &Language) {
+    let out = pops.is_out(k);
+    let tip = lang.tr(if out { "Back into the main window" } else { "Open in its own window" });
+    if controls::tool_button(ui, if out { icons::ARROW_SQUARE_IN } else { icons::ARROW_SQUARE_OUT }, &tip).clicked() {
+        pops.toggle(k, ui.ctx());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2049,3 +2121,4 @@ mod tests {
         assert_eq!(Panel::Award.title(), "GM award");
     }
 }
+

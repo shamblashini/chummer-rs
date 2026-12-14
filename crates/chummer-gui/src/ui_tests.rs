@@ -3400,3 +3400,27 @@ fn inspector_keeps_its_width() {
         assert!((w1 - w0).abs() < 1.0, "{s:?}: the side panel went from {w0} to {w1}");
     }
 }
+
+/// Screenshots of the GM screen (run by hand: `cargo test shots_gm -- --ignored`).
+#[test]
+#[ignore]
+fn shots_gm() {
+    let (mut h, members) = gm_with_campaign(ThemeKind::Light);
+    h.size = Vec2::new(1400.0, 900.0);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Table;
+    h.shot("gm-table");
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        gm.add_all_players(views);
+        gm.roll_initiative(views);
+        gm.page = crate::gm_screen::drawer::GmPage::Encounter;
+        gm.selected = Some(members[0].0);
+        let c = gm.campaign.encounters[0].combatants.iter().find(|c| c.member == Some(members[0].0)).map(|c| c.id);
+        gm.combatant = c;
+    }
+    h.frames(3);
+    h.shot("gm-encounter");
+    h.size = Vec2::new(1800.0, 1000.0);
+    h.shot("gm-encounter-wide");
+}

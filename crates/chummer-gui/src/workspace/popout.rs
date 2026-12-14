@@ -271,6 +271,8 @@ fn all_panels() -> Vec<PanelId> {
     out.extend([PanelId::Issues, PanelId::Item, PanelId::Summary, PanelId::Recent, PanelId::Selected, PanelId::Ledger, PanelId::Condition, PanelId::Dice, PanelId::Initiative, PanelId::Activity]);
     out.extend(PLAY_PANELS.iter().map(|p| PanelId::Play(*p)));
     out.extend(GM_PANELS.iter().map(|p| PanelId::Gm(*p)));
+    out.extend([PanelId::Gm(crate::gm_screen::workspace::Panel::Chat), PanelId::Gm(crate::gm_screen::workspace::Panel::Roster)]);
+    out.extend(crate::gm_screen::drawer::GmPage::ALL.into_iter().map(|p| PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p))));
     out
 }
 
