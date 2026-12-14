@@ -1591,6 +1591,16 @@ fn workspace_vehicle_selected_adds_into_it() {
     let mount = h.app.views[i].ws_last_added().map(str::to_owned).unwrap_or_else(|| panic!("a mount was bought: {:?}", h.app.status));
     assert_eq!(chummer_core::items::edit::find(h.app.views[i].ch(), &mount).map(|e| e.name.clone()).as_deref(), Some("weaponmount"));
     assert_eq!(parent_guid(&h, i, &mount).as_deref(), Some(car.as_str()), "on the vehicle");
+    let options = |h: &Harness, g: &str| -> Vec<String> {
+        chummer_core::items::edit::find(h.app.views[i].ch(), g).and_then(|m| m.child("weaponmountoptions")).map(|o| o.elements().map(|x| x.get("name")).collect()).unwrap_or_default()
+    };
+    assert_eq!(options(&h, &mount).len(), 3, "the default options");
+    // The details pick them (this character's books have the core
+    // book's mounts only, one option each; Rigger 5.0 picks are tested in
+    // chummer-core's vehicles tests).
+    for t in ["Flexibility", "Flexible [SR5]", "Control", "Remote [SR5]", "Visibility", "External [SR5]"] {
+        assert!(h.find_text(t).is_some(), "{t}: {:?}", h.on_screen());
+    }
     // A mod.
     click_into_kind(&mut h, "Mods");
     catalog_search(&mut h, i, "Rigger Interface");

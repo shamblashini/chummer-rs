@@ -253,3 +253,50 @@ fn prices_above_the_integer_limit_are_kept() {
     let spent_again = chummer_core::chargen::nuyen_spent(&again, Some(&store)) - before;
     assert_eq!(spent, spent_again);
 }
+
+/// Weapon mount options follow the size's required/forbidden lists and
+/// the vehicle (drone-only "None"); with none given, the cheapest of each
+/// category is added; an `answer` of option ids picks them.
+#[test]
+fn weapon_mount_options() {
+    let store = DataStore::discover().unwrap();
+    let names = |size: &str, cat: &str| -> Vec<(String, Vec<String>)> {
+        vehicle::mount_options(&store, size, cat).into_iter().map(|(c, o)| (c.to_string(), o.into_iter().map(|o| o.name).collect())).collect()
+    };
+    let heavy = names("Heavy", "Cars");
+    assert_eq!(heavy, vec![
+        ("Flexibility".into(), vec!["Fixed".into(), "Flexible".into(), "Turret".into()]),
+        ("Control".into(), vec!["Remote".into(), "Manual".into(), "Armored Manual".into()]),
+        ("Visibility".into(), vec!["External".into(), "Internal".into(), "Concealed".into()]),
+    ]);
+    let sr5 = names("Heavy [SR5]", "Drones: Medium");
+    assert_eq!(sr5, vec![
+        ("Flexibility".into(), vec!["Flexible [SR5]".into()]),
+        ("Control".into(), vec!["Remote [SR5]".into()]),
+        ("Visibility".into(), vec!["External [SR5]".into()]),
+    ]);
+    assert!(names("Micro (Drone)", "Drones: Micro").iter().all(|(_, o)| o == &vec!["None".to_string()]));
+
+    let doc = store.doc("vehicles.xml").unwrap();
+    let mut ch = new_character();
+    let car = doc.child("vehicles").unwrap().children_named("vehicle").find(|v| v.get("name") == "Ford Americar (Sedan)").map(chummer_core::data::Record).unwrap();
+    let vg = items::add("vehicle", &mut ch, &store, car, &Purchase::default()).unwrap();
+    let mount_rec = |n: &str| doc.child("weaponmounts").unwrap().children_named("weaponmount").find(|m| m.get("name") == n).map(chummer_core::data::Record).unwrap();
+    let opts = |guid: &str, ch: &Character| -> Vec<String> {
+        let w = items::edit::find(ch, guid).unwrap();
+        w.child("weaponmountoptions").unwrap().elements().map(|o| o.get("name")).collect()
+    };
+    let vcost = |ch: &Character| vehicle::cost(vehicle_named(ch, "Ford Americar (Sedan)"));
+    let c0 = vcost(&ch);
+    let p = Purchase { parent: Some(vg.clone()), ..Default::default() };
+    let plain = items::add("weaponmount", &mut ch, &store, mount_rec("Heavy"), &p).unwrap();
+    assert_eq!(opts(&plain, &ch), ["Fixed", "Remote", "External"]);
+    let c1 = vcost(&ch);
+    assert_eq!(c1 - c0, 4000.0);
+    let o = vehicle::mount_options(&store, "Heavy", "Cars");
+    let ids: Vec<String> = o.iter().map(|(_, v)| v.last().unwrap().id.clone()).collect();
+    let p = Purchase { parent: Some(vg.clone()), answer: Some(ids.join(&vehicle::OPTION_SEP.to_string())), ..Default::default() };
+    let turret = items::add("weaponmount", &mut ch, &store, mount_rec("Heavy"), &p).unwrap();
+    assert_eq!(opts(&turret, &ch), ["Turret", "Armored Manual", "Concealed"]);
+    assert_eq!(vcost(&ch) - c1, 4000.0 + 5000.0 + 1500.0 + 4000.0);
+}

@@ -440,7 +440,10 @@ pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p:
     match tag {
         "vehicle" => add_vehicle(ch, store, rec, p),
         "mod" => add_mod(ch, store, rec, p),
-        "weaponmount" => add_weapon_mount(ch, store, p.parent.as_deref().unwrap_or(""), &rec.id(), &[], p),
+        "weaponmount" => {
+            let opts: Vec<&str> = p.answer.as_deref().unwrap_or("").split(OPTION_SEP).filter(|s| !s.is_empty()).collect();
+            add_weapon_mount(ch, store, p.parent.as_deref().unwrap_or(""), &rec.id(), &opts, p)
+        }
         _ => Err(format!("{tag} is not a vehicle item")),
     }
 }
@@ -583,16 +586,25 @@ fn add_mod(ch: &mut Character, store: &DataStore, rec: Record<'_>, p: &Purchase)
 /// Add a weapon mount to a vehicle (`CreateWeaponMount` form): `size` is
 /// the id or name of a "Size" mount, `options` ids or names of
 /// flexibility/control/visibility options.
+/// With no `options`, each category gets its cheapest allowed option
+/// ([`mount_options`]; the first of equals).
 pub fn add_weapon_mount(ch: &mut Character, store: &DataStore, vehicle: &str, size: &str, options: &[&str], p: &Purchase) -> Result<String, String> {
     let doc = store.doc(FILE).map_err(|e| e.to_string())?;
     let rec = find_mount(&doc, size, Some("Size")).ok_or_else(|| format!("no weapon mount {size}"))?;
-    if find_by_guid(&ch.doc, vehicle).is_none_or(|v| v.name != "vehicle") {
+    let Some(v) = find_by_guid(&ch.doc, vehicle).filter(|v| v.name == "vehicle") else {
         return Err("weapon mount parent vehicle not found".into());
-    }
+    };
+    let defaults: Vec<String> = if options.is_empty() {
+        mount_options(store, &rec.id(), &v.get("category")).into_iter().filter_map(|(_, o)| o.into_iter().min_by(|a, b| a.cost.total_cmp(&b.cost)).map(|o| o.id)).collect()
+    } else {
+        Vec::new()
+    };
+    let options: Vec<&str> = if options.is_empty() { defaults.iter().map(String::as_str).collect() } else { options.to_vec() };
     let guid = new_guid();
     let mut m = element("weaponmount", ch, store, rec, p, &guid)?;
     for o in options {
-        let r = OPTION_CATEGORIES.iter().find_map(|(_, cat)| find_mount(&doc, o, Some(cat))).ok_or_else(|| format!("no weapon mount option {o}"))?;
+        let by_id = OPTION_CATEGORIES.iter().find_map(|(_, cat)| doc.child("weaponmounts")?.children_named("weaponmount").find(|e| e.get("category") == *cat && e.get("id").eq_ignore_ascii_case(o)).map(Record));
+        let r = by_id.or_else(|| OPTION_CATEGORIES.iter().find_map(|(_, cat)| find_mount(&doc, o, Some(cat)))).ok_or_else(|| format!("no weapon mount option {o}"))?;
         m.child_or_insert("weaponmountoptions").push(mount_option_element(r, false));
     }
     find_by_guid_mut(&mut ch.doc, vehicle).ok_or("vehicle not found")?.child_or_insert("weaponmounts").push(m);
@@ -600,6 +612,56 @@ pub fn add_weapon_mount(ch: &mut Character, store: &DataStore, vehicle: &str, si
     let c = vehicle_of(ch, vehicle).map_or(0.0, |v| cost_of_item(v, &guid));
     pay(ch, p, c);
     Ok(guid)
+}
+
+/// Separates option ids in a weapon mount purchase's `answer`.
+pub const OPTION_SEP: char = '|';
+
+/// A weapon mount option a size allows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MountOption {
+    pub id: String,
+    pub name: String,
+    pub cost: f64,
+    pub slots: i32,
+    pub avail: String,
+}
+
+/// The options a mount of `size` (id or name) allows on a vehicle of
+/// `vehicle_category`, by category (Flexibility, Control, Visibility):
+/// the size's `required`/`forbidden` `weaponmountdetails` and each
+/// option's `vehicledetails` (drone-only "None"). Categories the size
+/// leaves no option in are left out.
+pub fn mount_options(store: &DataStore, size: &str, vehicle_category: &str) -> Vec<(&'static str, Vec<MountOption>)> {
+    let Ok(doc) = store.doc(FILE) else { return Vec::new() };
+    let Some(rec) = find_mount(&doc, size, Some("Size")) else { return Vec::new() };
+    let names = |kind: &str, key: &str| -> Option<Vec<String>> {
+        let d = rec.el().child(kind)?.child("weaponmountdetails")?;
+        Some(d.children_named(key).map(|e| e.text()).collect())
+    };
+    let vehicle_ok = |o: &Element, kind: &str| -> bool {
+        o.child(kind).and_then(|r| r.child("vehicledetails")).is_none_or(|d| {
+            let hit = d.children_named("category").any(|c| vehicle_category.contains(&*c.text()));
+            if kind == "required" { hit } else { !hit }
+        })
+    };
+    let Some(all) = doc.child("weaponmounts") else { return Vec::new() };
+    OPTION_CATEGORIES
+        .iter()
+        .map(|(key, cat)| {
+            let required = names("required", key).filter(|v| !v.is_empty());
+            let forbidden = names("forbidden", key).unwrap_or_default();
+            let opts = all
+                .children_named("weaponmount")
+                .filter(|o| o.get("category") == *cat && o.child("hide").is_none())
+                .filter(|o| required.as_ref().is_none_or(|r| r.contains(&o.get("name"))) && !forbidden.contains(&o.get("name")))
+                .filter(|o| vehicle_ok(o, "required") && vehicle_ok(o, "forbidden"))
+                .map(|o| MountOption { id: o.get("id"), name: o.get("name"), cost: o.get("cost").parse().unwrap_or(0.0), slots: o.get_i32("slots").unwrap_or(0), avail: o.get("avail") })
+                .collect::<Vec<_>>();
+            (*cat, opts)
+        })
+        .filter(|(_, o)| !o.is_empty())
+        .collect()
 }
 
 /// The vehicle that is or contains the item `guid`.

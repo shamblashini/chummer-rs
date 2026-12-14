@@ -1822,6 +1822,17 @@ impl CharacterView {
             select::unavailable_reasons(slot.kind.tag, r, &check, 0)
         };
         let target_name = self.ws_gear.catalog.as_ref().and_then(|c| c.purchase.parent.clone()).and_then(|g| items::edit::find(&self.doc, &g).map(|e| e.get("name")));
+        // A weapon mount's visibility, flexibility and control.
+        let mount_opts = {
+            let Some(c) = self.ws_gear.catalog.as_ref() else { return false };
+            match c.record() {
+                Some((slot, r)) if slot.kind.tag == "weaponmount" => {
+                    let cat = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|v| v.get("category")).unwrap_or_default();
+                    items::vehicle::mount_options(&engine.store_for_character(&self.doc), &r.id(), &cat)
+                }
+                _ => Vec::new(),
+            }
+        };
         let sheet = &self.sheet;
         let Some(c) = self.ws_gear.catalog.as_mut() else { return false };
         let Some((slot_i, index)) = c.selected else { return false };
@@ -1901,6 +1912,49 @@ impl CharacterView {
                     }
                 });
                 ui.end_row();
+            }
+            if !mount_opts.is_empty() {
+                // The picks, as option ids in the purchase's answer; a category
+                // without one takes its cheapest (what Add does without any).
+                let sep = items::vehicle::OPTION_SEP;
+                let given: Vec<String> = c.purchase.answer.as_deref().unwrap_or("").split(sep).map(str::to_owned).collect();
+                let mut picks: Vec<String> = mount_opts
+                    .iter()
+                    .map(|(_, o)| o.iter().find(|o| given.contains(&o.id)).or_else(|| o.iter().min_by(|a, b| a.cost.total_cmp(&b.cost))).map(|o| o.id.clone()).unwrap_or_default())
+                    .collect();
+                let mut changed = false;
+                for ((cat, opts), pick) in mount_opts.iter().zip(picks.iter_mut()) {
+                    caption(ui, &lang.tr(cat));
+                    let label = |o: &items::vehicle::MountOption| {
+                        let name = lang.data_name(slot.kind.file, &o.id, &o.name);
+                        let mut extra = Vec::new();
+                        if o.cost > 0.0 {
+                            extra.push(format!("+{}", format::nuyen(o.cost)));
+                        }
+                        if o.slots > 0 {
+                            extra.push(lang.tr_fmt("+{0} slots", &[&o.slots]));
+                        }
+                        if o.avail != "0" && !o.avail.is_empty() {
+                            extra.push(format!("{} +{}", lang.tr("Avail"), o.avail));
+                        }
+                        if extra.is_empty() { name } else { format!("{name}  ({})", extra.join(", ")) }
+                    };
+                    let cur = opts.iter().find(|o| &o.id == pick).map(label).unwrap_or_default();
+                    crate::combo::Combo::from_id_salt(("ws_catalog_mount_opt", *cat)).selected_text(cur).width(230.0).show_ui(ui, |ui| {
+                        for o in opts {
+                            if crate::combo::selectable_label(ui, &o.id == pick, label(o)).clicked() && &o.id != pick {
+                                *pick = o.id.clone();
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                // Also when a pick is no longer allowed (another vehicle).
+                let joined = picks.join(&sep.to_string());
+                if changed || c.purchase.answer.as_ref().is_some_and(|a| *a != joined) {
+                    c.purchase.answer = Some(joined);
+                }
             }
             if matches!(tag, "gear" | "drug") {
                 caption(ui, &lang.tr("Quantity"));
