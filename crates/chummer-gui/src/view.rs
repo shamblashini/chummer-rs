@@ -1430,7 +1430,7 @@ impl CharacterView {
     /// Open the add dialog for an item kind (see `items::KINDS`).
     fn open_select(&mut self, tag: &str, _engine: &Engine) {
         let books = self.settings.as_ref().map(|s| s.books()).unwrap_or_default();
-        let max_avail = self.settings.as_ref().map_or(12, |s| s.max_availability());
+        let max_avail = self.settings.as_ref().map_or(12, |s| chummer_core::chargen::issues::adding_avail_limit(&self.doc, s));
         let nuyen_left = self.budget.as_ref().map(|b| b.nuyen_left());
         let double = !self.settings.as_ref().is_some_and(|s| s.flag("dontdoublequalities"));
         self.select = SelectDialog::new(tag, &self.store, books, max_avail, nuyen_left).map(|d| d.with_quality_karma(self.rules.karma_quality, double));
@@ -1452,10 +1452,20 @@ impl CharacterView {
             select::Outcome::Done { index, purchase } => {
                 let Some(rec) = dlg.record(store, index) else { return false };
                 let record = RecordRef::of(data::Record(&rec));
+                // Ignore availability: what it adds is marked.
+                let mark = dlg.ignore_avail && !purchase.free;
+                let before = mark.then(|| chummer_core::chargen::issues::gear_guids(&self.doc));
                 match self.doc.apply(Command::AddItem { tag: tag.to_owned(), record, purchase }) {
                     Ok(r) => {
                         *status = r.message.map(|m| (m, false));
                         self.select = None;
+                        if let Some(old) = before {
+                            let added = chummer_core::chargen::issues::gear_guids(&self.doc);
+                            let new: Vec<String> = added.difference(&old).filter(|g| chummer_core::items::edit::parent(&self.doc, g).is_none_or(|p| old.contains(&p.get("guid")) || !added.contains(&p.get("guid")))).cloned().collect();
+                            for g in new {
+                                let _ = self.doc.apply(Command::SetItemText { guid: g, field: chummer_core::chargen::issues::IGNORE_AVAIL.into(), value: "True".into() });
+                            }
+                        }
                         true
                     }
                     Err(e) => {

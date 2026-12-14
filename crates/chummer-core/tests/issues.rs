@@ -270,3 +270,24 @@ fn step_status_tracks_issues() {
     assert_eq!(st.last().unwrap().errors, 2);
     assert!(Step::Review.todo(&list)[0].is_error());
 }
+
+/// An item over the availability limit is an error at creation, unless it
+/// was added free or marked "Ignore availability": then it is allowed
+/// (an info line).
+#[test]
+fn ignored_availability_is_allowed() {
+    use chummer_core::command::{self, Command, Envelope, RecordRef};
+    use chummer_core::items::Purchase;
+    let engine = Engine::load().unwrap();
+    let mut ch = new_char(&engine, STANDARD, "Human", ['D', 'E', 'A', 'B', 'C'], "Mundane");
+    let buy = Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: "Panther XXL".into() }, purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() } };
+    command::apply(&mut ch, &engine, &Envelope::new(buy, 7, 0, "")).unwrap_or_else(|e| panic!("{}", e.reason));
+    let list = issues_of(&engine, &ch);
+    let over = find(&list, IssueKind::AvailabilityTooHigh).expect("over the limit");
+    let guid = over.item.clone().unwrap();
+    let mark = Command::SetItemText { guid, field: issues::IGNORE_AVAIL.into(), value: "True".into() };
+    command::apply(&mut ch, &engine, &Envelope::new(mark, 8, 0, "")).unwrap();
+    let list = issues_of(&engine, &ch);
+    assert!(find(&list, IssueKind::AvailabilityTooHigh).is_none(), "allowed: {list:?}");
+    assert_eq!(find(&list, IssueKind::AvailabilityAllowed).map(|i| i.severity), Some(Severity::Info));
+}

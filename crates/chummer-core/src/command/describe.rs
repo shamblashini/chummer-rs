@@ -187,6 +187,13 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
         SetItemQuantity { guid, qty } => format!("Set {} quantity to {}", item_name(b, guid), crate::improvement::fmt_num(*qty)),
         SetItemEquipped { guid, on } => format!("{} {}", if *on { "Equipped" } else { "Unequipped" }, item_name(b, guid)),
         SetItemWireless { guid, on } => format!("Turned wireless {} for {}", on_off(*on), item_name(b, guid)),
+        SetItemText { guid, field, value } if field == crate::chargen::issues::IGNORE_AVAIL => {
+            if value.eq_ignore_ascii_case("true") {
+                format!("Added {} whatever its availability", item_name(b, guid))
+            } else {
+                format!("{} keeps to the availability limit again", item_name(b, guid))
+            }
+        }
         SetItemText { guid, field, value } => format!("Set {} of {} to {}", if field == "notes" { "notes" } else { field.as_str() }, item_name(b, guid), excerpt(value)),
         AddItemLocation { guid, name } => format!("Moved {} to new location {name}", item_name(b, guid)),
         MoveItem { item, to } => match to {

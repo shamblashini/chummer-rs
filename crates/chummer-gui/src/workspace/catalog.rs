@@ -146,6 +146,8 @@ pub struct Catalog {
     rating: i32,
     selected: Option<(usize, usize)>,
     purchase: Purchase,
+    /// Add whatever the availability (paid as usual); the item is marked.
+    ignore_avail: bool,
     /// The bonus selection being asked before adding: (choices, answer).
     answer: Option<(Vec<Choice>, String)>,
     preview: Option<(u64, Result<Preview, String>)>,
@@ -199,6 +201,7 @@ impl Catalog {
             rating: 0,
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
+            ignore_avail: false,
             answer: None,
             preview: None,
             compare: Vec::new(),
@@ -506,7 +509,7 @@ impl CharacterView {
     }
 
     fn ws_max_avail(&self) -> Option<i32> {
-        (!self.doc.created).then(|| self.settings.as_ref().map_or(12, |s| s.max_availability())).filter(|m| *m > 0)
+        (!self.doc.created).then(|| self.settings.as_ref().map_or(12, |s| chummer_core::chargen::issues::adding_avail_limit(&self.doc, s))).filter(|m| *m > 0)
     }
 
     /// Recompute the rows when the filters or the character changed.
@@ -753,7 +756,12 @@ impl CharacterView {
         // Free: added at no cost, whatever its price or availability.
         if let Some(c) = self.ws_gear.catalog.as_mut() {
             hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                widgets::check(ui, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The item is marked Free; in career mode the ledger records it."));
+                widgets::check(ui, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."));
+                // Paid, but whatever its availability (the GM allowed it,
+                // a quality the rules do not cover).
+                if !c.purchase.free {
+                    widgets::check(ui, &mut c.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
+                }
             });
         }
         if let Some(to_inventory) = add {
@@ -1530,7 +1538,7 @@ impl CharacterView {
         let t = table::Table::new(salt, &cols).height(height).row_height(row_h).flat().empty(empty).detail_height(54.0).draggable();
         let events = {
             let (sheet, decimals, nuyen_now) = (&self.sheet, self.rules.essence_decimals, self.budget.as_ref().map_or(self.doc.nuyen, |b| b.nuyen_left()));
-            let max_avail = (!self.doc.created).then(|| self.settings.as_ref().map_or(12, |s| s.max_availability())).filter(|m| *m > 0);
+            let max_avail = self.ws_max_avail();
             let c = self.ws_gear.catalog.as_mut()?;
             t.show(ui, &rows, &states, lang, |ui, _| {
                 strip_add |= details_strip(ui, c, sheet, decimals, nuyen_now, max_avail, lang, pdfs, status);
@@ -1613,6 +1621,8 @@ impl CharacterView {
         // A location's "+": one command (the add puts it there).
         purchase.location = c.location.as_ref().filter(|_| purchase.parent.is_none()).map(|(g, _)| g.clone());
         let before = super::ws_items::section_guids(&self.doc, &sec);
+        let mark = c.ignore_avail && !purchase.free;
+        let gear_before = mark.then(|| chummer_core::chargen::issues::gear_guids(&self.doc));
         match self.doc.apply(Command::AddItem { tag: tag.to_owned(), record: RecordRef::of(Record(&rec)), purchase }) {
             Ok(rep) => {
                 *status = rep.message.map(|m| (m, false));
@@ -1624,6 +1634,15 @@ impl CharacterView {
                 let after = super::ws_items::section_guids(&self.doc, &sec);
                 let new: Vec<&String> = after.difference(&before).collect();
                 let top = new.iter().find(|g| edit::parent(&self.doc, g).is_none_or(|p| !new.contains(&&p.get("guid")))).map(|g| (*g).clone());
+                // Ignore availability: the item added is marked (a
+                // command, so the history and the server have it).
+                if let Some(old) = gear_before {
+                    let added = chummer_core::chargen::issues::gear_guids(&self.doc);
+                    let marked: Vec<String> = added.difference(&old).filter(|g| edit::parent(&self.doc, g).is_none_or(|p| !added.contains(&p.get("guid")) || old.contains(&p.get("guid")))).cloned().collect();
+                    for g in marked {
+                        let _ = self.doc.apply(Command::SetItemText { guid: g.clone(), field: chummer_core::chargen::issues::IGNORE_AVAIL.into(), value: "True".into() });
+                    }
+                }
                 if let Some(g) = top {
                     self.ws_record_add(g);
                 }
@@ -1895,8 +1914,13 @@ impl CharacterView {
         }
         if let (Some(m), Some(a)) = (max_avail, &avail) {
             if !a.add_to_parent && a.value > m {
-                widgets::icon_line(ui, icons::WARNING, &lang.tr_fmt("Availability {0} is above the limit of {1}.", &[&a.to_string(), &m]), ws.warning, ws.text);
-                blocked = true;
+                let allowed = c.purchase.free || c.ignore_avail;
+                if allowed {
+                    widgets::icon_line(ui, icons::INFO, &lang.tr_fmt("Availability {0} is above the limit of {1}: allowed.", &[&a.to_string(), &m]), ws.accent, ws.text);
+                } else {
+                    widgets::icon_line(ui, icons::WARNING, &lang.tr_fmt("Availability {0} is above the limit of {1}. Tick Ignore availability (by the Add hints) to add it anyway.", &[&a.to_string(), &m]), ws.warning, ws.text);
+                    blocked = true;
+                }
             }
         }
         if let Some(a) = after {

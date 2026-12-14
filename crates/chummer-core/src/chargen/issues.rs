@@ -130,6 +130,8 @@ pub enum IssueKind {
     ContactPointsLeft,
     AvailabilityTooHigh,
     RestrictedGearUsed,
+    /// Over the limit, but added free or with "Ignore availability".
+    AvailabilityAllowed,
     BannedGrade,
     OverCapacity,
     NoMetatype,
@@ -175,6 +177,7 @@ impl IssueKind {
             ContactPointsLeft => "{0} free Contact points left to spend",
             AvailabilityTooHigh => "{0}: Availability {1} is above the allowed {2}",
             RestrictedGearUsed => "{0} uses Restricted Gear (Availability {1})",
+            AvailabilityAllowed => "{0}: Availability {1} is over the limit, allowed",
             BannedGrade => "{0}: grade {1} is not allowed",
             OverCapacity => "{0} is over its capacity ({1} of {2})",
             NoMetatype => "No metatype has been selected",
@@ -182,14 +185,14 @@ impl IssueKind {
         }
     }
 
-    pub const ALL: [IssueKind; 36] = {
+    pub const ALL: [IssueKind; 37] = {
         use IssueKind::*;
         [
             AttributePointsOver, AttributePointsLeft, SpecialPointsOver, SpecialPointsLeft, TooManyAttributesAtMax, SkillPointsOver, SkillPointsLeft,
             SkillGroupPointsOver, SkillGroupPointsLeft, KnowledgePointsLeft, MultipleSpecializations, TooManyNativeLanguages, NativeLanguagesLeft,
             KarmaOver, KarmaCarryOver, NuyenOver, NuyenCarryOver, PositiveQualityLimit, NegativeQualityLimit, MentorPending, PowerPointsOver,
             PowerPointsLeft, FreeSpellsLeft, NoTradition, NoStream, EssenceTooLow, MartialArtsCount, TechniquesCount, HighContact,
-            ContactPointsLeft, AvailabilityTooHigh, RestrictedGearUsed, BannedGrade, OverCapacity, NoMetatype, NoAlias,
+            ContactPointsLeft, AvailabilityTooHigh, RestrictedGearUsed, AvailabilityAllowed, BannedGrade, OverCapacity, NoMetatype, NoAlias,
         ]
     };
 }
@@ -411,6 +414,32 @@ fn fmt_num(v: f64) -> String {
     crate::improvement::fmt_num((v * 100.0).round() / 100.0)
 }
 
+/// An item's mark: added whatever its availability (the GM allowed it;
+/// set with `Command::SetItemText`).
+pub const IGNORE_AVAIL: &str = "ignoreavail";
+
+/// The highest availability an item may have when added while creating:
+/// the preset's limit, or more with Restricted Gear (which allows one
+/// item, or a few, up to its value; the issues count them).
+pub fn adding_avail_limit(ch: &Character, settings: &CharacterSettings) -> i32 {
+    let max = settings.max_availability();
+    ch.improvements.of_kind("RestrictedGear").filter(|i| i.rating > 0).map(|i| crate::expr::standard_round(i.val)).fold(max, i32::max)
+}
+
+/// The guids of every item that has availability (gear, ware, armor,
+/// weapons, vehicles, and what they hold).
+pub fn gear_guids(ch: &Character) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut stack: Vec<&Element> = GEAR_LISTS.iter().flat_map(|(c, i, _)| ch.items(c, i)).collect();
+    while let Some(e) = stack.pop() {
+        for list in CHILD_LISTS {
+            stack.extend(e.child(list).into_iter().flat_map(Element::elements));
+        }
+        out.insert(e.get("guid"));
+    }
+    out
+}
+
 /// The containers whose items have availability, and their area.
 const GEAR_LISTS: [(&str, &str, Area); 5] = [
     ("gears", "gear", Area::Gear),
@@ -491,7 +520,11 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
         }
         let guid = e.get("guid");
         let name = e.get("name");
-        if let Some(a) = total_avail(ch, store, e).filter(|a| !a.add_to_parent && a.value > max) {
+        // Added free, or marked "Ignore availability": allowed (noted).
+        let allowed = e.get_bool(IGNORE_AVAIL).unwrap_or(false) || e.get_bool("addedfree").unwrap_or(false);
+        if let Some(a) = total_avail(ch, store, e).filter(|a| !a.add_to_parent && a.value > max && allowed) {
+            out.push(Issue::new(Severity::Info, AvailabilityAllowed, area, vec![name.clone(), a.to_string()]).on(&guid));
+        } else if let Some(a) = total_avail(ch, store, e).filter(|a| !a.add_to_parent && a.value > max) {
             let qty = crate::expr::standard_round(e.get_f64("qty").unwrap_or(1.0)).max(1);
             match restricted.iter_mut().find(|(avail, count)| *avail >= a.value && *count >= qty) {
                 Some(slot) => {

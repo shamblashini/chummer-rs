@@ -82,6 +82,8 @@ pub struct SelectDialog {
     books: Vec<String>,
     purchase: Purchase,
     max_avail: i32,
+    /// Add whatever the availability (paid); the caller marks the item.
+    pub ignore_avail: bool,
     nuyen_left: Option<f64>,
     /// The parent was preset by [`SelectDialog::with_parent`]: no picker.
     parent_locked: bool,
@@ -106,6 +108,7 @@ impl SelectDialog {
             books,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             max_avail,
+            ignore_avail: false,
             nuyen_left,
             parent_locked: false,
             quality_karma: (1, true),
@@ -197,7 +200,7 @@ impl SelectDialog {
                     if !needle.is_empty() && !name.to_lowercase().contains(&needle) && !r.name().to_lowercase().contains(&needle) {
                         return None;
                     }
-                    let why = unavailable_reasons(self.kind.tag, *r, &check, self.max_avail);
+                    let why = unavailable_reasons(self.kind.tag, *r, &check, if self.ignore_avail { 0 } else { self.max_avail });
                     (self.show_unavailable || why.is_empty()).then_some((i, name, why))
                 })
                 .collect();
@@ -249,6 +252,10 @@ impl SelectDialog {
                 // Free: no cost (karma, nuyen) and whatever its availability
                 // or price; the history and the ledger say so.
                 dialog::check(ui, &mut self.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability. The history (and in career mode the ledger) says it was free."));
+                // Paid, whatever its availability (items that have one).
+                if !self.purchase.free && HAS_AVAIL.contains(&self.kind.tag) {
+                    dialog::check(ui, &mut self.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
+                }
                 let free = self.purchase.free;
                 let can = !needs_parent && self.selected.is_some_and(|i| rows.iter().any(|(j, _, w)| *j == i && (free || w.is_empty())));
                 let add = ui.add_enabled_ui(can, |ui| dialog::button(ui, &lang.tr("Add"), true)).inner;
@@ -380,6 +387,9 @@ impl SelectDialog {
 }
 
 /// Why a record cannot be added now: unmet requirements, a quality
+/// Kinds whose records have an availability.
+const HAS_AVAIL: [&str; 12] = ["gear", "cyberware", "bioware", "armor", "armormod", "weapon", "accessory", "vehicle", "mod", "weaponmount", "drug", "lifestyle"];
+
 /// already taken, and (while creating, `max_avail` > 0) availability at
 /// the default rating above the limit.
 pub(crate) fn unavailable_reasons(tag: &str, r: Record<'_>, check: &Check<'_>, max_avail: i32) -> Vec<String> {
