@@ -207,7 +207,9 @@ pub struct GmOnline {
     /// it (its player took it out), it leaves the campaign here too.
     on_server: std::collections::BTreeSet<MemberId>,
     /// The campaign rules last sent to the server (`Some(None)`: none).
-    rules_sent: Option<Option<msg::CampaignRules>>,
+    /// The rules last sent, and when (sent again when the server still
+    /// has others after a while: the request may have been lost).
+    rules_sent: Option<(Option<msg::CampaignRules>, std::time::Instant)>,
 }
 
 impl GmScreen {
@@ -439,14 +441,19 @@ impl GmScreen {
         {
             let want = (!self.campaign.default_settings.is_empty()).then(|| msg::CampaignRules { preset: self.campaign.default_settings.clone(), required: self.campaign.settings_required });
             let o = self.online.as_mut().expect("online");
-            if o.rules_sent.as_ref() != Some(&want) && o.session.is_online() {
+            // What the server has, not what we sent: a request lost to a
+            // restart is sent again.
+            let has = o.session.try_replica().and_then(|r| r.membership().map(|m| m.rules.clone()));
+            let waiting = o.rules_sent.as_ref().is_some_and(|(r, at)| *r == want && at.elapsed() < std::time::Duration::from_secs(5));
+            // (Not known yet, the replica busy: next frame.)
+            if has.is_some_and(|h| h != want) && !waiting && o.session.is_online() {
                 if let Some(r) = &want {
                     if let Some(p) = preset_doc(engine, &r.preset) {
                         o.session.admin_now(AdminRequest::SetPresets(vec![p]));
                     }
                 }
                 o.session.admin_now(AdminRequest::SetRules(want.clone()));
-                o.rules_sent = Some(want);
+                o.rules_sent = Some((want, std::time::Instant::now()));
             }
         }
         // The roster changed here: tell the server.

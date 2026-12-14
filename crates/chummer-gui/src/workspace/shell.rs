@@ -1644,7 +1644,14 @@ impl App {
     pub(super) fn ws_run(&mut self, ctx: &egui::Context, c: Cmd) {
         let has = self.current().is_some();
         match c {
-            Cmd::NewCharacter => self.wizard = Some(crate::wizard::Wizard::new()),
+            // In a joined campaign: made with its rules, into it.
+            Cmd::NewCharacter => match self.ws_space_of(self.ws_doc()) {
+                Space::Player(k) => match self.joined_index(k) {
+                    Some(i) => self.joined_new_character(i),
+                    None => self.wizard = Some(crate::wizard::Wizard::new()),
+                },
+                _ => self.wizard = Some(crate::wizard::Wizard::new()),
+            },
             Cmd::NewCritter => self.critter = Some(crate::gm_ui::CritterWizard::new()),
             Cmd::Open => self.open_dialog(),
             Cmd::Save if has => {

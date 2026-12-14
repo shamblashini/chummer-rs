@@ -57,6 +57,8 @@ const SAVE_COPY_DIALOG: &str = "dialog:save-copy";
 /// What the joined campaign's page asked for.
 enum JoinedDo {
     Bring,
+    /// A new character, made with the campaign's rules, into it.
+    New,
     /// Save a copy of this character to a file.
     SaveCopy(chummer_sync::CharacterId, String),
     ConfirmRemove(chummer_sync::CharacterId),
@@ -233,17 +235,32 @@ impl App {
                     let me = r.me();
                     let gm = r.membership().and_then(|m| m.members.iter().find(|x| x.role == chummer_net::invite::Role::Gm).map(|x| x.name.clone()));
                     let chars: Vec<(chummer_sync::CharacterId, String)> = r.membership().map(|m| m.characters.iter().filter(|x| x.owner.is_some() && x.owner == me).map(|x| (x.id.clone(), x.name.clone())).collect()).unwrap_or_default();
+                    let rules = r.membership().and_then(|m| m.rules.clone());
                     drop(r);
                     let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(c.session.label().map(|l| lang.tr_fmt("you joined as {0}", &[&l]))).collect();
                     if !who.is_empty() {
                         ui.label(RichText::new(who.join(" · ")).size(12.0).color(ws.muted));
                     }
+                    // The GM's rules: what characters here are made with.
+                    if let Some(r) = &rules {
+                        let name = preset_name(&self.engine, &r.preset);
+                        let text = if r.required { lang.tr_fmt("Rules: {0} (every character here uses them)", &[&name]) } else { lang.tr_fmt("Rules: {0} (new characters start with them)", &[&name]) };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(icons::icon(icons::BOOKS, 14.0, ws.accent));
+                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(ws.text)).wrap());
+                        });
+                    }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(widgets::overline(&lang.tr("Your characters"), &ws));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add a character…"), Look::Secondary, 24.0).clicked() {
+                            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add a character…"), Look::Secondary, 24.0).on_hover_text(lang.tr("One you have, or a new one")).clicked() {
                                 act = Some(JoinedDo::Bring);
+                            }
+                            let tip = if rules.is_some() { lang.tr("Make a character with the campaign's rules; it joins the campaign") } else { lang.tr("Make a character; it joins the campaign") };
+                            if widgets::button(ui, Some(icons::USER_PLUS), &lang.tr("New character"), Look::Primary, 24.0).on_hover_text(tip).clicked() {
+                                act = Some(JoinedDo::New);
                             }
                         });
                     });
@@ -297,6 +314,7 @@ impl App {
                 crate::bg::dialog(ctx, SAVE_COPY_DIALOG, move || rfd::FileDialog::new().add_filter("chummer-rs character", &[chummer_core::chumrs::EXTENSION]).set_file_name(file).save_file());
             }
             Some(JoinedDo::Bring) => self.ws.bring = Some(BringForm { campaign: i, search: String::new() }),
+            Some(JoinedDo::New) => self.joined_new_character(i),
             Some(JoinedDo::ConfirmRemove(id)) => self.ws.home_page.remove = Some(id),
             Some(JoinedDo::Remove(id)) => {
                 self.ws.home_page.remove = None;
@@ -412,6 +430,17 @@ impl App {
     /// said.
     pub(crate) fn joined_rules(&self, i: usize) -> Option<chummer_sync::msg::CampaignRules> {
         self.online.joined.get(i)?.session.try_replica()?.membership()?.rules.clone()
+    }
+
+    /// A new character for joined campaign `i`: the wizard with the
+    /// campaign's rules; the character joins the campaign when made.
+    pub(crate) fn joined_new_character(&mut self, i: usize) {
+        let Some(c) = self.online.joined.get(i) else { return };
+        self.ws.bring_new = Some(c.key.clone());
+        self.wizard = Some(match self.joined_rules(i) {
+            Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset),
+            None => crate::wizard::Wizard::new(),
+        });
     }
 
     pub(crate) fn bring_to(&mut self, i: usize, ch: &chummer_core::character::Character) {
@@ -534,12 +563,8 @@ impl App {
         });
         let i = form.campaign;
         if new {
-            self.ws.bring_new = Some(self.online.joined[i].key.clone());
             // Made with the campaign's rules, when it has some.
-            self.wizard = Some(match self.joined_rules(i) {
-                Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset),
-                None => crate::wizard::Wizard::new(),
-            });
+            self.joined_new_character(i);
             return;
         }
         match pick {
@@ -1081,6 +1106,13 @@ impl App {
     }
 }
 
+/// A settings preset's name (the campaign's or one of ours); its key
+/// when it is not here.
+fn preset_name(engine: &chummer_core::engine::Engine, key: &str) -> String {
+    let lib = engine.settings();
+    lib.presets.iter().chain(&lib.campaign).find(|p| p.key() == key).map_or_else(|| key.to_owned(), |p| p.name())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,3 +1141,4 @@ mod tests {
         assert_eq!(mode(&Language::default(), &e), "Career · 14 karma");
     }
 }
+
