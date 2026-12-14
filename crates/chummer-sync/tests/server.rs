@@ -90,6 +90,8 @@ fn karma(s: &PlayerSession, c: &CharacterId) -> Option<i32> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
+    // RUST_LOG=chummer_sync=debug shows the server and the sessions.
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
     let dir = tmp("e2e");
     let srv_dir = dir.join("server");
     let run = start(&srv_dir).await?;

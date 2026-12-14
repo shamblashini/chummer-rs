@@ -363,10 +363,13 @@ impl Replica {
     fn add_chat(&mut self, lines: Vec<ChatLine>) {
         for l in lines {
             self.chat_outbox.retain(|p| p.id != l.id);
-            if self.chat.back().is_some_and(|b| b.seq >= l.seq) {
-                continue;
+            // In the server's order. A push and the answer to our own post
+            // may arrive either way round: an earlier line coming after a
+            // later one goes in its place, not away.
+            match self.chat.binary_search_by_key(&l.seq, |c| c.seq) {
+                Ok(_) => {}
+                Err(i) => self.chat.insert(i, l),
             }
-            self.chat.push_back(l);
         }
         while self.chat.len() > crate::authority::CHAT_LOG {
             self.chat.pop_front();
