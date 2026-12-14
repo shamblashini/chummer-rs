@@ -890,25 +890,26 @@ impl CharacterView {
                         }
                         seen
                     };
+                    // Choices in place (a dropdown's own popup would close the
+                    // filters when clicked).
                     let cur = c.purchase.grade.clone().unwrap_or_else(|| "Standard".into());
-                    crate::combo::Combo::from_id_salt("ws_catalog_grade").selected_text(cur.clone()).width(right_w - 24.0).show_ui(ui, |ui| {
-                        for (g, ess, _) in &names {
-                            if crate::combo::selectable_label(ui, cur == *g, format!("{g} ×{}", chummer_core::improvement::fmt_num(*ess))).clicked() {
-                                c.purchase.grade = Some(g.clone());
-                            }
+                    for (g, ess, _) in &names {
+                        let label = format!("{g}  ×{}", chummer_core::improvement::fmt_num(*ess));
+                        if ui.add(egui::Button::selectable(cur == *g, RichText::new(label).size(12.0)).min_size(egui::vec2(right_w, 22.0))).clicked() {
+                            c.purchase.grade = Some(g.clone());
                         }
-                    });
+                    }
                     if let Some((_, _, a)) = names.iter().find(|(n, _, _)| *n == cur).filter(|(_, _, a)| *a != 0) {
                         ui.label(RichText::new(lang.tr_fmt("Availability {0}", &[&format!("{a:+}")])).size(11.0).color(ws.muted));
                     }
                 }
                 heading(ui, &lang.tr("Rating"));
-                let shown = if c.rating == 0 { lang.tr("Lowest") } else { c.rating.to_string() };
-                crate::combo::Combo::from_id_salt("ws_catalog_rating").selected_text(shown).width(right_w - 24.0).show_ui(ui, |ui| {
-                    crate::combo::selectable_value(ui, &mut c.rating, 0, lang.tr("Lowest"));
-                    for r in 1..=12 {
-                        crate::combo::selectable_value(ui, &mut c.rating, r, r.to_string());
-                    }
+                // A stepper in place: 0 is each item's lowest rating.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    widgets::num_stepper(ui, "ws_catalog_rating", &mut c.rating, 0, 12, &lang.tr("Lower"), &lang.tr("Higher"));
+                    let shown = if c.rating == 0 { lang.tr("each item's lowest") } else { lang.tr_fmt("rating {0}", &[&c.rating]) };
+                    ui.label(RichText::new(shown).size(12.0).color(ws.muted));
                 });
                 ui.label(RichText::new(lang.tr("Values in the table are at this rating.")).size(11.0).color(ws.muted));
                 heading(ui, &lang.tr("Fits this build"));

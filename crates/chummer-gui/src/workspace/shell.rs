@@ -924,8 +924,10 @@ impl App {
         let shown = self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked);
         if !folded && shown {
         egui::SidePanel::right("ws_inspector").default_width(320.0).min_width(240.0).max_width(560.0).resizable(true).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("ws_inspector_scroll").auto_shrink(false).show(ui, |ui| {
-                changed |= crate::trace::time("inspector", || self.ws_inspector(ui, i, &mut roll));
+            super::controls::contain(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("ws_inspector_scroll").auto_shrink(false).show(ui, |ui| {
+                    changed |= crate::trace::time("inspector", || self.ws_inspector(ui, i, &mut roll));
+                });
             });
         });
         }

@@ -86,6 +86,8 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
             Col::new("ranges", t("Ranges")).px(130.0).mono().prio(8).unsorted(),
         ]),
         "vehicles" => v.extend([
+            // Mods, sensors and other gear in a vehicle have ratings.
+            rating,
             Col::new("handling", t("Handling")).px(64.0).num().prio(60),
             Col::new("speed", t("Speed")).px(56.0).num().prio(55),
             Col::new("accel", t("Accel")).px(48.0).num().prio(50),

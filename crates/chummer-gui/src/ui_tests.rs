@@ -868,6 +868,25 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     let roll = hp.texts.iter().filter(|(t, _)| t.trim() == "Roll").map(|(_, r)| *r).find(|r| names.iter().any(|n| (n.center().y - r.center().y).abs() < 8.0)).expect("a Roll button on her row");
     hp.click_at(roll.center());
     frames_until(&mut hp, "the roll sent", |_| anna.try_replica().is_some_and(|r| r.table_rolls().iter().any(|t| t.request.is_some())));
+    // Her side panel (dice, log, the campaign chat with the cards) keeps
+    // the width it was dragged to.
+    hp.app.ws.inspector = Some(true);
+    hp.frames(3);
+    let id = egui::Id::new("ws_inspector");
+    // Also on a scaled display (sizes round to physical pixels there).
+    for (zoom, narrow) in [(1.0, 250.0), (1.0, 300.0), (1.25, 262.0), (1.5, 281.0)] {
+        hp.ctx.set_zoom_factor(zoom);
+        hp.frames(2);
+        let mut st = egui::containers::panel::PanelState::load(&hp.ctx, id).expect("her side panel");
+        st.rect.min.x = st.rect.max.x - narrow;
+        hp.ctx.data_mut(|d| d.insert_persisted(id, st));
+        hp.frames(2);
+        let w0 = egui::containers::panel::PanelState::load(&hp.ctx, id).unwrap().rect.width();
+        hp.frames(60);
+        let w1 = egui::containers::panel::PanelState::load(&hp.ctx, id).unwrap().rect.width();
+        assert!((w1 - w0).abs() < 1.0, "zoom {zoom}: the side panel went from {w0} to {w1} (dragged to {narrow})");
+    }
+    hp.ctx.set_zoom_factor(1.0);
     frames_until(&mut h, "the answer on the GM's card", |h| h.app.gm.as_ref().unwrap().rolls().iter().any(|r| r.request.is_some()));
     // The row shows the result instead of "waiting".
     frames_until(&mut h, "the answer on the card", |h| h.find_text("waiting").is_none());
@@ -3342,3 +3361,36 @@ fn contact_handle_menu_moves() {
     assert_eq!((after[n - 2].clone(), after[n - 1].clone()), (before[n - 1].clone(), before[n - 2].clone()), "the last contact moved up");
 }
 
+
+/// The side panel keeps the width it was dragged to on every page (its
+/// content never pushes it wider, frame after frame).
+#[test]
+fn inspector_keeps_its_width() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.ws.inspector = Some(true);
+    let id = egui::Id::new("ws_inspector");
+    for s in [Section::Play, Section::Page(Tab::Common), Section::Gear(2)] {
+        match s {
+            Section::Play => go_special(&mut h, s),
+            _ => {
+                let ws_id = h.app.views[i].ws_id();
+                h.app.ws.leave_special(ws_id);
+                h.app.views[i].ws_go(s);
+            }
+        }
+        h.frames(3);
+        // As if dragged narrow.
+        let mut st = egui::containers::panel::PanelState::load(&h.ctx, id).expect("the panel");
+        st.rect.min.x = st.rect.max.x - 250.0;
+        h.ctx.data_mut(|d| d.insert_persisted(id, st));
+        h.frames(2);
+        let w0 = egui::containers::panel::PanelState::load(&h.ctx, id).unwrap().rect.width();
+        h.frames(60);
+        let w1 = egui::containers::panel::PanelState::load(&h.ctx, id).unwrap().rect.width();
+        assert!((w1 - w0).abs() < 1.0, "{s:?}: the side panel went from {w0} to {w1}");
+    }
+}

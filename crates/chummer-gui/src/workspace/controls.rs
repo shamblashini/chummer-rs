@@ -382,3 +382,16 @@ pub fn strip(ui: &mut Ui, rect: egui::Rect, id: impl std::hash::Hash, glyph: &st
     p.add(egui::epaint::TextShape::new(pos, galley, ws.text).with_angle(std::f32::consts::FRAC_PI_2));
     resp
 }
+
+/// The content of a resizable panel, laid out in exactly the room the
+/// panel has: what is inside can never widen it. (A resizable egui panel
+/// keeps the width its content took, so a row a fraction of a pixel too
+/// wide on a scaled display grows the panel frame after frame.)
+pub fn contain<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let r = add(&mut child);
+    ui.allocate_rect(rect, Sense::hover());
+    r
+}
