@@ -960,6 +960,14 @@ checks on every connection.
     (`/sr` does the same);
   - `/r 1d6 + 10`, `/r 2d20kh1`, `/r d100`: dice with a number, or
     dice that are not d6, add up (initiative, other games);
+  - a threshold on any pool roll (`/r 12 t3`, `vs 3`, `threshold 3`):
+    the card says SUCCESS with the net hits, FAILED, or CRITICAL
+    SUCCESS at 4 or more net hits (a critical glitch fails);
+  - `/rs Pistols +2 t3 edge` (a player, on the Play screen's chat):
+    rolls that skill or attribute of your character, its pool and limit
+    from the sheet; **Tab** completes the roll types;
+  - `/rn Nick, Ganger 2 Perception t2` (GM): those NPCs roll from their
+    sheets; **Tab** completes the NPC names and the roll types;
   - `/rr Anna's Munin, Raven Agility +2 against 3 hits`: asks the
     players of those characters for a roll. **Tab** completes the
     character names (comma for more) and the roll types (attributes,

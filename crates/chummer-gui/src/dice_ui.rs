@@ -60,17 +60,21 @@ impl Entry {
     /// The history line of the dice roller window.
     pub fn line(&self, lang: &Language) -> String {
         let what = match &self.outcome {
-            Outcome::Hits(_) => format!("{}d6 → {}", self.pool, self.result(lang)),
+            Outcome::Hits(r) => match dice::label_threshold(&self.label) {
+                Some(t) => format!("{}d6 → {}  ({})", self.pool, self.result(lang), crate::gm_screen::rolls::verdict_text(lang, dice::verdict(r.hits, t, r.glitch), t)),
+                None => format!("{}d6 → {}", self.pool, self.result(lang)),
+            },
             Outcome::Initiative { dice, .. } => {
                 let d: Vec<String> = dice.iter().map(u8::to_string).collect();
                 format!("{} [{}]", self.result(lang), d.join(" "))
             }
             Outcome::Note(t) => t.clone(),
         };
-        if self.label.is_empty() {
+        let label = dice::label_title(&self.label);
+        if label.is_empty() {
             what
         } else {
-            format!("{}: {what}", self.label)
+            format!("{label}: {what}")
         }
     }
 }

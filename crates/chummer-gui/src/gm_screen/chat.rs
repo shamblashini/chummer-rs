@@ -7,6 +7,11 @@
 //! - `/r 1d6 + 10`, `/roll 2d20kh1`: other rolls add up the dice;
 //! - `/rr Anna's Munin, Raven Agility +2 note`: (GM) asks the players of
 //!   those characters for a roll; names and roll types complete with Tab;
+//! - `/rn Nick, Ganger 2 Perception +2 t3`: (GM) those NPCs roll from
+//!   their sheets;
+//! - `/rs Pistols t3 edge`: (player) your character rolls from its sheet;
+//! - a threshold (`t3`, `vs 3`, `threshold 3`) on any pool roll gives net
+//!   hits, success or failure, and a critical success at 4+ net hits;
 //! - `/help`.
 //!
 //! The switch next to the field sends to everyone or to the GM only
@@ -56,8 +61,12 @@ pub(crate) struct ChatState {
 pub(crate) enum ChatDo {
     Text(String),
     Expr(ExprRoll),
-    /// A Shadowrun pool.
-    Pool { pool: u32, limit: Option<u32>, edge: bool, label: String },
+    /// A Shadowrun pool (`threshold`: the test's, for net hits).
+    Pool { pool: u32, limit: Option<u32>, edge: bool, label: String, threshold: Option<u32> },
+    /// (GM) These NPCs (by name) roll a roll type from their sheets.
+    NpcRoll { npcs: Vec<String>, key: String, label: String, roll: RollTail },
+    /// (Player) The character rolls a roll type from its sheet.
+    SkillRoll { key: String, label: String, roll: RollTail },
     /// The GM asks these characters (by name) for a roll.
     Request { characters: Vec<String>, key: String, label: String, modifier: i32, note: String },
     /// A player answers request `seq` for `character`.
@@ -78,7 +87,9 @@ pub(crate) struct ChatCtx<'a> {
     pub pending: usize,
     /// Character names for `/rr` (the GM's players' characters first).
     pub characters: Vec<String>,
-    /// Roll types for `/rr`: (key, label).
+    /// (GM) The NPCs' names, for `/rn`.
+    pub npcs: Vec<String>,
+    /// Roll types for `/rr`, `/rn` and `/rs`: (key, label).
     pub targets: Vec<(String, String)>,
     /// Our own characters (a player's): requests naming them get Roll
     /// buttons.
@@ -134,12 +145,35 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
             }
             Ok(Some(ChatDo::Request { characters, key, label, modifier, note: tail.to_owned() }))
         }
+        "/rn" | "/npc" => {
+            if !ctx.gm {
+                return Err("only the GM rolls for NPCs (use /rs for your character)".into());
+            }
+            let (npcs, after) = names_at(rest, &ctx.npcs);
+            if npcs.is_empty() {
+                return Err("name an NPC: /rn <NPC>, <NPC> <roll type> (Tab lists them)".into());
+            }
+            let after = after.trim();
+            let Some((key, label, tail)) = target_at(after, &ctx.targets) else {
+                return Err(format!("no roll type \"{after}\" (Tab lists them)"));
+            };
+            Ok(Some(ChatDo::NpcRoll { npcs, key, label, roll: roll_tail(tail) }))
+        }
+        "/rs" | "/rc" | "/skill" => {
+            if ctx.gm {
+                return Err("/rs rolls for a player's own character; as the GM use /rn <NPC> <roll type>".into());
+            }
+            let Some((key, label, tail)) = target_at(rest, &ctx.targets) else {
+                return Err(format!("no roll type \"{rest}\" (Tab lists them)"));
+            };
+            Ok(Some(ChatDo::SkillRoll { key, label, roll: roll_tail(tail) }))
+        }
         "/help" | "/?" => Err(HELP.into()),
         other => Err(format!("unknown command {other} (/help lists them)")),
     }
 }
 
-const HELP: &str = "/r 12 or /r 12d6 [limit 4] [edge] [label] rolls a Shadowrun pool (hits on 5+, glitches) · /r 1d6 + 10, 2d20kh1, d100 add up the dice · /rr <character>, <character> <roll type> [+2] [note] asks players for a roll (GM) · the lock sends to the GM only";
+const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label] rolls a Shadowrun pool (hits on 5+, glitches; t3: a threshold of 3) · /r 1d6 + 10, 2d20kh1, d100 add up the dice · /rs <roll type> [+2] [t3] rolls your character's skill or attribute · /rn <NPC>, <NPC> <roll type> [+2] [t3] rolls for NPCs (GM) · /rr <character>, <character> <roll type> [+2] [note] asks players for a roll (GM) · the lock sends to the GM only";
 
 /// The character names at the start of `s` (comma separated), longest
 /// match first; and what follows.
@@ -179,30 +213,45 @@ fn target_at<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(String, St
 pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
     let lower = text.to_ascii_lowercase();
     if text.starts_with('/') && !text.contains(char::is_whitespace) {
-        let cmds: &[&str] = if ctx.gm { &["/r ", "/sr ", "/rr ", "/help"] } else { &["/r ", "/sr ", "/help"] };
+        let cmds: &[&str] = if ctx.gm { &["/r ", "/sr ", "/rn ", "/rr ", "/help"] } else { &["/r ", "/rs ", "/sr ", "/help"] };
         return cmds.iter().filter(|c| c.starts_with(&lower) && c.trim() != lower).map(|c| (c.trim().to_owned(), (*c).to_owned())).collect();
     }
-    let Some(rest) = lower.strip_prefix("/rr ").map(|_| &text[4..]) else { return Vec::new() };
-    let (names, after) = names_at(rest, &ctx.characters);
+    // A roll type alone: /rs <type>.
+    if let Some(rest) = lower.strip_prefix("/rs ").map(|_| &text[4..]) {
+        return complete_target(&text[..4], rest, ctx, false);
+    }
+    // Names, then a roll type: /rr and /rn.
+    let (cut, names) = if lower.starts_with("/rr ") {
+        (4, &ctx.characters)
+    } else if lower.starts_with("/rn ") {
+        (4, &ctx.npcs)
+    } else {
+        return Vec::new();
+    };
+    let rest = &text[cut..];
+    let (picked, after) = names_at(rest, names);
     let head_len = text.len() - after.len();
     let head = &text[..head_len];
-    // Still typing a name: after "/rr " or after a comma.
-    let typing_name = names.is_empty() || head.trim_end().ends_with(',');
+    // Still typing a name: after the command or after a comma.
+    let typing_name = picked.is_empty() || head.trim_end().ends_with(',');
     if typing_name {
         let part = after.trim_start().to_ascii_lowercase();
         let base = if head.trim_end().ends_with(',') { format!("{} ", head.trim_end()) } else { head.to_owned() };
-        return ctx.characters.iter().filter(|n| !names.contains(n) && n.to_ascii_lowercase().contains(&part)).take(8).map(|n| (n.clone(), format!("{base}{n} "))).collect();
+        return names.iter().filter(|n| !picked.contains(n) && n.to_ascii_lowercase().contains(&part)).take(8).map(|n| (n.clone(), format!("{base}{n} "))).collect();
     }
-    let part = after.trim_start();
+    complete_target(&format!("{} ", head.trim_end()), after.trim_start(), ctx, true)
+}
+
+/// Roll types completing `part` after `base`; `another`: also offer a
+/// comma for another name.
+fn complete_target(base: &str, part: &str, ctx: &ChatCtx, another: bool) -> Vec<(String, String)> {
     if target_at(part, &ctx.targets).is_some() {
         return Vec::new();
     }
     let p = part.to_ascii_lowercase();
-    let base = format!("{} ", head.trim_end());
     let mut list: Vec<(String, String)> = ctx.targets.iter().filter(|(k, l)| l.to_ascii_lowercase().starts_with(&p) || k.to_ascii_lowercase().contains(&p)).take(10).map(|(_, l)| (l.clone(), format!("{base}{l} "))).collect();
-    // Also offer another character.
-    if p.is_empty() {
-        list.insert(0, (",  another character".into(), format!("{},", head.trim_end())));
+    if another && p.is_empty() {
+        list.insert(0, (",  another one".into(), format!("{},", base.trim_end())));
     }
     list
 }
@@ -330,16 +379,40 @@ fn pool_count(lead: &str) -> Option<u32> {
 /// A pool roll from its count and the words after it (`limit 4`, `edge`,
 /// the rest a label).
 fn pool_do(pool: u32, words: Vec<&str>) -> ChatDo {
-    let mut words = words.into_iter();
-    let (mut limit, mut edge, mut label) = (None, false, Vec::new());
+    let t = roll_tail(&words.join(" "));
+    ChatDo::Pool { pool: (pool as i32 + t.modifier).clamp(1, 100) as u32, limit: t.limit, edge: t.edge, label: t.note, threshold: t.threshold }
+}
+
+/// What may follow a roll: a dice modifier (`+2`), a limit (`limit 4`),
+/// a threshold (`t3`, `vs 3`, `threshold 3`), Edge (`edge`, `!`) and a
+/// note (any other words).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RollTail {
+    pub modifier: i32,
+    pub limit: Option<u32>,
+    pub threshold: Option<u32>,
+    pub edge: bool,
+    pub note: String,
+}
+
+pub(crate) fn roll_tail(s: &str) -> RollTail {
+    let mut t = RollTail::default();
+    let mut note = Vec::new();
+    let mut words = s.split_whitespace();
     while let Some(w) = words.next() {
-        match w.to_ascii_lowercase().as_str() {
-            "limit" | "l" => limit = words.next().and_then(|x| x.parse().ok()),
-            "edge" | "e" | "!" => edge = true,
-            _ => label.push(w),
+        let lw = w.to_ascii_lowercase();
+        let num = |x: &str| x.parse::<u32>().ok();
+        match lw.as_str() {
+            "limit" | "l" => t.limit = words.next().and_then(num),
+            "vs" | "threshold" | "th" => t.threshold = words.next().and_then(num),
+            "edge" | "e" | "!" => t.edge = true,
+            _ if lw.starts_with(['+', '-']) && lw[1..].parse::<u32>().is_ok() => t.modifier += lw.parse::<i32>().unwrap_or(0),
+            _ if lw.len() > 1 && lw.starts_with('t') && num(&lw[1..]).is_some() => t.threshold = num(&lw[1..]),
+            _ => note.push(w),
         }
     }
-    ChatDo::Pool { pool, limit, edge, label: label.join(" ") }
+    t.note = note.join(" ");
+    t
 }
 
 fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bool, lang: &Language) {
@@ -651,6 +724,7 @@ mod tests {
             lines: &[],
             rolls: &[],
             pending: 0,
+            npcs: vec!["Nick".into(), "Ganger 2".into()],
             characters: vec!["Munin".into(), "Raven Black".into(), "Raven".into()],
             targets: vec![("attr:AGI".into(), "Agility".into()), ("test:defense".into(), "Defense".into()), ("skill:Pistols".into(), "Pistols".into())],
             mine: Vec::new(),
@@ -669,12 +743,33 @@ mod tests {
         // Only d6 counts are pools; dice with a number add up.
         assert!(matches!(parse("/r 20d6", &c).unwrap(), Some(ChatDo::Pool { pool: 20, .. })));
         assert!(matches!(parse("/r 12 + 2", &c).unwrap(), Some(ChatDo::Pool { pool: 14, .. })));
-        assert!(matches!(parse("/r 8d6+2d6 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 10, limit: Some(4), edge: true, label }) if label == "Pistols"));
+        assert!(matches!(parse("/r 8d6+2d6 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 10, limit: Some(4), edge: true, label, .. }) if label == "Pistols"));
         assert!(matches!(parse("/r 1d6 + 10", &c).unwrap(), Some(ChatDo::Expr(r)) if r.expr == "1d6 + 10"));
         assert!(matches!(parse("/r 2d20kh1", &c).unwrap(), Some(ChatDo::Expr(_))));
         assert!(matches!(parse("/r d20", &c).unwrap(), Some(ChatDo::Expr(_))));
         assert!(matches!(parse("/sr 6d6 Sneaking", &c).unwrap(), Some(ChatDo::Pool { pool: 6, .. })));
-        assert_eq!(parse("/sr 9 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 9, limit: Some(4), edge: true, label: "Pistols".into() }));
+        // Thresholds.
+        assert!(matches!(parse("/r 12 t3 Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 12, threshold: Some(3), label, .. }) if label == "Pistols"));
+        assert!(matches!(parse("/sr 8 vs 2 edge", &c).unwrap(), Some(ChatDo::Pool { pool: 8, threshold: Some(2), edge: true, .. })));
+        // NPC rolls (GM).
+        match parse("/rn nick, Ganger 2 Agility +2 t3", &c).unwrap() {
+            Some(ChatDo::NpcRoll { npcs, key, roll, .. }) => {
+                assert_eq!((npcs, key.as_str()), (vec!["Nick".to_owned(), "Ganger 2".to_owned()], "attr:AGI"));
+                assert_eq!((roll.modifier, roll.threshold), (2, Some(3)));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(parse("/rn Nobody Agility", &c).is_err());
+        assert!(parse("/rs Pistols", &c).is_err(), "the GM uses /rn");
+        let mut p = ctx(&lang);
+        p.gm = false;
+        assert!(matches!(parse("/rs pistols t2 edge", &p).unwrap(), Some(ChatDo::SkillRoll { key, roll, .. }) if key == "skill:Pistols" && roll.threshold == Some(2) && roll.edge));
+        assert!(parse("/rn Nick Agility", &p).is_err());
+        // Completions.
+        assert!(completions("/rn ni", &c).iter().any(|(l, _)| l == "Nick"));
+        assert!(completions("/rn Nick ag", &c).iter().any(|(l, full)| l == "Agility" && full == "/rn Nick Agility "));
+        assert!(completions("/rs pis", &p).iter().any(|(_, full)| full == "/rs Pistols "));
+        assert_eq!(parse("/sr 9 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 9, limit: Some(4), edge: true, label: "Pistols".into(), threshold: None }));
         assert!(parse("/r 3x6", &c).is_err());
         assert_eq!(
             parse("/rr Munin, raven black Agility +2 against 3 hits", &c).unwrap(),

@@ -221,6 +221,17 @@ impl GmScreen {
             }
         }
         let names: Vec<(chummer_sync::CharacterId, String)> = self.campaign.members.iter().map(|m| (super::online::character_id(m.id), m.name.clone())).collect();
+        // Everyone else, for /rn; their roll types join the list.
+        let npcs: Vec<String> = self.campaign.members.iter().filter(|m| m.kind != MemberKind::Player && m.owner.is_none()).map(|m| m.name.clone()).collect();
+        for m in self.campaign.members.iter().filter(|m| m.kind != MemberKind::Player && m.owner.is_none()) {
+            if let Some(l) = self.live.get(&m.id) {
+                for t in chummer_core::roll_targets::targets(&l.sheet) {
+                    if !targets.iter().any(|(k, _)| *k == t.key) {
+                        targets.push((t.key, t.label));
+                    }
+                }
+            }
+        }
         let rolls = std::mem::take(&mut self.rolls);
         let ctx = super::chat::ChatCtx {
             lang,
@@ -230,6 +241,7 @@ impl GmScreen {
             rolls: &rolls,
             pending: self.chat_cache.2,
             characters,
+            npcs,
             targets,
             mine: Vec::new(),
             names,
@@ -296,7 +308,22 @@ impl GmScreen {
                 }
                 None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Dice(r) }),
             },
-            ChatDo::Pool { pool, limit, edge, label } => self.free_roll(&me, &label, pool, limit, edge, private),
+            ChatDo::Pool { pool, limit, edge, label, threshold } => self.free_roll(&me, None, &chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge, private),
+            ChatDo::NpcRoll { npcs, key, label, roll } => {
+                for n in npcs {
+                    let Some(m) = self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(&n)).map(|m| (m.id, m.name.clone())) else { continue };
+                    let Some(live) = self.live.get(&m.0) else {
+                        self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr_fmt("{0} is not loaded, so it cannot roll.", &[&m.1])) });
+                        continue;
+                    };
+                    let t = chummer_core::roll_targets::resolve(&live.sheet, &key);
+                    let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
+                    let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
+                    let text = if roll.note.is_empty() { label.clone() } else { format!("{label} · {}", roll.note) };
+                    self.free_roll(&m.1, Some(m.0), &chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge, private);
+                }
+            }
+            ChatDo::SkillRoll { .. } => {}
             ChatDo::Request { characters, key, label, modifier, note } => {
                 let Some(o) = &self.online else {
                     self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr("Put the campaign online to ask players for rolls.")) });

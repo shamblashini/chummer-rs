@@ -1106,7 +1106,10 @@ impl CharacterView {
         if let Some(e) = roller.last().cloned() {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let title = if e.label.is_empty() { lang.tr("Roll") } else { e.label.clone() };
+                let title = match chummer_core::dice::label_title(&e.label) {
+                    "" => lang.tr("Roll"),
+                    t => t.to_owned(),
+                };
                 ui.add(egui::Label::new(RichText::new(title).font(widgets::bold(12.5)).color(ws.text)).wrap());
                 let mut detail = lang.tr_fmt("{0} dice", &[&e.pool]);
                 if let Some(l) = e.limit {
@@ -1135,6 +1138,11 @@ impl CharacterView {
                             ui.label(RichText::new(format!("{} · {glitch}", lang.tr_fmt(if r.ones == 1 { "{0} one" } else { "{0} ones" }, &[&r.ones]))).size(11.5).color(color));
                         });
                     });
+                    if let Some(t) = chummer_core::dice::label_threshold(&e.label) {
+                        let v = chummer_core::dice::verdict(r.hits, t, r.glitch);
+                        let (fill, ink) = crate::gm_screen::rolls::verdict_colors(&ws, v);
+                        crate::dice_anim::banner(ui, (key, "verdict"), r.dice.len(), &crate::gm_screen::rolls::verdict_text(lang, v, t), fill, ink, e.at);
+                    }
                 }
                 Outcome::Initiative { score, dice } => {
                     let key = ("play-init", e.at, dice.len());
@@ -1200,7 +1208,9 @@ impl CharacterView {
             }
         }
         let rolls = self.play.table.as_ref().map(|t| t.1.clone()).unwrap_or_default();
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), targets: Vec::new(), mine, names };
+        // This character's roll types, for /rs.
+        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names };
         let height = ui.available_height().clamp(260.0, 520.0);
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let private = self.play.chat.private;
@@ -1211,10 +1221,21 @@ impl CharacterView {
             Some(ChatDo::Expr(r)) => {
                 session.post(Some(me_char), private, ChatBody::Dice(r));
             }
-            Some(ChatDo::Pool { pool, limit, edge, label }) => {
+            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
                 let keep = self.play.roller.rule_of_six;
                 self.play.roller.rule_of_six = edge;
-                self.play.roller.roll_as(&label, pool, limit);
+                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit);
+                self.play.roller.rule_of_six = keep;
+            }
+            Some(ChatDo::SkillRoll { key, label, roll }) => {
+                let t = chummer_core::roll_targets::resolve(&self.sheet, &key);
+                let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
+                let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
+                let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
+                let keep = self.play.roller.rule_of_six;
+                self.play.roller.rule_of_six = roll.edge;
+                self.play.next_private = Some(private);
+                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit);
                 self.play.roller.rule_of_six = keep;
             }
             Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
@@ -1225,7 +1246,7 @@ impl CharacterView {
                 self.play.next_private = Some(private);
                 self.play.roller.roll_as(&label, pool, limit);
             }
-            Some(ChatDo::Request { .. }) | None => {}
+            Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
     }
 

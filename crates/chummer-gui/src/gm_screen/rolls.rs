@@ -94,10 +94,10 @@ impl GmRoll {
 
     /// What it was rolled for ("Roll" for a free roll).
     pub fn label(&self, lang: &Language) -> String {
-        if self.rec.label.is_empty() {
+        if self.rec.title().is_empty() {
             lang.tr("Roll")
         } else {
-            self.rec.label.clone()
+            self.rec.title().to_owned()
         }
     }
 
@@ -131,6 +131,17 @@ impl GmRoll {
     }
 
     /// The glitch as words, `None` without one.
+    /// The verdict against the test's threshold, when it had one:
+    /// "SUCCESS · 2 net hits vs 3".
+    pub(crate) fn verdict(&self, lang: &Language) -> Option<(String, dice::Verdict)> {
+        if self.rec.initiative.is_some() {
+            return None;
+        }
+        let t = self.rec.threshold()?;
+        let v = dice::verdict(self.roll.hits, t, self.roll.glitch);
+        Some((verdict_text(lang, v, t), v))
+    }
+
     fn glitch(&self, lang: &Language) -> Option<String> {
         if self.rec.initiative.is_some() {
             return None;
@@ -140,6 +151,24 @@ impl GmRoll {
             Glitch::Glitch => Some(lang.tr("GLITCH")),
             Glitch::Critical => Some(lang.tr("CRITICAL GLITCH")),
         }
+    }
+}
+
+/// "CRITICAL SUCCESS · 5 net hits vs 2", "FAILED vs 3".
+pub(crate) fn verdict_text(lang: &Language, v: dice::Verdict, threshold: u32) -> String {
+    match v {
+        dice::Verdict::Failure => lang.tr_fmt("FAILED vs {0}", &[&threshold]),
+        dice::Verdict::Success { net } => lang.tr_fmt("SUCCESS · {0} net vs {1}", &[&net, &threshold]),
+        dice::Verdict::Critical { net } => lang.tr_fmt("CRITICAL SUCCESS · {0} net vs {1}", &[&net, &threshold]),
+    }
+}
+
+/// The colours of a verdict's banner: (fill, ink).
+pub(crate) fn verdict_colors(ws: &theme::WsPalette, v: dice::Verdict) -> (egui::Color32, egui::Color32) {
+    match v {
+        dice::Verdict::Failure => (ws.error, ws.on_badge),
+        dice::Verdict::Success { .. } => (ws.primary, ws.on_primary),
+        dice::Verdict::Critical { .. } => (ws.accent, ws.on_primary),
     }
 }
 
@@ -204,14 +233,15 @@ impl GmScreen {
     /// A roll from the chat (`/sr`): `pool` dice for `who`, with a
     /// limit, Edge (Rule of Six) and a label; `private` keeps it from the
     /// players.
-    pub(crate) fn free_roll(&mut self, who: &str, label: &str, pool: u32, limit: Option<u32>, edge: bool, private: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn free_roll(&mut self, who: &str, member: Option<MemberId>, label: &str, pool: u32, limit: Option<u32>, edge: bool, private: bool) {
         let r = dice::roll(&mut self.rng, pool, edge, None);
         let rec = RollRecord { at: chummer_core::campaign::now_ms(), label: label.to_owned(), pool, edge: None, rule_of_six: edge, limit, dice: r.dice, ..Default::default() };
-        let mut roll = GmRoll::new(who, None, rec);
+        let mut roll = GmRoll::new(who, member, rec);
         roll.open = !private;
         roll.private = private;
         if let Some(o) = &self.online {
-            let t = o.session.roll_as(None, Some(who.to_owned()), roll.rec.clone(), private, None);
+            let t = o.session.roll_as(member.map(super::online::character_id), Some(who.to_owned()), roll.rec.clone(), private, None);
             roll.id = t.id.to_string();
         }
         self.add_roll(roll);
@@ -436,6 +466,10 @@ pub(crate) fn dice_block(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, size: f
             crate::dice_anim::banner(ui, &key, n, &g, tone(r, &ws, ws.muted), ws.on_badge, r.at());
         }
     });
+    if let Some((text, v)) = r.verdict(lang) {
+        let (fill, ink) = verdict_colors(&ws, v);
+        crate::dice_anim::banner(ui, (&key, "verdict"), n, &text, fill, ink, r.at());
+    }
 }
 
 /// A roll as one line of the tray: time, who and what, small dice, hits.

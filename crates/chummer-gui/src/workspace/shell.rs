@@ -406,19 +406,20 @@ impl App {
                 if let Some(tex) = &self.ws.logo {
                     ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(24.0, 24.0)));
                 }
-                ui.label(RichText::new(chummer_brand::DISPLAY).font(widgets::bold(13.5)).color(ws.text));
-                let r = widgets::icon_button(ui, icons::LIST, 26.0).on_hover_text(self.lang.tr("Menu"));
-                egui::Popup::menu(&r).show(|ui| self.menus(ctx, ui));
-                let used = ui.cursor().min.x - start;
-                if used < 190.0 {
-                    ui.add_space(190.0 - used);
-                }
-                // The space switcher: the library or a campaign.
+                // The space switcher (where the app's name was: the window
+                // title has it): the library or a campaign.
                 let space = self.ws_space_of(doc);
                 let (glyph, title) = self.ws_space_title(&space);
-                let r = space_button(ui, glyph, &title).on_hover_text(self.lang.tr("Switch between your library and your campaigns"));
+                let r = space_button(ui, glyph, &title).on_hover_text(format!("{} · {}", chummer_brand::DISPLAY, self.lang.tr("Switch between your library and your campaigns")));
                 egui::Popup::menu(&r).show(|ui| space_do = self.ws_space_menu(ui, &space));
-                widgets::divider(ui, Some(20.0));
+                let r = widgets::icon_button(ui, icons::LIST, 26.0).on_hover_text(self.lang.tr("Menu"));
+                egui::Popup::menu(&r).show(|ui| self.menus(ctx, ui));
+                // The tabs start over the page, past the sidebar.
+                let sidebar = if doc == DocKey::Campaign { 300.0 } else { SIDEBAR_WIDTH - 10.0 };
+                let used = ui.cursor().min.x - start;
+                if used < sidebar {
+                    ui.add_space(sidebar - used);
+                }
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let section = self.ws_section(doc);
                 for t in self.ws_tabs(&space) {

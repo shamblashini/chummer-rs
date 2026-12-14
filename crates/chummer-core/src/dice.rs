@@ -171,7 +171,67 @@ pub struct RollRecord {
     pub dice: Vec<u8>,
 }
 
+/// Marks the threshold at the end of a roll's label ([`RollRecord::label`]
+/// is `"Pistols\u{1f}t3"`). The threshold lives in the label so the roll
+/// log keeps its format (server, replica and campaign files); give it a
+/// field of its own with the next format change.
+const THRESHOLD_TAG: &str = "\u{1f}t";
+
+/// How a test with a threshold went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Fewer hits than the threshold (or a critical glitch).
+    Failure,
+    /// The threshold met: `net` hits over it.
+    Success { net: u32 },
+    /// Four or more net hits.
+    Critical { net: u32 },
+}
+
+/// The verdict of `hits` against `threshold` (a critical glitch fails).
+pub fn verdict(hits: u32, threshold: u32, glitch: Glitch) -> Verdict {
+    if glitch == Glitch::Critical || hits < threshold {
+        return Verdict::Failure;
+    }
+    let net = hits - threshold;
+    if net >= 4 { Verdict::Critical { net } } else { Verdict::Success { net } }
+}
+
+/// A label with a threshold for a [`RollRecord`] (`None`: none).
+pub fn label_with_threshold(label: &str, threshold: Option<u32>) -> String {
+    match threshold {
+        Some(t) => format!("{label}{THRESHOLD_TAG}{t}"),
+        None => label.to_owned(),
+    }
+}
+
+/// A label without its threshold mark.
+pub fn label_title(label: &str) -> &str {
+    label.split_once(THRESHOLD_TAG).map_or(label, |(l, _)| l)
+}
+
+/// The threshold marked in a label.
+pub fn label_threshold(label: &str) -> Option<u32> {
+    label.split_once(THRESHOLD_TAG).and_then(|(_, t)| t.parse().ok())
+}
+
 impl RollRecord {
+    /// What it was rolled for, without the threshold mark.
+    pub fn title(&self) -> &str {
+        label_title(&self.label)
+    }
+
+    /// The test's threshold, when it had one.
+    pub fn threshold(&self) -> Option<u32> {
+        label_threshold(&self.label)
+    }
+
+    /// The verdict against the threshold, when the roll had one.
+    pub fn verdict(&self) -> Option<Verdict> {
+        let r = self.outcome();
+        self.threshold().map(|t| verdict(r.hits, t, r.glitch))
+    }
+
     /// The hits, ones and glitch of the dice (hits capped by the limit).
     pub fn outcome(&self) -> Roll {
         let mut r = evaluate(self.dice.clone(), 5);
@@ -219,6 +279,19 @@ pub fn initiative(rng: &mut Rng, base: i32, dice: u32) -> (i32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thresholds_in_the_label() {
+        let l = label_with_threshold("Pistols", Some(3));
+        assert_eq!((label_title(&l), label_threshold(&l)), ("Pistols", Some(3)));
+        assert_eq!((label_title("Pistols"), label_threshold("Pistols")), ("Pistols", None));
+        assert_eq!(verdict(2, 3, Glitch::None), Verdict::Failure);
+        assert_eq!(verdict(3, 3, Glitch::None), Verdict::Success { net: 0 });
+        assert_eq!(verdict(7, 3, Glitch::Glitch), Verdict::Critical { net: 4 });
+        assert_eq!(verdict(0, 0, Glitch::Critical), Verdict::Failure);
+        let r = RollRecord { label: l, pool: 3, dice: vec![5, 6, 2], ..Default::default() };
+        assert_eq!((r.title(), r.verdict()), ("Pistols", Some(Verdict::Failure)));
+    }
 
     #[test]
     fn hits_and_glitches() {
