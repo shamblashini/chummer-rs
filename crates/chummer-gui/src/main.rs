@@ -1053,7 +1053,18 @@ impl App {
         if let Some(w) = self.wizard.as_mut() {
             match w.show(ctx, &self.engine, &self.lang) {
                 wizard::WizardResult::Open => {}
-                wizard::WizardResult::Cancel => self.wizard = None,
+                wizard::WizardResult::Cancel => {
+                    self.wizard = None;
+                    self.ws.bring_new = None;
+                }
+                wizard::WizardResult::Created(ch) if self.ws.bring_new.is_some() => {
+                    // Made for a campaign: it goes there (no local copy).
+                    let key = self.ws.bring_new.take().unwrap_or_default();
+                    self.wizard = None;
+                    if let Some(i) = self.online.joined.iter().position(|c| c.key == key) {
+                        self.bring_to(i, &ch);
+                    }
+                }
                 wizard::WizardResult::Created(ch) => {
                     let mut v = CharacterView::new(*ch, &self.engine);
                     // Guided: the guide already opened its first step.

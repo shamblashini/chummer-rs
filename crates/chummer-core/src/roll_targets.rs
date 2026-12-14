@@ -89,6 +89,23 @@ pub fn resolve(sheet: &Sheet, key: &str) -> Option<RollTarget> {
     targets(sheet).into_iter().find(|t| t.key.eq_ignore_ascii_case(key))
 }
 
+/// The target `key` names, rolled even when the character lacks it: a
+/// skill it has no rating in (and cannot default on) or does not know at
+/// all rolls what the sheet gives (often no dice), so the table sees it.
+pub fn resolve_any(sheet: &Sheet, key: &str) -> RollTarget {
+    if let Some(t) = resolve(sheet, key) {
+        return t;
+    }
+    let wound = sheet.wound_modifier.min(0);
+    if let Some(name) = key.strip_prefix("skill:").or_else(|| key.strip_prefix("SKILL:")) {
+        if let Some(s) = sheet.skills.iter().chain(&sheet.knowledge_skills).find(|s| s.name.eq_ignore_ascii_case(name)) {
+            let pool = if s.rating > 0 || s.default { (s.pool + wound).max(0) } else { 0 };
+            return RollTarget { key: key.to_owned(), label: s.name.clone(), group: if s.knowledge { "Knowledge" } else { "Skills" }, pool, limit: limit_of(sheet, &s.attribute) };
+        }
+    }
+    RollTarget { key: key.to_owned(), label: label_of(key), group: "Skills", pool: 0, limit: None }
+}
+
 /// The targets any character has (attributes and tests), without pools:
 /// what the GM can ask for before looking at a sheet.
 pub fn common() -> Vec<(String, String)> {
@@ -117,6 +134,10 @@ mod tests {
         let agi = resolve(&sheet, "attr:AGI").unwrap();
         assert_eq!(agi.pool, (sheet.attr("AGI") + sheet.wound_modifier.min(0)).max(0));
         let def = resolve(&sheet, "TEST:defense").unwrap();
+        // Anything else still rolls, with what the sheet gives.
+        let none = resolve_any(&sheet, "skill:Underwater Basket Weaving");
+        assert_eq!((none.pool, none.label.as_str()), (0, "Underwater Basket Weaving"));
+        assert_eq!(resolve_any(&sheet, "attr:AGI"), agi.clone());
         assert_eq!(def.label, "Defense");
         assert!(t.iter().any(|x| x.group == "Skills"), "{t:?}");
         assert!(resolve(&sheet, "skill:Underwater Basket Weaving").is_none());

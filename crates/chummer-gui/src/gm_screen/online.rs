@@ -203,6 +203,9 @@ pub struct GmOnline {
     name: String,
     /// The replica's roll revision last taken.
     rolls_rev: u64,
+    /// Members whose character the server has had: when one goes from
+    /// it (its player took it out), it leaves the campaign here too.
+    on_server: std::collections::BTreeSet<MemberId>,
 }
 
 impl GmScreen {
@@ -226,7 +229,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, on_server: Default::default() });
         self.online_docs(engine, views);
         Ok(())
     }
@@ -381,10 +384,22 @@ impl GmScreen {
         // from another GM device): into the campaign file, unless a change
         // made here is still on its way (that one wins).
         {
-            let GmScreen { online, campaign, dirty, .. } = &mut *self;
+            let GmScreen { online, campaign, dirty, notice, .. } = &mut *self;
             let o = online.as_mut().expect("online");
             if let Some(r) = o.session.try_replica() {
                 if let Some(ms) = r.membership() {
+                    // A character taken out on the server (by its player).
+                    let now: std::collections::BTreeSet<MemberId> = ms.characters.iter().filter_map(|c| member_id(&c.id)).collect();
+                    let gone: Vec<MemberId> = o.on_server.iter().filter(|m| !now.contains(m)).copied().collect();
+                    for m in gone {
+                        if let Some(name) = campaign.member(m).map(|x| x.name.clone()) {
+                            campaign.members.retain(|x| x.id != m);
+                            o.signature.retain(|(x, _)| *x != m);
+                            *notice = Some((format!("{name} was taken out of the campaign."), false));
+                            *dirty = true;
+                        }
+                    }
+                    o.on_server = now;
                     // A character a player brought: a new member, theirs.
                     for info in &ms.characters {
                         let Some(mid) = member_id(&info.id) else { continue };

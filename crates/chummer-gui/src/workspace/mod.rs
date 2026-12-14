@@ -258,6 +258,14 @@ pub struct Workspace {
     pub last_in: HashMap<Space, DocKey>,
     /// The chat composer of each joined campaign's page.
     pub joined_chat: HashMap<u64, crate::gm_screen::chat::ChatState>,
+    /// The Add a character dialog, while open.
+    pub bring: Option<home::BringForm>,
+    /// The campaign (key) a character being made goes to when done.
+    pub bring_new: Option<String>,
+    /// Leave was clicked once in this joined campaign's menu.
+    pub leave_sure: Option<u64>,
+    /// A character brought into a campaign, opened once it arrives.
+    pub open_on_arrival: Option<(String, chummer_sync::CharacterId)>,
 }
 
 /// A place in the app: a document and its section.

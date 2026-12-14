@@ -46,6 +46,7 @@ impl App {
         }
         self.shortcuts(ctx);
         self.ws_follow_join();
+        self.ws_open_arrived();
         self.ws_navigate(ctx);
         self.ws_load_logo(ctx);
         let open = self.ws_docs();
@@ -77,6 +78,7 @@ impl App {
         }
         crate::trace::time("pop-outs", || self.ws_popped(ctx));
         crate::trace::time("palette", || self.ws_palette(ctx));
+        self.ws_bring_dialog(ctx);
     }
 
     // ----- documents -----
@@ -448,7 +450,7 @@ impl App {
                 let r = widgets::icon_button(ui, icons::LIST, 26.0).on_hover_text(self.lang.tr("Menu"));
                 egui::Popup::menu(&r).show(|ui| self.menus(ctx, ui));
                 // The tabs start over the page, past the sidebar.
-                let sidebar = if doc == DocKey::Campaign { 300.0 } else { SIDEBAR_WIDTH - 10.0 };
+                let sidebar = if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) { 300.0 } else { SIDEBAR_WIDTH - 10.0 };
                 let used = ui.cursor().min.x - start;
                 if used < sidebar {
                     ui.add_space(sidebar - used);
@@ -467,6 +469,12 @@ impl App {
                 ui.add_space(4.0);
                 let r = widgets::icon_button(ui, icons::PLUS, 24.0).on_hover_text(self.lang.tr("Open or create"));
                 egui::Popup::menu(&r).show(|ui| {
+                    if let Space::Player(k) = space {
+                        if ui.button(format!("{}  {}", icons::USER_PLUS, self.lang.tr("Add a character to this campaign…"))).clicked() {
+                            space_do = self.joined_index(k).map(SpaceDo::Bring);
+                        }
+                        ui.separator();
+                    }
                     for c in [Cmd::NewCharacter, Cmd::Open, Cmd::NewCritter] {
                         if ui.add(egui::Button::new(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).shortcut_text(c.shortcut())).clicked() {
                             run = Some(c);
@@ -476,8 +484,38 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (glyph, text, color) = self.ws_sync_state(doc);
-                    ui.label(RichText::new(text).size(12.0).color(color));
-                    ui.label(icons::icon(glyph, 14.0, color));
+                    match space {
+                        // A joined campaign: the state opens its actions.
+                        Space::Player(k) => {
+                            let r = ui.add(egui::Button::new(RichText::new(format!("{text}  {glyph}")).size(12.0).color(color)).frame(false)).on_hover_text(self.lang.tr("Sync now, your invite link, leave"));
+                            egui::Popup::menu(&r).show(|ui| {
+                                if let Some(i) = self.joined_index(k) {
+                                    let c = &self.online.joined[i];
+                                    if ui.button(format!("{}  {}", icons::ARROWS_CLOCKWISE, self.lang.tr("Sync now"))).clicked() {
+                                        c.session.sync_soon();
+                                    }
+                                    if ui.button(format!("{}  {}", icons::LINK, self.lang.tr("Copy invite link (it only works on this device)"))).clicked() {
+                                        ui.ctx().copy_text(c.session.link().to_string());
+                                    }
+                                    ui.separator();
+                                    let sure = self.ws.leave_sure == Some(k);
+                                    let text = if sure { self.lang.tr("Click again to leave") } else { self.lang.tr("Leave the campaign…") };
+                                    if ui.button(format!("{}  {text}", icons::SIGN_OUT)).on_hover_text(self.lang.tr("Stop syncing it here; your copy file stays")).clicked() {
+                                        if sure {
+                                            space_do = Some(SpaceDo::Leave(i));
+                                            ui.close();
+                                        } else {
+                                            self.ws.leave_sure = Some(k);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        _ => {
+                            ui.label(RichText::new(text).size(12.0).color(color));
+                            ui.label(icons::icon(glyph, 14.0, color));
+                        }
+                    }
                     ui.add_space(4.0);
                     if search_field(ui, &self.lang.tr("Search or run a command")).clicked() {
                         self.ws.palette.show();
@@ -502,6 +540,12 @@ impl App {
             Some(SpaceDo::Run(c)) => self.ws_run(ctx, c),
             Some(SpaceDo::CloseCampaign) => {
                 self.close_campaign(false);
+            }
+            Some(SpaceDo::Bring(i)) => self.ws.bring = Some(super::home::BringForm { campaign: i, search: String::new() }),
+            Some(SpaceDo::Leave(i)) => {
+                self.ws.leave_sure = None;
+                self.online.leave(i);
+                self.home = Some(Home::Roster);
             }
             None => {}
         }
@@ -591,8 +635,8 @@ impl App {
         let mut go = None;
         let mut open_member = None;
         let mut sources = false;
-        // The GM screen's chat is wider.
-        let width = if doc == DocKey::Campaign { 310.0 } else { SIDEBAR_WIDTH };
+        // The campaign chats (GM screen, a joined campaign) are wider.
+        let width = if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) { 310.0 } else { SIDEBAR_WIDTH };
         let mut gm_action = None;
         egui::SidePanel::left("ws_sidebar").exact_width(width).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
@@ -601,6 +645,14 @@ impl App {
                 let engine = self.engine.clone();
                 let mut env = gm_env(&engine, &self.lang, &mut self.views, &mut self.status, &mut self.online, &mut self.ws.pops);
                 gm_action = gm.ws_sidebar(ui, &mut env, height);
+                rule(ui, ws.divider);
+                self.ws_cluster(ctx, ui);
+                return;
+            }
+            if let DocKey::Joined(k) = doc {
+                // A joined campaign: its chat, as on the GM screen.
+                let height = (ui.available_height() - CLUSTER_HEIGHT).max(40.0);
+                self.ws_joined_chat(ui, k, height);
                 rule(ui, ws.divider);
                 self.ws_cluster(ctx, ui);
                 return;
@@ -1487,6 +1539,10 @@ fn member_icon(kind: &MemberKind) -> &'static str {
 /// What the space switcher asked for.
 enum SpaceDo {
     Go(Space),
+    /// Leave joined campaign `i`.
+    Leave(usize),
+    /// The Add a character dialog of joined campaign `i`.
+    Bring(usize),
     OpenFile(std::path::PathBuf),
     Run(Cmd),
     CloseCampaign,

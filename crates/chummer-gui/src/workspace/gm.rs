@@ -316,7 +316,7 @@ impl GmScreen {
                         self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr_fmt("{0} is not loaded, so it cannot roll.", &[&m.1])) });
                         continue;
                     };
-                    let t = chummer_core::roll_targets::resolve(&live.sheet, &key);
+                    let t = Some(chummer_core::roll_targets::resolve_any(&live.sheet, &key));
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                     let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                     let text = if roll.note.is_empty() { label.clone() } else { format!("{label} · {}", roll.note) };

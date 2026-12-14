@@ -476,6 +476,7 @@ pub enum AdminRequest {
     /// A player may add one owned by themselves (bringing their own
     /// character into the campaign); everything else is the GM's.
     AddCharacter { id: CharacterId, owner: Option<EndpointId>, snapshot: Vec<u8> },
+    /// Takes a character out (the GM, or the player who owns it).
     RemoveCharacter(CharacterId),
     /// Gives a character to a player (`None`: back to the GM).
     SetOwner { id: CharacterId, owner: Option<EndpointId> },

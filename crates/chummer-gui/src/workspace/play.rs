@@ -1228,7 +1228,7 @@ impl CharacterView {
                 self.play.roller.rule_of_six = keep;
             }
             Some(ChatDo::SkillRoll { key, label, roll }) => {
-                let t = chummer_core::roll_targets::resolve(&self.sheet, &key);
+                let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
@@ -1239,7 +1239,7 @@ impl CharacterView {
                 self.play.roller.rule_of_six = keep;
             }
             Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
-                let t = chummer_core::roll_targets::resolve(&self.sheet, &key);
+                let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + modifier).max(0) as u32;
                 let limit = t.and_then(|t| t.limit).map(|l| l.max(0) as u32);
                 self.play.answering = Some(seq);

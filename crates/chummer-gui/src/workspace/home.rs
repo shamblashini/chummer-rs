@@ -47,6 +47,29 @@ pub struct HomeState {
     link: String,
     /// Leave was clicked once for this campaign key.
     leave: Option<String>,
+    /// Remove was clicked once for this character (a joined campaign's).
+    remove: Option<chummer_sync::CharacterId>,
+}
+
+/// What the joined campaign's page asked for.
+enum JoinedDo {
+    Bring,
+    ConfirmRemove(chummer_sync::CharacterId),
+    Remove(chummer_sync::CharacterId),
+}
+
+/// The Add a character dialog of joined campaign `campaign`.
+pub struct BringForm {
+    pub campaign: usize,
+    pub search: String,
+}
+
+/// A character the dialog offers.
+enum Offer {
+    /// An open tab.
+    View(usize),
+    /// A file of the roster or the recent files.
+    File(PathBuf),
 }
 
 /// "3 min ago", "yesterday", "12 days ago" or the date, for `then`
@@ -182,45 +205,98 @@ impl App {
         self.online.joined.iter().position(|c| !c.gm && super::space_key(&c.key) == k)
     }
 
-    /// A joined campaign's page: the campaign chat (what the table says
-    /// and rolls; requests with Roll buttons) and, on the right, its card
-    /// (state, your characters, Sync now, Leave) and bringing a
-    /// character of yours into it.
+    /// A joined campaign's page (the chat is in the sidebar): your
+    /// characters in it (Open, Remove), and bringing or making one.
     pub(super) fn ws_joined(&mut self, ctx: &egui::Context, k: u64) {
-        use crate::gm_screen::chat::{self, ChatCtx, ChatDo};
-        use crate::gm_screen::GmRoll;
-        use chummer_sync::msg::ChatBody;
         let ws = theme::current(ctx).ws;
         let Some(i) = self.joined_index(k) else {
             self.home = Some(crate::Home::Roster);
             return;
         };
         let mut todo: Vec<Do> = Vec::new();
-        let mut leave = None;
-        let mut bring: Option<usize> = None;
-        egui::SidePanel::right("ws_joined_side").exact_width(CAMPAIGNS_WIDTH).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::same(12))).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("ws_joined_side").auto_shrink(false).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                leave = self.ws_joined_card(ui, i, &mut todo);
-                // Bring a character of yours (from the library).
-                card(&ws).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(RichText::new(self.lang.tr("Bring a character")).font(widgets::bold(13.0)).color(ws.text));
-                    let mine: Vec<(usize, String)> = self.views.iter().enumerate().filter(|(_, v)| v.campaign_member.is_none() && !v.doc().is_online()).map(|(n, v)| (n, v.doc().display_name())).collect();
-                    if mine.is_empty() {
-                        ui.label(RichText::new(self.lang.tr("Open or create your character in the library first (the switcher, top left): it then shows here.")).size(11.5).color(ws.muted));
-                    } else {
-                        ui.label(RichText::new(self.lang.tr("A copy goes to the campaign's server and is yours there; the GM sees it at once. Your file stays as it is.")).size(11.5).color(ws.muted));
-                        for (n, name) in mine {
-                            if widgets::button(ui, Some(icons::USER_PLUS), &name, Look::Secondary, 24.0).on_hover_text(self.lang.tr("Bring this character into the campaign")).clicked() {
-                                bring = Some(n);
+        let mut act: Option<JoinedDo> = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
+            egui::ScrollArea::vertical().id_salt("ws_joined").auto_shrink(false).show(ui, |ui| {
+                let w = ui.available_width().min(640.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let lang = &self.lang;
+                    let c = &self.online.joined[i];
+                    ui.label(RichText::new(c.name()).font(widgets::bold(17.0)).color(ws.text));
+                    let r = c.session.replica();
+                    let me = r.me();
+                    let gm = r.membership().and_then(|m| m.members.iter().find(|x| x.role == chummer_net::invite::Role::Gm).map(|x| x.name.clone()));
+                    let chars: Vec<(chummer_sync::CharacterId, String)> = r.membership().map(|m| m.characters.iter().filter(|x| x.owner.is_some() && x.owner == me).map(|x| (x.id.clone(), x.name.clone())).collect()).unwrap_or_default();
+                    drop(r);
+                    let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(c.session.label().map(|l| lang.tr_fmt("you joined as {0}", &[&l]))).collect();
+                    if !who.is_empty() {
+                        ui.label(RichText::new(who.join(" · ")).size(12.0).color(ws.muted));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(widgets::overline(&lang.tr("Your characters"), &ws));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add a character…"), Look::Secondary, 24.0).clicked() {
+                                act = Some(JoinedDo::Bring);
                             }
-                        }
+                        });
+                    });
+                    if chars.is_empty() {
+                        ui.label(RichText::new(lang.tr("None yet. Add one of yours (or make a new one) with the button above, or ask the GM to give you one.")).size(12.0).color(ws.muted));
+                    }
+                    let confirm = self.ws.home_page.remove.clone();
+                    for (id, name) in chars {
+                        card(&ws).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(icons::icon(icons::USER, 15.0, ws.accent));
+                                let r = ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.0)).color(ws.text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.clicked() {
+                                    todo.push(Do::Player(i, id.clone()));
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let sure = confirm.as_ref() == Some(&id);
+                                    let text = if sure { lang.tr("Click again to remove") } else { lang.tr("Remove") };
+                                    if widgets::button(ui, Some(icons::TRASH), &text, if sure { Look::Outline } else { Look::Ghost }, 24.0).on_hover_text(lang.tr("Take this character out of the campaign (for good)")).clicked() {
+                                        act = Some(if sure { JoinedDo::Remove(id.clone()) } else { JoinedDo::ConfirmRemove(id.clone()) });
+                                    }
+                                    if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &lang.tr("Open"), Look::Primary, 24.0).clicked() {
+                                        todo.push(Do::Player(i, id.clone()));
+                                    }
+                                });
+                            });
+                        });
                     }
                 });
             });
         });
+        match act {
+            Some(JoinedDo::Bring) => self.ws.bring = Some(BringForm { campaign: i, search: String::new() }),
+            Some(JoinedDo::ConfirmRemove(id)) => self.ws.home_page.remove = Some(id),
+            Some(JoinedDo::Remove(id)) => {
+                self.ws.home_page.remove = None;
+                // Its tab closes; the server takes it out for everyone.
+                let key = (self.online.joined[i].key.clone(), id.clone());
+                if let Some(v) = self.views.iter().position(|v| v.doc().player_key().as_ref() == Some(&key)) {
+                    self.close_tab(v, true);
+                }
+                let c = &self.online.joined[i];
+                c.session.admin_now(chummer_sync::msg::AdminRequest::RemoveCharacter(id));
+                c.session.sync_soon();
+            }
+            None => {}
+        }
+        self.ws_home_do(ctx, todo);
+    }
+
+    /// A joined campaign's chat (the sidebar): what the table says and
+    /// rolls, the GM's requests with Roll buttons, and the composer.
+    pub(super) fn ws_joined_chat(&mut self, ui: &mut egui::Ui, k: u64, height: f32) {
+        use crate::gm_screen::chat::{self, ChatCtx, ChatDo};
+        use crate::gm_screen::GmRoll;
+        use chummer_sync::msg::ChatBody;
+        let Some(i) = self.joined_index(k) else { return };
         // The chat.
         let session = self.online.joined[i].session.clone();
         let (mut lines, mut rolls, mut pending, mut mine, mut names) = (Vec::new(), Vec::new(), 0, Vec::new(), Vec::new());
@@ -251,15 +327,19 @@ impl App {
         let lang = &self.lang;
         let st = self.ws.joined_chat.entry(k).or_default();
         let mut todo_chat = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 8 })).show(ctx, |ui| {
-            ui.label(RichText::new(self.online.joined[i].name()).font(widgets::bold(17.0)).color(ws.text));
-            ui.add_space(6.0);
-            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names };
-            let w = ui.available_width().min(720.0);
-            let h = ui.available_height();
-            ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                todo_chat = chat::chat_ui(ui, st, &ctx_chat, h);
+        let title = self.online.joined[i].name();
+        let ws = theme::ws(ui);
+        egui::Frame::new().inner_margin(Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(icons::icon(icons::CHAT_CIRCLE_DOTS, 15.0, ws.accent));
+                ui.add(egui::Label::new(RichText::new(&title).font(widgets::bold(13.5)).color(ws.text)).truncate());
             });
+        });
+        let used = 34.0;
+        egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
+            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names };
+            todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
         });
         let private = st.private;
         let mut rng = chummer_core::dice::Rng::from_time();
@@ -279,7 +359,7 @@ impl App {
             }
             Some(ChatDo::SkillRoll { key, label, roll: tail }) => match (mine.first(), sheet.as_ref()) {
                 (Some((id, _)), Some(sheet)) => {
-                    let t = chummer_core::roll_targets::resolve(sheet, &key);
+                    let t = Some(chummer_core::roll_targets::resolve_any(sheet, &key));
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + tail.modifier).max(0) as u32;
                     let limit = tail.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                     let text = if tail.note.is_empty() { label } else { format!("{label} · {}", tail.note) };
@@ -290,7 +370,7 @@ impl App {
             Some(ChatDo::Answer { seq, character, key, modifier, label, private }) => {
                 let sheet = session.try_replica().and_then(|r| r.character(&character).map(|ch| self.engine.sheet(ch)));
                 if let Some(sheet) = sheet {
-                    let t = chummer_core::roll_targets::resolve(&sheet, &key);
+                    let t = Some(chummer_core::roll_targets::resolve_any(&sheet, &key));
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + modifier).max(0) as u32;
                     let limit = t.and_then(|t| t.limit).map(|l| l.max(0) as u32);
                     session.roll_as(Some(character), None, roll(&mut rng, label, pool, limit, false), private, Some(seq));
@@ -298,23 +378,11 @@ impl App {
             }
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
-        if let Some(n) = bring {
-            self.bring_character(i, n);
-        }
-        if let Some((i, key, confirm)) = leave {
-            if confirm {
-                self.ws.home_page.leave = None;
-                todo.push(Do::Leave(i));
-            } else {
-                self.ws.home_page.leave = Some(key);
-            }
-        }
-        self.ws_home_do(ctx, todo);
     }
 
-    /// Sends a copy of open character `view` to joined campaign `i`, as
-    /// the player's own.
-    fn bring_character(&mut self, i: usize, view: usize) {
+    /// Sends a copy of `ch` to joined campaign `i` as the player's own;
+    /// its tab opens once the server has it.
+    pub(crate) fn bring_to(&mut self, i: usize, ch: &chummer_core::character::Character) {
         let me = match self.online.secret() {
             Ok(k) => k.public(),
             Err(e) => {
@@ -322,14 +390,110 @@ impl App {
                 return;
             }
         };
-        let Some(v) = self.views.get(view) else { return };
-        let snapshot = chummer_core::command::snapshot(v.ch());
-        let name = v.doc().display_name();
+        let Some(c) = self.online.joined.get(i) else { return };
         let id = chummer_sync::CharacterId::new(chummer_core::campaign::MemberId::random().to_string());
-        let c = &self.online.joined[i];
-        c.session.admin_now(chummer_sync::msg::AdminRequest::AddCharacter { id, owner: Some(me), snapshot });
+        c.session.admin_now(chummer_sync::msg::AdminRequest::AddCharacter { id: id.clone(), owner: Some(me), snapshot: chummer_core::command::snapshot(ch) });
         c.session.sync_soon();
-        self.status = Some((self.lang.tr_fmt("{0} is on its way to {1}: it shows under your characters once the server has it.", &[&name, &c.name()]), false));
+        self.ws.open_on_arrival = Some((c.key.clone(), id));
+        self.status = Some((self.lang.tr_fmt("{0} is on its way to {1}; its tab opens once the server has it.", &[&ch.display_name(), &c.name()]), false));
+    }
+
+    /// Each frame: a character brought into a campaign opens once it
+    /// arrived.
+    pub(crate) fn ws_open_arrived(&mut self) {
+        let Some((key, id)) = self.ws.open_on_arrival.clone() else { return };
+        let Some(i) = self.online.joined.iter().position(|c| c.key == key) else {
+            self.ws.open_on_arrival = None;
+            return;
+        };
+        let here = self.online.joined[i].session.try_replica().is_some_and(|r| r.character(&id).is_some());
+        if here {
+            self.ws.open_on_arrival = None;
+            self.open_player(i, id);
+        }
+    }
+
+    /// The Add a character dialog: your characters (open tabs, the
+    /// roster and recent files), searched; or a new one made for it.
+    pub(crate) fn ws_bring_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.ws.bring.take() else { return };
+        let Some(c) = self.online.joined.get(form.campaign) else { return };
+        let title = self.lang.tr_fmt("Add a character to {0}", &[&c.name()]);
+        let mut open = true;
+        let mut pick: Option<Offer> = None;
+        let mut new = false;
+        let q = form.search.trim().to_lowercase();
+        // What to offer: open characters first, then files (once each).
+        let mut offers: Vec<(Offer, String, String)> = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for (n, v) in self.views.iter().enumerate().filter(|(_, v)| v.campaign_member.is_none() && !v.doc().is_online()) {
+            if let Some(p) = v.path() {
+                seen.push(p.to_owned());
+            }
+            offers.push((Offer::View(n), v.doc().display_name(), self.lang.tr("open")));
+        }
+        for e in self.ws.home_page.recent.iter().chain(self.roster.iter()) {
+            if e.error.is_some() || seen.contains(&e.path) {
+                continue;
+            }
+            seen.push(e.path.clone());
+            let name = if e.alias.is_empty() { e.name.clone() } else { e.alias.clone() };
+            offers.push((Offer::File(e.path.clone()), name, format!("{} · {}", e.metatype, e.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())));
+        }
+        offers.retain(|(_, n, d)| q.is_empty() || n.to_lowercase().contains(&q) || d.to_lowercase().contains(&q));
+        let lang = &self.lang;
+        super::dialog::window(ctx, "bring_character", &title, &mut open, egui::vec2(480.0, 460.0), true, |ui| {
+            let ws = theme::ws(ui);
+            super::controls::toolbar(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::button(ui, Some(icons::PLUS), &lang.tr("New character…"), Look::Secondary, super::controls::H).on_hover_text(lang.tr("Make a new character for this campaign")).clicked() {
+                        new = true;
+                    }
+                    let w = ui.available_width() - 8.0;
+                    ui.add(egui::TextEdit::singleline(&mut form.search).hint_text(format!("{}  {}", icons::MAGNIFYING_GLASS, lang.tr("Search your characters"))).desired_width(w).margin(Margin::symmetric(8, 5)));
+                });
+            });
+            ui.add_space(4.0);
+            super::dialog::note(ui, lang.tr("A copy goes to the campaign's server and is yours there; the GM sees it at once. Your file stays as it is."));
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().id_salt("bring_list").auto_shrink(false).show(ui, |ui| {
+                if offers.is_empty() {
+                    ui.label(RichText::new(lang.tr("No characters found. Make a new one, or add a folder of characters on Home.")).size(12.0).color(ws.muted));
+                }
+                for (k, (_, name, detail)) in offers.iter().enumerate() {
+                    if super::dialog::list_row(ui, false, name, detail, false).on_hover_text(lang.tr("Add a copy to the campaign")).clicked() {
+                        pick = Some(k).map(|k| match &offers[k].0 {
+                            Offer::View(n) => Offer::View(*n),
+                            Offer::File(p) => Offer::File(p.clone()),
+                        });
+                    }
+                }
+            });
+        });
+        let i = form.campaign;
+        if new {
+            self.ws.bring_new = Some(self.online.joined[i].key.clone());
+            self.wizard = Some(crate::wizard::Wizard::new());
+            return;
+        }
+        match pick {
+            Some(Offer::View(n)) => {
+                let ch = self.views[n].ch().clone();
+                self.bring_to(i, &ch);
+                return;
+            }
+            Some(Offer::File(p)) => match chummer_core::character::Character::load(&p) {
+                Ok(ch) => {
+                    self.bring_to(i, &ch);
+                    return;
+                }
+                Err(e) => self.status = Some((format!("{}: {e}", p.display()), true)),
+            },
+            None => {}
+        }
+        if open {
+            self.ws.bring = Some(form);
+        }
     }
 
     fn ws_home_do(&mut self, ctx: &egui::Context, todo: Vec<Do>) {

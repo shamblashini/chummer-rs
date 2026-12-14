@@ -134,7 +134,7 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
                 return Err("name a character: /rr <character>, <character> <roll type>".into());
             }
             let after = after.trim();
-            let Some((key, label, tail)) = target_at(after, &ctx.targets) else {
+            let Some((key, label, tail)) = target_or_free(after, &ctx.targets) else {
                 return Err(format!("no roll type \"{after}\" (Tab lists them)"));
             };
             let mut tail = tail.trim();
@@ -154,7 +154,7 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
                 return Err("name an NPC: /rn <NPC>, <NPC> <roll type> (Tab lists them)".into());
             }
             let after = after.trim();
-            let Some((key, label, tail)) = target_at(after, &ctx.targets) else {
+            let Some((key, label, tail)) = target_or_free(after, &ctx.targets) else {
                 return Err(format!("no roll type \"{after}\" (Tab lists them)"));
             };
             Ok(Some(ChatDo::NpcRoll { npcs, key, label, roll: roll_tail(tail) }))
@@ -163,7 +163,7 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
             if ctx.gm {
                 return Err("/rs rolls for a player's own character; as the GM use /rn <NPC> <roll type>".into());
             }
-            let Some((key, label, tail)) = target_at(rest, &ctx.targets) else {
+            let Some((key, label, tail)) = target_or_free(rest, &ctx.targets) else {
                 return Err(format!("no roll type \"{rest}\" (Tab lists them)"));
             };
             Ok(Some(ChatDo::SkillRoll { key, label, roll: roll_tail(tail) }))
@@ -206,6 +206,27 @@ fn target_at<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(String, St
         }
     }
     best.map(|(n, t)| (t.0.clone(), t.1.clone(), &s[n..]))
+}
+
+/// The roll type at the start of `s`, or, when none is known, the words
+/// before what may follow a roll (`+2`, `t3`, `edge`...) as a skill:
+/// a character without it still rolls (with what its sheet gives).
+fn target_or_free<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(String, String, &'s str)> {
+    if let Some(t) = target_at(s, targets) {
+        return Some(t);
+    }
+    let s = s.trim_start();
+    let mut end = 0;
+    for w in s.split_whitespace() {
+        let lw = w.to_ascii_lowercase();
+        let tail = lw.starts_with(['+', '-']) || matches!(lw.as_str(), "limit" | "l" | "vs" | "threshold" | "th" | "edge" | "e" | "!") || (lw.len() > 1 && lw.starts_with('t') && lw[1..].parse::<u32>().is_ok());
+        if tail {
+            break;
+        }
+        end = s.find(w).map_or(end, |i| i + w.len());
+    }
+    let name = s[..end].trim();
+    (!name.is_empty()).then(|| (format!("skill:{name}"), name.to_owned(), &s[end..]))
 }
 
 /// What Tab would complete the composer's text with: (what to show,
@@ -626,6 +647,10 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     } else {
         (false, false, false, false)
     };
+    // Enter takes a suggestion too (and sends only once nothing is left
+    // to complete).
+    let complete = enter && choices.get(st.pick).is_some_and(|(_, full)| full.trim_end() != st.text.trim_end());
+    let tab = tab || complete;
     if tab {
         if let Some((_, full)) = choices.get(st.pick) {
             st.text = full.clone();
@@ -666,16 +691,12 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (glyph, tip, color) = if st.private { (icons::LOCK, lang.tr("Private: only the GM sees what you send (click for everyone)"), ws.warning) } else { (icons::GLOBE, lang.tr("Public: everyone at the table sees it (click for the GM only)"), ws.muted) };
-        if !ctx.gm || ctx.online {
-            let r = ui.add(egui::Button::new(icons::icon(glyph, 15.0, color)).min_size(egui::vec2(28.0, 28.0)).frame(false)).on_hover_text(tip);
-            if r.clicked() {
-                st.private = !st.private;
-            }
-        }
+        // Who sees it: a switch where the Send button was (Enter sends).
+        let audience = !ctx.gm || ctx.online;
+        let right = if audience { 52.0 } else { 28.0 };
         // The field's width leaves room for its own margin (8 + 8) and
-        // the Send button, so the row never widens the panel.
-        let w = (ui.available_width() - 16.0 - 28.0 - 4.0).max(40.0);
+        // what is right of it, so the row never widens the panel.
+        let w = (ui.available_width() - 16.0 - right - 4.0).max(40.0);
         let hint = if ctx.gm { lang.tr("Message, /r 2d6, /rr name roll…") } else { lang.tr("Message, /r 2d6, /sr 8…") };
         let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).margin(egui::Margin::symmetric(8, 6)).lock_focus(true));
         if tab {
@@ -685,15 +706,19 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         if r.changed() {
             st.back = None;
         }
-        send |= enter && r.lost_focus();
-        send |= widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 28.0).on_hover_text(lang.tr("Send (Enter)")).clicked();
+        send |= enter && r.lost_focus() && !complete;
+        if audience {
+            let tip = lang.tr("Who sees what you send (Enter sends). Everyone: the whole table. GM only: just the GM.");
+            if let Some(i) = widgets::segmented(ui, &[(icons::GLOBE, &tip), (icons::LOCK, &tip)], usize::from(st.private), 26.0) {
+                st.private = i == 1;
+            }
+        } else {
+            send |= widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 28.0).on_hover_text(lang.tr("Send (Enter)")).clicked();
+        }
         if send {
             r.request_focus();
         }
     });
-    if st.private {
-        ui.label(RichText::new(lang.tr("Private: to the GM only")).size(10.5).color(ws.warning));
-    }
     if send {
         let text = std::mem::take(&mut st.text);
         match parse(&text, ctx) {
@@ -760,6 +785,8 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(parse("/rn Nobody Agility", &c).is_err());
+        // A skill nobody listed still rolls (from the sheet, maybe no dice).
+        assert!(matches!(parse("/rn Nick Underwater Basket Weaving t2", &c).unwrap(), Some(ChatDo::NpcRoll { key, roll, .. }) if key == "skill:Underwater Basket Weaving" && roll.threshold == Some(2)));
         assert!(parse("/rs Pistols", &c).is_err(), "the GM uses /rn");
         let mut p = ctx(&lang);
         p.gm = false;
@@ -777,7 +804,8 @@ mod tests {
         );
         assert_eq!(parse("/rr Raven Defense", &c).unwrap(), Some(ChatDo::Request { characters: vec!["Raven".into()], key: "test:defense".into(), label: "Defense".into(), modifier: 0, note: String::new() }));
         assert!(parse("/rr Nobody Agility", &c).is_err());
-        assert!(parse("/rr Munin Juggling", &c).is_err());
+        // A roll type nobody has still goes out (as a skill).
+        assert!(matches!(parse("/rr Munin Juggling", &c).unwrap(), Some(ChatDo::Request { key, .. }) if key == "skill:Juggling"));
         let player = ChatCtx { gm: false, ..ctx(&lang) };
         assert!(parse("/rr Munin Agility", &player).is_err(), "players do not ask for rolls");
         assert!(parse("/nope", &c).is_err());

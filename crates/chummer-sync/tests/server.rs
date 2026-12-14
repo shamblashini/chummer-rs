@@ -200,6 +200,10 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     until("the GM to see it, Bob's", || gm.replica().membership().is_some_and(|m| m.characters.iter().any(|c| c.id == own && c.owner == Some(bob_key.public())))).await?;
     assert!(admin(&bob, AdminRequest::AddCharacter { id: CharacterId::new("for-anna"), owner: Some(anna_key.public()), snapshot: command::snapshot(&munin()) }).await.is_err(), "only their own");
     assert!(admin(&bob, AdminRequest::AddCharacter { id: CharacterId::new("an-npc"), owner: None, snapshot: command::snapshot(&munin()) }).await.is_err(), "no NPCs");
+    // ... and takes it out again (but nobody else's).
+    assert!(admin(&bob, AdminRequest::RemoveCharacter(pc.clone())).await.is_err(), "not Anna's");
+    admin(&bob, AdminRequest::RemoveCharacter(own.clone())).await?;
+    until("the GM to see it gone", || gm.replica().membership().is_some_and(|m| !m.characters.iter().any(|c| c.id == own))).await?;
 
     // ----- revoking -----
     admin(&gm, AdminRequest::RevokeInvite(bob_invite)).await?;
