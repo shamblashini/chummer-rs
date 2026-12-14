@@ -1302,7 +1302,8 @@ fn gear_guid(h: &Harness, name: &str) -> String {
 
 /// Whether the inline catalog shows (its panel title).
 fn catalog_shown(h: &Harness) -> bool {
-    h.find_text(&h.app.lang.tr("Catalog")).is_some()
+    // Its key hints (the folded strip says "Catalog" too).
+    h.find_text(&h.app.lang.tr("to the inventory")).is_some()
 }
 
 /// Type `search` into the catalog's search field (replacing what is
@@ -1325,9 +1326,10 @@ fn gear_catalog_pick(h: &mut Harness, i: usize, search: &str) {
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(2);
     if !catalog_shown(h) {
-        let add = h.app.lang.tr_fmt("Add {0}", &[&crate::view::kind_noun(&h.app.lang, "Gear")]);
-        h.click_text(&add);
-        h.frames(2);
+        // The layout switch opens the catalog (it slides in).
+        let open = [h.app.lang.tr("Side by side"), h.app.lang.tr("Stacked")].into_iter().find(|t| h.find_text(t).is_some()).expect("the layout switch");
+        h.click_text(&open);
+        h.frames(30);
     }
     assert!(catalog_shown(h), "Add gear opens the catalog next to the inventory: {:?}", h.on_screen());
     catalog_search(h, i, search);

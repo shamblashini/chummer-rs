@@ -34,6 +34,11 @@ pub fn set_still(still: bool) {
     STILL.store(still, Ordering::Relaxed);
 }
 
+/// Whether animations are off (tests, screenshots).
+pub fn still() -> bool {
+    STILL.load(Ordering::Relaxed)
+}
+
 fn now_ms() -> i64 {
     chummer_core::campaign::now_ms()
 }

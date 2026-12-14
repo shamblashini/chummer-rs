@@ -436,15 +436,10 @@ impl GmScreen {
                     continue;
                 }
                 for r in list {
-                    let look = RosterLook { selected: self.selected == Some(r.id), joinable: self.can_join(r.id), fighting: enc.as_ref().is_some_and(|e| e.has_member(r.id)) };
-                    let loaded = self.live.contains_key(&r.id) || env.views.iter().any(|v| v.campaign_member == Some(r.id));
                     let remote = played(r.id) && self.is_online();
+                    let look = RosterLook { selected: self.selected == Some(r.id), joinable: self.can_join(r.id), fighting: enc.as_ref().is_some_and(|e| e.has_member(r.id)), remote };
+                    let loaded = self.live.contains_key(&r.id) || env.views.iter().any(|v| v.campaign_member == Some(r.id));
                     let out = roster_row(ui, r, look, self.renaming_at(RenameAt::Roster(r.id)), lang);
-                    if remote {
-                        // A player's character: a cloud on the row.
-                        let at = egui::pos2(out.resp.rect.right() - 58.0, out.resp.rect.center().y);
-                        icons::paint(ui.painter(), egui::Rect::from_center_size(at, egui::vec2(12.0, 12.0)), icons::CLOUD, 12.0, ws.accent);
-                    }
                     let resp = if r.notes.is_empty() { out.resp } else { controls::tip(out.resp, &r.notes) };
                     if let Some(commit) = out.renamed {
                         todo = Some((r.id, RosterDo::Renamed(commit)));
@@ -1698,6 +1693,9 @@ struct RosterLook {
     joinable: bool,
     /// It is in the encounter.
     fighting: bool,
+    /// A player's character on the campaign's server: a cloud in the
+    /// first slot (the buttons sit left of it).
+    remote: bool,
 }
 
 /// What a roster row did.
@@ -1766,6 +1764,14 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
     // Buttons right to left from the bars: Add to encounter, Rename.
     let icon = |k: f32| egui::Rect::from_center_size(egui::pos2(bars_x - 14.0 - k * 24.0, rect.center().y), egui::vec2(22.0, 22.0));
     let mut name_end = bars_x - 6.0;
+    // Slots right to left; a player's character keeps its cloud in the
+    // first, so the buttons never sit on it.
+    let first = if look.remote { 1.0 } else { 0.0 };
+    if look.remote {
+        let at = icon(0.0);
+        ui.interact(at, id.with("remote"), egui::Sense::hover()).on_hover_text(lang.tr("A player's character on the campaign's server"));
+        name_end = at.left() - 4.0;
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if look.selected {
@@ -1777,6 +1783,9 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
         }
         if r.error.is_some() {
             icons::paint(painter, egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), egui::vec2(12.0, 12.0)), icons::WARNING, 12.0, ws.warning);
+        }
+        if look.remote {
+            icons::paint(painter, icon(0.0), icons::CLOUD, 12.0, ws.accent);
         }
         if r.physical.is_some() {
             for (k, (f, c)) in [(fraction(r.physical), ws.physical), (fraction(r.stun), ws.stun)].into_iter().enumerate() {
@@ -1796,7 +1805,7 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
         return out;
     }
     if hot && r.error.is_none() {
-        let mut k = 0.0;
+        let mut k = first;
         if look.joinable {
             out.join = row_icon(ui, icon(k), id.with("join"), icons::PLUS_CIRCLE, ws.accent, &lang.tr("Add to the encounter (or drag it there)"));
             k += 1.0;
@@ -1804,7 +1813,7 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
         out.rename = row_icon(ui, icon(k), id.with("rename"), icons::PENCIL_SIMPLE, ws.muted, &lang.tr("Rename (F2)"));
         name_end = icon(k).left() - 4.0;
     } else if look.fighting {
-        let at = icon(0.0);
+        let at = icon(first);
         icons::paint(ui.painter(), at, icons::SWORD, 12.0, ws.muted);
         ui.interact(at, id.with("fighting"), egui::Sense::hover()).on_hover_text(lang.tr("In the encounter"));
         name_end = at.left() - 4.0;

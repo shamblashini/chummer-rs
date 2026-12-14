@@ -319,17 +319,16 @@ pub fn budget_chip_after(ui: &mut Ui, label: &str, value: &str, after: &str, fil
 /// index clicked. Items are text or an icon glyph, with a tooltip.
 pub fn segmented(ui: &mut Ui, items: &[(&str, &str)], selected: usize, height: f32) -> Option<usize> {
     let ws = theme::ws(ui);
-    let inner = height - 4.0;
-    let font = FontId::proportional(if height <= 22.0 { 11.0 } else { 12.5 });
-    let galleys: Vec<_> = items.iter().map(|(t, _)| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), Color32::PLACEHOLDER)).collect();
-    let widths: Vec<f32> = galleys.iter().map(|g| (g.size().x + 14.0).max(inner + 4.0)).collect();
-    let total = widths.iter().sum::<f32>() + 2.0 + (items.len().saturating_sub(1)) as f32;
+    let (font, widths) = segmented_layout(ui, items, height);
+    let total = segmented_width_of(&widths);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(total, height), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(6), ws.well, Stroke::new(1.0_f32, ws.control), StrokeKind::Inside);
     let mut clicked = None;
-    let mut x = rect.left() + 1.0;
-    for (i, ((g, w), (_, tip))) in galleys.into_iter().zip(&widths).zip(items).enumerate() {
-        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 2.0), egui::vec2(*w, inner));
+    // The same inset on every side: the selected segment sits evenly
+    // inside the border.
+    let mut x = rect.left() + SEG_PAD;
+    for (i, (w, (t, tip))) in widths.iter().zip(items).enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + SEG_PAD), egui::vec2(*w, height - 2.0 * SEG_PAD));
         let resp = ui.interact(r, ui.id().with(("segmented", i)), Sense::click()).on_hover_text(*tip).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = i == selected;
         if on {
@@ -337,13 +336,35 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, &str)], selected: usize, height: f
         } else if resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(4), ws.hover);
         }
-        ui.painter().galley(r.center() - g.size() / 2.0, g, if on { ws.on_primary } else { ws.text });
+        let g = ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), if on { ws.on_primary } else { ws.text });
+        ui.painter().galley((r.center() - g.size() / 2.0).round(), g, ws.text);
         if resp.clicked() {
             clicked = Some(i);
         }
-        x += w + 1.0;
+        x += w + SEG_GAP;
     }
     clicked
+}
+
+/// The inset of a segmented switch's segments, on every side.
+const SEG_PAD: f32 = 2.0;
+/// The room between segments.
+const SEG_GAP: f32 = 2.0;
+
+fn segmented_layout(ui: &Ui, items: &[(&str, &str)], height: f32) -> (FontId, Vec<f32>) {
+    let inner = height - 2.0 * SEG_PAD;
+    let font = FontId::proportional(if height <= 22.0 { 11.0 } else { 12.5 });
+    let widths = items.iter().map(|(t, _)| (ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), Color32::PLACEHOLDER).size().x + 14.0).max(inner + 4.0).round()).collect();
+    (font, widths)
+}
+
+fn segmented_width_of(widths: &[f32]) -> f32 {
+    widths.iter().sum::<f32>() + 2.0 * SEG_PAD + SEG_GAP * widths.len().saturating_sub(1) as f32
+}
+
+/// The width [`segmented`] takes: reserve it before laying out the rest.
+pub fn segmented_width(ui: &Ui, items: &[(&str, &str)], height: f32) -> f32 {
+    segmented_width_of(&segmented_layout(ui, items, height).1)
 }
 
 /// A check box like the mockups': a 14px box, filled `primary` with a

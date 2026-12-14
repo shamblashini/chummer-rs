@@ -32,6 +32,15 @@ pub const GAP: f32 = 6.0;
 /// Corner radius of control frames.
 pub const RADIUS: u8 = 6;
 
+/// An animated switch between 0 and 1 (`on`) over `secs`: settled at
+/// once while animations are off (tests, screenshots).
+pub fn animate(ctx: &egui::Context, id: impl std::hash::Hash, on: bool, secs: f32) -> f32 {
+    if crate::dice_anim::still() {
+        return if on { 1.0 } else { 0.0 };
+    }
+    ctx.animate_bool_with_time(egui::Id::new(id), on, secs)
+}
+
 /// A row of controls, exactly [`H`] tall, centred vertically.
 pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let width = ui.available_width();
@@ -95,7 +104,7 @@ pub fn search_toggle(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, h
     let now = ui.input(|i| i.time);
     let clicked_at = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY);
     let open = !text.is_empty() || focused || now - clicked_at < 0.3;
-    let t = ui.ctx().animate_bool_with_time(id.with("anim"), open, 0.14);
+    let t = animate(ui.ctx(), id.with("anim"), open, 0.14);
     if t <= 0.01 && !open {
         if tool_button(ui, icons::MAGNIFYING_GLASS, hint).clicked() {
             ui.data_mut(|d| d.insert_temp(id, now));
@@ -222,8 +231,8 @@ pub fn fold_picker(
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
     let mut peek = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
     let folded = picked.is_some() && !peek;
-    let t_pick = ctx.animate_bool_with_time(id.with("picked"), picked.is_some(), 0.2);
-    let t_fold = ctx.animate_bool_with_time(id.with("fold"), folded, 0.2);
+    let t_pick = animate(&ctx, id.with("picked"), picked.is_some(), 0.2);
+    let t_fold = animate(&ctx, id.with("fold"), folded, 0.2);
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     // The detail moves only when something is picked; a peek covers it.
     let detail_left = rect.left() + lerp(list_width, STRIP, t_pick) + GAP * 1.5;
@@ -356,4 +365,20 @@ pub fn flow_sections(ui: &mut Ui, sections: &[(String, Vec<String>)], min_col: f
             );
         }
     });
+}
+
+/// A folded panel: a strip `rect` with an icon and `label` written down
+/// it. Click it to open the panel again (`tip` says so).
+pub fn strip(ui: &mut Ui, rect: egui::Rect, id: impl std::hash::Hash, glyph: &str, label: &str, tip: &str) -> Response {
+    let ws = theme::ws(ui);
+    let resp = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter_at(rect);
+    p.rect(rect, CornerRadius::same(RADIUS), if resp.hovered() { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
+    let top = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 6.0), egui::vec2(rect.width(), STRIP));
+    icons::paint(&p, top, glyph, 15.0, ws.accent);
+    icons::paint(&p, top.translate(egui::vec2(0.0, STRIP - 6.0)), icons::CARET_DOUBLE_RIGHT, 12.0, ws.muted);
+    let galley = p.layout_no_wrap(label.to_owned(), super::widgets::bold(12.5), ws.text);
+    let pos = egui::pos2(rect.center().x + galley.size().y / 2.0, rect.top() + 2.0 * STRIP + 6.0);
+    p.add(egui::epaint::TextShape::new(pos, galley, ws.text).with_angle(std::f32::consts::FRAC_PI_2));
+    resp
 }

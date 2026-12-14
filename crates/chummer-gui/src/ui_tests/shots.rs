@@ -113,3 +113,22 @@ fn shots_gm() {
     let labels: Vec<String> = h.texts.iter().map(|(t, _)| t.clone()).collect();
     let _ = labels;
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Gear(2));
+    h.frames(4);
+    h.shot("dark-catalog-folded");
+    h.app.views[i].ws_open_catalog((Tab::StreetGear, 2), "weapon");
+    h.frames(4);
+    h.shot("dark-catalog-open");
+    h.click_where("the Filters button", |t| t.starts_with("Filters"));
+    h.frames(4);
+    h.shot("dark-catalog-filters");
+}

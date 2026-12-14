@@ -713,7 +713,10 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         ui.spacing_mut().item_spacing.x = 4.0;
         // Who sees it: a switch where the Send button was (Enter sends).
         let audience = !ctx.gm || ctx.online;
-        let right = if audience { 52.0 } else { 28.0 };
+        let tip = lang.tr("Who sees what you send (Enter sends). Everyone: the whole table. GM only: just the GM.");
+        let switch = [(icons::GLOBE, tip.as_str()), (icons::LOCK, tip.as_str())];
+        // Exactly what the switch takes: the row never outgrows its panel.
+        let right = if audience { widgets::segmented_width(ui, &switch, 26.0) } else { 28.0 };
         // The field's width leaves room for its own margin (8 + 8) and
         // what is right of it, so the row never widens the panel.
         let w = (ui.available_width() - 16.0 - right - 4.0).max(40.0);
@@ -728,8 +731,7 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         }
         send |= enter && r.lost_focus() && !complete;
         if audience {
-            let tip = lang.tr("Who sees what you send (Enter sends). Everyone: the whole table. GM only: just the GM.");
-            if let Some(i) = widgets::segmented(ui, &[(icons::GLOBE, &tip), (icons::LOCK, &tip)], usize::from(st.private), 26.0) {
+            if let Some(i) = widgets::segmented(ui, &switch, usize::from(st.private), 26.0) {
                 st.private = i == 1;
             }
         } else {

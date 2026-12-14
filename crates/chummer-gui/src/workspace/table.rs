@@ -1271,16 +1271,6 @@ impl<'a> Table<'a> {
         let font = if group || selected { widgets::bold(12.5) } else { FontId::proportional(12.5) };
         let two_line = v.sub.is_some();
         let name_y = if two_line { inner.top() + inner.height() / 2.0 - 8.0 } else { mid };
-        let mut job = egui::text::LayoutJob::single_section(name, egui::TextFormat::simple(font, ink));
-        job.wrap = egui::text::TextWrapping { max_width: (inner.right() - x).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let g = p.layout_job(job);
-        let gw = g.size().x;
-        let name_rect = Rect::from_min_size(egui::pos2(x, name_y - g.size().y / 2.0), g.size());
-        p.galley(name_rect.min, g, ink);
-        if !v.hover.trim().is_empty() {
-            ui.interact(name_rect.intersect(inner), ui.id().with(("name", &l.node.key)), Sense::hover()).on_hover_text(&v.hover);
-        }
-        let mut tx = x + gw + 6.0;
         let mut tags: Vec<Tag> = v.tags.clone();
         if group && !v.note.is_empty() {
             tags.insert(0, Tag::text(&v.note, Tone::Muted));
@@ -1297,6 +1287,31 @@ impl<'a> Table<'a> {
         if let (Some(why), false) = (&v.dim, two_line) {
             tags.push(Tag::text(format!("{} {why}", icons::WARNING), Tone::Warn));
         }
+        // The tags keep their room: the name truncates first; when even a
+        // short name would not fit, chips shrink to their icon, then the
+        // last tags go (never cut by the cell's edge).
+        let room = inner.right() - x;
+        let min_name = 60.0_f32.min(room);
+        let width = |tags: &[Tag]| tags.iter().map(|t| tag_width(&p, t) + 6.0).sum::<f32>();
+        if room - width(&tags) < min_name {
+            for t in tags.iter_mut().filter(|t| t.chip && t.icon.is_some()) {
+                t.text.clear();
+            }
+        }
+        while !tags.is_empty() && room - width(&tags) < min_name {
+            tags.pop();
+        }
+        let tags_w = width(&tags);
+        let mut job = egui::text::LayoutJob::single_section(name, egui::TextFormat::simple(font, ink));
+        job.wrap = egui::text::TextWrapping { max_width: (room - tags_w).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        let gw = g.size().x;
+        let name_rect = Rect::from_min_size(egui::pos2(x, name_y - g.size().y / 2.0), g.size());
+        p.galley(name_rect.min, g, ink);
+        if !v.hover.trim().is_empty() {
+            ui.interact(name_rect.intersect(inner), ui.id().with(("name", &l.node.key)), Sense::hover()).on_hover_text(&v.hover);
+        }
+        let mut tx = x + gw + 6.0;
         for t in &tags {
             tx += paint_tag(&p, ws, egui::pos2(tx, name_y), t) + 6.0;
         }
@@ -1541,13 +1556,26 @@ fn paint_text(ui: &Ui, inner: Rect, align: Align, text: &str, mono: bool, color:
     p.with_clip_rect(inner.expand2(egui::vec2(PAD, 0.0)).intersect(ui.clip_rect())).galley(egui::pos2(x, inner.center().y - size.y / 2.0), g, color);
 }
 
+/// A tag's text: its icon, then its words (a chip shrunk to its icon has
+/// none).
+fn tag_text(t: &Tag) -> String {
+    match (t.icon, t.text.is_empty()) {
+        (Some(g), true) => g.to_owned(),
+        (Some(g), false) => format!("{g} {}", t.text),
+        (None, _) => t.text.clone(),
+    }
+}
+
+/// The width [`paint_tag`] takes.
+fn tag_width(p: &egui::Painter, t: &Tag) -> f32 {
+    let w = p.layout_no_wrap(tag_text(t), FontId::proportional(11.0), Color32::PLACEHOLDER).size().x;
+    if t.chip { w + 14.0 } else { w }
+}
+
 /// A tag after the name; returns its width.
 fn paint_tag(p: &egui::Painter, ws: &WsPalette, at: egui::Pos2, t: &Tag) -> f32 {
     let color = t.tone.color(ws);
-    let text = match t.icon {
-        Some(g) => format!("{g} {}", t.text),
-        None => t.text.clone(),
-    };
+    let text = tag_text(t);
     let g = p.layout_no_wrap(text, FontId::proportional(11.0), color);
     let w = g.size().x;
     if t.chip {

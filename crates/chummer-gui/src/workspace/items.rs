@@ -174,7 +174,30 @@ impl CharacterView {
         let clip = ui.clip_rect();
         let rect = Rect::from_min_max(rect.min, egui::pos2(rect.right().min(clip.right()), rect.bottom().min(clip.bottom()).max(rect.top() + 200.0)));
         let open = self.ws_gear.catalog.as_ref().is_some_and(|c| c.page == page);
-        if open {
+        // Side by side, the catalog slides in from a strip and folds back
+        // into it.
+        let kinds = page_kinds(sec.container);
+        let side_by_side = rect.width() >= SIDE_BY_SIDE && !kinds.is_empty() && sec.container != "drugs";
+        let anim = crate::workspace::controls::animate(ui.ctx(), ("ws_catalog_open", page.0 as u8, page.1), open, 0.22);
+        if side_by_side && (!open || anim < 1.0) {
+            let full = (rect.width() * 0.47).clamp(380.0, 540.0);
+            let w = crate::workspace::controls::STRIP + (full - crate::workspace::controls::STRIP) * anim;
+            let left = Rect::from_min_size(rect.min, egui::vec2(w, rect.height()));
+            let right = Rect::from_min_max(egui::pos2(left.right() + 12.0, rect.top()), rect.max);
+            if open {
+                // Sliding in: the catalog at its full width, shown as far
+                // as it has come.
+                let fold = self.ws_inspector_folded(ui.ctx().content_rect().width());
+                let saved = ui.clip_rect();
+                ui.set_clip_rect(saved.intersect(left));
+                let at = Rect::from_min_size(egui::pos2(left.right() - full, rect.top()), egui::vec2(full, rect.height()));
+                changed |= self.ws_catalog_panel(ui, at, false, fold, engine, lang, pdfs, status);
+                ui.set_clip_rect(saved);
+            } else if crate::workspace::controls::strip(ui, left, ("ws_catalog_strip", page.0 as u8, page.1), icons::STOREFRONT, &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
+                self.ws_open_catalog(page, kinds[0]);
+            }
+            changed |= self.ws_inventory_panel(ui, right, page, &sec, false, lang, pdfs, status);
+        } else if open {
             // Tab switches between the catalog and the inventory.
             let keys_free = !ui.ctx().wants_keyboard_input() || ui.ctx().memory(|m| m.has_focus(egui::Id::new("ws_catalog_search")));
             if keys_free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
@@ -230,24 +253,16 @@ impl CharacterView {
                     }
                     return;
                 }
+                // The catalog beside (or above) the inventory, or not: the
+                // catalog's own kind switch picks what to add.
                 let kinds = page_kinds(sec.container);
-                if open {
+                if let Some(first) = kinds.first() {
                     let shop = if wide { lang.tr("Side by side") } else { lang.tr("Stacked") };
-                    if widgets::segmented(ui, &[(&shop, ""), (&lang.tr("Inventory only"), "")], 0, 26.0) == Some(1) {
-                        close = true;
-                    }
-                } else {
-                    for (i, tag) in kinds.iter().enumerate().rev() {
-                        let label = chummer_core::items::kind(tag).map_or(*tag, |k| k.label);
-                        let look = if i == 0 { Look::Primary } else { Look::Secondary };
-                        let r = widgets::button(ui, Some(icons::PLUS), &lang.tr_fmt("Add {0}", &[&kind_noun(lang, label)]), look, 26.0);
-                        let r = match super::select::parent_of(tag) {
-                            Some(_) => r.on_hover_text(lang.tr("Choose where to install it")),
-                            None => r,
-                        };
-                        if r.clicked() {
-                            buy = Some(*tag);
-                        }
+                    let tip = lang.tr("With the catalog to add from, or the inventory alone");
+                    match widgets::segmented(ui, &[(&shop, &tip), (&lang.tr("Inventory only"), &tip)], usize::from(!open), 26.0) {
+                        Some(0) if !open => buy = Some(*first),
+                        Some(1) if open => close = true,
+                        _ => {}
                     }
                 }
             });

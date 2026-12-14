@@ -250,10 +250,11 @@ fn perf_frames() {
 fn catalog(r: &mut Runner, h: &mut Harness, i: usize, heavy: &str, warm: usize, n: usize) {
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(2);
-    if h.find_text(&h.app.lang.tr("Catalog")).is_none() {
-        let add = h.app.lang.tr_fmt("Add {0}", &[&crate::view::kind_noun(&h.app.lang, "Gear")]);
-        h.click_text(&add);
-        h.frames(2);
+    if h.find_text(&h.app.lang.tr("to the inventory")).is_none() {
+        // The layout switch opens the catalog (it slides in).
+        let open = [h.app.lang.tr("Side by side"), h.app.lang.tr("Stacked")].into_iter().find(|t| h.find_text(t).is_some()).expect("the layout switch");
+        h.click_text(&open);
+        h.frames(30);
     }
     catalog_search(h, i, "Medkit");
     let samples = timed_frames(h, warm, n);
