@@ -168,16 +168,6 @@ pub fn wait(prefix: &str, limit: Duration) {
 }
 
 /// A spinner and what runs in the background, for a status bar (nothing
-/// when nothing runs).
-pub fn status_ui(ui: &mut egui::Ui) {
-    let running = running();
-    if running.is_empty() {
-        return;
-    }
-    ui.add(egui::Spinner::new().size(12.0));
-    ui.label(egui::RichText::new(running.join(" · ")).size(11.5));
-}
-
 /// Repaint now and then while jobs run, so results show (the thread also
 /// asks when it finishes) and the spinner turns.
 pub fn keep_painting(ctx: &egui::Context) {

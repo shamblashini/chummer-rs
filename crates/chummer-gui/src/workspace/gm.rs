@@ -99,7 +99,6 @@ enum CardDo {
     Damage(Attack),
     Matrix(String, i32),
     Vehicle(String, i32),
-    Roll(String, i32),
     /// A weapon's attack roll: the GM may then ask for a Defense roll.
     Attack(String, i32),
     /// Set or clear a shotgun's choke.
@@ -525,7 +524,7 @@ impl GmScreen {
                     ui.label(RichText::new(lang.tr(self.page.label())).font(widgets::bold(17.0)).color(ws.text));
                     ui.add_space(10.0);
                     match self.page {
-                        GmPage::Table => {}
+                        GmPage::Table | GmPage::Encounter => {}
                         GmPage::Players => {
                             self.ws_rules(ui, env);
                             ui.add_space(14.0);
@@ -544,91 +543,6 @@ impl GmScreen {
                 });
             });
         });
-    }
-
-    /// The party strip: a card per player character with its tracks,
-    /// Edge, who plays it and whether they are online.
-    fn ws_party(&mut self, ui: &mut egui::Ui, env: &mut Env) {
-        let ws = theme::ws(ui);
-        let lang = env.lang;
-        let online: Vec<String> = self.online_view(env.net).players.iter().filter(|p| p.connected).map(|p| p.id.clone()).collect();
-        let pcs: Vec<MemberId> = self.campaign.members.iter().filter(|m| m.kind == MemberKind::Player || m.owner.is_some()).map(|m| m.id).collect();
-        if pcs.is_empty() {
-            return;
-        }
-        let mut pick = None;
-        egui::ScrollArea::horizontal().id_salt("ws_gm_party").auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for id in pcs {
-                    let Some(m) = self.campaign.member(id) else { continue };
-                    let Some(l) = self.live.get(&id) else { continue };
-                    let Some(d) = doc_ref(&self.live, env.views, id) else { continue };
-                    let (pf, sf) = (chummer_core::play::ai::physical_filled(d), chummer_core::play::ai::stun_filled(d));
-                    let edge = (l.sheet.attr("EDG") - d.field("edgeused").parse::<i32>().unwrap_or(0).max(0), l.sheet.attr("EDG"));
-                    let here = m.owner.as_ref().is_some_and(|o| online.contains(o));
-                    let selected = self.selected == Some(id);
-                    let r = egui::Frame::new()
-                        .fill(if selected { ws.primary.gamma_multiply(0.08) } else { ws.raised })
-                        .stroke(egui::Stroke::new(if selected { 1.5_f32 } else { 1.0 }, if selected { ws.primary } else { ws.divider }))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .inner_margin(egui::Margin::symmetric(9, 5))
-                        .show(ui, |ui| {
-                            ui.set_width(178.0);
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                if m.owner.is_some() {
-                                    widgets::dot(ui, if here { ws.primary } else { ws.muted }, 7.0).on_hover_text(if here { lang.tr("The player is online") } else { lang.tr("The player is offline") });
-                                }
-                                let name = ui.add(egui::Label::new(RichText::new(&m.name).font(widgets::bold(12.0)).color(ws.text)).truncate());
-                                if !m.player.is_empty() {
-                                    name.on_hover_text(&m.player);
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if let Some(r) = self.last_roll(id) {
-                                        super::rolls::roll_chip(ui, lang, r);
-                                    }
-                                });
-                            });
-                            // Physical and Stun as two thin bars, Edge as dots.
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let bar = |ui: &mut egui::Ui, (f, cm): (i32, i32), color: egui::Color32, tip: String| {
-                                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(52.0, 6.0), egui::Sense::hover());
-                                    ui.painter().rect_filled(rect, egui::CornerRadius::same(3), ws.divider);
-                                    let frac = if cm > 0 { (f as f32 / cm as f32).clamp(0.0, 1.0) } else { 0.0 };
-                                    let mut fill = rect;
-                                    fill.set_width(rect.width() * frac);
-                                    ui.painter().rect_filled(fill, egui::CornerRadius::same(3), color);
-                                    resp.on_hover_text(tip);
-                                };
-                                bar(ui, (pf, l.sheet.physical_cm), ws.error, lang.tr_fmt("Physical {0}/{1}", &[&pf, &l.sheet.physical_cm]));
-                                bar(ui, (sf, l.sheet.stun_cm), ws.stun, lang.tr_fmt("Stun {0}/{1}", &[&sf, &l.sheet.stun_cm]));
-                                for k in 0..edge.1.clamp(0, 7) {
-                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                                    if k < edge.0 {
-                                        ui.painter().circle_filled(rect.center(), 3.0, ws.accent);
-                                    } else {
-                                        ui.painter().circle_stroke(rect.center(), 2.6, egui::Stroke::new(1.0_f32, ws.control));
-                                    }
-                                }
-                            });
-                        });
-                    let resp = r.response.interact(egui::Sense::click());
-                    if resp.clicked() {
-                        pick = Some(id);
-                    }
-                    if resp.double_clicked() {
-                        pick = Some(id);
-                    }
-                }
-            });
-        });
-        if let Some(id) = pick {
-            self.select_member(id);
-        }
-        ui.add_space(8.0);
     }
 
     /// The Add menu: character files, a critter, PACKS
@@ -736,7 +650,7 @@ impl GmScreen {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));
         }
         self.encounter = self.encounter.min(self.campaign.encounters.len() - 1);
-        if self.page != super::drawer::GmPage::Table {
+        if !matches!(self.page, super::drawer::GmPage::Table | super::drawer::GmPage::Encounter) {
             self.ws_page(ctx, env);
             if self.ws_dialogs.here(ctx) {
                 self.windows(ctx, env.engine, env.lang, env.views, env.status);
@@ -748,13 +662,24 @@ impl GmScreen {
                 action = Some(a);
             }
         });
+        if self.page == super::drawer::GmPage::Table {
+            // The dashboard: empty for now.
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 40, bottom: 8 })).show(ctx, |ui| {
+                widgets::empty_state(ui, icons::USERS_THREE, &env.lang.tr("The table"), &env.lang.tr("The campaign's dashboard is still to come. The encounter, initiative and combatants are on the Encounter tab; the chat is on the left."));
+            });
+            if self.ws_dialogs.here(ctx) {
+                self.windows(ctx, env.engine, env.lang, env.views, env.status);
+            }
+            return action;
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 8 })).show(ctx, |ui| {
-            self.ws_party(ui, env);
             let h = ui.available_height();
             let w = ui.available_width();
             // Wide: the board beside the card; else the board above it.
             let (enc, card) = if w >= 880.0 { (egui::vec2((w * 0.36).clamp(280.0, 400.0), h), None) } else { (egui::vec2(w, (h * 0.42).max(180.0)), Some(())) };
             let layout = if card.is_none() { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+            ui.ctx().data_mut(|d| d.remove::<Option<egui::Rect>>(egui::Id::new("ws_gm_selected_row")));
+            let mut card_rect = None;
             ui.with_layout(layout, |ui| {
                 ui.allocate_ui_with_layout(enc, egui::Layout::top_down(egui::Align::Min), |ui| {
                     egui::ScrollArea::vertical().id_salt("ws_gm_encounter_scroll").auto_shrink(false).max_height(enc.y).show(ui, |ui| {
@@ -763,6 +688,7 @@ impl GmScreen {
                 });
                 ui.add_space(6.0);
                 let rest = egui::vec2(ui.available_width(), ui.available_height());
+                card_rect = Some(egui::Rect::from_min_size(ui.cursor().min, rest));
                 ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
                     if env.pops.is_out(key(Panel::Card)) {
                         widgets::card_frame(&ws).show(ui, |ui| {
@@ -772,14 +698,33 @@ impl GmScreen {
                             }
                         });
                     } else {
-                        egui::ScrollArea::vertical().id_salt("ws_gm_card_scroll").auto_shrink(false).show(ui, |ui| {
-                            if let Some(a) = self.ws_card(ui, env, true) {
-                                action = Some(a);
-                            }
+                        // Within its column: nothing runs under the drawer.
+                        controls::contain(ui, |ui| {
+                            egui::ScrollArea::vertical().id_salt("ws_gm_card_scroll").auto_shrink(false).show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
+                                if let Some(a) = self.ws_card(ui, env, true) {
+                                    action = Some(a);
+                                }
+                            });
                         });
                     }
                 });
             });
+            // Beside each other: a band from the selected combatant's row
+            // to its card, so the card reads as that row's.
+            let row = ui.ctx().data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::new("ws_gm_selected_row"))).flatten();
+            if let (Some(row), Some(card), true) = (row, card_rect, w >= 880.0) {
+                if self.combatant.is_some() {
+                    let p = ui.painter();
+                    let y = row.center().y;
+                    let x0 = row.right();
+                    let x1 = card.left() + 1.0;
+                    let stroke = egui::Stroke::new(2.0_f32, ws.primary);
+                    p.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
+                    p.line_segment([egui::pos2(x1, card.top() + 6.0), egui::pos2(x1, (card.bottom() - 6.0).max(y))], stroke);
+                    p.circle_filled(egui::pos2(x0, y), 3.0, ws.primary);
+                }
+            }
         });
         if self.ws_dialogs.here(ctx) {
             self.windows(ctx, env.engine, env.lang, env.views, env.status);
@@ -1111,7 +1056,7 @@ impl GmScreen {
             }
             Card::Member(id) => self.ws_member(ui, id, env, header),
             Card::None => {
-                widgets::empty_state(ui, icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Select a combatant or a character to see its condition monitors and dice pools."));
+                widgets::empty_state(ui, icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Select a combatant or a character to see its condition monitors and weapons."));
                 let _ = ws;
                 None
             }
@@ -1188,7 +1133,6 @@ impl GmScreen {
         let edge_used = doc.doc.get_i32("edgeused").unwrap_or(0).clamp(0, edge_total);
         let device = matrix::active_commlink(doc).cloned();
         let vehicles: Vec<_> = doc.items("vehicles", "vehicle").into_iter().take(4).cloned().collect();
-        let pools = crate::campaign_ui::quick_pools(doc, &sheet, lang, 5);
         // Name, stats, guid, whether it has a choke and the choke set.
         type Choke = Option<chummer_core::play::choke::Choke>;
         let weapons: Vec<(String, chummer_core::items::weapon::WeaponStats, String, bool, Choke)> = doc
@@ -1307,54 +1251,36 @@ impl GmScreen {
             }
         });
         ui.add_space(12.0);
-        // Dice pools.
-        let (edge_left, _) = self.edge_left(id, env.views);
-        let pushing = self.push == Some(id);
-        let open = self.open_state();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(widgets::title(&lang.tr("Dice pools"), &ws));
-            if sheet.wound_modifier != 0 {
-                ui.label(RichText::new(format!("{} {}", lang.tr("CM Penalty:"), sheet.wound_modifier)).size(11.5).color(ws.muted));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut on = pushing;
-                let tip = lang.tr_fmt("The next roll adds Edge ({0}) with the Rule of Six, and spends 1 Edge", &[&edge_total]);
-                let r = ui.add_enabled_ui(edge_left > 0 || on, |ui| widgets::check(ui, &mut on, &format!("{} {}", icons::LIGHTNING, lang.tr("Push the Limit")))).inner;
-                let r = r.on_hover_text(tip).on_disabled_hover_text(lang.tr("No Edge left"));
-                if r.changed() {
-                    todo.push(CardDo::Push(on));
-                }
-                if let Some(o) = open.and_then(|o| super::rolls::open_check(ui, lang, o)) {
-                    todo.push(CardDo::RollOpenly(o));
-                }
-            });
-        });
-        ui.add_space(4.0);
-        let gap = 4.0;
-        let w = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-            for row in pools.chunks(3) {
-                ui.horizontal(|ui| {
-                    for p in row {
-                        let shown = p.spec.map_or_else(|| p.pool.to_string(), |s| format!("{} ({s})", p.pool));
-                        if widgets::roll_tile(ui, &p.label, &shown, w, 26.0).on_hover_text(lang.tr("Roll")).clicked() {
-                            todo.push(CardDo::Roll(p.label.clone(), p.pool));
-                        }
-                    }
-                });
-            }
-        });
-        // The member's last roll, next to the pools it came from.
+        // The member's last roll.
         if let Some(r) = self.last_roll(id) {
             ui.add_space(6.0);
             super::rolls::roll_card(ui, lang, r, true);
         }
-        // Weapons.
+        // Weapons, with how they roll (Edge, shown to players).
+        let (edge_left, _) = self.edge_left(id, env.views);
+        let pushing = self.push == Some(id);
+        let open = self.open_state();
         if !weapons.is_empty() {
             ui.add_space(12.0);
-            ui.label(widgets::title(&lang.tr("Weapons"), &ws));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(widgets::title(&lang.tr("Weapons"), &ws));
+                if sheet.wound_modifier != 0 {
+                    ui.label(RichText::new(format!("{} {}", lang.tr("CM Penalty:"), sheet.wound_modifier)).size(11.5).color(ws.muted));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut on = pushing;
+                    let tip = lang.tr_fmt("The next roll adds Edge ({0}) with the Rule of Six, and spends 1 Edge", &[&edge_total]);
+                    let r = ui.add_enabled_ui(edge_left > 0 || on, |ui| widgets::check(ui, &mut on, &format!("{} {}", icons::LIGHTNING, lang.tr("Push the Limit")))).inner;
+                    let r = r.on_hover_text(tip).on_disabled_hover_text(lang.tr("No Edge left"));
+                    if r.changed() {
+                        todo.push(CardDo::Push(on));
+                    }
+                    if let Some(o) = open.and_then(|o| super::rolls::open_check(ui, lang, o)) {
+                        todo.push(CardDo::RollOpenly(o));
+                    }
+                });
+            });
             ui.add_space(2.0);
             for (k, (name, st, guid, has_choke, set)) in weapons.iter().enumerate() {
                 let note = set.map(|c| crate::play_ui::choke_note(lang, c, None));
@@ -1431,7 +1357,6 @@ impl GmScreen {
         for d in todo {
             match d {
                 CardDo::Damage(a) => self.damage_member(id, a, env.views, env.status),
-                CardDo::Roll(label, pool) => self.roll_for(Some(id), &m.name, &label, pool, env.views),
                 CardDo::Attack(label, pool) => {
                     self.roll_for(Some(id), &m.name, &label, pool, env.views);
                     // An NPC attacking: offer to ask the players for Defense.
@@ -1917,6 +1842,12 @@ fn encounter_row(ui: &mut egui::Ui, c: &chummer_core::campaign::Combatant, kind:
     let fill = if current { ws.selection } else if resp.hovered() { ws.hover } else { ws.raised };
     let edge = if current || selected { ws.primary } else { ws.divider };
     ui.painter().rect(rect, egui::CornerRadius::same(5), fill, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+    if selected {
+        // Where the card beside comes from (`ws_ui` draws the link).
+        let clip = ui.clip_rect();
+        let shown = clip.intersects(rect);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ws_gm_selected_row"), shown.then_some(rect)));
+    }
     let mut row = ui.new_child(egui::UiBuilder::new().id_salt(("ws_gm_row_ui", c.id)).max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // A click anywhere on the row selects it: the labels must not take it.
     row.style_mut().interaction.selectable_labels = false;

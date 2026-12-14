@@ -928,6 +928,8 @@ fn gm_with_campaign(kind: ThemeKind) -> (Harness, Vec<(chummer_core::campaign::M
     h.size = WIDE;
     h.app.open_campaign(&campaign_file());
     assert!(h.app.gm.is_some(), "{:?}", h.app.status);
+    // The board and the card are on the Encounter tab.
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Encounter;
     h.frames(3);
     let members = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| (m.id, m.name.clone())).collect();
     (h, members)
@@ -998,8 +1000,11 @@ fn workspace_gm_add_rename_and_roll() {
     assert_eq!(gm.campaign.member(player).unwrap().name, "Raven");
     assert!(gm.campaign.encounters[0].combatants.iter().any(|c| c.member == Some(player) && c.name == "Raven"), "the encounter row follows");
     assert!(h.count("Raven") >= 3, "roster, encounter row and card: {:?}", h.on_screen());
-    // Roll Defense on the card: the result card and the tray.
-    h.click_text("Defense");
+    // A roll for the member: its card shows it and the chat too.
+    {
+        let App { gm, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().roll_for(Some(player), "Raven", "Defense", 8, views);
+    }
     h.frames(2);
     let gm = h.app.gm.as_ref().unwrap();
     assert_eq!(gm.rolls().len(), 1);
@@ -1070,6 +1075,7 @@ fn gm_board_initiative_adjustments() {
     h.size = WIDE;
     h.app.open_campaign(&boost_campaign_file());
     assert!(h.app.gm.is_some(), "{:?}", h.app.status);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Encounter;
     h.frames(3);
     {
         let App { gm, views, .. } = &mut h.app;
@@ -2959,7 +2965,7 @@ fn workspace_gm_shotgun_choke() {
     use chummer_core::command::{Command, RecordRef};
     use chummer_core::play::choke::{self, Choke};
     let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
-    // Tall enough for the whole card below the party strip.
+    // Tall enough for the whole card.
     h.size = Vec2::new(1600.0, 1400.0);
     // Munin: the card lists the first five weapons, and Munin has two.
     let (member, _) = members[0].clone();
@@ -3298,13 +3304,13 @@ fn gm_spec_marker(kind: ThemeKind) {
     let (path, _) = knucks_campaign_file();
     h.app.open_campaign(&path);
     assert!(h.app.gm.is_some(), "{:?}", h.app.status);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Encounter;
     h.frames(3);
     let marked = |h: &Harness| h.texts.iter().any(|(t, _)| t.trim().trim_start_matches(&h.app.lang.tr("Roll")).trim().strip_suffix('*').is_some_and(|n| n.parse::<i32>().is_ok()));
     if !marked(&h) {
         // Select the member to show its card.
-        let name = h.app.gm.as_ref().unwrap().campaign.members[0].name.clone();
-        let r = h.find_text(&name).unwrap_or_else(|| panic!("member {name} on screen: {:?}", h.on_screen()));
-        h.click_at(r.center());
+        let gm = h.app.gm.as_mut().unwrap();
+        gm.selected = Some(gm.campaign.members[0].id);
         h.frames(3);
     }
     assert!(marked(&h), "a weapon pool marked N*: {:?}", h.on_screen());

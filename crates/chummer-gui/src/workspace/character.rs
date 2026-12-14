@@ -254,10 +254,6 @@ impl CharacterView {
         Header { initials: initials(&name), name, about, mode }
     }
 
-    /// The settings preset's name, for the status bar.
-    pub fn ws_settings_name(&self) -> String {
-        self.settings.as_ref().map(|s| s.name()).unwrap_or_default()
-    }
 
     /// Error and warning counts of the creation issues.
     pub fn ws_issue_counts(&self) -> (usize, usize) {

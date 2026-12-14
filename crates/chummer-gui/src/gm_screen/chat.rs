@@ -175,6 +175,7 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
 
 /// The chat's commands, one per line (R5: a list, not a run of dots).
 const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label]: a Shadowrun pool (hits on 5+; t3 is a threshold of 3)
+/sr 12 [t3] [limit 4] [edge] [label]: the same, always a Shadowrun pool
 /r 1d6 + 10, 2d20kh1, d100: dice that add up
 /rs <roll type> [+2] [t3]: your character's skill or attribute
 /rn <NPC>, <NPC> <roll type> [+2] [t3]: NPCs roll (GM)
@@ -529,16 +530,16 @@ fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, 
                         });
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let note = r.breakdown();
-                    let nw = ui.painter().layout_no_wrap(note.clone(), egui::FontId::monospace(11.0), ws.muted).size().x;
-                    let room = (ui.available_width() - nw - 8.0).max(60.0);
-                    ui.allocate_ui_with_layout(egui::vec2(room, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                        crate::dice_anim::sum_dice(ui, key, &dice, 20.0, at);
-                    });
-                    ui.label(RichText::new(note).font(egui::FontId::monospace(11.0)).color(ws.muted));
-                });
+                // The dice wrap within the card; the sum spelled out goes
+                // under them, and only when the dice alone do not say it
+                // (a modifier, dice kept or dropped, several terms). A long
+                // one wraps: nothing may widen the chat.
+                ui.set_max_width(ui.available_width());
+                crate::dice_anim::sum_dice(ui, key, &dice, 20.0, at);
+                let plain = matches!(r.terms.as_slice(), [t @ Term::Dice { rolls, .. }] if t.kept().len() == rolls.len());
+                if !plain {
+                    ui.add(egui::Label::new(RichText::new(r.breakdown()).font(egui::FontId::monospace(11.0)).color(ws.muted)).wrap());
+                }
             });
         });
     });

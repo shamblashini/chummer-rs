@@ -4,9 +4,12 @@
 /// The pages of a campaign's space, shown as its first tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum GmPage {
-    /// The GM screen: chat, party, encounter, card and the roster.
+    /// The table's dashboard (the chat is in the sidebar).
     #[default]
     Table,
+    /// The encounter: initiative, the combatants and the selected one's
+    /// card.
+    Encounter,
     /// Players and invites, where the campaign runs.
     Players,
     /// Every change, with Revert.
@@ -16,12 +19,13 @@ pub enum GmPage {
 }
 
 impl GmPage {
-    pub const ALL: [GmPage; 4] = [GmPage::Table, GmPage::Players, GmPage::Activity, GmPage::Notes];
+    pub const ALL: [GmPage; 5] = [GmPage::Table, GmPage::Encounter, GmPage::Players, GmPage::Activity, GmPage::Notes];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
         match self {
             GmPage::Table => "Table",
+            GmPage::Encounter => "Encounter",
             GmPage::Players => "Players",
             GmPage::Activity => "Activity",
             GmPage::Notes => "Notes",
@@ -32,6 +36,7 @@ impl GmPage {
         use crate::workspace::icons;
         match self {
             GmPage::Table => icons::USERS_THREE,
+            GmPage::Encounter => icons::SWORD,
             GmPage::Players => icons::IDENTIFICATION_CARD,
             GmPage::Activity => icons::CLOCK_COUNTER_CLOCKWISE,
             GmPage::Notes => icons::NOTE_PENCIL,

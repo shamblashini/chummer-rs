@@ -68,7 +68,7 @@ impl App {
             }
         }
         crate::trace::time("top bar", || self.ws_top_bar(ctx, doc));
-        crate::trace::time("status bar", || self.ws_status_bar(ctx, doc));
+        crate::trace::time("toasts", || self.ws_toasts(ctx));
         crate::trace::time("sidebar", || self.ws_sidebar(ctx, doc));
         match doc {
             DocKey::Character(id) => crate::trace::time("character page", || self.ws_character(ctx, id)),
@@ -590,40 +590,77 @@ impl App {
 
     // ----- status bar -----
 
-    fn ws_status_bar(&mut self, ctx: &egui::Context, doc: DocKey) {
+    /// What the app says (a purchase, a save, an error) and the jobs
+    /// running, as a toast at the bottom right over the page: a message
+    /// goes after a few seconds (an error after longer, or with its ×);
+    /// hovering keeps it. (There is no status bar: the file and its state
+    /// are in the top bar.)
+    fn ws_toasts(&mut self, ctx: &egui::Context) {
         let ws = theme::current(ctx).ws;
-        egui::TopBottomPanel::bottom("ws_status").exact_height(24.0).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::symmetric(12, 0))).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let small = |t: String, c: Color32| RichText::new(t).size(11.5).color(c);
-                let (left, right) = match doc {
-                    DocKey::Character(id) => match self.ws_index(id) {
-                        Some(i) => {
-                            let v = &self.views[i];
-                            let file = v.path().and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string())).unwrap_or_else(|| self.lang.tr("not saved yet"));
-                            let state = if v.ch().dirty { self.lang.tr("unsaved changes") } else { self.lang.tr("saved") };
-                            (format!("{file} · {state}"), v.ws_settings_name())
-                        }
-                        None => (String::new(), String::new()),
-                    },
-                    DocKey::Campaign => (self.gm.as_ref().and_then(|g| g.path.as_ref()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), String::new()),
-                    // The version is in the top bar.
-                    DocKey::Home | DocKey::Joined(_) => (String::new(), String::new()),
-                };
-                if !left.is_empty() {
-                    ui.label(small(left, ws.muted));
-                }
-                crate::bg::status_ui(ui);
-                match &self.status {
-                    Some((msg, true)) => ui.label(small(msg.clone(), ws.error)),
-                    Some((msg, false)) => ui.label(small(msg.clone(), ws.muted)),
-                    None => ui.label(""),
-                };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(small(right, ws.muted));
+        let now = ctx.input(|i| i.time);
+        // A new message (or the same one said again) starts its timer.
+        let key = self.status.clone();
+        if key != self.ws.toast.0 {
+            self.ws.toast = (key.clone(), now);
+        }
+        let running = crate::bg::running();
+        let shown = self.status.clone();
+        if shown.is_none() && running.is_empty() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut close = false;
+        let mut hovered = false;
+        egui::Area::new(egui::Id::new("ws_toasts")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0)).interactable(true).show(ctx, |ui| {
+            ui.set_max_width((screen.width() * 0.4).clamp(260.0, 480.0));
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let frame = |ui: &mut egui::Ui, stroke: Color32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                egui::Frame::new()
+                    .fill(ws.raised)
+                    .stroke(egui::Stroke::new(1.0_f32, stroke))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(70) })
+                    .show(ui, |ui| add(ui))
+                    .response
+            };
+            if !running.is_empty() {
+                frame(ui, ws.divider, &mut |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(widgets::text(running.join(" · "), widgets::Role::Caption, ws.text));
+                    });
                 });
-            });
+            }
+            if let Some((msg, error)) = &shown {
+                let r = frame(ui, if *error { ws.error } else { ws.divider }, &mut |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(icons::icon(if *error { icons::WARNING } else { icons::INFO }, 14.0, if *error { ws.error } else { ws.accent }));
+                        ui.add(egui::Label::new(widgets::text(msg.clone(), widgets::Role::Caption, ws.text)).wrap().selectable(false));
+                    });
+                });
+                // A click puts it away.
+                let r = ui.interact(r.rect, egui::Id::new("ws_toast_click"), egui::Sense::click());
+                close = r.clicked();
+                hovered = r.contains_pointer();
+            }
         });
+        // Gone after a while (longer for errors), unless the pointer is on it.
+        if let Some((_, error)) = &shown {
+            let life = if *error { 10.0 } else { 4.0 };
+            if hovered {
+                self.ws.toast.1 = now;
+            }
+            // (Tests keep it: their frames run faster than the clock.)
+            let expired = now - self.ws.toast.1 > life && !crate::dice_anim::still();
+            if close || expired {
+                self.status = None;
+                self.ws.toast = (None, now);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
     }
 
     // ----- sidebar -----

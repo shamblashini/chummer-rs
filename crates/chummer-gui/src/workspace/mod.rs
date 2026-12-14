@@ -256,6 +256,8 @@ pub struct Workspace {
     pub nav: NavHistory,
     /// The document last shown in each space (switching back shows it).
     pub last_in: HashMap<Space, DocKey>,
+    /// The message shown as a toast, and since when (`ws_toasts`).
+    pub toast: (Option<(String, bool)>, f64),
     /// The chat composer of each joined campaign's page.
     pub joined_chat: HashMap<u64, crate::gm_screen::chat::ChatState>,
     /// The Add a character dialog, while open.

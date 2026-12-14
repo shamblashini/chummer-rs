@@ -382,7 +382,15 @@ impl PlayerSession {
 
     /// Sends an admin request and waits for its answer.
     pub async fn admin(&self, req: AdminRequest) -> Result<AdminReply, String> {
-        let c = self.conn().ok_or("not connected to the campaign's server")?;
+        // Not connected right now (sessions connect when they sync):
+        // connect first, rather than refuse.
+        let c = match self.conn() {
+            Some(c) => c,
+            None => {
+                self.sync().await;
+                self.conn().ok_or("could not reach the campaign's server")?
+            }
+        };
         match self.request(&c, &ClientMessage::Admin(req)).await.map_err(|e| e.to_string())? {
             ServerMessage::Admin(r) => {
                 // What it changed follows as pushes.

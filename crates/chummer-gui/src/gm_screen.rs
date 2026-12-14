@@ -159,7 +159,7 @@ pub struct GmScreen {
     live: BTreeMap<MemberId, Live>,
     /// Members whose character could not be loaded.
     errors: BTreeMap<MemberId, String>,
-    selected: Option<MemberId>,
+    pub(crate) selected: Option<MemberId>,
     encounter: usize,
     combatant: Option<CombatantId>,
     rng: Rng,

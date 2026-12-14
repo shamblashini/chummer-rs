@@ -462,9 +462,6 @@ impl Doc {
     /// arrives like any change).
     pub fn revert(&mut self, version: u64) -> Result<String, String> {
         let Some(Backend::Player { session, id }) = self.backend() else { return Err("only online characters are reverted this way".into()) };
-        if !session.is_online() {
-            return Err("not connected to the campaign's server".into());
-        }
         session.admin_now(AdminRequest::Revert { id: id.clone(), version });
         Ok(format!("Reverting version {version}…"))
     }
@@ -473,9 +470,6 @@ impl Doc {
     /// version on the server; nothing is lost).
     pub fn restore(&mut self, version: u64) -> Result<String, String> {
         let Some(Backend::Player { session, id }) = self.backend() else { return Err("only online characters have a server history".into()) };
-        if !session.is_online() {
-            return Err("not connected to the campaign's server".into());
-        }
         session.admin_now(AdminRequest::Restore { id: id.clone(), version });
         Ok(format!("Going back to version {version}…"))
     }
