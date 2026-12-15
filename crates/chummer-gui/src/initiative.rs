@@ -101,7 +101,7 @@ impl Tracker {
             if ui.add_enabled_ui(self.enc.pass > 0 && self.enc.has_next_pass(), |ui| widgets::button(ui, None, &lang.tr("Next pass"), Look::Secondary, 26.0)).inner.clicked() {
                 self.enc.next_pass();
             }
-            if widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 26.0).clicked() {
+            if widgets::button(ui, Some(icons::TRASH), &lang.tr("Clear"), Look::Danger, 26.0).clicked() {
                 self.enc = Encounter::new("");
                 self.boosts.clear();
             }

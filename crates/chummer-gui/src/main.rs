@@ -372,7 +372,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(egui::RichText::new(lang.tr("New Campaign")).font(workspace::widgets::bold(16.0)).color(ws.text));
             workspace::dialog::caption(ui, &lang.tr("Name"));
-            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+            let r = workspace::dialog::text_input(ui, &mut name, "", ui.available_width());
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 create = true;
             }
