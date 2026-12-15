@@ -146,7 +146,7 @@ impl CharacterView {
     /// open on the page shown and no owned item selected (the catalog's
     /// details strip shows its record instead).
     pub(crate) fn ws_inspector_folded(&self, window_width: f32) -> bool {
-        window_width < FOLD_INSPECTOR && (self.item_editor.is_none() || self.ws_catalog_inspecting()) && self.ws_gear.catalog.as_ref().is_some_and(|c| self.ws_item_page(self.tab) == Some(c.page))
+        window_width < FOLD_INSPECTOR && self.item_editor.is_none() && self.ws_gear.catalog.as_ref().is_some_and(|c| self.ws_item_page(self.tab) == Some(c.page))
     }
 
     /// The Workspace page for an item tab, `None` for other tabs. Returns

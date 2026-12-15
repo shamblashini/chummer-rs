@@ -1357,9 +1357,10 @@ fn gear_guid(h: &Harness, name: &str) -> String {
 
 /// Whether the inline catalog shows (its panel title).
 fn catalog_shown(h: &Harness) -> bool {
-    // Its Free box, at the bottom right (the folded strip says
-    // "Catalog" too; the key hints go when the row is narrow).
-    h.find_text(&h.app.lang.tr("Free")).is_some()
+    // Its Filters button (the folded strip says "Catalog" too; the key
+    // hints go when the row is narrow).
+    let f = h.app.lang.tr("Filters");
+    h.find_where(|t| t.starts_with(&f)).is_some()
 }
 
 /// Type `search` into the catalog's search field (replacing what is
@@ -1440,6 +1441,36 @@ fn workspace_inventory_add_then_inline_undo() {
     assert_eq!(notes.as_deref(), Some("later"), "the later change stays");
 }
 
+/// Workspace catalog: a record that asks a question (an autosoft's
+/// model) asks it in the purchase card, in a searchable list, before
+/// Add; Enter without an answer says what is missing and adds nothing.
+#[test]
+fn workspace_catalog_card_asks_the_choice() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    let i = h.open(&fixture("Munin.chum5"));
+    let before = gear_count(&h);
+    gear_catalog_pick(&mut h, i, "Stealth Autosoft");
+    h.frames(2);
+    assert!(h.find_text(&h.app.lang.tr("Model")).is_some(), "the card asks the model: {:?}", h.on_screen());
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(gear_count(&h), before, "nothing added without a model");
+    let msg = h.app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    assert!(msg.contains("model"), "says what is missing: {msg:?}");
+    h.click_text(&h.app.lang.tr("Choose…"));
+    h.frames(2);
+    h.type_text("Kenchiku");
+    h.frames(2);
+    h.click_where("the MCT Kenchiku-Kikai entry", |t| t.contains("Kenchiku"));
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(gear_count(&h), before + 1, "added with the model ({:?})", h.app.status);
+    let soft = h.app.views[i].ch().items("gears", "gear").iter().find(|g| g.get("name").contains("Stealth")).map(|g| g.get("extra")).unwrap_or_default();
+    assert!(soft.contains("Kenchiku"), "the model is stored: {soft:?}");
+}
+
 /// Workspace inventory: a narrow page stacks the catalog above the
 /// inventory, with the inspector folded into the details strip; a wide
 /// one puts them side by side.
@@ -1452,17 +1483,17 @@ fn workspace_inventory_narrow_stacks() {
     let c = h.find_text(&cat).unwrap();
     let v = h.find_text(&inv).unwrap();
     assert!(c.right() < v.left() && (c.center().y - v.center().y).abs() < 4.0, "side by side at {:?}: {c:?} {v:?}", h.size);
-    assert!(h.find_text(&h.app.lang.tr("Issues")).is_some() || h.find_text(&h.app.lang.tr("Item")).is_some(), "the inspector shows when wide");
+    assert!(!h.app.views[i].ws_inspector_folded(h.size.x), "the inspector shows when wide");
     h.size = Vec2::new(1000.0, 900.0);
     h.frames(3);
     let c = h.find_text(&cat).unwrap();
     let v = h.find_text(&inv).unwrap();
     assert!(c.bottom() < v.top(), "stacked at {:?}: {c:?} {v:?}", h.size);
-    // Below 1180 the inspector folds into the details strip under the
-    // selected row.
-    let strip = h.app.lang.tr("Nuyen after").to_uppercase();
-    assert!(h.find_text(&strip).is_some(), "details strip: {:?}", h.on_screen());
-    assert!(h.find_text(&h.app.lang.tr("Item")).is_none(), "the inspector is folded");
+    // Below 1180 the inspector folds away; the purchase card under the
+    // selected row is there at every width.
+    let strip = h.app.lang.tr("Nuyen left after").to_uppercase();
+    assert!(h.find_text(&strip).is_some(), "purchase card: {:?}", h.on_screen());
+    assert!(h.app.views[i].ws_inspector_folded(h.size.x), "the inspector is folded");
     h.size = NARROW;
     h.frames(3);
     assert!(h.find_text(&cat).unwrap().bottom() < h.find_text(&inv).unwrap().top());
@@ -3495,10 +3526,16 @@ fn workspace_vehicle_catalog_stats() {
         assert!(h.find_text(&h.app.lang.tr(t).to_uppercase()).is_some(), "{t} in the filters: {:?}", h.on_screen());
     }
     // Seats, highest first: the table sorts by the Seats column.
-    // (The popup's first "Seats": its sort list comes before the
-    // stepper; the item's tile, right of the popup, is not it.)
-    let tile = h.texts.iter().filter(|(t, _)| t.trim() == "Seats").map(|(_, r)| r.left()).fold(f32::MIN, f32::max);
-    let seats = h.texts.iter().filter(|(t, r)| t.trim() == "Seats" && r.left() < tile).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Seats to sort by");
+    // (The "Seats" nearest below the Sort by heading: its sort list comes
+    // before the stepper; the item's tile in the card is not it.)
+    let head = h.find_text(&h.app.lang.tr("Sort by").to_uppercase()).expect("Sort by");
+    let seats = h
+        .texts
+        .iter()
+        .filter(|(t, r)| t.trim() == "Seats" && r.top() > head.top())
+        .map(|(_, r)| *r)
+        .min_by(|a, b| (a.top() - head.top() + (a.left() - head.left()).abs()).total_cmp(&(b.top() - head.top() + (b.left() - head.left()).abs())))
+        .expect("Seats to sort by");
     h.click_at(seats.center());
     h.frames(3);
     let id = crate::workspace::table::table_id(("ws_catalog", Tab::Vehicles as u8, 0usize, "vehicle"));

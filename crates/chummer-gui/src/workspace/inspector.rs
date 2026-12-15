@@ -46,26 +46,19 @@ impl Default for WsItemEditor {
 }
 
 impl CharacterView {
-    /// Whether the inspector's Item panel has something to show: an item,
-    /// or the catalog's selected record.
+    /// Whether the inspector's Item panel has something to show: an
+    /// item (the catalog's record is bought from its card in the list).
     pub(crate) fn ws_inspector_has_item(&self) -> bool {
-        self.item_editor.is_some() || self.ws_catalog_inspecting()
+        self.item_editor.is_some()
     }
 
-    /// Close the Item panel: the item, or the catalog's selection.
+    /// Close the Item panel.
     pub(crate) fn ws_inspector_close(&mut self) {
-        if self.ws_catalog_inspecting() {
-            self.ws_catalog_deselect();
-        } else {
-            self.item_editor = None;
-        }
+        self.item_editor = None;
     }
 
     /// The Item panel's contents. Returns true if the character changed.
     pub(crate) fn ws_inspector(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        if self.ws_catalog_inspecting() {
-            return self.ws_catalog_inspector(ui, engine, lang, pdfs, status);
-        }
         let Some(guid) = self.item_editor.as_ref().map(|(g, _)| g.clone()) else { return false };
         let store = self.store.clone();
         let mut ed = std::mem::take(&mut self.ws_gear.editor);

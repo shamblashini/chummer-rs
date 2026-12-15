@@ -776,21 +776,6 @@ pub fn icon_line(ui: &mut Ui, glyph: &str, text: &str, color: Color32, text_colo
     .response
 }
 
-/// Essence before and after a purchase as a bar out of 6: the essence
-/// left in `primary`, the part the purchase takes in `accent`.
-pub fn essence_bar(ui: &mut Ui, before: f64, after: f64) {
-    let ws = theme::ws(ui);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(4), ws.divider);
-    let frac = |v: f64| (v / 6.0).clamp(0.0, 1.0) as f32;
-    let left = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * frac(after.min(before)), rect.height()));
-    ui.painter().rect_filled(left, CornerRadius::same(4), ws.primary);
-    if before > after {
-        let taken = egui::Rect::from_min_max(egui::pos2(left.right(), rect.top()), egui::pos2(rect.left() + rect.width() * frac(before), rect.bottom()));
-        ui.painter().rect_filled(taken, CornerRadius::same(2), ws.accent);
-    }
-}
-
 /// A clickable card (Home's Continue and Tools cards): raised, with a
 /// divider border that turns `primary` on hover. `add` fills it.
 pub fn click_card<R>(ui: &mut Ui, id: impl std::hash::Hash, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (Response, R) {

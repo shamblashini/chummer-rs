@@ -2,14 +2,15 @@
 //! game data inside the page instead of Classic's selection dialog
 //! (`select`). Filters on the left (kind, category, grade, the rating the
 //! table shows, what fits the build, legality, books), the results with
-//! a search field and sorting in the middle, and the selected record in
-//! the inspector with its choices (rating, grade, quantity, where to
-//! install it) and a preview: the purchase is applied to a copy of the
-//! character and the copy's sheet compared with the character's (essence,
-//! nuyen, initiative, attributes, armor, limits). "Add" runs the same
-//! `Command::AddItem` as the dialog (career mode pays for it there), with
-//! the same follow-up question for bonus selections. A small comparison
-//! keeps up to three records side by side.
+//! a search field and sorting, and the selected record's purchase card
+//! right under its row: its choices (rating, grade, quantity, a bonus
+//! selection such as an autosoft's model, a mount's options), how it is
+//! paid (free, ignoring availability) and a preview: the purchase is
+//! applied to a copy of the character and the copy's sheet compared with
+//! the character's (essence, nuyen, initiative, attributes, armor,
+//! limits, dice pools). "Add" runs the same `Command::AddItem` as the
+//! dialog (career mode pays for it there). A small comparison keeps up to
+//! three records side by side.
 //!
 //! A child module of `view` (declared there with `#[path]`).
 
@@ -109,8 +110,6 @@ struct Preview {
     sheet: Sheet,
     /// Career: nuyen after; creation: nuyen left after.
     nuyen: f64,
-    /// The answer the preview used for a bonus selection.
-    assumed: Option<String>,
     /// Why Add would be refused (career: not enough nuyen); the sheet is
     /// then the purchase's effect as if it were free.
     refused: Option<String>,
@@ -150,8 +149,12 @@ pub struct Catalog {
     ignore_avail: bool,
     /// Vehicles: the least each stat must be (field -> minimum).
     at_least: BTreeMap<&'static str, i32>,
-    /// The bonus selection being asked before adding: (choices, answer).
-    answer: Option<(Vec<Choice>, String)>,
+    /// The bonus selections the selected record asks (the card asks the
+    /// first), keyed by what they were worked out for.
+    choices: Option<(u64, Vec<Choice>)>,
+    /// The purchase card's height last frame (the results table gives
+    /// its row that much).
+    card_h: f32,
     preview: Option<(u64, Result<Preview, String>)>,
     compare: Vec<Compared>,
     rows: Option<(u64, Rows)>,
@@ -172,9 +175,6 @@ pub struct Catalog {
     target_note: Option<(place::Misfit, String, String)>,
     /// What the target was last worked out for.
     retarget_key: u64,
-    /// The inspector shows the selected record (else the inventory's
-    /// selected item, while the record stays selected for the target).
-    inspect: bool,
 }
 
 impl Catalog {
@@ -205,7 +205,8 @@ impl Catalog {
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
             at_least: BTreeMap::new(),
-            answer: None,
+            choices: None,
+            card_h: 160.0,
             preview: None,
             compare: Vec::new(),
             rows: None,
@@ -216,7 +217,6 @@ impl Catalog {
             anchor: None,
             target_note: None,
             retarget_key: 0,
-            inspect: true,
         })
     }
 
@@ -289,7 +289,7 @@ impl Catalog {
         self.preview = None;
         self.rows = None;
         self.table = None;
-        self.answer = None;
+        self.choices = None;
         self.purchase.answer = None;
         self.purchase.rating = 0;
     }
@@ -325,12 +325,11 @@ impl Catalog {
     }
 
     fn select(&mut self, slot: usize, index: usize, rating: i32) {
-        self.inspect = true;
         if self.selected != Some((slot, index)) {
             self.selected = Some((slot, index));
             self.purchase.rating = rating;
             self.purchase.answer = None;
-            self.answer = None;
+            self.choices = None;
         }
     }
 }
@@ -556,18 +555,6 @@ impl CharacterView {
         self.ws_gear.catalog.as_ref().is_some_and(|c| c.selected.is_some() && self.ws_item_page(self.tab) == Some(c.page))
     }
 
-    /// The inspector shows the catalog's selected record (not the
-    /// inventory's selected item).
-    pub(crate) fn ws_catalog_inspecting(&self) -> bool {
-        self.ws_catalog_has_selection() && self.ws_gear.catalog.as_ref().is_some_and(|c| c.inspect)
-    }
-
-    pub(crate) fn ws_catalog_deselect(&mut self) {
-        if let Some(c) = &mut self.ws_gear.catalog {
-            c.selected = None;
-        }
-    }
-
     /// The nuyen the character can spend: nuyen left while creating.
     fn ws_nuyen_now(&self) -> f64 {
         self.budget.as_ref().map_or(self.doc.nuyen, |b| b.nuyen_left())
@@ -707,9 +694,9 @@ impl CharacterView {
     pub(crate) fn ws_catalog_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect, stacked: bool, fold: bool, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         self.ws_catalog_retarget();
         self.ws_catalog_rows(lang);
-        if fold {
-            self.ws_catalog_preview(engine);
-        }
+        let _ = fold;
+        self.ws_catalog_choices(engine);
+        self.ws_catalog_preview(engine);
         let ws = theme::ws(ui);
         let mut changed = false;
         let mut close = false;
@@ -734,10 +721,10 @@ impl CharacterView {
             if down || up {
                 self.ws_catalog_step(if down { 1 } else { -1 });
             }
-            if (enter || enter_stay) && self.ws_catalog_has_selection() && self.ws_gear.catalog.as_ref().is_some_and(|c| c.answer.is_none()) {
+            if (enter || enter_stay) && self.ws_catalog_has_selection() {
                 add = Some(enter);
             }
-            if esc && self.ws_gear.catalog.as_ref().is_some_and(|c| c.answer.is_none()) {
+            if esc {
                 close = true;
             }
         }
@@ -802,29 +789,15 @@ impl CharacterView {
         let results = egui::Rect::from_min_max(egui::pos2(inner.left(), rest.top()), egui::pos2(inner.right(), inner.bottom() - hints_h));
         let mut ru = ui.new_child(egui::UiBuilder::new().max_rect(results).layout(egui::Layout::top_down(egui::Align::Min)));
         ru.painter().rect_filled(egui::Rect::from_min_size(results.min, egui::vec2(results.width(), 1.0)), CornerRadius::ZERO, ws.divider);
-        if let Some(a) = self.ws_catalog_results(&mut ru, results.height(), stacked, fold, lang, pdfs, status) {
+        if let Some(a) = self.ws_catalog_results(&mut ru, results.height(), stacked, engine, lang, pdfs, status) {
             add = Some(a);
         }
         let hints = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - hints_h), inner.max);
         ui.painter().rect_filled(hints, CornerRadius::ZERO, ws.chrome);
         ui.painter().rect_filled(egui::Rect::from_min_size(hints.min, egui::vec2(hints.width(), 1.0)), CornerRadius::ZERO, ws.divider);
-        // Free and Ignore availability on the right; the key hints in
-        // what is left, as many as fit (they never run under the boxes).
+        // The key hints, as many as fit.
         let row = hints.shrink2(egui::vec2(10.0, 0.0));
-        let mut used = 0.0;
-        if let Some(c) = self.ws_gear.catalog.as_mut() {
-            let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            cu.spacing_mut().item_spacing.x = 10.0;
-            // Free: added at no cost, whatever its price or availability.
-            widgets::check(&mut cu, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."));
-            // Paid, but whatever its availability (the GM allowed it, a
-            // quality the rules do not cover).
-            if !c.purchase.free {
-                widgets::check(&mut cu, &mut c.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
-            }
-            used = cu.min_rect().width();
-        }
-        let left = egui::Rect::from_min_max(row.min, egui::pos2((row.right() - used - 14.0).max(row.left()), row.bottom()));
+        let left = row;
         let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)));
         hu.set_clip_rect(left.intersect(ui.clip_rect()));
         hu.spacing_mut().item_spacing.x = 5.0;
@@ -1093,13 +1066,11 @@ fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::setti
     let mut copy = ch.clone();
     let store = engine.store_for_character(&copy);
     let mut p = p.clone();
-    let mut assumed = None;
     if p.answer.is_none() {
         // Preview with the first choice a bonus selection offers.
         let choices = items::choices(tag, &copy, &store, Record(rec), &p);
         if let Some(first) = choices.first().and_then(|c| c.options.first()) {
             p.answer = Some(first.clone());
-            assumed = Some(first.clone());
         }
     }
     let cmd = |p: Purchase| Command::AddItem { tag: tag.to_owned(), record: RecordRef::of(Record(rec)), purchase: p };
@@ -1117,7 +1088,7 @@ fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::setti
         _ => copy.nuyen,
     };
     let pools = pool_diff::diff((ch, before), (&copy, &sheet));
-    Ok(Preview { sheet, nuyen, assumed, refused, pools })
+    Ok(Preview { sheet, nuyen, refused, pools })
 }
 
 /// Attributes the preview compares.
@@ -1393,10 +1364,11 @@ impl CharacterView {
     /// the catalog adds into it ([`Self::ws_catalog_into`]); else it adds
     /// at the top level, in the page's own kinds.
     pub(crate) fn ws_catalog_target(&mut self, page: Page, guid: &str) {
-        let Some(c) = self.ws_gear.catalog.as_mut().filter(|c| c.page == page) else { return };
+        if self.ws_gear.catalog.as_ref().is_none_or(|c| c.page != page) {
+            return;
+        }
         // The record stays selected (for the target); the inspector shows
         // the item.
-        c.inspect = false;
         if !self.ws_catalog_into(page, guid, None) {
             self.ws_catalog_leave_into();
         }
@@ -1482,9 +1454,6 @@ impl CharacterView {
         }
         if let Some(t) = prefer {
             self.ws_remember_into_kind(guid, t);
-        }
-        if let Some(c) = self.ws_gear.catalog.as_mut() {
-            c.inspect = false;
         }
         self.ws_catalog_into(page, guid, prefer);
         self.ws_gear.focus_catalog = true;
@@ -1632,7 +1601,7 @@ impl CharacterView {
     /// The results table. Returns `Some(to_inventory)` when a row asks to
     /// be added (double click: add and stay).
     #[allow(clippy::too_many_arguments)]
-    fn ws_catalog_results(&mut self, ui: &mut egui::Ui, height: f32, stacked: bool, fold: bool, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> Option<bool> {
+    fn ws_catalog_results(&mut self, ui: &mut egui::Ui, height: f32, stacked: bool, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> Option<bool> {
         let (cols, salt) = {
             let c = self.ws_gear.catalog.as_ref()?;
             let first = c.slots.iter().find(|s| s.on).map(|s| s.kind.tag).unwrap_or("gear");
@@ -1667,8 +1636,8 @@ impl CharacterView {
         let (key, mut rows) = c.table.take()?;
         let selected = c.selected.map(|(s, i)| format!("{s}:{i}"));
         let scroll = std::mem::take(&mut c.scroll);
-        // The details strip under the selected row.
-        let detail_at = selected.as_ref().filter(|_| fold).and_then(|k| rows.iter().position(|r| r.key == *k));
+        // The purchase card under the selected row.
+        let detail_at = selected.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k));
         if let Some(i) = detail_at {
             rows[i].children.push(table::Row::new("detail", RowData { kind: RowKind::Detail, ..Default::default() }));
         }
@@ -1676,14 +1645,21 @@ impl CharacterView {
         let empty = table::EmptyCard { title: lang.tr("Nothing matches."), sub: lang.tr("Clear a filter or change the search."), button: lang.tr("Clear filters") };
         let row_h = if stacked { 30.0 } else { 36.0 };
         let mut strip_add = false;
-        let t = table::Table::new(salt, &cols).height(height).row_height(row_h).flat().empty(empty).detail_height(54.0).draggable();
+        let card_h = c.card_h;
+        let cx = self.ws_catalog_card_ctx(engine);
+        let t = table::Table::new(salt, &cols).height(height).row_height(row_h).flat().empty(empty).detail_height(card_h).draggable();
         let events = {
-            let (sheet, decimals, nuyen_now) = (&self.sheet, self.rules.essence_decimals, self.budget.as_ref().map_or(self.doc.nuyen, |b| b.nuyen_left()));
-            let max_avail = self.ws_max_avail();
+            let sheet = &self.sheet;
             let c = self.ws_gear.catalog.as_mut()?;
-            t.show(ui, &rows, &states, lang, |ui, _| {
-                strip_add |= details_strip(ui, c, sheet, decimals, nuyen_now, max_avail, lang, pdfs, status);
-            })
+            let ev = t.show(ui, &rows, &states, lang, |ui, _| {
+                if let Some(cx) = &cx {
+                    strip_add |= purchase_card(ui, c, cx, sheet, lang, pdfs, status);
+                }
+            });
+            if (c.card_h - card_h).abs() > 0.5 {
+                ui.ctx().request_repaint();
+            }
+            ev
         };
         if let Some(i) = detail_at {
             rows[i].children.clear();
@@ -1746,15 +1722,22 @@ impl CharacterView {
             return false;
         }
         let mut purchase = c.purchase.clone();
-        match &c.answer {
-            Some((_, text)) if text.trim().is_empty() => return false,
-            Some((_, text)) => purchase.answer = Some(text.trim().to_owned()),
-            None => {
-                let choices = items::choices(tag, &self.doc, &store, Record(&rec), &purchase);
-                if !choices.is_empty() {
-                    let answer = if choices[0].options.len() == 1 { choices[0].options[0].clone() } else { String::new() };
-                    c.answer = Some((choices, answer));
-                    return false;
+        // The bonus selection is answered in the card; Add without an
+        // answer (Enter, a drop) says what is missing.
+        if tag != "weaponmount" {
+            let mut ask = purchase.clone();
+            ask.answer = None;
+            let choices = items::choices(tag, &self.doc, &store, Record(&rec), &ask);
+            if let Some(first) = choices.first() {
+                let given = purchase.answer.as_deref().map(str::trim).filter(|a| !a.is_empty());
+                match given {
+                    Some(a) if first.options.is_empty() || first.options.iter().any(|o| o == a) => purchase.answer = Some(a.to_owned()),
+                    _ if first.options.len() == 1 => purchase.answer = Some(first.options[0].clone()),
+                    _ => {
+                        let cap = lang.tr(&choice_caption(&first.prompt, &rec.get("name")));
+                        *status = Some((lang.tr_fmt("Choose the {0} first", &[&cap.to_lowercase()]), true));
+                        return false;
+                    }
                 }
             }
         }
@@ -1768,8 +1751,10 @@ impl CharacterView {
             Ok(rep) => {
                 *status = rep.message.map(|m| (m, false));
                 if let Some(c) = self.ws_gear.catalog.as_mut() {
-                    c.answer = None;
-                    c.purchase.answer = None;
+                    if tag != "weaponmount" {
+                        c.purchase.answer = None;
+                    }
+                    c.choices = None;
                 }
                 // The new item: the one added whose parent is not new too.
                 let after = super::ws_items::section_guids(&self.doc, &sec);
@@ -1873,438 +1858,68 @@ impl CharacterView {
         }
     }
 
-    /// The inspector for the catalog's selected record: choices, the
-    /// before → after preview, the checks, Add and the comparison.
-    /// Returns true if the character changed.
-    pub(crate) fn ws_catalog_inspector(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        self.ws_catalog_preview(engine);
-        let ws = theme::ws(ui);
-        let max_avail = self.ws_max_avail();
-        // The Restricted Gear an item over the settings' limit would use.
-        let limit = self.avail_limit.clone();
-        let restricted_for = |v: i32| -> Option<String> {
-            let l = limit.as_ref()?;
-            (v > l.preset).then(|| l.restricted.iter().find(|r| r.left() > 0 && r.avail >= v).map(|r| r.source.clone())).flatten()
-        };
-        let nuyen_now = self.ws_nuyen_now();
-        let creating = !self.doc.created;
-        let decimals = self.rules.essence_decimals;
-        let check_failures = {
-            let Some(c) = self.ws_gear.catalog.as_ref() else { return false };
-            let Some((slot, r)) = c.record() else { return false };
-            let check = Check { ch: &self.doc, sheet: &self.sheet, ignore_quality: None };
-            select::unavailable_reasons(slot.kind.tag, r, &check, 0)
-        };
-        let target_name = self.ws_gear.catalog.as_ref().and_then(|c| c.purchase.parent.clone()).and_then(|g| items::edit::find(&self.doc, &g).map(|e| e.get("name")));
-        // A weapon mount's visibility, flexibility and control.
-        let mount_opts = {
-            let Some(c) = self.ws_gear.catalog.as_ref() else { return false };
-            match c.record() {
-                Some((slot, r)) if slot.kind.tag == "weaponmount" => {
-                    let cat = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|v| v.get("category")).unwrap_or_default();
-                    items::vehicle::mount_options(&engine.store_for_character(&self.doc), &r.id(), &cat)
-                }
-                _ => Vec::new(),
-            }
-        };
-        let sheet = &self.sheet;
-        let Some(c) = self.ws_gear.catalog.as_mut() else { return false };
-        let Some((slot_i, index)) = c.selected else { return false };
-        let slot = &c.slots[slot_i];
-        let tag = slot.kind.tag;
-        let kind_label = lang.tr(slot.kind.label);
-        let doc = slot.doc.clone();
-        let recs = data::records(&doc, slot.kind.data_container, slot.kind.data_item);
-        let Some(r) = recs.get(index).copied() else { return false };
-        let grade = c.grade(slot);
-        let has_grades = !slot.grades.is_empty();
-        let grade_list = slot.grades.clone();
-        let name = lang.data_name(slot.kind.file, &r.id(), &r.name());
-        let mut add: Option<bool> = None;
-        let mut to_compare = false;
-        ui.spacing_mut().item_spacing.y = 6.0;
-
-        // Header.
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(14.0)).color(ws.text)).wrap());
-            if let Some(src) = SourceRef::of(r.el()) {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let tip = if pdfs.is_linked(&src.book) { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-                    if widgets::button(ui, Some(icons::BOOK_OPEN), &src.to_string(), Look::Ghost, 22.0).on_hover_text(tip).clicked() {
-                        pdf_ui::open(pdfs, &src, status);
-                    }
-                });
-            }
-        });
-        let avail = avail_at(r, c.purchase.rating, grade.as_ref());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            widgets::tag(ui, &kind_label, ws.muted, ws.divider);
-            let cat = r.category();
-            if !cat.is_empty() {
-                widgets::tag(ui, &lang.data_name(slot.kind.file, "", &cat), ws.muted, ws.divider);
-            }
-            match avail.as_ref().map(|a| a.legality) {
-                Some(Legality::Restricted) => {
-                    widgets::tag(ui, &lang.tr("Restricted"), ws.warning, ws.warning);
-                }
-                Some(Legality::Forbidden) => {
-                    widgets::tag(ui, &lang.tr("Forbidden"), ws.error, ws.error);
-                }
-                _ => {}
-            }
-        });
-
-        // A vehicle's stats, at a glance.
-        if tag == "vehicle" {
-            ui.add_space(4.0);
-            vehicle_tiles(ui, r, lang);
-            ui.add_space(4.0);
+    /// The bonus selection the selected record asks for (worked out
+    /// when the record, its rating or the place changes, so the card can
+    /// ask it next to the other choices).
+    fn ws_catalog_choices(&mut self, engine: &Engine) {
+        let Some(c) = self.ws_gear.catalog.as_ref() else { return };
+        let Some((slot, r)) = c.record() else { return };
+        let p = &c.purchase;
+        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.parent, self.doc.revision()));
+        if c.choices.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
         }
-
-        // Choices.
-        let max_rating = select::rating_max(r);
-        egui::Grid::new("ws_catalog_choices").num_columns(2).spacing([12.0, 6.0]).min_row_height(26.0).show(ui, |ui| {
-            let caption = |ui: &mut egui::Ui, t: &str| {
-                ui.label(RichText::new(t).size(12.0).color(ws.muted));
-            };
-            if max_rating > 0 {
-                let min = r.el().get_i32("minrating").unwrap_or(1).clamp(0, max_rating);
-                caption(ui, &r.el().child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).filter(|l| !l.starts_with("String_") && !l.starts_with("Label_")).unwrap_or_else(|| lang.tr("Rating")));
-                c.purchase.rating = c.purchase.rating.clamp(min.max(1), max_rating);
-                widgets::rating_stepper(ui, &mut c.purchase.rating, min.max(1), max_rating, &lang.tr("Lower Rating"), &lang.tr("Raise Rating"));
-                ui.end_row();
-            }
-            if has_grades {
-                caption(ui, &lang.tr("Grade"));
-                let cur = grade.as_ref().map_or_else(|| "Standard".to_owned(), |g| g.name.clone());
-                crate::combo::Combo::from_id_salt("ws_catalog_buy_grade").selected_text(cur.clone()).width(150.0).show_ui(ui, |ui| {
-                    for g in &grade_list {
-                        if crate::combo::selectable_label(ui, cur == g.name, format!("{} ({} ×{})", g.name, lang.tr("ess"), chummer_core::improvement::fmt_num(g.ess))).clicked() {
-                            c.purchase.grade = Some(g.name.clone());
-                        }
-                    }
-                });
-                ui.end_row();
-            }
-            if !mount_opts.is_empty() {
-                // The picks, as option ids in the purchase's answer; a category
-                // without one takes its cheapest (what Add does without any).
-                let sep = items::vehicle::OPTION_SEP;
-                let given: Vec<String> = c.purchase.answer.as_deref().unwrap_or("").split(sep).map(str::to_owned).collect();
-                let mut picks: Vec<String> = mount_opts
-                    .iter()
-                    .map(|(_, o)| o.iter().find(|o| given.contains(&o.id)).or_else(|| o.iter().min_by(|a, b| a.cost.total_cmp(&b.cost))).map(|o| o.id.clone()).unwrap_or_default())
-                    .collect();
-                let mut changed = false;
-                for ((cat, opts), pick) in mount_opts.iter().zip(picks.iter_mut()) {
-                    caption(ui, &lang.tr(cat));
-                    let label = |o: &items::vehicle::MountOption| {
-                        let name = lang.data_name(slot.kind.file, &o.id, &o.name);
-                        let mut extra = Vec::new();
-                        if o.cost > 0.0 {
-                            extra.push(format!("+{}", format::nuyen(o.cost)));
-                        }
-                        if o.slots > 0 {
-                            extra.push(lang.tr_fmt("+{0} slots", &[&o.slots]));
-                        }
-                        if o.avail != "0" && !o.avail.is_empty() {
-                            extra.push(format!("{} +{}", lang.tr("Avail"), o.avail));
-                        }
-                        if extra.is_empty() { name } else { format!("{name}  ({})", extra.join(", ")) }
-                    };
-                    let cur = opts.iter().find(|o| &o.id == pick).map(label).unwrap_or_default();
-                    crate::combo::Combo::from_id_salt(("ws_catalog_mount_opt", *cat)).selected_text(cur).width(230.0).show_ui(ui, |ui| {
-                        for o in opts {
-                            if crate::combo::selectable_label(ui, &o.id == pick, label(o)).clicked() && &o.id != pick {
-                                *pick = o.id.clone();
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                }
-                // Also when a pick is no longer allowed (another vehicle).
-                let joined = picks.join(&sep.to_string());
-                if changed || c.purchase.answer.as_ref().is_some_and(|a| *a != joined) {
-                    c.purchase.answer = Some(joined);
-                }
-            }
-            if tag == "gear" && items::edit::single_install(&r.category()) {
-                c.purchase.qty = 1.0;
-            } else if matches!(tag, "gear" | "drug") {
-                caption(ui, &lang.tr("Quantity"));
-                widgets::qty_stepper(ui, "ws_catalog_qty", &mut c.purchase.qty, 1.0, 1000.0, 1.0, 0, &lang.tr("Lower"), &lang.tr("Raise"));
-                ui.end_row();
-            }
-        });
-
-        // Before → after.
-        let pv = c.preview.as_ref().map(|(_, p)| p);
-        let after = pv.and_then(|p| p.as_ref().ok());
-        if has_grades || after.is_some_and(|a| (a.sheet.essence - sheet.essence).abs() > 1e-9) {
-            let ess_after = after.map(|a| a.sheet.essence);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(lang.tr("Essence")).size(12.0).color(ws.muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(e) = ess_after {
-                        ui.label(widgets::mono(format::essence(e, decimals), 13.0, if e < 0.0 { ws.error } else { ws.accent }));
-                        ui.label(icons::icon(icons::ARROW_RIGHT, 12.0, ws.muted));
-                    }
-                    ui.label(widgets::mono(format::essence(sheet.essence, decimals), 12.0, ws.muted));
-                });
-            });
-            widgets::essence_bar(ui, sheet.essence, ess_after.unwrap_or(sheet.essence));
-            if let Some(e) = ess_after {
-                ui.label(RichText::new(lang.tr_fmt("Light segment: this purchase ({0}).", &[&format::essence(sheet.essence - e, decimals)])).size(11.0).color(ws.muted));
-            }
-        }
-        widgets::rule(ui);
-        let base_cost = select::preview_cost(r, &c.purchase);
-        let static_cost = base_cost.map(|b| b * grade.as_ref().map_or(1.0, |g| g.cost));
-        let cost = match after {
-            Some(a) if a.refused.is_none() => Some(nuyen_now - a.nuyen),
-            _ => static_cost,
-        };
-        let cost_note = match (&grade, base_cost) {
-            (Some(g), Some(b)) if (g.cost - 1.0).abs() > 1e-9 => format!("{} × {}", format::nuyen(b), chummer_core::improvement::fmt_num(g.cost)),
-            _ => String::new(),
-        };
-        widgets::value_row(ui, &lang.tr("Cost"), &cost.map_or("—".into(), format::nuyen), ws.text, &cost_note);
-        if let Some(a) = &avail {
-            let (note, color) = match max_avail {
-                Some(m) if !a.add_to_parent && a.value > m => (lang.tr_fmt("over {0}", &[&m]), ws.warning),
-                // Over the settings' limit: a Restricted Gear use.
-                Some(m) => match restricted_for(a.value) {
-                    Some(src) => (lang.tr_fmt("uses {0}", &[&src]), ws.text),
-                    None => (lang.tr_fmt("≤ {0} ok", &[&m]), ws.text),
-                },
-                None => (String::new(), ws.text),
-            };
-            widgets::value_row(ui, &lang.tr("Availability"), &a.to_string(), color, &note);
-        }
-        if let Some(a) = after {
-            let label = if creating { lang.tr("Nuyen left after") } else { lang.tr("Nuyen after") };
-            let nuyen = if a.refused.is_some() { cost.map_or(a.nuyen, |c| nuyen_now - c) } else { a.nuyen };
-            widgets::value_row(ui, &label, &format::nuyen(nuyen), if nuyen < 0.0 { ws.error } else { ws.accent }, "");
-            let init = |s: &Sheet| format!("{} + {}d6", s.initiative, s.initiative_dice);
-            if init(&a.sheet) != init(sheet) {
-                widgets::value_row(ui, &lang.tr("Initiative after"), &init(&a.sheet), ws.accent, &lang.tr_fmt("was {0}", &[&init(sheet)]));
-            }
-            for at in ATTRIBUTES {
-                let (b, x) = (sheet.attr(at), a.sheet.attr(at));
-                if b != x {
-                    widgets::value_row(ui, &lang.tr_fmt("{0} after", &[&lang.tr(at)]), &x.to_string(), ws.accent, &lang.tr_fmt("was {0}", &[&b]));
-                }
-            }
-            if a.sheet.armor != sheet.armor {
-                widgets::value_row(ui, &lang.tr("Armor after"), &a.sheet.armor.to_string(), ws.accent, &lang.tr_fmt("was {0}", &[&sheet.armor]));
-            }
-            let limits = |s: &Sheet| format!("{} / {} / {}", s.limit_physical, s.limit_mental, s.limit_social);
-            if limits(&a.sheet) != limits(sheet) {
-                widgets::value_row(ui, &lang.tr("Limits after"), &limits(&a.sheet), ws.accent, &lang.tr_fmt("was {0}", &[&limits(sheet)]));
-            }
-            if (a.sheet.physical_cm, a.sheet.stun_cm) != (sheet.physical_cm, sheet.stun_cm) {
-                let cm = |s: &Sheet| format!("{} / {}", s.physical_cm, s.stun_cm);
-                widgets::value_row(ui, &lang.tr("Condition Monitor"), &cm(&a.sheet), ws.accent, &lang.tr_fmt("was {0}", &[&cm(sheet)]));
-            }
-            pool_lines(ui, &a.pools, lang);
-        }
-        let capacity = r.get("capacity");
-        if !capacity.trim().is_empty() {
-            widgets::value_row(ui, &lang.tr("Capacity"), &capacity, ws.muted, "");
-        }
-
-        // Checks.
-        widgets::rule(ui);
-        ui.label(widgets::overline(&lang.tr("Rules"), &ws));
-        let mut blocked = false;
-        if check_failures.is_empty() {
-            widgets::icon_line(ui, icons::CHECK_CIRCLE, &lang.tr("Requirements met."), ws.accent, ws.text);
-        }
-        for w in &check_failures {
-            widgets::icon_line(ui, icons::WARNING, w, ws.warning, ws.text);
-            blocked = true;
-        }
-        if let (Some(m), Some(a)) = (max_avail, &avail) {
-            if !a.add_to_parent && a.value > m {
-                let allowed = c.purchase.free || c.ignore_avail;
-                if allowed {
-                    widgets::icon_line(ui, icons::INFO, &lang.tr_fmt("Availability {0} is above the limit of {1}: allowed.", &[&a.to_string(), &m]), ws.accent, ws.text);
-                } else {
-                    widgets::icon_line(ui, icons::WARNING, &lang.tr_fmt("Availability {0} is above the limit of {1}. Tick Ignore availability (by the Add hints) to add it anyway.", &[&a.to_string(), &m]), ws.warning, ws.text);
-                    blocked = true;
-                }
-            }
-        }
-        if let Some(a) = after {
-            if let Some(r) = &a.refused {
-                widgets::icon_line(ui, icons::X_CIRCLE, r, ws.error, ws.text);
-                blocked = true;
-            } else if a.nuyen < 0.0 {
-                widgets::icon_line(ui, icons::WARNING, &lang.tr("Not enough nuyen."), ws.warning, ws.text);
-            }
-            if a.sheet.essence < 0.0 {
-                widgets::icon_line(ui, icons::X_CIRCLE, &lang.tr("Essence would drop below zero."), ws.error, ws.text);
-            }
-            if let Some(v) = &a.assumed {
-                widgets::icon_line(ui, icons::INFO, &lang.tr_fmt("Preview with “{0}”; Add asks which.", &[v]), ws.muted, ws.muted);
-            }
-        }
-        if let Some(Err(e)) = pv {
-            // Not blocking: Add may still ask a question the preview could not answer.
-            widgets::icon_line(ui, icons::X_CIRCLE, e, ws.error, ws.text);
-        }
-        let needs_parent = select::parent_of(tag).is_some() && c.purchase.parent.is_none();
-        if needs_parent {
-            widgets::icon_line(ui, icons::INFO, &lang.tr("Choose where to install it"), ws.muted, ws.text);
-        }
-
-        // The bonus selection, when Add asked for it.
-        let mut back = false;
-        if let Some((choices, answer)) = &mut c.answer {
-            widgets::rule(ui);
-            if let Some(ch) = choices.first() {
-                ui.label(RichText::new(&ch.prompt).font(widgets::bold(12.5)).color(ws.text));
-                if ch.options.is_empty() {
-                    ui.add(egui::TextEdit::singleline(answer).desired_width(f32::INFINITY));
-                } else {
-                    egui::ScrollArea::vertical().id_salt("ws_catalog_answer").max_height(220.0).show(ui, |ui| {
-                        for o in &ch.options {
-                            if crate::combo::selectable_label(ui, answer == o, o).clicked() {
-                                *answer = o.clone();
-                            }
-                        }
-                    });
-                }
-            }
-            let ok = !answer.trim().is_empty();
-            ui.horizontal(|ui| {
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Primary, 28.0)).inner.clicked() {
-                    add = Some(false);
-                }
-                back = widgets::button(ui, None, &lang.tr("Back"), Look::Ghost, 28.0).clicked();
-            });
+        // A weapon mount's answer carries its options instead.
+        let list = if slot.kind.tag == "weaponmount" {
+            Vec::new()
         } else {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let can = !blocked && !needs_parent;
-                let label = match &target_name {
-                    Some(t) => lang.tr_fmt("Add to {0}", &[t]),
-                    None if c.purchase.rating > 0 && max_rating > 0 => lang.tr_fmt("Add {0}", &[&format!("{name} {}", c.purchase.rating)]),
-                    None => lang.tr_fmt("Add {0}", &[&name]),
-                };
-                let r = ui.add_enabled_ui(can, |ui| widgets::button(ui, Some(icons::PLUS), &label, Look::Primary, 30.0)).inner;
-                let r = r.on_disabled_hover_text(lang.tr("Fix the problems above first"));
-                if r.clicked() {
-                    add = Some(false);
-                }
-                let full = c.compare.len() >= COMPARE_MAX;
-                let r = ui.add_enabled_ui(!full, |ui| widgets::icon_button(ui, icons::SCALES, 30.0)).inner;
-                if r.on_hover_text(lang.tr("Add to comparison")).on_disabled_hover_text(lang.tr_fmt("Up to {0} records", &[&COMPARE_MAX])).clicked() {
-                    to_compare = true;
-                }
-            });
-            let note = if !creating { lang.tr("Career mode pays for it from your nuyen.") } else { lang.tr("Remove it later from the list.") };
-            ui.label(RichText::new(note).size(11.0).color(ws.muted));
-        }
-        if back {
-            c.answer = None;
-        }
-        if to_compare {
-            let short = match (c.purchase.rating, &grade) {
-                (r, Some(g)) if r > 0 && g.name != "Standard" => format!("{name} {r} {}", g.name),
-                (r, _) if r > 0 => format!("{name} {r}"),
-                (_, Some(g)) if g.name != "Standard" => format!("{name} {}", g.name),
-                _ => name.clone(),
-            };
-            let ess = after.map_or("—".into(), |a| format::essence(sheet.essence - a.sheet.essence, decimals));
-            let init = after.map_or("—".into(), |a| {
-                let (d, dd) = (a.sheet.initiative - sheet.initiative, a.sheet.initiative_dice - sheet.initiative_dice);
-                match (d, dd) {
-                    (0, 0) => "—".into(),
-                    (0, dd) => format!("{dd:+}d6"),
-                    (d, 0) => format!("{d:+}"),
-                    (d, dd) => format!("{d:+} {dd:+}d6"),
-                }
-            });
-            let entry = Compared { name: short, ess, init, cost: cost.map_or("—".into(), format::nuyen) };
-            c.compare.retain(|x| x.name != entry.name);
-            c.compare.push(entry);
-        }
-
-        // Comparison.
-        if !c.compare.is_empty() {
-            widgets::rule(ui);
-            let mut clear = false;
-            let mut drop = None;
-            ui.horizontal(|ui| {
-                ui.label(widgets::overline(&lang.tr("Compare"), &ws));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    clear = widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 20.0).clicked();
-                });
-            });
-            // Fixed columns (a grid would widen the inspector).
-            let widths = [40.0_f32, 54.0, 70.0, 20.0];
-            let name_w = (ui.available_width() - widths.iter().sum::<f32>() - 5.0 * 4.0 - 4.0).max(40.0);
-            let row = |ui: &mut egui::Ui, cells: [RichText; 4], name: RichText| -> egui::Response {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.allocate_ui_with_layout(egui::vec2(name_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_width(name_w);
-                        ui.add(egui::Label::new(name).truncate());
-                    });
-                    let mut last = None;
-                    for (k, (c, w)) in cells.into_iter().zip(widths).enumerate() {
-                        if k == 3 {
-                            last = Some(ui.allocate_ui(egui::vec2(w, 20.0), |ui| widgets::icon_button(ui, icons::X, 20.0)).inner);
-                        } else {
-                            ui.allocate_ui_with_layout(egui::vec2(w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.set_width(w);
-                                ui.add(egui::Label::new(c).truncate());
-                            });
-                        }
-                    }
-                    last
-                })
-                .inner
-                .unwrap_or_else(|| ui.label(""))
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let h = |t: &str| RichText::new(lang.tr(t)).size(10.5).color(ws.muted);
-                for (t, w) in ["Item", "Ess", "Init", "Cost"].into_iter().zip(std::iter::once(name_w).chain(widths)) {
-                    ui.allocate_ui_with_layout(egui::vec2(w, 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_width(w);
-                        ui.label(h(t));
-                    });
-                }
-            });
-            for (i, e) in c.compare.iter().enumerate() {
-                let m = |t: &str| widgets::mono(t, 11.5, ws.text);
-                let r = row(ui, [m(&e.ess), m(&e.init), m(&e.cost), RichText::new("")], RichText::new(&e.name).size(12.0).color(ws.text));
-                if r.on_hover_text(lang.tr("Remove")).clicked() {
-                    drop = Some(i);
-                }
-            }
-            if clear {
-                c.compare.clear();
-            } else if let Some(i) = drop {
-                c.compare.remove(i);
+            let store = engine.store_for_character(&self.doc);
+            let mut p = p.clone();
+            p.answer = None;
+            items::choices(slot.kind.tag, &self.doc, &store, r, &p)
+        };
+        let owned = owned_names(&self.doc);
+        let Some(c) = self.ws_gear.catalog.as_mut() else { return };
+        let list: Vec<Choice> = list
+            .into_iter()
+            .map(|mut ch| {
+                sort_options(&mut ch.options, &owned);
+                ch
+            })
+            .collect();
+        // One answer only: taken. An answer that is no longer offered: dropped.
+        if let Some(first) = list.first() {
+            match &c.purchase.answer {
+                Some(a) if first.options.is_empty() || first.options.contains(a) => {}
+                _ => c.purchase.answer = (first.options.len() == 1).then(|| first.options[0].clone()),
             }
         }
+        c.choices = Some((key, list));
+    }
 
-        // The record's data.
-        ui.add_space(2.0);
-        egui::CollapsingHeader::new(RichText::new(lang.tr("Data")).size(12.0).color(ws.muted)).id_salt("ws_catalog_data").show(ui, |ui| {
-            crate::browser::record_fields(ui, r.el(), 0);
-        });
-
-        match add {
-            Some(close) => self.ws_catalog_add(lang, status, close),
-            None => false,
-        }
+    /// What the purchase card shows besides the catalog's own state.
+    fn ws_catalog_card_ctx(&self, engine: &Engine) -> Option<CardCtx> {
+        let c = self.ws_gear.catalog.as_ref()?;
+        let (slot, r) = c.record()?;
+        let check = Check { ch: &self.doc, sheet: &self.sheet, ignore_quality: None };
+        let check_failures = select::unavailable_reasons(slot.kind.tag, r, &check, 0);
+        let target_name = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|e| e.get("name"));
+        let mount_opts = if slot.kind.tag == "weaponmount" {
+            let cat = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|v| v.get("category")).unwrap_or_default();
+            items::vehicle::mount_options(&engine.store_for_character(&self.doc), &r.id(), &cat)
+        } else {
+            Vec::new()
+        };
+        Some(CardCtx {
+            check_failures,
+            target_name,
+            mount_opts,
+            limit: self.avail_limit.clone(),
+            max_avail: self.ws_max_avail(),
+            nuyen_now: self.ws_nuyen_now(),
+            creating: !self.doc.created,
+            decimals: self.rules.essence_decimals,
+        })
     }
 }
 
@@ -2320,63 +1935,51 @@ fn pool_lines(ui: &mut egui::Ui, lines: &[pool_diff::Line], lang: &Language) {
         return;
     }
     let ws = theme::ws(ui);
-    widgets::rule(ui);
-    ui.label(widgets::overline(&lang.tr("Dice Pools"), &ws));
-    let row = |ui: &mut egui::Ui, label: &str, indent: bool, part: &pool_diff::Part| {
-        ui.horizontal(|ui| {
-            ui.set_min_height(20.0);
-            if indent {
-                ui.add_space(12.0);
-            }
-            ui.add(egui::Label::new(RichText::new(label).size(12.5).color(if indent { ws.muted } else { ws.text })).truncate());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(widgets::mono(&part.after, 12.5, ws.accent));
-                if let Some(b) = &part.before {
-                    ui.label(icons::icon(icons::ARROW_RIGHT, 11.0, ws.muted));
-                    ui.label(widgets::mono(b, 12.0, ws.muted));
-                }
-            });
-        });
-    };
     let skill_name = |n: &str| lang.data_name("skills.xml", "", n);
-    let mut skills = 0;
-    let mut hidden: Vec<String> = Vec::new();
-    let flush = |ui: &mut egui::Ui, hidden: &mut Vec<String>| {
-        if !hidden.is_empty() {
-            ui.label(RichText::new(lang.tr_fmt("and {0} more", &[&hidden.len()])).size(11.5).color(ws.muted)).on_hover_text(hidden.join("\n"));
-            hidden.clear();
-        }
-    };
+    // Every change as (label, before, after); a weapon's several values
+    // as one chip each ("Ares Predator · DV 8P → 9P").
+    let mut all: Vec<(String, String, String)> = Vec::new();
     for l in lines {
         match &l.subject {
-            Subject::Fixed(label) => row(ui, &lang.tr(label), false, &l.parts[0]),
-            Subject::Skill(n) => {
-                let p = &l.parts[0];
-                if skills < SKILL_LINES {
-                    row(ui, &skill_name(n), false, p);
-                } else {
-                    hidden.push(format!("{} {} → {}", skill_name(n), p.before.as_deref().unwrap_or("—"), p.after));
-                }
-                skills += 1;
-            }
+            Subject::Fixed(label) => all.push((lang.tr(label), l.parts[0].before.clone().unwrap_or_default(), l.parts[0].after.clone())),
+            Subject::Skill(n) => all.push((skill_name(n), l.parts[0].before.clone().unwrap_or_default(), l.parts[0].after.clone())),
             Subject::Weapon { name, new } => {
-                flush(ui, &mut hidden);
                 let name = lang.data_name("weapons.xml", "", name);
                 let title = if *new { format!("{name} ({})", lang.tr("New")) } else { name };
-                match l.parts.as_slice() {
-                    // Only its pool: one line ("Ares Predator V 12 → 14").
-                    [p] if p.field == pool_diff::Field::Pool => row(ui, &title, false, p),
-                    parts => {
-                        ui.add(egui::Label::new(RichText::new(title).size(12.5).color(ws.text)).truncate());
-                        for p in parts {
-                            row(ui, &lang.tr(p.field.label()), true, p);
-                        }
-                    }
+                for p in &l.parts {
+                    let label = if p.field == pool_diff::Field::Pool && l.parts.len() == 1 { title.clone() } else { format!("{title} · {}", lang.tr(p.field.label())) };
+                    all.push((label, p.before.clone().unwrap_or_default(), p.after.clone()));
                 }
             }
         }
     }
-    flush(ui, &mut hidden);
+    ui.label(widgets::overline(&lang.tr("Dice Pools"), &ws));
+    let shown = all.len().min(SKILL_LINES + 4);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
+        for (k, b, x) in &all[..shown] {
+            diff_chip(ui, k, b, x);
+        }
+        if all.len() > shown {
+            let rest: Vec<String> = all[shown..].iter().map(|(k, b, x)| format!("{k} {b} → {x}")).collect();
+            ui.label(RichText::new(lang.tr_fmt("and {0} more", &[&rest.len()])).size(11.5).color(ws.muted)).on_hover_text(rest.join("\n"));
+        }
+    });
+}
+
+/// One change as a single piece of text that wraps as a whole:
+/// "Initiative 4 + 1d6 → 5 + 2d6".
+fn diff_chip(ui: &mut egui::Ui, label: &str, before: &str, after: &str) {
+    let ws = theme::ws(ui);
+    let mut job = egui::text::LayoutJob::default();
+    let fmt = |size: f32, color: Color32, mono: bool| egui::TextFormat { font_id: if mono { FontId::monospace(size) } else { FontId::proportional(size) }, color, ..Default::default() };
+    job.append(label, 0.0, fmt(11.5, ws.muted, false));
+    if !before.is_empty() {
+        job.append(before, 5.0, fmt(11.5, ws.muted, true));
+        job.append("→", 4.0, fmt(11.0, ws.muted, false));
+    }
+    job.append(after, 4.0, fmt(12.0, ws.accent, true));
+    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
 }
 
 /// Keys of the kinds' own columns in the results table.
@@ -2453,90 +2056,488 @@ fn top_ancestor(ch: &Character, guid: &str) -> Element {
     cur
 }
 
-/// The inspector folded under the selected catalog row (narrow
-/// windows): rating, grade, essence before → after, nuyen after,
-/// availability, the source and Add. Returns whether Add was clicked.
-#[allow(clippy::too_many_arguments)]
-fn details_strip(ui: &mut egui::Ui, c: &mut Catalog, sheet: &Sheet, decimals: u32, nuyen_now: f64, max_avail: Option<i32>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-    let ws = theme::ws(ui);
-    let Some((s, i)) = c.selected else { return false };
-    let Some(slot) = c.slots.get(s) else { return false };
-    let doc = slot.doc.clone();
-    let recs = data::records(&doc, slot.kind.data_container, slot.kind.data_item);
-    let Some(r) = recs.get(i).copied() else { return false };
-    let grade = c.grade(slot);
-    let grade_list = slot.grades.clone();
-    let mut add = false;
-    ui.spacing_mut().item_spacing.x = 14.0;
-    ui.add_space(24.0);
-    let max_rating = select::rating_max(r);
-    if max_rating > 0 {
-        let min = r.el().get_i32("minrating").unwrap_or(1).clamp(1, max_rating);
-        c.purchase.rating = c.purchase.rating.clamp(min, max_rating);
-        widgets::rating_stepper(ui, &mut c.purchase.rating, min, max_rating, &lang.tr("Lower Rating"), &lang.tr("Raise Rating"));
-    }
-    if !grade_list.is_empty() {
-        let cur = grade.as_ref().map_or_else(|| "Standard".to_owned(), |g| g.name.clone());
-        crate::combo::Combo::from_id_salt("ws_catalog_strip_grade").selected_text(cur.clone()).width(110.0).show_ui(ui, |ui| {
-            for g in &grade_list {
-                if crate::combo::selectable_label(ui, cur == g.name, &g.name).clicked() {
-                    c.purchase.grade = Some(g.name.clone());
+/// What the purchase card needs from the view, worked out before the
+/// results table borrows the catalog.
+struct CardCtx {
+    check_failures: Vec<String>,
+    /// The item it is bought into.
+    target_name: Option<String>,
+    mount_opts: Vec<(&'static str, Vec<items::vehicle::MountOption>)>,
+    limit: Option<chummer_core::chargen::issues::AvailLimit>,
+    max_avail: Option<i32>,
+    nuyen_now: f64,
+    creating: bool,
+    decimals: u32,
+}
+
+/// The names of the character's vehicles, drones and weapons (a choice
+/// that lists models or weapons shows the owned ones first).
+fn owned_names(ch: &Character) -> Vec<String> {
+    fn walk(e: &Element, out: &mut Vec<String>) {
+        for c in e.elements() {
+            if matches!(c.name.as_str(), "vehicle" | "weapon") {
+                let n = c.get("name");
+                if !n.is_empty() && !out.contains(&n) {
+                    out.push(n);
                 }
             }
-        });
+            walk(c, out);
+        }
     }
-    let after = c.preview.as_ref().and_then(|(_, p)| p.as_ref().ok());
-    let stat = |ui: &mut egui::Ui, caption: &str, add: &dyn Fn(&mut egui::Ui)| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(widgets::overline(caption, &ws));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                add(ui);
-            });
-        });
+    let mut out = Vec::new();
+    for top in ["vehicles", "weapons"] {
+        if let Some(e) = ch.doc.child(top) {
+            walk(e, &mut out);
+        }
+    }
+    out
+}
+
+/// A long list of answers, sorted: what the character owns first, then
+/// by name. Short lists (sides, attributes) keep the rules' order.
+fn sort_options(options: &mut [String], owned: &[String]) {
+    if options.len() <= 8 {
+        return;
+    }
+    options.sort_by_key(|a| (!owned.contains(a), a.to_lowercase()));
+}
+
+/// A choice's prompt as a short caption: "Enter a value for [Model]
+/// Stealth Autosoft" → "Model", "Choose a skill for X" → "Skill".
+fn choice_caption(prompt: &str, item: &str) -> String {
+    let base = prompt.split(" for ").next().unwrap_or(prompt).trim();
+    if base.eq_ignore_ascii_case("Enter a value") {
+        // The item's placeholder names what is asked: "[Model]", "[Weapon]".
+        if let (Some(a), Some(b)) = (item.find('['), item.find(']')) {
+            if b > a + 1 {
+                return item[a + 1..b].to_owned();
+            }
+        }
+        return "Value".into();
+    }
+    let rest = base.strip_prefix("Choose an ").or_else(|| base.strip_prefix("Choose a ")).or_else(|| base.strip_prefix("Choose ")).unwrap_or(base);
+    let rest = rest.strip_prefix("Name of the ").map_or(rest.to_owned(), |_| "Name".to_owned());
+    let mut cs = rest.chars();
+    cs.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + cs.as_str())
+}
+
+/// The selected record's purchase card, under its row in the results:
+/// the choices (rating, grade, quantity, a bonus selection, a mount's
+/// options), what it costs and changes, what stands in the way, and
+/// Add. Returns whether Add was clicked.
+#[allow(clippy::too_many_arguments)]
+fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
+    let ws = theme::ws(ui);
+    let Some((slot_i, index)) = c.selected else { return false };
+    let Some(slot) = c.slots.get(slot_i) else { return false };
+    let tag = slot.kind.tag;
+    let file = slot.kind.file;
+    let doc = slot.doc.clone();
+    let recs = data::records(&doc, slot.kind.data_container, slot.kind.data_item);
+    let Some(r) = recs.get(index).copied() else { return false };
+    let grade = c.grade(slot);
+    let grade_list = slot.grades.clone();
+    let name = lang.data_name(file, &r.id(), &r.name());
+    let mut add = false;
+    let mut to_compare = false;
+    let top = ui.cursor().top();
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+    let caption = |ui: &mut egui::Ui, t: &str| {
+        ui.label(RichText::new(t).size(11.5).color(ws.muted));
     };
-    if !grade_list.is_empty() {
-        let e = after.map(|a| a.sheet.essence);
-        stat(ui, &lang.tr("Essence"), &|ui| {
-            ui.label(widgets::mono(format::essence(sheet.essence, decimals), 12.0, ws.muted));
-            if let Some(e) = e {
-                ui.label(icons::icon(icons::ARROW_RIGHT, 10.0, ws.muted));
-                ui.label(widgets::mono(format::essence(e, decimals), 12.5, if e < 0.0 { ws.error } else { ws.accent }));
+
+    if tag == "vehicle" {
+        vehicle_tiles(ui, r, lang);
+    }
+
+    // The choices, on as few lines as fit.
+    let max_rating = select::rating_max(r);
+    let single = tag == "gear" && items::edit::single_install(&r.category());
+    if single {
+        c.purchase.qty = 1.0;
+    }
+    let qty = matches!(tag, "gear" | "drug") && !single;
+    if max_rating > 0 || !grade_list.is_empty() || qty {
+        ui.horizontal_wrapped(|ui| {
+            if max_rating > 0 {
+                let min = r.el().get_i32("minrating").unwrap_or(1).clamp(1, max_rating);
+                let label = r.el().child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).filter(|l| !l.starts_with("String_") && !l.starts_with("Label_")).unwrap_or_else(|| lang.tr("Rating"));
+                caption(ui, &label);
+                c.purchase.rating = c.purchase.rating.clamp(min, max_rating);
+                widgets::rating_stepper(ui, &mut c.purchase.rating, min, max_rating, &lang.tr("Lower Rating"), &lang.tr("Raise Rating"));
+                ui.add_space(8.0);
+            }
+            if !grade_list.is_empty() {
+                caption(ui, &lang.tr("Grade"));
+                let cur = grade.as_ref().map_or_else(|| "Standard".to_owned(), |g| g.name.clone());
+                crate::combo::Combo::from_id_salt("ws_catalog_card_grade").selected_text(cur.clone()).width(150.0).show_ui(ui, |ui| {
+                    for g in &grade_list {
+                        if crate::combo::selectable_label(ui, cur == g.name, format!("{} ({} ×{})", g.name, lang.tr("ess"), chummer_core::improvement::fmt_num(g.ess))).clicked() {
+                            c.purchase.grade = Some(g.name.clone());
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            if qty {
+                caption(ui, &lang.tr("Quantity"));
+                widgets::qty_stepper(ui, "ws_catalog_qty", &mut c.purchase.qty, 1.0, 1000.0, 1.0, 0, &lang.tr("Lower"), &lang.tr("Raise"));
             }
         });
     }
+    // A weapon mount's visibility, flexibility and control: the picks are
+    // option ids in the purchase's answer; a category without one takes
+    // its cheapest (what Add does without any).
+    if !cx.mount_opts.is_empty() {
+        let sep = items::vehicle::OPTION_SEP;
+        let given: Vec<String> = c.purchase.answer.as_deref().unwrap_or("").split(sep).map(str::to_owned).collect();
+        let mut picks: Vec<String> = cx
+            .mount_opts
+            .iter()
+            .map(|(_, o)| o.iter().find(|o| given.contains(&o.id)).or_else(|| o.iter().min_by(|a, b| a.cost.total_cmp(&b.cost))).map(|o| o.id.clone()).unwrap_or_default())
+            .collect();
+        let mut changed = false;
+        let w = (ui.available_width() - 90.0).clamp(160.0, 300.0);
+        egui::Grid::new("ws_catalog_card_mount").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            for ((cat, opts), pick) in cx.mount_opts.iter().zip(picks.iter_mut()) {
+                caption(ui, &lang.tr(cat));
+                let label = |o: &items::vehicle::MountOption| {
+                    let name = lang.data_name(file, &o.id, &o.name);
+                    let mut extra = Vec::new();
+                    if o.cost > 0.0 {
+                        extra.push(format!("+{}", format::nuyen(o.cost)));
+                    }
+                    if o.slots > 0 {
+                        extra.push(lang.tr_fmt("+{0} slots", &[&o.slots]));
+                    }
+                    if o.avail != "0" && !o.avail.is_empty() {
+                        extra.push(format!("{} +{}", lang.tr("Avail"), o.avail));
+                    }
+                    if extra.is_empty() { name } else { format!("{name}  ({})", extra.join(", ")) }
+                };
+                let cur = opts.iter().find(|o| &o.id == pick).map(label).unwrap_or_default();
+                crate::combo::Combo::from_id_salt(("ws_catalog_mount_opt", *cat)).selected_text(cur).width(w).show_ui(ui, |ui| {
+                    for o in opts {
+                        if crate::combo::selectable_label(ui, &o.id == pick, label(o)).clicked() && &o.id != pick {
+                            *pick = o.id.clone();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        // Also when a pick is no longer allowed (another vehicle).
+        let joined = picks.join(&sep.to_string());
+        if changed || c.purchase.answer.as_ref().is_some_and(|a| *a != joined) {
+            c.purchase.answer = Some(joined);
+        }
+    }
+    // The bonus selection (an autosoft's model, a skill, a side): asked
+    // here, with the other choices, in a searchable list.
+    let choice = c.choices.as_ref().and_then(|(_, v)| v.first().cloned());
+    let mut missing_choice: Option<String> = None;
+    if let Some(ch) = &choice {
+        let cap = choice_caption(&ch.prompt, &r.name());
+        let cap = lang.tr(&cap);
+        ui.horizontal(|ui| {
+            caption(ui, &cap);
+            let w = (ui.available_width() - 4.0).clamp(140.0, 340.0);
+            if ch.options.is_empty() {
+                let mut text = c.purchase.answer.clone().unwrap_or_default();
+                if widgets::text_field(ui, &mut text, &ch.prompt, w).changed() {
+                    c.purchase.answer = (!text.trim().is_empty()).then_some(text);
+                }
+            } else {
+                let cur = c.purchase.answer.clone();
+                let shown = cur.clone().map_or_else(|| RichText::new(lang.tr("Choose…")).color(ws.warning), RichText::new);
+                crate::combo::Combo::from_id_salt("ws_catalog_card_choice").selected_text(shown).width(w).show_ui(ui, |ui| {
+                    for o in &ch.options {
+                        if crate::combo::selectable_label(ui, cur.as_deref() == Some(o.as_str()), o).clicked() {
+                            c.purchase.answer = Some(o.clone());
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(&ch.prompt);
+            }
+        });
+        if c.purchase.answer.as_deref().is_none_or(|a| a.trim().is_empty()) {
+            missing_choice = Some(cap);
+        }
+    }
+
+    // What it costs and changes, as small stats on one wrapped line.
+    let after = c.preview.as_ref().and_then(|(_, p)| p.as_ref().ok());
+    let avail = avail_at(r, c.purchase.rating, grade.as_ref());
+    let base_cost = select::preview_cost(r, &c.purchase);
+    let static_cost = base_cost.map(|b| b * grade.as_ref().map_or(1.0, |g| g.cost));
+    let cost = match after {
+        Some(a) if a.refused.is_none() => Some(cx.nuyen_now - a.nuyen),
+        _ => static_cost,
+    };
+    let restricted_for = |v: i32| -> Option<String> {
+        let l = cx.limit.as_ref()?;
+        (v > l.preset).then(|| l.restricted.iter().find(|r| r.left() > 0 && r.avail >= v).map(|r| r.source.clone())).flatten()
+    };
+    let stat = |ui: &mut egui::Ui, label: &str, value: RichText, note: Option<RichText>, tip: Option<String>| {
+        let r = ui
+            .vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(widgets::overline(label, &ws));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(value);
+                    if let Some(n) = note {
+                        ui.label(n);
+                    }
+                });
+            })
+            .response;
+        if let Some(t) = tip {
+            r.on_hover_text(t);
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(18.0, 6.0);
+        let note = match (&grade, base_cost) {
+            (Some(g), Some(b)) if (g.cost - 1.0).abs() > 1e-9 => Some(format!("{} × {}", format::nuyen(b), chummer_core::improvement::fmt_num(g.cost))),
+            _ => None,
+        };
+        stat(ui, &lang.tr("Cost"), widgets::mono(cost.map_or("—".into(), format::nuyen), 13.0, ws.text), None, note);
+        if let Some(a) = &avail {
+            let over = cx.max_avail.is_some_and(|m| !a.add_to_parent && a.value > m);
+            let (mark, tip) = match cx.max_avail {
+                Some(m) if over => (Some(icons::icon(icons::WARNING, 11.0, ws.warning)), lang.tr_fmt("Over the limit of {0}", &[&m])),
+                Some(m) => match restricted_for(a.value) {
+                    Some(src) => (Some(icons::icon(icons::CHECK, 11.0, ws.stun)), lang.tr_fmt("Uses {0}", &[&src])),
+                    None => (Some(icons::icon(icons::CHECK, 11.0, ws.stun)), lang.tr_fmt("Within the limit of {0}", &[&m])),
+                },
+                None => (None, String::new()),
+            };
+            let color = if over {
+                ws.warning
+            } else if a.legality == Legality::Forbidden {
+                ws.error
+            } else {
+                ws.text
+            };
+            stat(ui, &lang.tr("Availability"), widgets::mono(a.to_string(), 13.0, color), mark, (!tip.is_empty()).then_some(tip));
+        }
+        if !grade_list.is_empty() || after.is_some_and(|a| (a.sheet.essence - sheet.essence).abs() > 1e-9) {
+            let e = after.map(|a| a.sheet.essence);
+            let text = match e {
+                Some(e) => format!("{} → {}", format::essence(sheet.essence, cx.decimals), format::essence(e, cx.decimals)),
+                None => format::essence(sheet.essence, cx.decimals),
+            };
+            stat(ui, &lang.tr("Essence"), widgets::mono(text, 13.0, if e.is_some_and(|e| e < 0.0) { ws.error } else { ws.accent }), None, None);
+        }
+        let label = if cx.creating { lang.tr("Nuyen left after") } else { lang.tr("Nuyen after") };
+        let nuyen = match after {
+            Some(a) if a.refused.is_some() => cost.map(|c| cx.nuyen_now - c),
+            Some(a) => Some(a.nuyen),
+            None => cost.map(|c| cx.nuyen_now - c),
+        };
+        if let Some(n) = nuyen {
+            stat(ui, &label, widgets::mono(format::nuyen(n), 13.0, if n < 0.0 { ws.error } else { ws.accent }), None, None);
+        }
+        let capacity = r.get("capacity");
+        if !capacity.trim().is_empty() && capacity.trim() != "0" {
+            stat(ui, &lang.tr("Capacity"), widgets::mono(capacity, 13.0, ws.muted), None, None);
+        }
+    });
+
+    // What else it changes on the sheet.
     if let Some(a) = after {
-        let n = a.nuyen;
-        stat(ui, &lang.tr("Nuyen after"), &|ui| {
-            ui.label(widgets::mono(format::nuyen(n), 12.5, if n < 0.0 { ws.error } else { ws.accent }));
-        });
-    } else if let Some(v) = select::preview_cost(r, &c.purchase) {
-        stat(ui, &lang.tr("Nuyen after"), &|ui| {
-            ui.label(widgets::mono(format::nuyen(nuyen_now - v), 12.5, ws.accent));
-        });
+        let mut lines: Vec<(String, String, String)> = Vec::new();
+        let init = |s: &Sheet| format!("{} + {}d6", s.initiative, s.initiative_dice);
+        if init(&a.sheet) != init(sheet) {
+            lines.push((lang.tr("Initiative"), init(sheet), init(&a.sheet)));
+        }
+        for at in ATTRIBUTES {
+            let (b, x) = (sheet.attr(at), a.sheet.attr(at));
+            if b != x {
+                lines.push((lang.tr(at), b.to_string(), x.to_string()));
+            }
+        }
+        if a.sheet.armor != sheet.armor {
+            lines.push((lang.tr("Armor"), sheet.armor.to_string(), a.sheet.armor.to_string()));
+        }
+        let limits = |s: &Sheet| format!("{} / {} / {}", s.limit_physical, s.limit_mental, s.limit_social);
+        if limits(&a.sheet) != limits(sheet) {
+            lines.push((lang.tr("Limits"), limits(sheet), limits(&a.sheet)));
+        }
+        if (a.sheet.physical_cm, a.sheet.stun_cm) != (sheet.physical_cm, sheet.stun_cm) {
+            let cm = |s: &Sheet| format!("{} / {}", s.physical_cm, s.stun_cm);
+            lines.push((lang.tr("Condition Monitor"), cm(sheet), cm(&a.sheet)));
+        }
+        if !lines.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
+                for (k, b, x) in &lines {
+                    diff_chip(ui, k, b, x);
+                }
+            });
+        }
+        pool_lines(ui, &a.pools, lang);
     }
-    if let Some(av) = avail_at(r, c.purchase.rating, grade.as_ref()) {
-        let ok = max_avail.is_none_or(|m| av.add_to_parent || av.value <= m);
-        stat(ui, &lang.tr("Avail"), &|ui| {
-            ui.label(widgets::mono(av.to_string(), 12.5, if ok { ws.text } else { ws.warning }));
-            ui.label(icons::icon(if ok { icons::CHECK } else { icons::WARNING }, 11.0, if ok { ws.stun } else { ws.warning }));
-        });
+
+    // What stands in the way (nothing shown when all is well).
+    let mut blocked = false;
+    for w in &cx.check_failures {
+        widgets::icon_line(ui, icons::WARNING, w, ws.warning, ws.text);
+        blocked = true;
     }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    if let (Some(m), Some(a)) = (cx.max_avail, &avail) {
+        if !a.add_to_parent && a.value > m {
+            if c.purchase.free || c.ignore_avail {
+                widgets::icon_line(ui, icons::INFO, &lang.tr_fmt("Availability {0} is above the limit of {1}: allowed.", &[&a.to_string(), &m]), ws.accent, ws.text);
+            } else {
+                widgets::icon_line(ui, icons::WARNING, &lang.tr_fmt("Availability {0} is above the limit of {1}. Tick Ignore availability to add it anyway.", &[&a.to_string(), &m]), ws.warning, ws.text);
+                blocked = true;
+            }
+        }
+    }
+    if let Some(a) = after {
+        if let Some(r) = &a.refused {
+            widgets::icon_line(ui, icons::X_CIRCLE, r, ws.error, ws.text);
+            blocked = true;
+        } else if a.nuyen < 0.0 {
+            widgets::icon_line(ui, icons::WARNING, &lang.tr("Not enough nuyen."), ws.warning, ws.text);
+        }
+        if a.sheet.essence < 0.0 {
+            widgets::icon_line(ui, icons::X_CIRCLE, &lang.tr("Essence would drop below zero."), ws.error, ws.text);
+        }
+    }
+    if let Some((_, Err(e))) = &c.preview {
+        // Not blocking: the preview may lack an answer Add has.
+        widgets::icon_line(ui, icons::X_CIRCLE, e, ws.error, ws.text);
+    }
+    let needs_parent = select::parent_of(tag).is_some() && c.purchase.parent.is_none();
+    if needs_parent {
+        widgets::icon_line(ui, icons::INFO, &lang.tr("Choose where to install it: select an item in your list."), ws.muted, ws.text);
+    }
+
+    // How it is paid, then Add.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        // Free: added at no cost, whatever its price or availability.
+        widgets::check(ui, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."));
+        // Paid, but whatever its availability (the GM allowed it).
+        if !c.purchase.free {
+            widgets::check(ui, &mut c.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
+        }
+    });
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
-        let blocked = after.is_some_and(|a| a.refused.is_some());
-        if ui.add_enabled_ui(!blocked, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Primary, 26.0)).inner.on_hover_text(lang.tr("Add (Enter)")).clicked() {
+        let can = !blocked && !needs_parent && missing_choice.is_none();
+        let label = match &cx.target_name {
+            Some(t) => lang.tr_fmt("Add to {0}", &[t]),
+            None => lang.tr("Add"),
+        };
+        let why = match &missing_choice {
+            Some(m) => lang.tr_fmt("Choose the {0} first", &[&m.to_lowercase()]),
+            None => lang.tr("Fix the problems above first"),
+        };
+        let resp = ui.add_enabled_ui(can, |ui| widgets::button(ui, Some(icons::PLUS), &label, Look::Primary, 28.0)).inner;
+        if resp.on_hover_text(lang.tr_fmt("Add {0} (Enter)", &[&name])).on_disabled_hover_text(why).clicked() {
             add = true;
         }
+        let full = c.compare.len() >= COMPARE_MAX;
+        let resp = ui.add_enabled_ui(!full, |ui| widgets::icon_button(ui, icons::SCALES, 28.0)).inner;
+        if resp.on_hover_text(lang.tr("Add to comparison")).on_disabled_hover_text(lang.tr_fmt("Up to {0} records", &[&COMPARE_MAX])).clicked() {
+            to_compare = true;
+        }
         if let Some(src) = SourceRef::of(r.el()) {
-            if widgets::button(ui, Some(icons::BOOK_OPEN), &src.to_string(), Look::Ghost, 24.0).clicked() {
+            let tip = if pdfs.is_linked(&src.book) { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
+            if widgets::button(ui, Some(icons::BOOK_OPEN), &src.to_string(), Look::Ghost, 26.0).on_hover_text(tip).clicked() {
                 pdf_ui::open(pdfs, &src, status);
             }
         }
     });
+
+    if to_compare {
+        let short = match (c.purchase.rating, &grade) {
+            (r, Some(g)) if r > 0 && g.name != "Standard" => format!("{name} {r} {}", g.name),
+            (r, _) if r > 0 => format!("{name} {r}"),
+            (_, Some(g)) if g.name != "Standard" => format!("{name} {}", g.name),
+            _ => name.clone(),
+        };
+        let ess = after.map_or("—".into(), |a| format::essence(sheet.essence - a.sheet.essence, cx.decimals));
+        let init = after.map_or("—".into(), |a| {
+            let (d, dd) = (a.sheet.initiative - sheet.initiative, a.sheet.initiative_dice - sheet.initiative_dice);
+            match (d, dd) {
+                (0, 0) => "—".into(),
+                (0, dd) => format!("{dd:+}d6"),
+                (d, 0) => format!("{d:+}"),
+                (d, dd) => format!("{d:+} {dd:+}d6"),
+            }
+        });
+        let entry = Compared { name: short, ess, init, cost: cost.map_or("—".into(), format::nuyen) };
+        c.compare.retain(|x| x.name != entry.name);
+        c.compare.push(entry);
+    }
+    if !c.compare.is_empty() {
+        compare_table(ui, c, lang);
+    }
+
+    // The record's data, folded.
+    egui::CollapsingHeader::new(RichText::new(lang.tr("All data")).size(11.5).color(ws.muted)).id_salt("ws_catalog_card_data").show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("ws_catalog_card_data_scroll").max_height(220.0).show(ui, |ui| {
+            crate::browser::record_fields(ui, r.el(), 0);
+        });
+    });
+    ui.add_space(6.0);
+    c.card_h = (ui.cursor().top() - top).max(60.0);
     add
+}
+
+/// The comparison, in the card: name, essence, initiative and cost of
+/// each record kept, with an × to drop it.
+fn compare_table(ui: &mut egui::Ui, c: &mut Catalog, lang: &Language) {
+    let ws = theme::ws(ui);
+    let mut clear = false;
+    let mut drop = None;
+    ui.horizontal(|ui| {
+        ui.label(widgets::overline(&lang.tr("Compare"), &ws));
+        if widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 20.0).clicked() {
+            clear = true;
+        }
+    });
+    let widths = [44.0_f32, 60.0, 76.0, 20.0];
+    let name_w = (ui.available_width() - widths.iter().sum::<f32>() - 5.0 * 4.0 - 4.0).clamp(60.0, 260.0);
+    let cell = |ui: &mut egui::Ui, w: f32, t: RichText| {
+        ui.allocate_ui_with_layout(egui::vec2(w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_width(w);
+            ui.add(egui::Label::new(t).truncate());
+        });
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let h = |t: &str| RichText::new(lang.tr(t)).size(10.5).color(ws.muted);
+        for (t, w) in ["Item", "Ess", "Init", "Cost"].into_iter().zip(std::iter::once(name_w).chain(widths)) {
+            cell(ui, w, h(t));
+        }
+    });
+    for (i, e) in c.compare.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let m = |t: &str| widgets::mono(t, 11.5, ws.text);
+            cell(ui, name_w, RichText::new(&e.name).size(12.0).color(ws.text));
+            cell(ui, widths[0], m(&e.ess));
+            cell(ui, widths[1], m(&e.init));
+            cell(ui, widths[2], m(&e.cost));
+            if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Remove")).clicked() {
+                drop = Some(i);
+            }
+        });
+    }
+    if clear {
+        c.compare.clear();
+    } else if let Some(i) = drop {
+        c.compare.remove(i);
+    }
 }
 
 #[cfg(test)]

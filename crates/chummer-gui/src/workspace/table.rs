@@ -1033,7 +1033,7 @@ impl<'a> Table<'a> {
                                 match v.kind {
                                     Kind::Detail => {
                                         if k == 0 {
-                                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(egui::vec2(EDGE + 4.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(egui::vec2(EDGE + 10.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
                                             child.set_clip_rect(full.intersect(ui.clip_rect()));
                                             detail(&mut child, key);
                                         }
