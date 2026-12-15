@@ -1204,7 +1204,7 @@ impl CharacterView {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(icons::icon(if st.is_drone { icons::ROBOT } else { icons::CAR }, 14.0, if jumped { ws.accent } else { ws.muted }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(lang.tr("Show it in Vehicles & Drones")).clicked() {
+                        if widgets::icon_button(ui, icons::ARROW_RIGHT, 22.0).on_hover_text(lang.tr("Show it in Vehicles & Drones")).clicked() {
                             open = Some(guid.clone());
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
