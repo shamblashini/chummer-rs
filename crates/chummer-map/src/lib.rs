@@ -6,6 +6,7 @@ pub mod city;
 pub mod geom;
 pub mod overlays;
 pub mod proj;
+pub mod style;
 
 pub use city::{City, CityError, District, Feature, Hit, Layer, Reader};
 pub use geom::{En, Geom};

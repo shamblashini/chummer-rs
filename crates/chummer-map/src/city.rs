@@ -64,6 +64,24 @@ pub enum Layer {
     Roads,
     Buildings,
     Pois,
+    /// Trees, shrubs and tree rows (`kind`).
+    Trees,
+    /// Walls, fences, hedges, gates... (`barrier`).
+    Barriers,
+    /// Paved and loose surfaces of squares and car parks (`kind`, `surface`).
+    Surfaces,
+    /// The surface of paths and tracks (`highway`, `surface`).
+    PathSurfaces,
+}
+
+/// A layer's columns: (class, name, other, number, tag, has osm_id).
+struct Columns {
+    class: &'static str,
+    name: &'static str,
+    other: &'static str,
+    num: &'static str,
+    tag: &'static str,
+    osm: bool,
 }
 
 impl Layer {
@@ -77,20 +95,28 @@ impl Layer {
             Layer::Roads => "roads",
             Layer::Buildings => "buildings",
             Layer::Pois => "pois",
+            Layer::Trees => "trees",
+            Layer::Barriers => "barriers",
+            Layer::Surfaces => "surfaces",
+            Layer::PathSurfaces => "path_surfaces",
         }
     }
 
-    /// (the class column, the name column, the second name column).
-    fn columns(self) -> (&'static str, &'static str, &'static str) {
+    fn columns(self) -> Columns {
+        let c = |class, name, other, num, tag, osm| Columns { class, name, other, num, tag, osm };
         match self {
-            Layer::Zones => ("kind", "name", "id"),
-            Layer::Districts => ("kind", "name", "id"),
-            Layer::Areas => ("class", "name", "osm_name"),
-            Layer::Waterways => ("waterway", "name", "name"),
-            Layer::Railways => ("railway", "name", "name"),
-            Layer::Roads => ("highway", "name", "name"),
-            Layer::Buildings => ("building", "name", "sr_label"),
-            Layer::Pois => ("type_2080", "name", "osm_name"),
+            Layer::Zones => c("kind", "name", "id", "NULL", "NULL", false),
+            Layer::Districts => c("kind", "name", "id", "NULL", "security", true),
+            Layer::Areas => c("class", "name", "osm_name", "NULL", "kind", true),
+            Layer::Waterways => c("waterway", "name", "name", "NULL", "NULL", true),
+            Layer::Railways => c("railway", "name", "name", "NULL", "tunnel", true),
+            Layer::Roads => c("highway", "name", "name", "NULL", "tunnel", true),
+            Layer::Buildings => c("building", "name", "sr_label", "sr_levels", "NULL", true),
+            Layer::Pois => c("type_2080", "name", "osm_name", "prio", "owner", true),
+            Layer::Trees => c("kind", "NULL", "NULL", "NULL", "NULL", false),
+            Layer::Barriers => c("barrier", "NULL", "NULL", "NULL", "NULL", false),
+            Layer::Surfaces => c("kind", "NULL", "NULL", "NULL", "surface", false),
+            Layer::PathSurfaces => c("highway", "NULL", "NULL", "NULL", "surface", false),
         }
     }
 }
@@ -105,6 +131,13 @@ pub struct Feature {
     /// The second name: a POI's real name, a building's 2080 identity, a
     /// district's id.
     pub other: String,
+    /// A number: a building's 2080 floors, a POI's label priority (0
+    /// otherwise).
+    pub num: f64,
+    /// More of what it is: an area's OSM kind ("landuse=allotments"), a
+    /// POI's owner, a surface, a road's or railway's tunnel, a district's
+    /// security.
+    pub tag: String,
     /// The OpenStreetMap id (stable across rebuilds), when there is one.
     pub osm_id: Option<i64>,
     pub geom: Geom,
@@ -210,26 +243,36 @@ impl Reader {
     pub fn features(&self, layer: Layer, bbox: [f64; 4], classes: &[&str]) -> Result<Vec<Feature>, CityError> {
         let ll = lonlat_box(bbox);
         let t = layer.table();
-        let (class, name, other) = layer.columns();
-        let osm = if matches!(layer, Layer::Zones) { "NULL" } else { "t.osm_id" };
-        let filter = if classes.is_empty() { String::new() } else { format!(" AND t.{class} IN ({})", classes.iter().map(|c| format!("'{}'", c.replace('\'', "''"))).collect::<Vec<_>>().join(",")) };
-        let sql = format!("SELECT t.fid, t.geom, COALESCE(t.{class}, ''), COALESCE(t.{name}, ''), COALESCE(t.{other}, ''), {osm} FROM \"{t}\" t JOIN \"rtree_{t}_geom\" r ON t.fid = r.id WHERE r.maxx >= ?1 AND r.minx <= ?3 AND r.maxy >= ?2 AND r.miny <= ?4{filter}");
+        let c = layer.columns();
+        let col = |n: &str| if n == "NULL" { "NULL".to_owned() } else { format!("t.{n}") };
+        let osm = if c.osm { "t.osm_id" } else { "NULL" };
+        let filter = if classes.is_empty() { String::new() } else { format!(" AND t.{} IN ({})", c.class, classes.iter().map(|c| format!("'{}'", c.replace('\'', "''"))).collect::<Vec<_>>().join(",")) };
+        let sql = format!(
+            "SELECT t.fid, t.geom, COALESCE({}, ''), COALESCE({}, ''), COALESCE({}, ''), {osm}, {}, COALESCE(CAST({} AS TEXT), '') FROM \"{t}\" t JOIN \"rtree_{t}_geom\" r ON t.fid = r.id WHERE r.maxx >= ?1 AND r.minx <= ?3 AND r.maxy >= ?2 AND r.miny <= ?4{filter}",
+            col(c.class),
+            col(c.name),
+            col(c.other),
+            col(c.num),
+            col(c.tag)
+        );
         let mut st = self.conn.prepare_cached(&sql)?;
+        let num = |v: rusqlite::types::Value| match v {
+            rusqlite::types::Value::Integer(i) => Some(i as f64),
+            rusqlite::types::Value::Real(f) => Some(f),
+            rusqlite::types::Value::Text(s) => s.trim().parse().ok(),
+            _ => None,
+        };
         let rows = st.query_map(rusqlite::params![ll[0], ll[1], ll[2], ll[3]], |r| {
             let blob: Vec<u8> = r.get(1)?;
-            let osm_id: Option<i64> = r.get::<_, Option<rusqlite::types::Value>>(5)?.and_then(|v| match v {
-                rusqlite::types::Value::Integer(i) => Some(i),
-                rusqlite::types::Value::Real(f) => Some(f as i64),
-                rusqlite::types::Value::Text(s) => s.parse().ok(),
-                _ => None,
-            });
-            Ok((r.get::<_, i64>(0)?, blob, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, osm_id))
+            let osm_id = r.get::<_, Option<rusqlite::types::Value>>(5)?.and_then(num).map(|f| f as i64);
+            let n = r.get::<_, Option<rusqlite::types::Value>>(6)?.and_then(num).filter(|f| f.is_finite()).unwrap_or(0.0);
+            Ok((r.get::<_, i64>(0)?, blob, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, osm_id, n, r.get::<_, String>(7)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (fid, blob, class, name, other, osm_id) = row?;
+            let (fid, blob, class, name, other, osm_id, num, tag) = row?;
             if let Some(geom) = geom::decode(&blob, &proj::forward) {
-                out.push(Feature { fid, class, name, other, osm_id, geom });
+                out.push(Feature { fid, class, name, other, num, tag, osm_id, geom });
             }
         }
         Ok(out)

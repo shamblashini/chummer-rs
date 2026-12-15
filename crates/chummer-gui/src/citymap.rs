@@ -51,58 +51,33 @@ struct Label {
     at: [f64; 2],
     text: String,
     prio: i32,
+    color: Color32,
 }
 
-/// The map's colours.
-struct Style;
-
-impl Style {
-    const GROUND: Color32 = Color32::from_rgb(12, 15, 20);
-    fn area(class: &str) -> Option<Color32> {
-        Some(match class {
-            "water" => Color32::from_rgb(16, 44, 70),
-            "forest" => Color32::from_rgb(16, 38, 27),
-            "green" => Color32::from_rgb(20, 42, 30),
-            "farmland" => Color32::from_rgb(26, 30, 22),
-            "industrial" => Color32::from_rgb(38, 30, 34),
-            "commercial" => Color32::from_rgb(36, 32, 50),
-            "residential" => Color32::from_rgb(22, 25, 32),
-            "paved" => Color32::from_rgb(26, 28, 34),
-            _ => return None,
-        })
-    }
-    /// Width (metres) and colour of a road class.
-    fn road(class: &str) -> Option<(f32, Color32)> {
-        Some(match class {
-            "motorway" | "motorway_link" => (16.0, Color32::from_rgb(230, 160, 80)),
-            "trunk" | "trunk_link" => (14.0, Color32::from_rgb(220, 160, 90)),
-            "primary" | "primary_link" => (11.0, Color32::from_rgb(200, 165, 100)),
-            "secondary" | "secondary_link" => (9.0, Color32::from_rgb(150, 155, 170)),
-            "tertiary" | "tertiary_link" => (7.0, Color32::from_rgb(120, 128, 142)),
-            "residential" | "unclassified" | "living_street" | "pedestrian" => (5.0, Color32::from_rgb(82, 88, 102)),
-            "service" => (3.0, Color32::from_rgb(64, 70, 84)),
-            "footway" | "path" | "cycleway" | "steps" | "track" => (1.5, Color32::from_rgb(58, 62, 74)),
-            _ => return None,
-        })
-    }
-    const BUILDING: Color32 = Color32::from_rgb(44, 50, 66);
-    const BUILDING_EDGE: Color32 = Color32::from_rgb(64, 74, 96);
-    const RAIL: Color32 = Color32::from_rgb(110, 92, 128);
-    const RIVER: Color32 = Color32::from_rgb(40, 100, 150);
-    const DISTRICT: Color32 = Color32::from_rgb(120, 200, 230);
+/// A style colour.
+fn c(rgb: chummer_map::style::Rgb) -> Color32 {
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
-/// What a level shows: the road classes (empty: none) and the layers.
+/// A style colour at `a` opacity.
+fn ca(rgb: chummer_map::style::Rgb, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (a * 255.0) as u8)
+}
+
+/// What a level shows: the road classes (empty: all).
 fn roads_at(level: u8) -> &'static [&'static str] {
     match level {
-        0 => &["motorway", "trunk", "primary", "motorway_link", "trunk_link"],
-        1 => &["motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link", "primary_link", "secondary_link"],
+        0 => &["motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link", "primary_link", "tertiary", "secondary_link", "tertiary_link"],
+        1 => &["motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link", "primary_link", "tertiary", "secondary_link", "tertiary_link", "unclassified", "residential", "living_street"],
         _ => &[],
     }
 }
 
-/// Build one tile (on a worker).
+/// Build one tile (on a worker). The style: dark flat fills, the colour on
+/// edges and on what matters (major roads amber, trams magenta, roofs by
+/// height); widths in metres, wider on the coarser levels.
 fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
+    use chummer_map::style::{self as st, RoadClass};
     let size = LEVELS[key.level as usize].0;
     let (e0, n1) = (key.x as f64 * size, -(key.y as f64) * size);
     let bbox = [e0, n1 - size, e0 + size, n1];
@@ -112,6 +87,8 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
     // About one screen point at the zoom this level is usually seen at
     // (in metres), for smooth edges.
     let feather = [30.0_f32, 4.0, 0.6][key.level as usize];
+    // Widths grow on the coarser levels, so lines stay about as thick on screen.
+    let k = [10.0_f32, 3.0, 1.0][key.level as usize];
     let opts = epaint::TessellationOptions { feathering: true, feathering_size_in_pixels: feather, ..Default::default() };
     let mut tess = epaint::Tessellator::new(1.0, opts, [1, 1], Vec::new());
     let fill = |mesh: &mut Mesh, rings: &[Vec<[f64; 2]>], color: Color32| {
@@ -141,63 +118,115 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
         let path: Vec<Pos2> = pts.iter().map(|p| local(*p)).collect();
         tess.tessellate_shape(egui::Shape::line(path, Stroke::new(width, color)), mesh);
     };
+    let dashed = |tess: &mut epaint::Tessellator, mesh: &mut Mesh, pts: &[[f64; 2]], width: f32, color: Color32, on: f32, off: f32| {
+        if pts.len() < 2 {
+            return;
+        }
+        let path: Vec<Pos2> = pts.iter().map(|p| local(*p)).collect();
+        for s in egui::Shape::dashed_line(&path, Stroke::new(width, color), on, off) {
+            tess.tessellate_shape(s, mesh);
+        }
+    };
+    let ring_line = |tess: &mut epaint::Tessellator, mesh: &mut Mesh, ring: &[[f64; 2]], width: f32, color: Color32| {
+        let mut closed = ring.to_vec();
+        if closed.first() != closed.last() {
+            closed.push(closed[0]);
+        }
+        line(tess, mesh, &closed, width, color);
+    };
     let mut labels = Vec::new();
     // Land use and water.
-    let area_classes: &[&str] = if key.level == 0 { &["water", "forest"] } else { &[] };
+    let area_classes: &[&str] = if key.level == 0 { &["water", "forest", "green", "farmland", "industrial"] } else { &[] };
     if let Ok(fs) = r.features(Layer::Areas, bbox, area_classes) {
+        let mut fs = fs;
+        // Water over the land.
+        fs.sort_by_key(|f| f.class == "water");
         for f in fs {
-            if let Some(c) = Style::area(&f.class) {
+            if let Some((fc, edge)) = st::city_area(&f.class) {
                 for rings in f.geom.polygons() {
-                    fill(&mut mesh, rings, c);
-                }
-            }
-        }
-    }
-    if key.level >= 1 {
-        if let Ok(fs) = r.features(Layer::Waterways, bbox, &["river", "canal"]) {
-            for f in fs {
-                for l in f.geom.lines() {
-                    line(&mut tess, &mut mesh, l, 6.0, Style::RIVER);
-                }
-            }
-        }
-        if let Ok(fs) = r.features(Layer::Railways, bbox, &["rail", "tram", "light_rail"]) {
-            for f in fs {
-                for l in f.geom.lines() {
-                    line(&mut tess, &mut mesh, l, if f.class == "tram" { 1.5 } else { 2.5 }, Style::RAIL);
-                }
-            }
-        }
-    }
-    if key.level >= 2 {
-        if let Ok(fs) = r.features(Layer::Buildings, bbox, &[]) {
-            for f in fs {
-                for rings in f.geom.polygons() {
-                    fill(&mut mesh, rings, Style::BUILDING);
-                    if let Some(outer) = rings.first() {
-                        let mut closed = outer.clone();
-                        if closed.first() != closed.last() {
-                            closed.push(closed[0]);
-                        }
-                        line(&mut tess, &mut mesh, &closed, 0.6, Style::BUILDING_EDGE);
+                    fill(&mut mesh, rings, c(fc));
+                    if let (Some(e), Some(outer)) = (edge, rings.first()) {
+                        ring_line(&mut tess, &mut mesh, outer, 0.8 * k, ca(e, 0.8));
                     }
                 }
             }
         }
     }
-    if let Ok(fs) = r.features(Layer::Roads, bbox, roads_at(key.level)) {
-        let mut fs = fs;
-        // Small roads under the big ones.
-        fs.sort_by(|a, b| Style::road(&a.class).map_or(0.0, |s| s.0).total_cmp(&Style::road(&b.class).map_or(0.0, |s| s.0)));
+    if let Ok(fs) = r.features(Layer::Waterways, bbox, &["river", "canal"]) {
         for f in fs {
-            if let Some((w, c)) = Style::road(&f.class) {
-                let w = if key.level == 0 { w * 4.0 } else { w };
+            for l in f.geom.lines() {
+                line(&mut tess, &mut mesh, l, 1.2 * k, ca(st::WATER_EDGE, 0.6));
+            }
+        }
+    }
+    // Roads: minor lines, then mid and major as a casing with a core.
+    if let Ok(fs) = r.features(Layer::Roads, bbox, roads_at(key.level)) {
+        let fs: Vec<_> = fs.into_iter().filter(|f| !matches!(f.tag.as_str(), "yes" | "building_passage")).collect();
+        let class = |f: &chummer_map::Feature| st::road_class(&f.class);
+        if key.level >= 2 {
+            for f in fs.iter().filter(|f| class(f) == RoadClass::Minor) {
                 for l in f.geom.lines() {
-                    line(&mut tess, &mut mesh, l, w, c);
+                    line(&mut tess, &mut mesh, l, 2.0, c(st::ROAD_MINOR));
                 }
-                if key.level >= 2 && !f.name.is_empty() && w >= 5.0 {
-                    if let Some(l) = f.geom.lines().first() {
-                        labels.push(Label { at: l[l.len() / 2], text: f.name.clone(), prio: w as i32 });
+            }
+        }
+        if key.level == 0 {
+            for f in fs.iter().filter(|f| class(f) == RoadClass::Mid) {
+                for l in f.geom.lines() {
+                    line(&mut tess, &mut mesh, l, 2.5 * k, c(st::ROAD_REGION));
+                }
+            }
+            for f in fs.iter().filter(|f| class(f) == RoadClass::Major) {
+                for l in f.geom.lines() {
+                    line(&mut tess, &mut mesh, l, 4.5 * k, ca(st::AMBER, 0.75));
+                }
+            }
+        } else {
+            for (cls, casing, core, core_col) in [(RoadClass::Mid, 9.0, 2.4, c(st::ROAD_CORE)), (RoadClass::Major, 14.0, 3.6, c(st::AMBER))] {
+                for f in fs.iter().filter(|f| class(f) == cls) {
+                    for l in f.geom.lines() {
+                        line(&mut tess, &mut mesh, l, casing * k, c(st::ROAD_CASING));
+                    }
+                }
+                for f in fs.iter().filter(|f| class(f) == cls) {
+                    for l in f.geom.lines() {
+                        line(&mut tess, &mut mesh, l, core * k, core_col);
+                    }
+                }
+            }
+        }
+        if key.level >= 2 {
+            for f in fs.iter().filter(|f| !f.name.is_empty() && class(f) != RoadClass::Minor) {
+                if let Some(l) = f.geom.lines().first() {
+                    labels.push(Label { at: l[l.len() / 2], text: f.name.to_uppercase(), prio: if class(f) == RoadClass::Major { 12 } else { 8 }, color: ca(st::TEXT, 0.85) });
+                }
+            }
+        }
+    }
+    if key.level >= 1 {
+        if let Ok(fs) = r.features(Layer::Railways, bbox, &["rail", "tram", "light_rail"]) {
+            for f in fs.iter().filter(|f| !matches!(f.tag.as_str(), "yes" | "building_passage")) {
+                for l in f.geom.lines() {
+                    if f.class == "tram" {
+                        line(&mut tess, &mut mesh, l, 1.2 * k, c(st::TRAM));
+                    } else {
+                        dashed(&mut tess, &mut mesh, l, 1.0 * k, c(st::RAIL), 8.0 * k, 4.0 * k);
+                    }
+                }
+            }
+        }
+    }
+    // Buildings: roofs by 2080 height, cyan edges.
+    if key.level >= 1 {
+        if let Ok(fs) = r.features(Layer::Buildings, bbox, &[]) {
+            for f in fs {
+                let roof = if key.level == 1 { ca(st::city_roof(3.0), 0.9) } else { c(st::city_roof(f.num)) };
+                for rings in f.geom.polygons() {
+                    fill(&mut mesh, rings, roof);
+                    if key.level >= 2 {
+                        if let Some(outer) = rings.first() {
+                            ring_line(&mut tess, &mut mesh, outer, 0.35, ca(st::BUILDING_EDGE, 0.85));
+                        }
                     }
                 }
             }
@@ -206,11 +235,11 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
     if key.level >= 2 {
         if let Ok(fs) = r.features(Layer::Pois, bbox, &[]) {
             for f in fs {
-                if f.name.is_empty() {
+                if f.name.is_empty() || f.num <= 0.0 {
                     continue;
                 }
                 if let Some(p) = f.geom.points().first() {
-                    labels.push(Label { at: *p, text: f.name.clone(), prio: 20 });
+                    labels.push(Label { at: *p, text: f.name.clone(), prio: 20 + f.num as i32, color: c(st::owner(&f.tag)) });
                 }
             }
         }
@@ -325,16 +354,19 @@ pub enum Overlay {
 }
 
 /// The security codes' colours, Z (worst) to AAA.
-pub const SECURITY: [Color32; 8] = [
-    Color32::from_rgb(150, 20, 30),
-    Color32::from_rgb(210, 50, 40),
-    Color32::from_rgb(230, 120, 40),
-    Color32::from_rgb(230, 200, 60),
-    Color32::from_rgb(160, 210, 70),
-    Color32::from_rgb(70, 190, 110),
-    Color32::from_rgb(50, 170, 190),
-    Color32::from_rgb(70, 120, 230),
-];
+pub const SECURITY: [Color32; 8] = {
+    let s = chummer_map::style::SECURITY;
+    [
+        Color32::from_rgb(s[0][0], s[0][1], s[0][2]),
+        Color32::from_rgb(s[1][0], s[1][1], s[1][2]),
+        Color32::from_rgb(s[2][0], s[2][1], s[2][2]),
+        Color32::from_rgb(s[3][0], s[3][1], s[3][2]),
+        Color32::from_rgb(s[4][0], s[4][1], s[4][2]),
+        Color32::from_rgb(s[5][0], s[5][1], s[5][2]),
+        Color32::from_rgb(s[6][0], s[6][1], s[6][2]),
+        Color32::from_rgb(s[7][0], s[7][1], s[7][2]),
+    ]
+};
 
 /// A raster as a picture (row 0 at the top: the north).
 fn overlay_image(o: &chummer_map::overlays::Overlays, which: Overlay) -> Option<egui::ColorImage> {
@@ -354,7 +386,7 @@ fn overlay_image(o: &chummer_map::overlays::Overlays, which: Overlay) -> Option<
                 continue;
             }
             let c = match which {
-                Overlay::Security => SECURITY[(v as usize).min(7)].gamma_multiply(0.55),
+                Overlay::Security => SECURITY[(v as usize).min(7)].gamma_multiply(0.45),
                 Overlay::Matrix => {
                     let t = ((v - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0).sqrt();
                     Color32::from_rgba_unmultiplied(80 + (150.0 * t) as u8, 60, 230, (t * 170.0) as u8)
@@ -479,7 +511,7 @@ impl CityMap {
     /// Draw the map under the canvas.
     fn underlay(&mut self, painter: &egui::Painter, cam: &Camera, view: Rect) {
         self.tiles.poll();
-        painter.rect_filled(view, 0.0, Style::GROUND);
+        painter.rect_filled(view, 0.0, c(chummer_map::style::BG));
         let level = level_for(cam.zoom);
         let size = LEVELS[level as usize].0;
         let v = cam.visible(view);
@@ -536,7 +568,7 @@ impl CityMap {
             for rings in g.polygons() {
                 for ring in rings {
                     let pts: Vec<Pos2> = ring.iter().map(|p| cam.to_screen(view, [p[0], -p[1]])).collect();
-                    painter.add(egui::Shape::line(pts, Stroke::new(2.5_f32, Style::DISTRICT)));
+                    painter.add(egui::Shape::line(pts, Stroke::new(2.0_f32, c(chummer_map::style::CYAN))));
                 }
             }
         }
@@ -546,13 +578,18 @@ impl CityMap {
         // Labels: districts when zoomed out, streets and places when in;
         // none on top of another.
         let mut taken: Vec<Rect> = Vec::new();
+        // Monospace, with a halo of the background so they read on any fill.
         let put = |text: &str, at: Pos2, size: f32, color: Color32, taken: &mut Vec<Rect>| {
-            let g = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), color);
+            let font = egui::FontId::monospace(size);
+            let g = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
             let r = Rect::from_center_size(at, g.size()).expand(2.0);
             if !view.contains_rect(r) || taken.iter().any(|t| t.intersects(r)) {
                 return;
             }
-            painter.text(at + Vec2::new(1.0, 1.0), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(size), Color32::from_black_alpha(200));
+            let bg = c(chummer_map::style::BG);
+            for d in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
+                painter.text(at + d, egui::Align2::CENTER_CENTER, text, font.clone(), bg);
+            }
             painter.galley(r.min + Vec2::splat(2.0), g, color);
             taken.push(r);
         };
@@ -561,7 +598,7 @@ impl CityMap {
             for (id, p) in ids {
                 let at = cam.to_screen(view, [p[0], -p[1]]);
                 if view.contains(at) {
-                    put(&self.district_name(&id), at, 12.5, Color32::from_rgb(190, 220, 235), &mut taken);
+                    put(&self.district_name(&id).to_uppercase(), at, 12.0, c(chummer_map::style::CYAN), &mut taken);
                 }
             }
         }
@@ -569,7 +606,7 @@ impl CityMap {
         for l in labels.iter().take(400) {
             let at = cam.to_screen(view, [l.at[0], -l.at[1]]);
             if view.contains(at) {
-                put(&l.text, at, if l.prio >= 20 { 11.0 } else { 10.5 }, if l.prio >= 20 { Color32::from_rgb(235, 200, 120) } else { Color32::from_rgb(160, 168, 182) }, &mut taken);
+                put(&l.text, at, if l.prio >= 20 { 11.0 } else { 10.0 }, l.color, &mut taken);
             }
         }
     }
