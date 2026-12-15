@@ -3354,6 +3354,8 @@ fn knucks_campaign_file() -> (PathBuf, String) {
     let id = engine.catalog.active.iter().find(|d| d.name == "Unarmed Combat").unwrap().id.clone();
     let guid = ch.skills.iter().find(|s| s.suid.eq_ignore_ascii_case(&id)).unwrap().guid.clone();
     let purchase = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
+    // Skill points are set while creating (career raises them with karma).
+    ch.created = false;
     for cmd in [
         Command::SetSkillBase { skill: guid.clone(), value: 3 },
         Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: "Knucks".into() }, purchase },
@@ -3361,6 +3363,7 @@ fn knucks_campaign_file() -> (PathBuf, String) {
         command::apply(&mut ch, &engine, &Envelope::new(cmd, 1, 3_000_000_000_000, "")).unwrap();
     }
     chummer_core::chargen::add_specialization(&mut ch, &guid, "Knucks").unwrap();
+    ch.created = true;
     let path = scratch().join(format!("ui-knucks-{:?}.chummercampaign", std::thread::current().id()).replace(['(', ')'], ""));
     let mut c = Campaign::new("UI test");
     c.encounters.push(Encounter::new("Encounter 1"));

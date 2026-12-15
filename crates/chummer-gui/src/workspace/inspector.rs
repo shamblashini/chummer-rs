@@ -158,9 +158,12 @@ impl WsItemEditor {
                 caption(ui, &lang.tr("Quantity"));
                 let mut q = e.get_f64("qty").unwrap_or(1.0);
                 let step = e.get_f64("costfor").filter(|c| *c > 0.0).unwrap_or(1.0);
-                let resp = ui.add_enabled_ui(!career && !included, |ui| widgets::qty_stepper(ui, ("ws_item_qty", guid), &mut q, 1.0, 100_000.0, step, 2, &lang.tr("Lower"), &lang.tr("Raise"))).inner;
+                // Whole units, except money (the command refuses the rest).
+                let decimals = if e.get("category") == "Currency" { 2 } else { 0 };
+                let resp = ui.add_enabled_ui(!career && !included, |ui| widgets::qty_stepper(ui, ("ws_item_qty", guid), &mut q, 1.0, 100_000.0, step, decimals, &lang.tr("Lower"), &lang.tr("Raise"))).inner;
                 if resp.changed() {
-                    res.changed |= ch.set(Command::SetItemQuantity { guid: guid.to_owned(), qty: q });
+                    let q = if decimals == 0 { q.round().max(1.0) } else { q };
+                    res.changed |= ch.run(Command::SetItemQuantity { guid: guid.to_owned(), qty: q }, &mut res.status).is_some_and(|r| r.changed);
                 }
                 ui.end_row();
             }
