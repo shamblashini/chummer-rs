@@ -763,7 +763,6 @@ dependencies = [
 name = "chummer-net"
 version = "0.8.0-delta.7"
 dependencies = [
- "blake3",
  "chummer-brand",
  "dirs",
  "ed25519-dalek",

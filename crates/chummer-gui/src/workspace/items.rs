@@ -338,7 +338,6 @@ impl CharacterView {
     /// since you opened this page" tray. `compact`: the stacked layout
     /// (the tray folds into the head).
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn ws_inventory_panel(&mut self, ui: &mut egui::Ui, rect: Rect, page: Page, sec: &Sec, compact: bool, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let ws = theme::ws(ui);
         let catalog_open = self.ws_gear.catalog.as_ref().is_some_and(|c| c.page == page);
