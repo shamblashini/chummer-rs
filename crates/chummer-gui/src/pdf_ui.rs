@@ -44,6 +44,8 @@ pub struct SourcesWindow {
     /// Files the last scan left unlinked, with the reason.
     unmatched: Vec<(PathBuf, sources::Unmatched)>,
     message: Option<String>,
+    /// The book selected in the list (its offset stepper shows).
+    selected: Option<String>,
     /// The book whose PDF is being picked (`bg` dialog).
     choosing: Option<String>,
     /// PDF files the running scan has read (progress).
@@ -68,6 +70,7 @@ impl SourcesWindow {
             scan: None,
             unmatched: Vec::new(),
             message: None,
+            selected: None,
             choosing: None,
             scan_read: Default::default(),
         }
@@ -96,50 +99,81 @@ impl SourcesWindow {
             widgets::check(ui, &mut self.only_linked, &lang.tr("Only linked"));
             ui.weak(lang.tr_fmt("{0} of {1} linked", &[&lib.linked_count(), &self.books.len()]));
         });
+        changed |= self.books_table(ui, lib, lang);
+        changed
+    }
+
+    /// The books (filtered): code, name, page offset, PDF; Choose… and
+    /// Clear as row actions. Returns true when the library changed.
+    fn books_table(&mut self, ui: &mut egui::Ui, lib: &mut SourcebookLibrary, lang: &Language) -> bool {
+        use crate::workspace::table::{self, Action, Cell, Col, Edit, Event, RowData, States, Tone};
+        let cols = [
+            Col::name(lang.tr("Book")),
+            Col::new("code", lang.tr("Code")).px(60.0).mono(),
+            Col::new("offset", lang.tr("Offset")).px(84.0).num(),
+            Col::new("pdf", lang.tr("PDF")).px(220.0).prio(40),
+            Col::actions(56.0),
+        ];
         let needle = self.filter.to_lowercase();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("books").striped(true).num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
-                for h in lang.tr_all(["Code", "Book", "Offset", "PDF", ""]) {
-                    ui.strong(h);
+        let offset_tip = lang.tr("PDF page = printed page + offset");
+        let rows: Vec<table::Row> = self
+            .books
+            .iter()
+            .filter(|b| !self.only_linked || lib.is_linked(&b.code))
+            .filter(|b| needle.is_empty() || b.name.to_lowercase().contains(&needle) || b.code.to_lowercase().contains(&needle))
+            .map(|b| {
+                let entry = lib.books.get(&b.code).cloned().unwrap_or_default();
+                let pdf = match &entry.path {
+                    Some(p) => {
+                        let name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                        if p.is_file() {
+                            Cell::text(name).tip(p.display().to_string())
+                        } else {
+                            Cell::text(lang.tr_fmt("missing: {0}", &[&name])).tone(Tone::Error).tip(p.display().to_string())
+                        }
+                    }
+                    None => Cell::text("—").tone(Tone::Muted),
+                };
+                let mut actions = vec![Action::new("choose", icons::FOLDER_OPEN, lang.tr("Choose…"))];
+                if entry.path.is_some() {
+                    actions.push(Action::new("clear", icons::X, lang.tr("Clear")));
                 }
-                ui.end_row();
-                for b in &self.books {
-                    let linked = lib.is_linked(&b.code);
-                    if (self.only_linked && !linked)
-                        || (!needle.is_empty() && !b.name.to_lowercase().contains(&needle) && !b.code.to_lowercase().contains(&needle))
-                    {
-                        continue;
+                let offset = Cell::num(entry.offset.to_string(), Some(f64::from(entry.offset))).edit(Edit::Rating { value: entry.offset, min: -50, max: 50 }).tip(offset_tip.clone());
+                table::Row::new(b.code.clone(), RowData { name: b.name.clone(), cells: vec![Cell::text(b.code.clone()), offset, pdf], selectable: true, actions, ..Default::default() })
+            })
+            .collect();
+        let states = States { selected: self.selected.as_deref(), ..Default::default() };
+        let height = ui.available_height().max(120.0);
+        let events = table::Table::new("sourcebooks_books", &cols).height(height).flat().show(ui, &rows, &states, lang, |_, _| {});
+        let mut changed = false;
+        let set_offset = |lib: &mut SourcebookLibrary, code: &str, v: i32| {
+            let e = lib.books.entry(code.to_owned()).or_default();
+            let v = v.clamp(-50, 50);
+            std::mem::replace(&mut e.offset, v) != v
+        };
+        for e in events {
+            match e {
+                Event::Select(code) => self.selected = Some(code),
+                Event::SetRating(code, v) => changed |= set_offset(lib, &code, v),
+                Event::Step(code, d) => {
+                    let v = lib.books.get(&code).map_or(0, |b| b.offset) + d;
+                    changed |= set_offset(lib, &code, v);
+                }
+                Event::Action(code, "choose", _) => {
+                    if crate::bg::dialog(ui.ctx(), PICK_BOOK, || rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file()) {
+                        self.choosing = Some(code);
                     }
-                    ui.monospace(&b.code);
-                    ui.label(&b.name);
-                    let entry = lib.books.entry(b.code.clone()).or_default();
-                    changed |= widgets::num_stepper(ui, ("pdf_offset", &b.code), &mut entry.offset, -50, 50, &lang.tr("Lower"), &lang.tr("Raise")).on_hover_text(lang.tr("PDF page = printed page + offset")).changed();
-                    match &entry.path {
-                        Some(p) => {
-                            let name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                            if p.is_file() {
-                                ui.label(name).on_hover_text(p.display().to_string());
-                            } else {
-                                ui.colored_label(ui.visuals().error_fg_color, lang.tr_fmt("missing: {0}", &[&name])).on_hover_text(p.display().to_string());
-                            }
-                        }
-                        None => {
-                            ui.weak("—");
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        if widgets::button(ui, None, &lang.tr("Choose…"), Look::Secondary, 22.0).clicked() && crate::bg::dialog(ui.ctx(), PICK_BOOK, || rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file()) {
-                            self.choosing = Some(b.code.clone());
-                        }
-                        if entry.path.is_some() && widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 22.0).clicked() {
-                            entry.path = None;
+                }
+                Event::Action(code, "clear", _) => {
+                    if let Some(e) = lib.books.get_mut(&code) {
+                        if e.path.take().is_some() {
                             changed = true;
                         }
-                    });
-                    ui.end_row();
+                    }
                 }
-            });
-        });
+                _ => {}
+            }
+        }
         changed
     }
 
