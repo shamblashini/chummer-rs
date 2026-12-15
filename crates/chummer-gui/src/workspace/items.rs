@@ -445,6 +445,10 @@ impl CharacterView {
         };
         let mut details_changed = false;
         let mut close_details = false;
+        // Esc closes a menu first, not the details under it.
+        // (Last frame's too: the menu may have shut on this very key.)
+        let popup_prev = id.with("popup_prev");
+        let popup_was_open = ui.ctx().is_popup_open() || ui.ctx().data(|d| d.get_temp::<bool>(popup_prev)).unwrap_or(false);
         {
             // The states as copies: the details below change the character.
             let st = self.ws_inventory_states(lang, &added);
@@ -467,12 +471,14 @@ impl CharacterView {
             self.ws_gear.drops = drops;
         }
         // Esc closes the details (when no text box has the keys).
-        if selected.is_some() && focused && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if selected.is_some() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close_details = true;
         }
         if close_details {
             self.item_editor = None;
         }
+        let open_now = ui.ctx().is_popup_open();
+        ui.ctx().data_mut(|d| d.insert_temp(popup_prev, open_now));
         self.ws_gear.scroll_to = None;
         if tu.ui_contains_pointer() && tu.input(|i| i.pointer.any_pressed()) {
             self.ws_gear.focus_catalog = false;

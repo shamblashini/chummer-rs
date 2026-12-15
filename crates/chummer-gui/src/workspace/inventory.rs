@@ -465,9 +465,9 @@ impl Ctx<'_> {
         };
         let selectable = edit::is_item(el);
         let mut actions = Vec::new();
-        if selectable && el.name != "drug" {
-            actions.push(Action::new("edit", icons::PENCIL_SIMPLE, lang.tr("Edit")));
-        }
+        // No Edit: a click on the row opens its details. Every action is
+        // in the row's ⋯ menu only (no hover buttons repeating it).
+        let _ = selectable;
         // "Move to …" entries: the locations (top-level items), out of
         // the item it is in (nested items).
         let mut moves: Vec<(String, String)> = if !guid.is_empty() && edit::has_location(ch, &guid) {
@@ -483,7 +483,7 @@ impl Ctx<'_> {
             moves.push(("out".into(), lang.tr_fmt("Move out of {0}", &[&from])));
         }
         if !self.career && !moves.is_empty() {
-            actions.push(Action::new("more", icons::ARROWS_OUT_CARDINAL, lang.tr("Move…")).menu(moves.clone()));
+            actions.push(Action::new("more", icons::ARROWS_OUT_CARDINAL, lang.tr("Move…")).menu(moves.clone()).menu_only());
         }
         if !included && !guid.is_empty() {
             if self.career && tag != "lifestyle" && el.name != "drug" {
@@ -495,7 +495,7 @@ impl Ctx<'_> {
                 more.push(("source".into(), lang.tr("Open the sourcebook at this page")));
                 actions.push(Action::new("more", icons::DOTS_THREE, lang.tr("More")).menu(more));
             } else {
-                actions.push(Action::new("remove", icons::TRASH, lang.tr("Remove (also removes its improvements)")));
+                actions.push(Action::new("remove", icons::TRASH, lang.tr("Remove…")).menu_only());
             }
         }
         let rename = edit::custom_name_field(&tag).filter(|_| !guid.is_empty()).map(|f| {
@@ -664,7 +664,6 @@ impl CharacterView {
                 }
                 Event::Delete(k) => self.ws_ask_remove(sec, &k, lang),
                 Event::Action(k, id, choice) => match (id, choice) {
-                    ("edit", _) => self.ws_select_item(page, &k),
                     // Drugs go at once, as before (no refund).
                     ("remove", _) if sec.container == "drugs" => out.changed |= self.doc.set(Command::RemoveItem { container: "drugs".into(), guid: k }),
                     ("remove", _) => self.ws_ask_remove(sec, &k, lang),

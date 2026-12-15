@@ -1396,13 +1396,13 @@ fn gear_catalog_pick(h: &mut Harness, i: usize, search: &str) {
 }
 
 /// Click the inline Undo of the row showing the "Added" chip: left of
-/// Remove and the ⋯, at the right end of the actions column (where the
-/// footer's note ends).
+/// the ⋯, at the right end of the actions column (where the footer's
+/// note ends).
 fn click_inline_undo(h: &mut Harness) {
     let chip = h.find_text(&h.app.lang.tr("Added")).expect("the new row has the Added chip");
     let tail = h.find_text(&h.app.lang.tr("purchase value")).expect("the inventory's footer");
-    // ⋯ at the right end, Remove left of it, then Undo.
-    h.click_at(Pos2::new(tail.right() - 2.0 * (22.0 + 2.0) - 11.0, chip.center().y));
+    // ⋯ at the right end, then Undo.
+    h.click_at(Pos2::new(tail.right() - (22.0 + 2.0) - 11.0, chip.center().y));
     h.frames(2);
 }
 
@@ -1804,7 +1804,7 @@ fn workspace_inventory_row_menu_is_reachable() {
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(3);
-    let remove = h.app.lang.tr("Remove (also removes its improvements)");
+    let remove = h.app.lang.tr("Remove…");
     let menu_open = |h: &Harness| h.find_where(|t| t.contains(&remove)).is_some();
     assert!(!menu_open(&h));
     // The ⋯ of the Trode Patch row (not selected, not hovered): at the
@@ -1833,13 +1833,14 @@ fn workspace_inventory_row_menu_is_reachable() {
     h.frame(vec![button(false)]);
     h.frames(2);
     assert!(menu_open(&h), "right-click opens it: {:?}", h.on_screen());
-    // Edit selects the item.
-    let edit = h.app.lang.tr("Edit");
-    h.click_where("Edit in the menu", |t| t.ends_with(&format!("  {edit}")));
-    h.frames(2);
+    // The right-click also selected the row (its details open).
     let trode = gear_guid(&h, "Trode Patch");
-    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(trode.as_str()), "Edit selected the item");
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(trode.as_str()), "right-click selected the item");
+    assert!(h.find_where(|t| t.ends_with("  Edit")).is_none(), "no Edit entry: a click on the row opens it");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
     assert!(!menu_open(&h));
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(trode.as_str()), "Esc closed the menu only");
     // Shift+F10 opens it for the selected row.
     h.frame(vec![Event::PointerMoved(Pos2::new(5.0, 5.0))]);
     h.key(Key::F10, Modifiers::SHIFT);
