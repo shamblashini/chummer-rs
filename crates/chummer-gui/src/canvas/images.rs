@@ -117,9 +117,15 @@ pub fn decode_tiles(bytes: &[u8], tile: u32) -> Option<Vec<(egui::ColorImage, eg
         let mut x = 0;
         while x < w {
             let tw = tile.min(w - x);
-            let part = image::imageops::crop_imm(&rgba, x, y, tw, th).to_image();
+            // Row by row (a pixel at a time is slow on big pictures).
+            let raw = rgba.as_raw();
+            let mut part = Vec::with_capacity((tw * th * 4) as usize);
+            for row in y..y + th {
+                let at = ((row * w + x) * 4) as usize;
+                part.extend_from_slice(&raw[at..at + (tw * 4) as usize]);
+            }
             let uv = egui::Rect::from_min_max(egui::pos2(x as f32 / w as f32, y as f32 / h as f32), egui::pos2((x + tw) as f32 / w as f32, (y + th) as f32 / h as f32));
-            out.push((egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], part.as_raw()), uv));
+            out.push((egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &part), uv));
             x += tw;
         }
         y += th;

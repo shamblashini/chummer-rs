@@ -64,3 +64,24 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.chummer-map]
 opt-level = 2
+# Pictures (battle map grounds are 5000 pixels a side): decoding one took
+# 7 s unoptimised.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.adler2]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+# egui's colour conversion of a picture's pixels (3 s a 4096 tile unoptimised).
+[profile.dev.package.ecolor]
+opt-level = 3
+[profile.dev.package.epaint]
+opt-level = 2
