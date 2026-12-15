@@ -831,7 +831,7 @@ impl App {
                                         sources = true;
                                     }
                                     if widgets::nav_item(ui, false, icons::BOOKS, &self.lang.tr("Knowledge base"), None).on_hover_text(self.lang.tr("Definitions and rules from your books, and your house rules")).clicked() {
-                                        crate::knowledge_ui::request(crate::knowledge_ui::Request::Open);
+                                        crate::knowledge_ui::request(ui.ctx(), crate::knowledge_ui::Request::Open);
                                     }
                                 }
                                 DocKey::Campaign => {
@@ -1623,8 +1623,8 @@ impl App {
                 }
             }
             Target::Document(d) => self.ws_select(d),
-            Target::Knowledge(key) => crate::knowledge_ui::request(crate::knowledge_ui::Request::Show(key)),
-            Target::EditKnowledge(key) => crate::knowledge_ui::request(crate::knowledge_ui::Request::Edit(key)),
+            Target::Knowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Show(key)),
+            Target::EditKnowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Edit(key)),
             Target::Raise { raise, .. } => {
                 if let Some(i) = self.current() {
                     self.views[i].ws_raise(raise);
@@ -1699,8 +1699,8 @@ impl App {
             Cmd::Roster => self.ws_go(DocKey::Home, Section::Home),
             Cmd::CharacterSettings => self.show_settings = true,
             Cmd::Sourcebooks => self.show_sources = true,
-            Cmd::Knowledge => crate::knowledge_ui::request(crate::knowledge_ui::Request::Open),
-            Cmd::NewRule => crate::knowledge_ui::request(crate::knowledge_ui::Request::NewRule),
+            Cmd::Knowledge => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Open),
+            Cmd::NewRule => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::NewRule),
             Cmd::OnlineSettings => self.online.show_settings = true,
             Cmd::Preferences => self.ux.show_prefs = true,
             Cmd::UserFolder => self.open_user_data_folder(),

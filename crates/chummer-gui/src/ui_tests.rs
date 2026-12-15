@@ -346,6 +346,7 @@ impl Harness {
         self.close_all();
         let a = &mut self.app;
         (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+        a.show_knowledge = false;
         a.wizard = None;
         a.critter = None;
         a.home = None;
@@ -361,6 +362,7 @@ impl Harness {
     fn reset_windows(&mut self) {
         let a = &mut self.app;
         (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+        a.show_knowledge = false;
         a.ux.show_prefs = false;
         self.frame(Vec::new());
     }
@@ -1184,6 +1186,7 @@ fn tool_windows_and_dialogs() {
     sizes(&mut h, FRAMES);
     let a = &mut h.app;
     (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+        a.show_knowledge = false;
     a.online.show_settings = true;
     a.online.join = Some((String::new(), "Tester".into()));
     sizes(&mut h, FRAMES);
@@ -3659,6 +3662,11 @@ fn gm_knowledge_base_reaches_an_online_player() {
     let rule = Entry { key: key.clone(), kind: Kind::Rule, file: String::new(), record: String::new(), title: "Glimmer Rolls".into(), tags: vec![], book: String::new(), page: 0, original: None };
     crate::knowledge_ui::with_own(|s| s.write(rule, &Edit { title: "Glimmer Rolls".into(), tags: vec![], text: "Roll an invented glimmer die.".into() }).unwrap()).unwrap();
     let gm = gm_session(&h);
+    let campaign = gm.link().campaign.to_string();
+    // Nothing goes before the GM shares the base with the campaign.
+    h.frames(20);
+    assert!(gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| k.pack.is_none())), "not shared yet");
+    crate::knowledge_ui::set_shared(&campaign, true);
     frames_until(&mut h, "the pack on the server", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| k.pack.is_some())));
 
     // A player joins and gets it.
@@ -3671,7 +3679,6 @@ fn gm_knowledge_base_reaches_an_online_player() {
     };
     assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
     let mut hp = Harness::new(ThemeKind::Dark);
-    let campaign = gm.link().campaign.to_string();
     hp.app.online.joined.push(crate::online::JoinedCampaign { key: campaign.clone(), session: anna.clone(), gm: false });
     frames_until(&mut hp, "Anna's copy of the knowledge base", |_| crate::knowledge_ui::campaign_text(&campaign, &key).as_deref() == Some("Roll an invented glimmer die."));
 
@@ -3681,4 +3688,9 @@ fn gm_knowledge_base_reaches_an_online_player() {
     crate::knowledge_ui::record_for_test(chummer_core::knowledge::pack::Op::Edit { key: key.clone(), edit });
     frames_until(&mut h, "the change on the server", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| !k.ops.is_empty())));
     frames_until(&mut hp, "Anna's copy of the change", |_| crate::knowledge_ui::campaign_text(&campaign, &key).as_deref() == Some("Roll two invented glimmer dice."));
+
+    // The GM stops sharing: the server's copy goes, and so does Anna's.
+    crate::knowledge_ui::set_shared(&campaign, false);
+    frames_until(&mut h, "the server's copy cleared", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| k.pack.is_none())));
+    frames_until(&mut hp, "Anna's copy gone", |_| crate::knowledge_ui::campaign_text(&campaign, &key).is_none());
 }

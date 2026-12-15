@@ -1037,16 +1037,17 @@ impl App {
         self.show_sources = open;
         self.knowledge_sync.tick(ctx, &self.online.joined, &self.lang);
         // Asked from a book link's popup or the palette.
-        if let Some(r) = knowledge_ui::take_request() {
+        if let Some(r) = knowledge_ui::take_request(ctx) {
             self.show_knowledge = true;
             self.knowledge.handle(r);
         }
         let mut open = self.show_knowledge;
         if open {
             let engine = self.engine.clone();
+            let gm_campaigns: Vec<(String, String)> = self.online.joined.iter().filter(|j| j.gm).map(|j| (j.key.clone(), j.name())).collect();
             let mut pdf = None;
             workspace::dialog::window(ctx, "knowledge", &self.lang.tr("Knowledge base"), &mut open, egui::vec2(980.0, 640.0), true, |ui| {
-                pdf = self.knowledge.ui(ui, &self.lang, &engine, &self.pdfs);
+                pdf = self.knowledge.ui(ui, &self.lang, &engine, &self.pdfs, &gm_campaigns);
             });
             if let Some(r) = pdf {
                 pdf_ui::open(&self.pdfs, &r, &mut self.status);

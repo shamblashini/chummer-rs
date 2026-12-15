@@ -72,6 +72,17 @@ fn job(kind: &str, key: &str) -> String {
 /// that, send each change as an operation.
 fn gm_tick(ctx: &egui::Context, j: &JoinedCampaign, c: &mut Campaign, state: &KnowledgeState, lang: &chummer_core::lang::Language) {
     let session = &j.session;
+    // Sharing was turned off: the server's copy goes (once).
+    if crate::knowledge_ui::take_clear(&j.key) && state.pack.is_some() {
+        session.share_knowledge(KnowledgeRequest::Clear);
+        c.pack = None;
+        c.asked = None;
+        return;
+    }
+    // Nothing is sent unless the GM shares the base with this campaign.
+    if !crate::knowledge_ui::is_shared(&j.key) {
+        return;
+    }
     // The pack, once it is built.
     if let Some(built) = crate::bg::take::<Option<(BlobId, usize, u64)>>(&job("pack", &j.key)) {
         c.building = false;
@@ -85,8 +96,9 @@ fn gm_tick(ctx: &egui::Context, j: &JoinedCampaign, c: &mut Campaign, state: &Kn
     let (ops, total) = crate::knowledge_ui::ops_since(c.ops_seen);
     let stale = c.pack.is_some() && (crate::knowledge_ui::bulk() != c.bulk || ops.len() > OPS_PER_PACK);
     if (c.pack.is_none() || stale) && !c.building {
-        // Nothing of ours and nothing on the server: nothing to share.
-        if crate::knowledge_ui::counts().0 == 0 && state.pack.is_none() {
+        // An empty base never replaces what the server has (this may be
+        // another computer of the GM's, without their entries).
+        if crate::knowledge_ui::counts().0 == 0 {
             return;
         }
         c.building = true;

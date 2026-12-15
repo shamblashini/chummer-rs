@@ -24,6 +24,65 @@ use crate::workspace::{dialog, icons};
 // Shared state
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Sharing with campaigns
+// ---------------------------------------------------------------------------
+
+/// The campaigns (by key) the GM shares the own base with, kept in
+/// `knowledge-sharing.json` in the config folder. Sharing is the GM's
+/// choice per campaign; nothing is sent before it.
+fn sharing_path() -> Option<std::path::PathBuf> {
+    chummer_core::paths::config_root().map(|d| d.join("knowledge-sharing.json"))
+}
+
+#[derive(Default)]
+struct Sharing {
+    loaded: bool,
+    campaigns: std::collections::BTreeSet<String>,
+    /// Campaigns whose server copy is to be cleared.
+    clear: Vec<String>,
+}
+
+fn sharing() -> MutexGuard<'static, Sharing> {
+    static S: OnceLock<Mutex<Sharing>> = OnceLock::new();
+    let mut g = S.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if !g.loaded {
+        g.loaded = true;
+        g.campaigns = sharing_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    }
+    g
+}
+
+/// Whether the own base is shared with `campaign`.
+pub fn is_shared(campaign: &str) -> bool {
+    sharing().campaigns.contains(campaign)
+}
+
+/// Share the own base with `campaign`, or stop (its players then have
+/// none from this GM).
+pub fn set_shared(campaign: &str, on: bool) {
+    let mut g = sharing();
+    if on {
+        g.campaigns.insert(campaign.to_owned());
+        g.clear.retain(|c| c != campaign);
+    } else if g.campaigns.remove(campaign) {
+        g.clear.push(campaign.to_owned());
+    }
+    if let Some(p) = sharing_path() {
+        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+        let _ = std::fs::write(p, serde_json::to_vec(&g.campaigns).unwrap_or_default());
+    }
+}
+
+/// Whether the server's copy for `campaign` is to be cleared (sharing was
+/// turned off); taken once.
+pub fn take_clear(campaign: &str) -> bool {
+    let mut g = sharing();
+    let had = g.clear.iter().any(|c| c == campaign);
+    g.clear.retain(|c| c != campaign);
+    had
+}
+
 /// What a book link is a link to: a data record, or a saved item by its
 /// name (no record id at hand), or just the page.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -57,13 +116,14 @@ pub struct Found {
 }
 
 /// Asked from a popup or the palette; the app opens the window for it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum Request {
     Show(String),
     Edit(String),
     NewRule,
     /// Write the entry of an item that has none: (what, its page).
     NewItem(Find, Option<SourceRef>),
+    #[default]
     Open,
 }
 
@@ -75,7 +135,6 @@ struct Shared {
     /// Knowledge bases campaigns sent, by campaign.
     campaigns: Vec<(String, Store)>,
     cache: HashMap<(Find, String, i32), Option<Found>>,
-    request: Option<Request>,
     error: Option<String>,
     /// Bumped on every change (windows refresh their lists).
     generation: u64,
@@ -118,8 +177,10 @@ impl Shared {
         Ok(self.own.as_mut().expect("just opened"))
     }
 
+    /// The campaigns' bases first: a GM's house rule wins over a
+    /// player's own import of the same entry.
     fn stores(&self) -> impl Iterator<Item = (&Store, bool)> {
-        self.own.iter().map(|s| (s, true)).chain(self.campaigns.iter().map(|(_, s)| (s, false)))
+        self.campaigns.iter().map(|(_, s)| (s, false)).chain(self.own.iter().map(|s| (s, true)))
     }
 
     fn get(&self, key: &str) -> Option<Found> {
@@ -158,13 +219,16 @@ pub fn search(text: &str, limit: usize) -> Vec<(Hit, bool)> {
     out
 }
 
-/// Ask the app to open the Knowledge window for `r`.
-pub fn request(r: Request) {
-    shared().request = Some(r);
+const REQUEST: &str = "knowledge request";
+
+/// Ask the app (of `ctx`) to open the Knowledge window for `r`.
+pub fn request(ctx: &egui::Context, r: Request) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(REQUEST), r));
 }
 
-pub fn take_request() -> Option<Request> {
-    shared().request.take()
+/// What [`request`] asked for since the last call.
+pub fn take_request(ctx: &egui::Context) -> Option<Request> {
+    ctx.data_mut(|d| d.remove_temp::<Request>(egui::Id::new(REQUEST)))
 }
 
 pub fn generation() -> u64 {
@@ -282,7 +346,7 @@ pub fn book_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language,
                     ui.close();
                 }
                 if ui.button(lang.tr("Write the definition…")).clicked() {
-                    request(Request::NewItem(find.clone(), Some(r.clone())));
+                    request(ui.ctx(), Request::NewItem(find.clone(), Some(r.clone())));
                     ui.close();
                 }
             });
@@ -313,11 +377,11 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
             act = Some(CardAction::Pdf);
         }
         if f.own && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Ghost, 24.0).clicked() {
-            request(Request::Edit(f.view.entry.key.clone()));
+            request(ui.ctx(), Request::Edit(f.view.entry.key.clone()));
             ui.close();
         }
         if widgets::button(ui, Some(icons::BOOKS), &lang.tr("Knowledge base"), Look::Ghost, 24.0).clicked() {
-            request(Request::Show(f.view.entry.key.clone()));
+            request(ui.ctx(), Request::Show(f.view.entry.key.clone()));
             ui.close();
         }
     });
@@ -479,7 +543,7 @@ impl KnowledgeWindow {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary) -> Option<SourceRef> {
+    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary, gm_campaigns: &[(String, String)]) -> Option<SourceRef> {
         self.poll(lang);
         let mut open_pdf = None;
         let ws = crate::theme::ws(ui);
@@ -510,7 +574,17 @@ impl KnowledgeWindow {
         let (own, theirs) = counts();
         let yours = widgets::count(lang, own as i64, "{0} entry of yours", "{0} entries of yours");
         let theirs = widgets::count(lang, theirs as i64, "{0} from a campaign", "{0} from campaigns");
-        ui.label(RichText::new(format!("{yours} · {theirs}")).size(11.5).color(ws.muted));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{yours} · {theirs}")).size(11.5).color(ws.muted));
+            // The GM's campaigns online: share the base with their players.
+            for (key, name) in gm_campaigns {
+                let mut on = is_shared(key);
+                let tip = lang.tr("Its players can read your entries (not change them). They are sent through the campaign's server to its members only.");
+                if widgets::check(ui, &mut on, &lang.tr_fmt("Share with {0}", &[name])).on_hover_text(tip).changed() {
+                    set_shared(key, on);
+                }
+            }
+        });
         dialog::rule(ui);
 
         // The list (search hits, or everything by title) and the entry.

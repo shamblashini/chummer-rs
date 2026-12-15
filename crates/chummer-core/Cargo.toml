@@ -18,7 +18,7 @@ zip.workspace = true
 flate2.workspace = true
 dirs.workspace = true
 # The knowledge base (SQLite with full-text search); not in the servers.
-rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+rusqlite = { workspace = true, optional = true }
 
 [dev-dependencies]
 # An independent LZMA decoder to check .chum5lz files against.

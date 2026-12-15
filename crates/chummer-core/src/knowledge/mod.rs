@@ -35,7 +35,7 @@ pub fn default_path() -> Option<std::path::PathBuf> {
 pub enum Kind {
     /// A data record (a weapon, a spell, a quality ...).
     Item,
-    /// A rule ("Called shots", "Noise").
+    /// A rule (a game mechanic with a name of its own).
     Rule,
 }
 

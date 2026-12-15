@@ -358,7 +358,7 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
 // ---------------------------------------------------------------------------
 
 /// A name as words: lower case, letters and digits, without articles,
-/// and a plural `s` dropped ("Chemical Glands" = "chemical gland").
+/// and a plural `s` dropped ("Glow Widgets" = "glow widget").
 pub fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -406,14 +406,12 @@ fn strip_brackets(s: &str) -> String {
 }
 
 /// How well a heading names the item, best highest: (level, words).
-/// Level 3: the same words. 2: the heading is the name's start ("Colt
-/// Manhunter" for "Colt Manhunter A1", a maker's section for its
-/// models), or the name and one or two more words ("Flash-bang
-/// grenades").
-/// 1: two or more of the name's words in a row ("Drone Rack" for
-/// "Landing Drone Rack"; headings only, not run-ins), or the name less
-/// one word, of three or more ("Hidden Arm Slide" for "Hidden Gun Arm
-/// Slide").
+/// Level 3: the same words. 2: the heading is the name's start ("Glow
+/// Widget" for "Glow Widget Mk2", a maker's section for its models), or
+/// the name and one or two more words ("Glow Widget Lamps"). 1: two or
+/// more of the name's words in a row ("Widget Lamp" for "Glow Widget
+/// Lamp"; headings only, not run-ins), or the name less one word, of
+/// three or more ("Big Glow Lamp" for "Big Glow Widget Lamp").
 fn score(heading: &str, variants: &[Vec<String>], run_in: bool) -> Option<(u8, usize)> {
     let t = heading.trim().trim_end_matches([':', '.', '—', '–', '-']).trim();
     let mut hs = vec![words(t), words(&strip_brackets(t))];
@@ -443,7 +441,7 @@ fn score(heading: &str, variants: &[Vec<String>], run_in: bool) -> Option<(u8, u
 }
 
 /// Word lists that are the same, allowing one wrong letter in long
-/// words (a typo in the book: "Techomancer").
+/// words (a typo in the book: "Wodgetry" for "Widgetry").
 fn same_words(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y || (x.chars().count() >= 7 && y.chars().count() >= 7 && near_word(x, y)))
 }
@@ -808,7 +806,7 @@ fn join(rows: &[(String, Brk)]) -> String {
                         out.push(BREAK);
                     }
                 } else if !out.ends_with(['/', '—']) {
-                    // "weapon/" + "object", "anything—" + "it": no space.
+                    // "and/" + "or", "this—" + "that": no space.
                     out.push(' ');
                 }
                 out.push_str(&t);
@@ -884,7 +882,7 @@ pub fn finish(text: &str, vocab: &Vocab) -> String {
         let hyphened = vocab.count(&format!("{b}-{a}"));
         let keep = if joined == 0 && hyphened == 0 { keeps_hyphen(&b, &a) } else { hyphened > joined };
         if joined == 0 && hyphened == 0 && matches!(a.to_lowercase().as_str(), "or" | "and" | "nor" | "to") && after[a.len()..].starts_with(' ') {
-            // "contact- or inhalation-vectored": a hyphen left hanging.
+            // "pre- or post-processing": a hyphen left hanging.
             out.push_str("- ");
         } else if keep {
             out.push('-');
@@ -896,7 +894,7 @@ pub fn finish(text: &str, vocab: &Vocab) -> String {
 }
 
 /// Whether a book lost its "fi" and "fl" ligatures (its fonts map them
-/// to the second letter: "signiicant", "loat"): many of its words are
+/// to the second letter: "ield" for "field", "lag" for "flag"): many of its words are
 /// unknown elsewhere but known with an `f` put back. `own` is the book's
 /// words, `others` those of other books.
 pub fn lost_ligatures(own: &Vocab, others: &Vocab) -> bool {
