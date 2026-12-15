@@ -135,10 +135,12 @@ pub enum UserDir {
     Backups,
     Crashes,
     Recovery,
+    /// Images of boards and maps, named by their hash.
+    Images,
 }
 
 impl UserDir {
-    pub const ALL: [UserDir; 8] = [UserDir::Campaigns, UserDir::CustomData, UserDir::Sheets, UserDir::Kits, UserDir::Settings, UserDir::Backups, UserDir::Crashes, UserDir::Recovery];
+    pub const ALL: [UserDir; 9] = [UserDir::Campaigns, UserDir::CustomData, UserDir::Sheets, UserDir::Kits, UserDir::Settings, UserDir::Backups, UserDir::Crashes, UserDir::Recovery, UserDir::Images];
 
     pub fn folder(self) -> &'static str {
         match self {
@@ -150,12 +152,13 @@ impl UserDir {
             UserDir::Backups => "backups",
             UserDir::Crashes => "crashes",
             UserDir::Recovery => "recovery",
+            UserDir::Images => "images",
         }
     }
 
     pub fn root(self) -> Root {
         match self {
-            UserDir::Campaigns | UserDir::CustomData | UserDir::Sheets | UserDir::Kits => Root::Data,
+            UserDir::Campaigns | UserDir::CustomData | UserDir::Sheets | UserDir::Kits | UserDir::Images => Root::Data,
             UserDir::Settings => Root::Config,
             UserDir::Backups | UserDir::Crashes | UserDir::Recovery => Root::State,
         }
@@ -172,6 +175,7 @@ impl UserDir {
             UserDir::Backups => "Backups",
             UserDir::Crashes => "Crash logs",
             UserDir::Recovery => "Recovery",
+            UserDir::Images => "Board and map images",
         }
     }
 
@@ -232,7 +236,7 @@ impl UserDir {
                  When chummer-rs closes unexpectedly it writes a crash-<time>-<pid>.log\n\
                  file here. Please attach the newest one to a bug report.\n"
             }
-            UserDir::Recovery => return None,
+            UserDir::Recovery | UserDir::Images => return None,
         })
     }
 }

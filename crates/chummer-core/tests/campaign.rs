@@ -269,3 +269,16 @@ fn npc_from_a_kit() {
     let ch = campaign::kit_npc(&engine, "Human", &kit.to_xml_string(), "Street Sam", &priority).unwrap();
     assert_eq!(ch.field("settings"), karma[0].key(), "not a karma build: the first karma preset");
 }
+
+/// Boards are saved as entries of their own and load back as they were.
+#[test]
+fn scenes_are_saved_with_the_campaign() {
+    use chummer_core::campaign::scene::{Author, Kind, Layer, Object, Rgba, Scene, SceneCmd, SceneKind};
+    let mut c = Campaign::new("Boards");
+    let mut s = Scene::new("Leads", SceneKind::Board);
+    s.apply(&SceneCmd::Add { object: Object::new(Layer::Objects, 10.0, 20.0, 200.0, 120.0, Kind::Note { text: "Who hired Ghost?".into(), color: Rgba::NOTES[1] }), index: None }, Author::Gm).unwrap();
+    c.scenes.push(s);
+    c.scenes.push(Scene::new("Warehouse", SceneKind::Battle));
+    let back = Campaign::from_bytes(&c.to_bytes()).unwrap();
+    assert_eq!(back.scenes, c.scenes);
+}

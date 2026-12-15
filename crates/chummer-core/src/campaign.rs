@@ -44,6 +44,7 @@
 pub mod boosts;
 pub mod damage;
 pub mod initiative;
+pub mod scene;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -87,7 +88,7 @@ pub const EXTENSION: &str = "chummercampaign";
 /// 128 bits from the process's randomly keyed hasher, the clock and a
 /// counter. Not for secrets (invite tokens come from chummer-net's OS
 /// random source), but unique enough for ids.
-fn random16() -> [u8; 16] {
+pub(crate) fn random16() -> [u8; 16] {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -175,6 +176,10 @@ macro_rules! id16 {
 id16!(
     /// A campaign; the same form as `chummer_net::invite::CampaignId`.
     CampaignId
+);
+id16!(
+    /// A board, battle scene or other canvas of a campaign ([`scene`]).
+    SceneId
 );
 id16!(
     /// A member of a campaign (one character). Stable for the member's
@@ -404,6 +409,10 @@ pub struct Campaign {
     pub settings_required: bool,
     /// The authority server the campaign runs on, once it is online.
     pub server: Option<ServerLink>,
+    /// Boards and battle scenes ([`scene`]); in the container as
+    /// `scenes/<id>.json`, their pictures in the image store ([`crate::blob`]).
+    #[serde(default)]
+    pub scenes: Vec<scene::Scene>,
 }
 
 /// Where an online campaign runs: its authority server and its id there.
@@ -561,6 +570,23 @@ impl Campaign {
                 c.insert("entry".into(), entry.into());
             }
         }
+        // Scenes as entries of their own (a board's drawings can be long).
+        if let Some(scenes) = doc.as_object_mut().and_then(|d| d.remove("scenes")).and_then(|s| match s {
+            serde_json::Value::Array(v) => Some(v),
+            _ => None,
+        }) {
+            let mut index = Vec::new();
+            for s in scenes {
+                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                let entry = format!("scenes/{id}.json");
+                a.put(entry.clone(), serde_json::to_vec(&s).expect("scenes serialise"));
+                index.push(serde_json::Value::String(entry));
+            }
+            doc["scene_entries"] = serde_json::Value::Array(index);
+        }
         a.put(CAMPAIGN_ENTRY, serde_json::to_vec_pretty(&doc).expect("campaigns serialise"));
         a.manifest.created = if self.created.is_empty() || self.created.ends_with('Z') { self.created.clone() } else { format!("{}Z", self.created) };
         a.manifest.extra.insert("summary".into(), serde_json::json!({ "name": self.name, "members": self.members.len() }));
@@ -595,6 +621,14 @@ impl Campaign {
         };
         let text = a.text(CAMPAIGN_ENTRY)?.ok_or_else(|| ContainerError::Corrupt(format!("{CAMPAIGN_ENTRY} is missing")))?;
         let mut doc: serde_json::Value = serde_json::from_str(text)?;
+        if let Some(entries) = doc.as_object_mut().and_then(|d| d.remove("scene_entries")) {
+            let mut scenes = Vec::new();
+            for e in entries.as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
+                let raw = a.text(e)?.ok_or_else(|| ContainerError::Corrupt(format!("{e} is missing")))?;
+                scenes.push(serde_json::from_str::<serde_json::Value>(raw)?);
+            }
+            doc["scenes"] = serde_json::Value::Array(scenes);
+        }
         if let Some(members) = doc.get_mut("members").and_then(|m| m.as_array_mut()) {
             for m in members {
                 let Some(c) = m.get_mut("character").and_then(|c| c.as_object_mut()) else { continue };
