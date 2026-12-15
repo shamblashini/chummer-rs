@@ -31,6 +31,7 @@ mod lang_notice;
 mod online;
 mod pdf_ui;
 mod knowledge_ui;
+mod knowledge_sync;
 mod prefs;
 mod relationships_ui;
 mod play_ui;
@@ -111,6 +112,8 @@ struct App {
     /// The Knowledge window (definitions and rules).
     show_knowledge: bool,
     knowledge: knowledge_ui::KnowledgeWindow,
+    /// The knowledge base between the GM and the campaigns' players.
+    knowledge_sync: knowledge_sync::KnowledgeSync,
     show_settings: bool,
     show_initiative: bool,
     show_print: bool,
@@ -176,6 +179,7 @@ impl App {
             show_sources: false,
             show_knowledge: false,
             knowledge: Default::default(),
+            knowledge_sync: Default::default(),
             show_settings: false,
             show_initiative: false,
             show_print: false,
@@ -1031,6 +1035,7 @@ impl App {
             });
         }
         self.show_sources = open;
+        self.knowledge_sync.tick(ctx, &self.online.joined, &self.lang);
         // Asked from a book link's popup or the palette.
         if let Some(r) = knowledge_ui::take_request() {
             self.show_knowledge = true;

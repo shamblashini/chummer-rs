@@ -79,6 +79,12 @@ struct Shared {
     error: Option<String>,
     /// Bumped on every change (windows refresh their lists).
     generation: u64,
+    /// The user's changes to the own base, in order, for the campaigns
+    /// it is shared with (see `knowledge_sync`).
+    ops: Vec<knowledge::pack::Op>,
+    /// Bumped when the own base changed in bulk (an import): campaigns
+    /// get a new pack instead of operations.
+    bulk: u64,
 }
 
 fn shared() -> MutexGuard<'static, Shared> {
@@ -179,8 +185,28 @@ pub fn with_own<R>(f: impl FnOnce(&mut Store) -> R) -> Result<R, String> {
     Ok(r)
 }
 
+/// Record a change to the own base for the campaigns it is shared with.
+fn record(op: knowledge::pack::Op) {
+    shared().ops.push(op);
+}
+
+#[cfg(test)]
+pub fn record_for_test(op: knowledge::pack::Op) {
+    record(op);
+}
+
+/// The changes to the own base from `from` on, and how many there are.
+pub fn ops_since(from: usize) -> (Vec<knowledge::pack::Op>, usize) {
+    let g = shared();
+    (g.ops.get(from..).map(<[_]>::to_vec).unwrap_or_default(), g.ops.len())
+}
+
+/// Changes in bulk so far (see `Shared::bulk`).
+pub fn bulk() -> u64 {
+    shared().bulk
+}
+
 /// Put in (or replace) the knowledge base a campaign sent.
-#[expect(dead_code, reason = "campaign sync puts it in")]
 pub fn set_campaign(campaign: &str, views: &[View]) -> Result<(), String> {
     let mut store = Store::memory().map_err(|e| e.to_string())?;
     store.replace_all(views).map_err(|e| e.to_string())?;
@@ -193,8 +219,13 @@ pub fn set_campaign(campaign: &str, views: &[View]) -> Result<(), String> {
     Ok(())
 }
 
+/// The text of `key` in the knowledge base `campaign` sent (tests).
+#[cfg(test)]
+pub fn campaign_text(campaign: &str, key: &str) -> Option<String> {
+    shared().campaigns.iter().find(|(c, _)| c == campaign).and_then(|(_, s)| s.get(key)).map(|v| v.text().to_owned())
+}
+
 /// Every entry of the own base (to send to a campaign).
-#[expect(dead_code, reason = "campaign sync sends it")]
 pub fn own_entries() -> Vec<View> {
     shared().own.as_ref().map(Store::all).unwrap_or_default()
 }
@@ -559,6 +590,9 @@ impl KnowledgeWindow {
                 dialog::warning(ui, q);
                 if dialog::button(ui, &lang.tr(if delete { "Delete" } else { "Revert" }), true).clicked() {
                     let r = with_own(|s| if delete { s.delete(&key) } else { s.revert(&key) });
+                    if matches!(r, Ok(Ok(()))) {
+                        record(if delete { knowledge::pack::Op::Delete { key: key.clone() } } else { knowledge::pack::Op::Revert { key: key.clone() } });
+                    }
                     self.report(r.and_then(|r| r.map_err(|e| e.to_string())));
                     self.confirm = None;
                     if delete {
@@ -642,6 +676,11 @@ impl KnowledgeWindow {
             });
             match r {
                 Ok(Ok(key)) => {
+                    // For the campaigns the base is shared with.
+                    if let Some(f) = get(&key) {
+                        let edit = f.view.edit.clone().unwrap_or(edit);
+                        record(if f.view.written() { knowledge::pack::Op::Write { entry: f.view.entry.clone(), edit } } else { knowledge::pack::Op::Edit { key: key.clone(), edit } });
+                    }
                     self.selected = Some(key);
                     self.message = Some((lang.tr("Saved."), false));
                 }
@@ -705,6 +744,7 @@ impl KnowledgeWindow {
                 g.own = Store::open(&p).ok();
             }
             g.changed();
+            g.bulk += 1;
             drop(g);
             self.message = Some(match rep.error {
                 Some(e) => (e, true),

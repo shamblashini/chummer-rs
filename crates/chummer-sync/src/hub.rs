@@ -30,6 +30,7 @@ use crate::authority::{Authority, SnapshotJob, FORMAT_BYTES};
 use crate::history::{History, SNAPSHOT_EVERY};
 use crate::journal::Journal;
 use crate::lockwatch::{self, Guard};
+use crate::knowledge::KnowledgeStore;
 use crate::scenes::{SceneStore, ScenesReply};
 use crate::msg::{self, AdminReply, AdminRequest, CharacterId, ClientMessage, DecodeError, HistoryEntry, HistoryPage, ServerMessage, TableRoll, VersionNotice};
 
@@ -117,6 +118,9 @@ pub struct CampaignHub {
     blobs: chummer_core::blob::Store,
     /// Tokens for the picture routes: device and expiry (Unix seconds).
     blob_tokens: Mutex<HashMap<String, (EndpointId, u64)>>,
+    /// The GM's knowledge base for the members (`knowledge.json`; the
+    /// pack is a blob).
+    knowledge: Mutex<KnowledgeStore>,
 }
 
 impl std::fmt::Debug for CampaignHub {
@@ -186,6 +190,7 @@ impl CampaignHub {
             scenes: Mutex::new(SceneStore::open(&dir.join("scenes"))),
             blobs: chummer_core::blob::Store::new(dir.join("blobs")),
             blob_tokens: Mutex::default(),
+            knowledge: Mutex::new(KnowledgeStore::open(&dir.join("knowledge.json"))),
         }
     }
 
@@ -359,6 +364,10 @@ impl CampaignHub {
                 if !updates.is_empty() {
                     msgs.push(ServerMessage::Scenes(ScenesReply { updates, ..Default::default() }));
                 }
+                // Members only: no role, no knowledge base.
+                if let Some(k) = self.knowledge().outgoing(peer) {
+                    msgs.push(ServerMessage::Knowledge(k));
+                }
             }
             for m in msgs {
                 let payload = msg::encode(&m);
@@ -443,6 +452,7 @@ impl CampaignHub {
                 self.register(caller);
                 // Its boards come whole (it may have missed changes).
                 self.scenes().forget(&peer);
+                self.knowledge().forget(&peer);
                 // What else it was not sent (rolls, chat, the GM's view)
                 // follows as pushes.
                 notify.push(peer);
@@ -517,6 +527,21 @@ impl CampaignHub {
                 }
                 (Some(ServerMessage::Admin(AdminReply::Done)), Vec::new())
             }
+            ClientMessage::Knowledge { id, req } => {
+                if self.authority().role(&peer) != Some(Role::Gm) {
+                    return (Some(ServerMessage::Error("only the GM shares a knowledge base".into())), Vec::new());
+                }
+                let mut k = self.knowledge();
+                match k.apply(id, req, |b| self.blobs.has(b)) {
+                    Ok(changed) => {
+                        let state = k.state().clone();
+                        drop(k);
+                        let notify = if changed { self.online() } else { Vec::new() };
+                        (Some(ServerMessage::Knowledge(state)), notify)
+                    }
+                    Err(e) => (Some(ServerMessage::Error(e)), Vec::new()),
+                }
+            }
             ClientMessage::BlobToken => {
                 let token: String = chummer_net::keys::random32().iter().map(|b| format!("{b:02x}")).collect();
                 let expires = now_secs() + BLOB_TOKEN_SECS;
@@ -527,6 +552,10 @@ impl CampaignHub {
                 (Some(ServerMessage::BlobToken { token, expires }), Vec::new())
             }
         }
+    }
+
+    pub fn knowledge(&self) -> Guard<'_, KnowledgeStore> {
+        lockwatch::lock(&self.knowledge, "knowledge")
     }
 
     pub fn scenes(&self) -> Guard<'_, SceneStore> {
@@ -547,7 +576,7 @@ impl CampaignHub {
     /// shown in the boards they see.
     pub fn blob_get(&self, token: &str, id: &chummer_core::blob::BlobId) -> Result<Vec<u8>, BlobRefusal> {
         let (_, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
-        if role != Role::Gm && !self.scenes().may_fetch(role, id) {
+        if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) {
             return Err(BlobRefusal::NotFound);
         }
         self.blobs.get(id).ok_or(BlobRefusal::NotFound)

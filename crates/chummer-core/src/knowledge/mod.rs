@@ -10,6 +10,7 @@
 //! GM's change is an [`Edit`] kept apart from it, so the app can show the
 //! original next to the edit ([`diff`]) and take the edit back.
 
+pub mod pack;
 pub mod pdf;
 
 #[cfg(feature = "knowledge")]
@@ -38,6 +39,7 @@ pub enum Kind {
     Rule,
 }
 
+#[cfg_attr(not(feature = "knowledge"), allow(dead_code))]
 impl Kind {
     fn code(self) -> i64 {
         match self {
@@ -99,7 +101,7 @@ pub struct Edit {
 }
 
 /// An entry as shown: the original and the GM's edit, if any.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     pub entry: Entry,
     pub edit: Option<Edit>,

@@ -58,7 +58,8 @@ use serde::{Deserialize, Serialize};
 /// invite's member key in `Join`, no mail), chat, roll requests, the GM's
 /// administration, history. 9: boards and battle scenes
 /// ([`ClientMessage::Scenes`]), picture downloads ([`ClientMessage::BlobToken`]).
-pub const SYNC_VERSION: u8 = 9;
+/// 10: the campaign's knowledge base ([`ClientMessage::Knowledge`]).
+pub const SYNC_VERSION: u8 = 10;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -412,6 +413,9 @@ pub enum ClientMessage {
     BlobToken,
     /// A ping on a scene (sent on to who sees it; answered with `Admin(Done)`).
     Ping(crate::scenes::Ping),
+    /// The GM's knowledge base for the campaign (GMs only; answered with
+    /// [`ServerMessage::Knowledge`]).
+    Knowledge { id: u64, req: crate::knowledge::KnowledgeRequest },
 }
 
 /// What a member posts to the chat.
@@ -626,6 +630,8 @@ pub enum ServerMessage {
     BlobToken { token: String, expires: u64 },
     /// Someone pinged a scene this member sees.
     Ping(crate::scenes::Ping),
+    /// The campaign's knowledge base: its pack and the GM's changes since.
+    Knowledge(crate::knowledge::KnowledgeState),
 }
 
 #[derive(Debug, thiserror::Error)]

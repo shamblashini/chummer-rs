@@ -3645,3 +3645,40 @@ fn knowledge_base_palette_window_and_book_link() {
     assert_eq!(hits[0].0.title, "Sparkle Checks");
     assert!(h.find_where(|t| t.contains("invented dice per sparkle")).is_some(), "the new entry is shown: {:?}", h.on_screen());
 }
+
+/// Online: the GM's knowledge base reaches a player of the campaign (the
+/// pack, then a change as an operation), read-only on their side. The
+/// text is invented.
+#[test]
+fn gm_knowledge_base_reaches_an_online_player() {
+    use chummer_core::knowledge::{rule_key, Edit, Entry, Kind};
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let mut h = Harness::new(ThemeKind::Dark);
+    let (_file, _server) = online_campaign(&mut h);
+    let key = rule_key("synced-test-rule");
+    let rule = Entry { key: key.clone(), kind: Kind::Rule, file: String::new(), record: String::new(), title: "Glimmer Rolls".into(), tags: vec![], book: String::new(), page: 0, original: None };
+    crate::knowledge_ui::with_own(|s| s.write(rule, &Edit { title: "Glimmer Rolls".into(), tags: vec![], text: "Roll an invented glimmer die.".into() }).unwrap()).unwrap();
+    let gm = gm_session(&h);
+    frames_until(&mut h, "the pack on the server", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| k.pack.is_some())));
+
+    // A player joins and gets it.
+    let rt = h.app.online.handle();
+    let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+    let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+    let anna = {
+        let _g = rt.enter();
+        chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+    };
+    assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+    let mut hp = Harness::new(ThemeKind::Dark);
+    let campaign = gm.link().campaign.to_string();
+    hp.app.online.joined.push(crate::online::JoinedCampaign { key: campaign.clone(), session: anna.clone(), gm: false });
+    frames_until(&mut hp, "Anna's copy of the knowledge base", |_| crate::knowledge_ui::campaign_text(&campaign, &key).as_deref() == Some("Roll an invented glimmer die."));
+
+    // The GM changes it: the change goes as an operation and reaches Anna.
+    let edit = Edit { title: "Glimmer Rolls".into(), tags: vec![], text: "Roll two invented glimmer dice.".into() };
+    crate::knowledge_ui::with_own(|s| s.set_edit(&key, &edit).unwrap()).unwrap();
+    crate::knowledge_ui::record_for_test(chummer_core::knowledge::pack::Op::Edit { key: key.clone(), edit });
+    frames_until(&mut h, "the change on the server", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| !k.ops.is_empty())));
+    frames_until(&mut hp, "Anna's copy of the change", |_| crate::knowledge_ui::campaign_text(&campaign, &key).as_deref() == Some("Roll two invented glimmer dice."));
+}

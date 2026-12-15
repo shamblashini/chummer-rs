@@ -125,6 +125,8 @@ pub enum Event {
     Scenes,
     /// Someone pinged a scene ([`Replica::pings`]).
     Ping,
+    /// The campaign's knowledge base changed ([`Replica::knowledge`]).
+    Knowledge,
 }
 
 struct Copy {
@@ -181,6 +183,11 @@ pub struct Replica {
     scenes: crate::scenes::SceneCopies,
     /// Pings received, newest last, with when (Unix ms; not saved).
     pings: VecDeque<(crate::scenes::Ping, i64)>,
+    /// The campaign's knowledge base, as last sent (not saved: sent again
+    /// on joining).
+    knowledge: Option<crate::knowledge::KnowledgeState>,
+    /// The GM's knowledge-base changes for the server (not saved).
+    knowledge_outbox: Vec<(u64, crate::knowledge::KnowledgeRequest)>,
 }
 
 impl std::fmt::Debug for Replica {
@@ -219,6 +226,8 @@ impl Replica {
             history: BTreeMap::new(),
             scenes: Default::default(),
             pings: VecDeque::new(),
+            knowledge: None,
+            knowledge_outbox: Vec::new(),
         }
     }
 
@@ -331,6 +340,30 @@ impl Replica {
         self.roll_outbox.push(PendingRoll { report: report.clone(), mailed: false });
         self.rolls_rev += 1;
         report
+    }
+
+    // ----- the knowledge base -----
+
+    /// The campaign's knowledge base as the server last sent it.
+    pub fn knowledge(&self) -> Option<&crate::knowledge::KnowledgeState> {
+        self.knowledge.as_ref()
+    }
+
+    /// The GM's changes waiting for the server.
+    pub fn knowledge_outbox(&self) -> &[(u64, crate::knowledge::KnowledgeRequest)] {
+        &self.knowledge_outbox
+    }
+
+    /// Queue a request (with a new id: the server takes it once).
+    pub fn queue_knowledge(&mut self, req: crate::knowledge::KnowledgeRequest) {
+        let r = chummer_net::keys::random32();
+        let id = u64::from_le_bytes(r[..8].try_into().expect("8 bytes"));
+        self.knowledge_outbox.push((id, req));
+    }
+
+    /// The request `id` reached the server.
+    pub(crate) fn knowledge_sent(&mut self, id: u64) {
+        self.knowledge_outbox.retain(|(i, _)| *i != id);
     }
 
     // ----- boards -----
@@ -692,6 +725,10 @@ impl Replica {
                 ev
             }
             ServerMessage::BlobToken { .. } => Vec::new(),
+            ServerMessage::Knowledge(k) => {
+                self.knowledge = Some(k);
+                vec![Event::Knowledge]
+            }
             ServerMessage::Ping(p) => {
                 self.pings.push_back((p, (self.clock)()));
                 while self.pings.len() > 32 {
@@ -964,6 +1001,8 @@ impl Replica {
             history: BTreeMap::new(),
             scenes: f.scenes,
             pings: VecDeque::new(),
+            knowledge: None,
+            knowledge_outbox: Vec::new(),
         })
     }
 

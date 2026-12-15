@@ -96,6 +96,11 @@ impl BlobSync {
         });
     }
 
+    /// Whether `id` is known to be on the server (checked or uploaded).
+    pub fn on_server(&self, id: &BlobId) -> bool {
+        self.state.lock().expect("blob sync").on_server.contains(id)
+    }
+
     async fn token(&self, session: &PlayerSession) -> Result<String, String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         if let Some((t, exp)) = self.state.lock().expect("blob sync").token.clone() {

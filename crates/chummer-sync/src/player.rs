@@ -366,6 +366,12 @@ impl PlayerSession {
         p
     }
 
+    /// Send the GM's knowledge base (or changes to it) to the server.
+    pub fn share_knowledge(&self, req: crate::knowledge::KnowledgeRequest) {
+        self.replica().queue_knowledge(req);
+        self.inner.flush.notify_one();
+    }
+
     /// Change the boards (queued for the server, shown at once).
     pub fn edit_scenes<R>(&self, f: impl FnOnce(&mut crate::scenes::SceneCopies) -> R) -> R {
         let r = f(self.replica().scenes_mut());
@@ -784,6 +790,14 @@ impl PlayerSession {
         let ops = self.replica().scenes().outbox().to_vec();
         if !ops.is_empty() {
             let reply = self.request(conn, &ClientMessage::Scenes(ops)).await?;
+            let _ = self.handle(reply);
+        }
+        // The GM's knowledge base, in order.
+        let reqs = self.replica().knowledge_outbox().to_vec();
+        for (id, req) in reqs {
+            let reply = self.request(conn, &ClientMessage::Knowledge { id, req }).await?;
+            // Taken or refused, it is not sent again (a refusal shows).
+            self.replica().knowledge_sent(id);
             let _ = self.handle(reply);
         }
         let posts: Vec<ChatPost> = self.replica().chat_outbox().to_vec();
