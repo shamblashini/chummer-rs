@@ -6,6 +6,7 @@ mod app_io;
 mod backups;
 mod bg;
 mod browser;
+mod canvas;
 mod clipboard_keys;
 mod campaign_ui;
 mod career_ui;
@@ -784,7 +785,8 @@ impl App {
                 self.undo();
             }
         }
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        // Pictures are the canvas's (boards take them where they are dropped).
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).filter(|p| !canvas::images::is_picture(p)).collect());
         for p in dropped {
             self.open(&p);
         }

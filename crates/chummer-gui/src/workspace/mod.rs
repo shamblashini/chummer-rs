@@ -240,7 +240,7 @@ pub struct GmTabs(pub Vec<crate::gm_screen::drawer::GmPage>);
 impl Default for GmTabs {
     fn default() -> Self {
         use crate::gm_screen::drawer::GmPage;
-        GmTabs(vec![GmPage::Table, GmPage::Encounter, GmPage::Players])
+        GmTabs(vec![GmPage::Table, GmPage::Encounter, GmPage::Boards, GmPage::Players])
     }
 }
 

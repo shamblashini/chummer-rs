@@ -3192,6 +3192,7 @@ fn campaign_default_preset_starts_the_wizards() {
 }
 
 // GUI frame times for the performance suite (ignored here).
+mod boards;
 mod perf;
 mod raster;
 mod shots;

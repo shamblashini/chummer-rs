@@ -1,0 +1,1356 @@
+//! The canvas: a plane you pan and zoom, with a scene's objects on it.
+//! Boards use it now; battle scenes and the city map build on it.
+//!
+//! The canvas changes a scene only through [`SceneCmd`]s ([`Canvas::ui`]
+//! returns the ones it applied, for saving and sending). Undo applies the
+//! commands each change returned, so it only takes back this user's own
+//! changes.
+
+pub mod camera;
+pub mod draw;
+pub mod images;
+
+use chummer_core::campaign::scene::{Author, Kind, Layer, Meta, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind, Visibility};
+use chummer_core::lang::Language;
+use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+
+use self::camera::{Camera, World};
+use self::images::Images;
+use crate::theme;
+use crate::workspace::icons;
+use crate::workspace::widgets;
+
+/// The prefix of objects copied to the clipboard (as JSON after it).
+const CLIP_MARK: &str = "chummer-rs-board:";
+/// How far a press may move and still be a click, in points.
+const CLICK_SLOP: f32 = 4.0;
+/// Size of a resize handle, in points.
+const HANDLE: f32 = 9.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tool {
+    Select,
+    Hand,
+    Note,
+    Text,
+    Rect,
+    Ellipse,
+    Arrow,
+    Pen,
+}
+
+impl Tool {
+    pub const BOARD: [Tool; 8] = [Tool::Select, Tool::Hand, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen];
+
+    /// English; goes through `lang.tr`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Hand => "Pan",
+            Tool::Note => "Note",
+            Tool::Text => "Text",
+            Tool::Rect => "Rectangle",
+            Tool::Ellipse => "Ellipse",
+            Tool::Arrow => "Arrow",
+            Tool::Pen => "Pen",
+        }
+    }
+
+    pub fn key(self) -> Key {
+        match self {
+            Tool::Select => Key::V,
+            Tool::Hand => Key::H,
+            Tool::Note => Key::N,
+            Tool::Text => Key::T,
+            Tool::Rect => Key::R,
+            Tool::Ellipse => Key::O,
+            Tool::Arrow => Key::A,
+            Tool::Pen => Key::P,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tool::Select => icons::CURSOR,
+            Tool::Hand => icons::HAND,
+            Tool::Note => icons::NOTE,
+            Tool::Text => icons::TEXT_T,
+            Tool::Rect => icons::RECTANGLE,
+            Tool::Ellipse => icons::CIRCLE,
+            Tool::Arrow => icons::ARROW_UP_RIGHT,
+            Tool::Pen => icons::PENCIL_SIMPLE,
+        }
+    }
+}
+
+/// The colours the property bar offers for text, lines and shapes
+/// (transparent = the theme's text colour).
+pub const INKS: [Rgba; 8] = [Rgba::TRANSPARENT, Rgba::rgb(230, 80, 80), Rgba::rgb(240, 160, 60), Rgba::rgb(230, 210, 70), Rgba::rgb(90, 190, 110), Rgba::rgb(80, 160, 240), Rgba::rgb(170, 110, 230), Rgba::rgb(140, 140, 140)];
+
+enum Drag {
+    Pan,
+    Move { ids: Vec<ObjectId>, start: World, now: World },
+    Resize { handle: usize, orig: Box<Object>, now: Box<Object> },
+    Marquee { start: Pos2, now: Pos2 },
+    Create { tool: Tool, start: World, now: World },
+    Pen { points: Vec<World> },
+}
+
+struct Edit {
+    id: ObjectId,
+    text: String,
+    /// Made by this edit: an empty one is taken out again.
+    new: bool,
+    focused: bool,
+}
+
+/// What a frame of the canvas did.
+#[derive(Default)]
+pub struct Out {
+    /// The commands applied to the scene, in order.
+    pub applied: Vec<SceneCmd>,
+    /// A message for the status bar.
+    pub status: Option<(String, bool)>,
+}
+
+/// One canvas's view and editing state (the scene itself is the caller's).
+pub struct Canvas {
+    pub cam: Camera,
+    pub tool: Tool,
+    pub selection: Vec<ObjectId>,
+    drag: Option<Drag>,
+    editing: Option<Edit>,
+    undo: Vec<Vec<SceneCmd>>,
+    redo: Vec<Vec<SceneCmd>>,
+    /// The view was fitted to the scene once.
+    fitted: bool,
+    /// The scene the undo history belongs to.
+    scene: Option<chummer_core::campaign::SceneId>,
+    /// A picture was pasted: ignore the text paste the same key may bring.
+    pasted_at: f64,
+    /// The last click on the canvas (time, place), for double-clicks.
+    last_click: Option<(f64, Pos2)>,
+    pub note_color: Rgba,
+    pub ink: Rgba,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT }
+    }
+}
+
+/// Size of things the tools make, in world units per board unit: boards
+/// are in free units (a note is 220), battle scenes in metres.
+pub fn unit(scene: &Scene) -> f64 {
+    match scene.kind {
+        SceneKind::Board => 1.0,
+        SceneKind::Battle => 1.5 / 60.0,
+    }
+}
+
+/// The theme text colour stands in for "transparent" (automatic) ink.
+fn ink(c: Rgba, ws: &theme::WsPalette) -> Rgba {
+    if c.0[3] == 0 {
+        draw::rgba(ws.text)
+    } else {
+        c
+    }
+}
+
+impl Canvas {
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Apply `cmd`, remembering how to undo it.
+    fn exec(&mut self, scene: &mut Scene, cmd: SceneCmd, who: Author, out: &mut Out) -> bool {
+        match scene.apply(&cmd, who) {
+            Ok(undo) => {
+                self.undo.push(undo);
+                if self.undo.len() > 500 {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+                out.applied.push(cmd);
+                true
+            }
+            Err(e) => {
+                out.status = Some((e.to_string(), true));
+                false
+            }
+        }
+    }
+
+    /// Apply one history step; returns its opposite.
+    fn replay(scene: &mut Scene, cmds: Vec<SceneCmd>, who: Author, out: &mut Out) -> Option<Vec<SceneCmd>> {
+        let mut back = Vec::new();
+        for c in cmds {
+            match scene.apply(&c, who) {
+                Ok(mut u) => {
+                    u.reverse();
+                    back.push(u);
+                    out.applied.push(c);
+                }
+                Err(e) => out.status = Some((e.to_string(), true)),
+            }
+        }
+        if back.is_empty() {
+            return None;
+        }
+        back.reverse();
+        Some(back.into_iter().flatten().collect())
+    }
+
+    pub fn undo(&mut self, scene: &mut Scene, who: Author, out: &mut Out) {
+        if let Some(step) = self.undo.pop() {
+            if let Some(r) = Canvas::replay(scene, step, who, out) {
+                self.redo.push(r);
+            }
+            self.selection.retain(|id| scene.get(*id).is_some());
+        }
+    }
+
+    pub fn redo(&mut self, scene: &mut Scene, who: Author, out: &mut Out) {
+        if let Some(step) = self.redo.pop() {
+            if let Some(u) = Canvas::replay(scene, step, who, out) {
+                self.undo.push(u);
+            }
+            self.selection.retain(|id| scene.get(*id).is_some());
+        }
+    }
+
+    /// The top object at `w`, if any (`tol`: how near counts, world units).
+    pub fn hit(scene: &Scene, w: World, tol: f64) -> Option<ObjectId> {
+        scene.drawing_order().into_iter().rev().find(|o| hits(o, w, tol)).map(|o| o.id)
+    }
+
+    /// Fit the view to everything in the scene.
+    pub fn fit(&mut self, scene: &Scene, view: Rect) {
+        match bounds(scene.objects.iter()) {
+            Some(b) => self.cam.fit(view, b, 1.0 / unit(scene) * 1.0),
+            None => {
+                self.cam = Camera { center: [0.0, 0.0], zoom: 1.0 / unit(scene) };
+            }
+        }
+    }
+
+    /// Draw the canvas into `ui`'s whole space and handle its input.
+    /// `who` decides what may be changed; a player is given the players'
+    /// copy of the scene.
+    pub fn ui(&mut self, ui: &mut egui::Ui, scene: &mut Scene, who: Author, lang: &Language) -> Out {
+        let mut out = Out::default();
+        if self.scene != Some(scene.id) {
+            // Another scene: its own history and view.
+            *self = Canvas { tool: self.tool, note_color: self.note_color, ink: self.ink, ..Canvas::default() };
+            self.scene = Some(scene.id);
+        }
+        let ws = theme::ws(ui);
+        let view = ui.available_rect_before_wrap();
+        let id = ui.id().with("canvas");
+        let resp = ui.interact(view, id, Sense::click_and_drag());
+        if !self.fitted {
+            self.fit(scene, view);
+            self.fitted = true;
+        }
+        let images = Images::of(ui.ctx());
+        let mut images = images.lock().expect("images");
+        images.poll(ui.ctx());
+        let u = unit(scene);
+        let editable = who == Author::Gm || (scene.players_edit && scene.visibility == Visibility::Players);
+
+        // ----- input -----
+        if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
+            resp.request_focus();
+        }
+        if resp.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+        }
+        let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| view.contains(*p));
+        if let Some(p) = hover {
+            if resp.hovered() || resp.dragged() {
+                let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+                if zoom != 1.0 {
+                    self.cam.zoom_at(view, p, zoom as f64);
+                } else if scroll != Vec2::ZERO {
+                    if ui.input(|i| i.modifiers.shift) {
+                        self.cam.pan(Vec2::new(scroll.x + scroll.y, 0.0));
+                    } else {
+                        self.cam.zoom_at(view, p, (scroll.y as f64 * 0.0025).exp());
+                        if scroll.x != 0.0 {
+                            self.cam.pan(Vec2::new(scroll.x, 0.0));
+                        }
+                    }
+                }
+            }
+        }
+        let space = resp.has_focus() && ui.input(|i| i.key_down(Key::Space));
+        let pointer = resp.interact_pointer_pos().or(hover);
+        let world_at = |cam: &Camera, p: Pos2| cam.to_world(view, p);
+
+        // Panning: the Pan tool, the middle button, or Space held.
+        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) || (resp.dragged_by(egui::PointerButton::Primary) && (self.tool == Tool::Hand || space)) {
+            self.cam.pan(resp.drag_delta());
+            if self.drag.is_none() {
+                self.drag = Some(Drag::Pan);
+            }
+        }
+
+        if resp.drag_started_by(egui::PointerButton::Primary) && self.tool != Tool::Hand && !space && self.editing.is_none() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                let w = world_at(&self.cam, press);
+                self.drag = self.start_drag(scene, view, press, w, editable, ui.input(|i| i.modifiers.shift));
+            }
+        }
+        if let (Some(p), true) = (pointer, resp.dragged_by(egui::PointerButton::Primary)) {
+            let w = world_at(&self.cam, p);
+            let shift = ui.input(|i| i.modifiers.shift);
+            let snap = scene.grid.snap && scene.kind == SceneKind::Battle;
+            let grid = scene.grid.size;
+            match &mut self.drag {
+                Some(Drag::Move { now, .. }) => *now = w,
+                Some(Drag::Resize { handle, orig, now }) => **now = resized(orig, *handle, w, shift),
+                Some(Drag::Marquee { now, .. }) => *now = p,
+                Some(Drag::Create { now, .. }) => *now = w,
+                Some(Drag::Pen { points }) => {
+                    let last = *points.last().expect("starts with a point");
+                    let min = 2.0 / self.cam.zoom;
+                    if (w[0] - last[0]).hypot(w[1] - last[1]) >= min {
+                        points.push(w);
+                    }
+                }
+                _ => {}
+            }
+            let _ = (snap, grid);
+        }
+        if resp.drag_stopped() || (self.drag.is_some() && !ui.input(|i| i.pointer.any_down())) {
+            if let Some(d) = self.drag.take() {
+                self.finish_drag(scene, d, view, who, u, &ws, &mut out);
+            }
+        }
+
+        // Clicks. A double-click is two on the canvas, close in time and place
+        // (egui's would count a click elsewhere just before).
+        let mut double = false;
+        if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let now = ui.input(|i| i.time);
+                double = self.last_click.is_some_and(|(t, q)| now - t < 0.35 && q.distance(p) < 6.0);
+                self.last_click = if double { None } else { Some((now, p)) };
+            }
+        }
+        if resp.clicked() && self.editing.is_none() && !double {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let w = world_at(&self.cam, p);
+                let shift = ui.input(|i| i.modifiers.shift);
+                match self.tool {
+                    Tool::Note | Tool::Text if editable => self.create_text(scene, w, who, u, &mut out),
+                    _ => {
+                        let tol = 4.0 / self.cam.zoom;
+                        match Canvas::hit(scene, w, tol) {
+                            Some(h) if shift => {
+                                if let Some(i) = self.selection.iter().position(|s| *s == h) {
+                                    self.selection.remove(i);
+                                } else {
+                                    self.selection.push(h);
+                                }
+                            }
+                            Some(h) => self.selection = vec![h],
+                            None if !shift => self.selection.clear(),
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+        if double && editable && self.editing.is_none() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let w = world_at(&self.cam, p);
+                match Canvas::hit(scene, w, 4.0 / self.cam.zoom).and_then(|h| scene.get(h)) {
+                    Some(o) if o.kind.text().is_some() && !matches!(o.kind, Kind::Token { .. }) && (who == Author::Gm || !o.locked) => {
+                        self.editing = Some(Edit { id: o.id, text: o.kind.text().unwrap_or_default().to_owned(), new: false, focused: false });
+                        self.selection = vec![o.id];
+                    }
+                    None => {
+                        // Double-click on empty space: a note there.
+                        self.create_note(scene, w, who, u, &mut out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Keys.
+        if resp.has_focus() && self.editing.is_none() {
+            self.keys(ui, scene, view, who, u, editable, hover, &mut out);
+        }
+        // Pictures dropped on the canvas.
+        let dropped: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).filter(|p| images::is_picture(p)).collect());
+        if editable && !dropped.is_empty() {
+            let at = hover.map_or(self.cam.center, |p| world_at(&self.cam, p));
+            for (n, path) in dropped.iter().enumerate() {
+                match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| images::import_file(&b)) {
+                    Ok(img) => {
+                        let off = n as f64 * 30.0 * u;
+                        self.add_picture(scene, img, [at[0] + off, at[1] + off], who, u, &mut out);
+                    }
+                    Err(e) => out.status = Some((format!("{}: {e}", path.display()), true)),
+                }
+            }
+        }
+
+        // ----- paint -----
+        let painter = ui.painter_at(view);
+        painter.rect_filled(view, 0.0, ws.ground);
+        match scene.kind {
+            SceneKind::Board => draw::dots(&painter, &self.cam, view, 40.0, ws.divider),
+            SceneKind::Battle if scene.grid.kind != chummer_core::campaign::scene::GridKind::None => draw::grid_lines(&painter, &self.cam, view, scene.grid.size, scene.grid.origin, draw::color(scene.grid.color)),
+            SceneKind::Battle => {}
+        }
+        let moving: Vec<ObjectId> = match &self.drag {
+            Some(Drag::Move { ids, .. }) => ids.clone(),
+            _ => Vec::new(),
+        };
+        let delta = match &self.drag {
+            Some(Drag::Move { start, now, .. }) => [now[0] - start[0], now[1] - start[1]],
+            _ => [0.0, 0.0],
+        };
+        let resizing = match &self.drag {
+            Some(Drag::Resize { now, .. }) => Some((**now).clone()),
+            _ => None,
+        };
+        let editing = self.editing.as_ref().map(|e| e.id);
+        {
+            let mut cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+            for o in scene.drawing_order() {
+                let shown = resizing.as_ref().filter(|r| r.id == o.id).unwrap_or(o);
+                let off = if moving.contains(&o.id) { delta } else { [0.0, 0.0] };
+                draw::object(&mut cx, shown, off, editing == Some(o.id));
+            }
+        }
+        // Selection and handles.
+        let single = self.selection.len() == 1;
+        for sid in &self.selection {
+            let Some(o) = scene.get(*sid) else { continue };
+            let o = resizing.as_ref().filter(|r| r.id == o.id).unwrap_or(o);
+            let off = if moving.contains(&o.id) { delta } else { [0.0, 0.0] };
+            let b = o.bounds();
+            let r = self.cam.rect_to_screen(view, [b[0] + off[0], b[1] + off[1], b[2] + off[0], b[3] + off[1]]).expand(3.0);
+            painter.rect_stroke(r, 3.0, Stroke::new(1.5_f32, ws.primary), StrokeKind::Outside);
+            if o.locked {
+                icons::paint(&painter, Rect::from_center_size(r.left_top() + Vec2::new(8.0, -10.0), Vec2::splat(14.0)), icons::LOCK_SIMPLE, 12.0, ws.primary);
+            }
+            if single && editable && !o.locked && who_may(who, o) {
+                for h in handles(r) {
+                    let hr = Rect::from_center_size(h, Vec2::splat(HANDLE));
+                    painter.rect(hr, 2.0, ws.chrome, Stroke::new(1.5_f32, ws.primary), StrokeKind::Middle);
+                }
+            }
+        }
+        // What a drag is making.
+        match &self.drag {
+            Some(Drag::Marquee { start, now }) => {
+                let r = Rect::from_two_pos(*start, *now);
+                painter.rect(r, 2.0, ws.primary.gamma_multiply(0.12), Stroke::new(1.0_f32, ws.primary), StrokeKind::Middle);
+            }
+            Some(Drag::Create { tool, start, now }) => {
+                let a = self.cam.to_screen(view, *start);
+                let b = self.cam.to_screen(view, *now);
+                let st = Stroke::new(2.0_f32, draw::color(ink(self.ink, &ws)));
+                match tool {
+                    Tool::Rect => {
+                        painter.rect_stroke(Rect::from_two_pos(a, b), 2.0, st, StrokeKind::Middle);
+                    }
+                    Tool::Ellipse => {
+                        let r = Rect::from_two_pos(a, b);
+                        painter.add(egui::Shape::ellipse_stroke(r.center(), r.size() / 2.0, st));
+                    }
+                    Tool::Arrow => {
+                        painter.line_segment([a, b], st);
+                        draw::arrow_head(&painter, a, b, 2.0, st.color);
+                    }
+                    _ => {}
+                }
+            }
+            Some(Drag::Pen { points }) => {
+                let pts: Vec<Pos2> = points.iter().map(|p| self.cam.to_screen(view, *p)).collect();
+                painter.add(egui::Shape::line(pts, Stroke::new(self.cam.len(3.0 * u).max(1.5), draw::color(ink(self.ink, &ws)))));
+            }
+            _ => {}
+        }
+        drop(images);
+
+        // ----- text editing -----
+        if self.edit_text(ui, scene, view, who, u, &mut out) {
+            // Back to the canvas, so its keys work at once.
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+
+        // ----- the floating bars -----
+        self.toolbar(ui, view, scene, who, editable, u, lang, &mut out);
+        self.zoom_bar(ui, view, scene, lang);
+        if !self.selection.is_empty() && editable && self.editing.is_none() {
+            self.property_bar(ui, view, scene, who, lang, &mut out);
+        }
+        // The right-click menu.
+        let menu_at = resp.interact_pointer_pos();
+        resp.context_menu(|ui| self.context_menu(ui, scene, view, who, editable, u, menu_at, lang, &mut out));
+
+        // The cursor.
+        if resp.hovered() {
+            let icon = match (&self.drag, self.tool) {
+                (Some(Drag::Pan), _) => egui::CursorIcon::Grabbing,
+                (_, Tool::Hand) => egui::CursorIcon::Grab,
+                (_, Tool::Select) if space => egui::CursorIcon::Grab,
+                (_, Tool::Select) => match hover.map(|p| world_at(&self.cam, p)).and_then(|w| Canvas::hit(scene, w, 4.0 / self.cam.zoom)) {
+                    Some(_) => egui::CursorIcon::Move,
+                    None => egui::CursorIcon::Default,
+                },
+                (_, Tool::Text) => egui::CursorIcon::Text,
+                _ => egui::CursorIcon::Crosshair,
+            };
+            ui.ctx().set_cursor_icon(icon);
+        }
+        self.selection.retain(|id| scene.get(*id).is_some());
+        out
+    }
+
+    fn start_drag(&mut self, scene: &Scene, view: Rect, press: Pos2, w: World, editable: bool, shift: bool) -> Option<Drag> {
+        match self.tool {
+            Tool::Select => {
+                // A handle of the one selected object.
+                if self.selection.len() == 1 && editable {
+                    if let Some(o) = scene.get(self.selection[0]) {
+                        if !o.locked {
+                            let r = self.cam.rect_to_screen(view, o.bounds()).expand(3.0);
+                            if let Some(h) = handles(r).iter().position(|h| Rect::from_center_size(*h, Vec2::splat(HANDLE + 4.0)).contains(press)) {
+                                return Some(Drag::Resize { handle: h, orig: Box::new(o.clone()), now: Box::new(o.clone()) });
+                            }
+                        }
+                    }
+                }
+                match Canvas::hit(scene, w, 4.0 / self.cam.zoom) {
+                    Some(h) => {
+                        if !self.selection.contains(&h) {
+                            if shift {
+                                self.selection.push(h);
+                            } else {
+                                self.selection = vec![h];
+                            }
+                        }
+                        let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| !o.locked)).collect();
+                        (editable && !ids.is_empty()).then_some(Drag::Move { ids, start: w, now: w })
+                    }
+                    None => {
+                        if !shift {
+                            self.selection.clear();
+                        }
+                        Some(Drag::Marquee { start: press, now: press })
+                    }
+                }
+            }
+            Tool::Rect | Tool::Ellipse | Tool::Arrow if editable => Some(Drag::Create { tool: self.tool, start: w, now: w }),
+            Tool::Pen if editable => Some(Drag::Pen { points: vec![w] }),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_drag(&mut self, scene: &mut Scene, d: Drag, view: Rect, who: Author, u: f64, ws: &theme::WsPalette, out: &mut Out) {
+        match d {
+            Drag::Pan => {}
+            Drag::Move { ids, start, now } => {
+                let (dx, dy) = (now[0] - start[0], now[1] - start[1]);
+                if self.cam.len(dx.hypot(dy)) > 0.5 {
+                    self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
+                }
+            }
+            Drag::Resize { orig, now, .. } => {
+                if orig != now {
+                    self.exec(scene, SceneCmd::Replace { object: *now }, who, out);
+                }
+            }
+            Drag::Marquee { start, now } => {
+                let a = self.cam.to_world(view, start);
+                let b = self.cam.to_world(view, now);
+                let sel = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])];
+                for o in &scene.objects {
+                    let ob = o.bounds();
+                    let inside = ob[0] < sel[2] && ob[2] > sel[0] && ob[1] < sel[3] && ob[3] > sel[1];
+                    if inside && !self.selection.contains(&o.id) {
+                        self.selection.push(o.id);
+                    }
+                }
+            }
+            Drag::Create { tool, start, now } => {
+                let tiny = self.cam.len((now[0] - start[0]).hypot(now[1] - start[1])) < CLICK_SLOP;
+                // Stored as chosen: "automatic" follows each viewer's theme.
+                let ink = self.ink;
+                let _ = ws;
+                let obj = match tool {
+                    Tool::Arrow => {
+                        let (s, e) = if tiny { (start, [start[0] + 160.0 * u, start[1]]) } else { (start, now) };
+                        let c = [(s[0] + e[0]) / 2.0, (s[1] + e[1]) / 2.0];
+                        Object::new(Layer::Objects, c[0], c[1], (e[0] - s[0]).abs(), (e[1] - s[1]).abs(), Kind::Line { points: vec![[s[0] - c[0], s[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: ink, width: 3.0 * u, arrow: true })
+                    }
+                    _ => {
+                        let (a, b) = if tiny { (start, [start[0] + 160.0 * u, start[1] + 110.0 * u]) } else { (start, now) };
+                        let shape = if tool == Tool::Ellipse { ShapeKind::Ellipse } else { ShapeKind::Rect };
+                        Object::new(Layer::Objects, (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (b[0] - a[0]).abs(), (b[1] - a[1]).abs(), Kind::Shape { shape, stroke: ink, fill: Rgba::TRANSPARENT, width: 3.0 * u })
+                    }
+                };
+                let id = obj.id;
+                if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+                    self.selection = vec![id];
+                }
+            }
+            Drag::Pen { points } => {
+                if points.len() < 2 {
+                    return;
+                }
+                let b = points.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+                let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+                let pts = points.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect();
+                let obj = Object::new(Layer::Objects, c[0], c[1], b[2] - b[0], b[3] - b[1], Kind::Line { points: pts, color: self.ink, width: 3.0 * u, arrow: false });
+                self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out);
+            }
+        }
+    }
+
+    fn create_note(&mut self, scene: &mut Scene, w: World, who: Author, u: f64, out: &mut Out) {
+        let obj = Object::new(Layer::Objects, w[0], w[1], 220.0 * u, 220.0 * u, Kind::Note { text: String::new(), color: self.note_color });
+        let id = obj.id;
+        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+            self.selection = vec![id];
+            self.editing = Some(Edit { id, text: String::new(), new: true, focused: false });
+            self.tool = Tool::Select;
+        }
+    }
+
+    fn create_text(&mut self, scene: &mut Scene, w: World, who: Author, u: f64, out: &mut Out) {
+        if self.tool == Tool::Note {
+            return self.create_note(scene, w, who, u, out);
+        }
+        let size = 24.0 * u;
+        let obj = Object::new(Layer::Objects, w[0] + 150.0 * u, w[1], 300.0 * u, size * 1.4, Kind::Text { text: String::new(), size, color: self.ink });
+        let id = obj.id;
+        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+            self.selection = vec![id];
+            self.editing = Some(Edit { id, text: String::new(), new: true, focused: false });
+            self.tool = Tool::Select;
+        }
+    }
+
+    fn add_picture(&mut self, scene: &mut Scene, img: chummer_core::blob::BlobRef, at: World, who: Author, u: f64, out: &mut Out) {
+        // At most 600 units on its longer side to start with.
+        let long = (img.width.max(img.height).max(1)) as f64;
+        let s = (600.0 * u / long).min(u.max(1.0e-9) * 1.0);
+        let (w, h) = (img.width.max(1) as f64 * s, img.height.max(1) as f64 * s);
+        let obj = Object::new(Layer::Objects, at[0], at[1], w, h, Kind::Image { image: img });
+        let id = obj.id;
+        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+            self.selection = vec![id];
+        }
+    }
+
+    /// Paste: objects copied from a board, a picture, or text as a note.
+    #[allow(clippy::too_many_arguments)]
+    fn paste(&mut self, scene: &mut Scene, text: Option<&str>, at: World, who: Author, u: f64, out: &mut Out, now: f64) {
+        if let Some(t) = text {
+            if let Some(json) = t.strip_prefix(CLIP_MARK) {
+                if let Ok(mut objs) = serde_json::from_str::<Vec<Object>>(json) {
+                    let b = bounds(objs.iter()).unwrap_or([0.0; 4]);
+                    let (dx, dy) = (at[0] - (b[0] + b[2]) / 2.0, at[1] - (b[1] + b[3]) / 2.0);
+                    self.selection.clear();
+                    let mut step = Vec::new();
+                    for o in &mut objs {
+                        o.id = ObjectId::random();
+                        o.x += dx;
+                        o.y += dy;
+                        if who == Author::Player {
+                            o.hidden = false;
+                            o.locked = false;
+                            if o.layer == Layer::Gm {
+                                o.layer = Layer::Objects;
+                            }
+                        }
+                        if let Ok(undo) = scene.apply(&SceneCmd::Add { object: o.clone(), index: None }, who) {
+                            step.extend(undo);
+                            out.applied.push(SceneCmd::Add { object: o.clone(), index: None });
+                            self.selection.push(o.id);
+                        }
+                    }
+                    if !step.is_empty() {
+                        self.undo.push(step);
+                        self.redo.clear();
+                    }
+                    return;
+                }
+            }
+        }
+        if now - self.pasted_at < 0.6 {
+            return;
+        }
+        match images::paste_from_clipboard() {
+            Some(Ok(img)) => {
+                self.pasted_at = now;
+                self.add_picture(scene, img, at, who, u, out);
+            }
+            Some(Err(e)) => out.status = Some((e, true)),
+            None => {
+                if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+                    let mut obj = Object::new(Layer::Objects, at[0], at[1], 220.0 * u, 220.0 * u, Kind::Note { text: t.to_owned(), color: self.note_color });
+                    obj.h = obj.h.max(note_height(t, obj.w, u));
+                    let id = obj.id;
+                    if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+                        self.selection = vec![id];
+                    }
+                }
+            }
+        }
+    }
+
+    fn copy(&self, ui: &egui::Ui, scene: &Scene) {
+        let objs: Vec<&Object> = scene.objects.iter().filter(|o| self.selection.contains(&o.id)).collect();
+        if !objs.is_empty() {
+            ui.ctx().copy_text(format!("{CLIP_MARK}{}", serde_json::to_string(&objs).unwrap_or_default()));
+        }
+    }
+
+    fn remove_selection(&mut self, scene: &mut Scene, who: Author, out: &mut Out) {
+        let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| who_may(who, o) && (who == Author::Gm || !o.locked))).collect();
+        if !ids.is_empty() && self.exec(scene, SceneCmd::Remove { ids }, who, out) {
+            self.selection.clear();
+        }
+    }
+
+    fn duplicate(&mut self, scene: &mut Scene, who: Author, u: f64, out: &mut Out) {
+        let objs: Vec<Object> = scene.objects.iter().filter(|o| self.selection.contains(&o.id)).cloned().collect();
+        let mut step = Vec::new();
+        let mut sel = Vec::new();
+        for mut o in objs {
+            o.id = ObjectId::random();
+            o.x += 24.0 * u;
+            o.y += 24.0 * u;
+            let cmd = SceneCmd::Add { object: o.clone(), index: None };
+            if let Ok(undo) = scene.apply(&cmd, who) {
+                step.extend(undo);
+                out.applied.push(cmd);
+                sel.push(o.id);
+            }
+        }
+        if !step.is_empty() {
+            self.undo.push(step);
+            self.redo.clear();
+            self.selection = sel;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn keys(&mut self, ui: &egui::Ui, scene: &mut Scene, view: Rect, who: Author, u: f64, editable: bool, hover: Option<Pos2>, out: &mut Out) {
+        let (events, mods, now) = ui.input(|i| (i.events.clone(), i.modifiers, i.time));
+        let at = hover.map_or(self.cam.center, |p| self.cam.to_world(view, p));
+        for e in events {
+            match e {
+                egui::Event::Copy => self.copy(ui, scene),
+                egui::Event::Cut if editable => {
+                    self.copy(ui, scene);
+                    self.remove_selection(scene, who, out);
+                }
+                egui::Event::Paste(t) if editable => self.paste(scene, Some(&t), at, who, u, out, now),
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    let cmd = modifiers.command;
+                    match key {
+                        // Shift+Insert (Omarchy's Super+V): a picture, if the clipboard has one.
+                        Key::Insert if modifiers.shift && editable => self.paste(scene, None, at, who, u, out, now),
+                        Key::Z if cmd && modifiers.shift => self.redo(scene, who, out),
+                        Key::Z if cmd => self.undo(scene, who, out),
+                        Key::Y if cmd => self.redo(scene, who, out),
+                        Key::A if cmd => self.selection = scene.objects.iter().map(|o| o.id).collect(),
+                        Key::D if cmd && editable => self.duplicate(scene, who, u, out),
+                        Key::Delete | Key::Backspace if editable => self.remove_selection(scene, who, out),
+                        Key::Escape => {
+                            if self.drag.take().is_none() {
+                                if self.selection.is_empty() {
+                                    self.tool = Tool::Select;
+                                }
+                                self.selection.clear();
+                            }
+                        }
+                        Key::Enter if self.selection.len() == 1 && editable => {
+                            if let Some(o) = scene.get(self.selection[0]) {
+                                if matches!(o.kind, Kind::Note { .. } | Kind::Text { .. }) {
+                                    self.editing = Some(Edit { id: o.id, text: o.kind.text().unwrap_or_default().to_owned(), new: false, focused: false });
+                                }
+                            }
+                        }
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if editable && !self.selection.is_empty() => {
+                            let step = if modifiers.shift { 10.0 } else { 1.0 } * u;
+                            let (dx, dy) = match key {
+                                Key::ArrowLeft => (-step, 0.0),
+                                Key::ArrowRight => (step, 0.0),
+                                Key::ArrowUp => (0.0, -step),
+                                _ => (0.0, step),
+                            };
+                            let ids = self.selection.clone();
+                            self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
+                        }
+                        Key::Num1 if modifiers.shift => self.fit(scene, view),
+                        Key::Plus | Key::Equals if !cmd => self.cam.zoom_at(view, view.center(), 1.25),
+                        Key::Minus if !cmd => self.cam.zoom_at(view, view.center(), 0.8),
+                        k if !cmd && !mods.alt && !modifiers.shift => {
+                            if let Some(t) = Tool::BOARD.into_iter().find(|t| t.key() == k) {
+                                if editable || matches!(t, Tool::Select | Tool::Hand) {
+                                    self.tool = t;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The text box of the note or text being written; true when writing ended.
+    fn edit_text(&mut self, ui: &mut egui::Ui, scene: &mut Scene, view: Rect, who: Author, u: f64, out: &mut Out) -> bool {
+        let Some(ed) = &mut self.editing else { return false };
+        let Some(o) = scene.get(ed.id).cloned() else {
+            self.editing = None;
+            return true;
+        };
+        let ws = theme::ws(ui);
+        let (size, pad, color) = match &o.kind {
+            Kind::Note { .. } => (draw::NOTE_TEXT * u, draw::NOTE_PAD * u, Color32::from_gray(30)),
+            Kind::Text { size, color, .. } => (*size, 0.0, draw::color(ink(*color, &ws))),
+            _ => {
+                self.editing = None;
+                return true;
+            }
+        };
+        let r = self.cam.rect_to_screen(view, o.bounds()).shrink(self.cam.len(pad));
+        let px = self.cam.len(size).clamp(6.0, 200.0);
+        let tid = egui::Id::new(("canvas_edit", o.id.0));
+        let mut done = false;
+        egui::Area::new(egui::Id::new(("canvas_edit_area", o.id.0))).order(egui::Order::Foreground).fixed_pos(r.min).show(ui.ctx(), |ui| {
+            ui.set_width(r.width().max(40.0));
+            let te = egui::TextEdit::multiline(&mut ed.text).id(tid).frame(false).font(egui::FontId::proportional(px)).text_color(color).desired_width(r.width().max(40.0)).desired_rows(1).background_color(Color32::TRANSPARENT);
+            let resp = ui.add(te);
+            if !ed.focused {
+                resp.request_focus();
+                ed.focused = true;
+            } else if resp.lost_focus() {
+                done = true;
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.command && i.key_pressed(Key::Enter))) {
+                done = true;
+            }
+        });
+        if !done {
+            return false;
+        }
+        let ed = self.editing.take().expect("editing");
+        let text = ed.text.trim_end().to_owned();
+        if text.is_empty() && ed.new {
+            // Nothing written: no note. Its making and removal undo together.
+            if scene.apply(&SceneCmd::Remove { ids: vec![o.id] }, who).is_ok() {
+                out.applied.push(SceneCmd::Remove { ids: vec![o.id] });
+                self.undo.pop();
+            }
+            self.selection.clear();
+            return true;
+        }
+        if o.kind.text() == Some(text.as_str()) {
+            return true;
+        }
+        let mut changed = o.clone();
+        match &mut changed.kind {
+            Kind::Note { text: t, .. } => {
+                *t = text.clone();
+                // A note grows to show its text.
+                let need = note_height(&text, changed.w, u);
+                if need > changed.h {
+                    changed.y += (need - changed.h) / 2.0;
+                    changed.h = need;
+                }
+            }
+            Kind::Text { text: t, size, .. } => {
+                *t = text.clone();
+                let g = draw::galley(ui.painter(), &text, *size as f32 / u as f32, Color32::WHITE, (changed.w / u) as f32);
+                let h = g.size().y as f64 * u;
+                changed.y += (h - changed.h) / 2.0;
+                changed.h = h.max(*size);
+            }
+            _ => {}
+        }
+        if ed.new {
+            // Made and written in one step for undo.
+            if scene.apply(&SceneCmd::Replace { object: changed.clone() }, who).is_ok() {
+                out.applied.push(SceneCmd::Replace { object: changed });
+            }
+        } else {
+            self.exec(scene, SceneCmd::Replace { object: changed }, who, out);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn toolbar(&mut self, ui: &mut egui::Ui, view: Rect, scene: &mut Scene, who: Author, editable: bool, u: f64, lang: &Language, out: &mut Out) {
+        let ws = theme::ws(ui);
+        let at = view.left_top() + Vec2::new(12.0, 12.0);
+        let mut undo: Option<bool> = None;
+        egui::Area::new(ui.id().with("canvas_tools")).order(egui::Order::Middle).fixed_pos(at).show(ui.ctx(), |ui| {
+            widgets::card(&ws, None).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                ui.vertical(|ui| {
+                    for t in Tool::BOARD {
+                        if !editable && !matches!(t, Tool::Select | Tool::Hand) {
+                            continue;
+                        }
+                        let on = self.tool == t;
+                        let tip = format!("{} ({})", lang.tr(t.label()), t.key().name());
+                        if tool_button(ui, t.icon(), on).on_hover_text(tip).clicked() {
+                            self.tool = t;
+                        }
+                    }
+                    if editable {
+                        ui.add_space(4.0);
+                        if tool_button(ui, icons::IMAGE, false).on_hover_text(lang.tr("Add a picture (or paste one, or drop files here)")).clicked() {
+                            crate::bg::dialog(ui.ctx(), "canvas:picture", || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_files());
+                        }
+                        ui.add_space(4.0);
+                        let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
+                        if ui.add_enabled_ui(can_undo, |ui| tool_button(ui, icons::ARROW_COUNTER_CLOCKWISE, false)).inner.on_hover_text(format!("{} (Ctrl+Z)", lang.tr("Undo"))).clicked() {
+                            undo = Some(true);
+                        }
+                        if ui.add_enabled_ui(can_redo, |ui| tool_button(ui, icons::ARROW_CLOCKWISE, false)).inner.on_hover_text(format!("{} (Ctrl+Shift+Z)", lang.tr("Redo"))).clicked() {
+                            undo = Some(false);
+                        }
+                    }
+                });
+            });
+        });
+        match undo {
+            Some(true) => self.undo(scene, who, out),
+            Some(false) => self.redo(scene, who, out),
+            None => {}
+        }
+        if let Some(Some(files)) = crate::bg::take::<Option<Vec<std::path::PathBuf>>>("canvas:picture") {
+            for (n, f) in files.iter().enumerate() {
+                match std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| images::import_file(&b)) {
+                    Ok(img) => {
+                        let off = n as f64 * 30.0 * u;
+                        let c = self.cam.center;
+                        self.add_picture(scene, img, [c[0] + off, c[1] + off], who, u, out);
+                    }
+                    Err(e) => out.status = Some((e, true)),
+                }
+            }
+        }
+    }
+
+    fn zoom_bar(&mut self, ui: &mut egui::Ui, view: Rect, scene: &Scene, lang: &Language) {
+        let ws = theme::ws(ui);
+        let at = view.right_bottom() - Vec2::new(12.0, 12.0);
+        egui::Area::new(ui.id().with("canvas_zoom")).order(egui::Order::Middle).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
+            widgets::card(&ws, None).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("Zoom out")).clicked() {
+                        self.cam.zoom_at(view, view.center(), 0.8);
+                    }
+                    let pct = (self.cam.zoom * unit(scene) * 100.0).round();
+                    if ui.add(egui::Button::new(widgets::mono(format!("{pct}%"), 11.5, ws.muted)).frame(false).min_size(egui::vec2(48.0, 26.0))).on_hover_text(lang.tr("Actual size")).clicked() {
+                        let f = 1.0 / unit(scene) / self.cam.zoom;
+                        self.cam.zoom_at(view, view.center(), f);
+                    }
+                    if tool_button(ui, icons::PLUS, false).on_hover_text(lang.tr("Zoom in")).clicked() {
+                        self.cam.zoom_at(view, view.center(), 1.25);
+                    }
+                    if tool_button(ui, icons::CORNERS_OUT, false).on_hover_text(format!("{} (Shift+1)", lang.tr("Show everything"))).clicked() {
+                        self.fit(scene, view);
+                    }
+                });
+            });
+        });
+    }
+
+    fn property_bar(&mut self, ui: &mut egui::Ui, view: Rect, scene: &mut Scene, who: Author, lang: &Language, out: &mut Out) {
+        let ws = theme::ws(ui);
+        let objs: Vec<Object> = scene.objects.iter().filter(|o| self.selection.contains(&o.id)).cloned().collect();
+        if objs.is_empty() {
+            return;
+        }
+        let at = view.center_top() + Vec2::new(0.0, 12.0);
+        let mut changes: Vec<Object> = Vec::new();
+        let mut action: Option<&str> = None;
+        egui::Area::new(ui.id().with("canvas_props")).order(egui::Order::Middle).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ui.ctx(), |ui| {
+            widgets::card(&ws, None).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let notes = objs.iter().all(|o| matches!(o.kind, Kind::Note { .. }));
+                    let inked = objs.iter().all(|o| matches!(o.kind, Kind::Text { .. } | Kind::Shape { .. } | Kind::Line { .. }));
+                    if notes {
+                        for c in Rgba::NOTES {
+                            if swatch(ui, draw::color(c), objs.iter().all(|o| matches!(o.kind, Kind::Note { color, .. } if color == c))).clicked() {
+                                self.note_color = c;
+                                changes = objs.iter().cloned().map(|mut o| {
+                                    if let Kind::Note { color, .. } = &mut o.kind {
+                                        *color = c;
+                                    }
+                                    o
+                                }).collect();
+                            }
+                        }
+                    } else if inked {
+                        for c in INKS {
+                            let shown = draw::color(ink(c, &ws));
+                            if swatch(ui, shown, false).on_hover_text(if c.0[3] == 0 { lang.tr("Automatic (the theme's text colour)") } else { String::new() }).clicked() {
+                                self.ink = c;
+                                changes = objs.iter().cloned().map(|mut o| {
+                                    match &mut o.kind {
+                                        Kind::Text { color, .. } | Kind::Line { color, .. } => *color = c,
+                                        Kind::Shape { stroke, .. } => *stroke = c,
+                                        _ => {}
+                                    }
+                                    o
+                                }).collect();
+                            }
+                        }
+                        if objs.iter().all(|o| matches!(o.kind, Kind::Shape { .. })) {
+                            let filled = objs.iter().all(|o| matches!(o.kind, Kind::Shape { fill, .. } if fill.0[3] > 0));
+                            if tool_button(ui, icons::PAINT_BUCKET, filled).on_hover_text(lang.tr("Fill")).clicked() {
+                                changes = objs.iter().cloned().map(|mut o| {
+                                    if let Kind::Shape { stroke, fill, .. } = &mut o.kind {
+                                        let base = ink(*stroke, &ws);
+                                        *fill = if filled { Rgba::TRANSPARENT } else { Rgba([base.0[0], base.0[1], base.0[2], 60]) };
+                                    }
+                                    o
+                                }).collect();
+                            }
+                        }
+                    }
+                    widgets::divider(ui, Some(20.0));
+                    if tool_button(ui, icons::ARROW_LINE_UP, false).on_hover_text(lang.tr("Bring to front")).clicked() {
+                        action = Some("front");
+                    }
+                    if tool_button(ui, icons::ARROW_LINE_DOWN, false).on_hover_text(lang.tr("Send to back")).clicked() {
+                        action = Some("back");
+                    }
+                    if who == Author::Gm {
+                        let locked = objs.iter().all(|o| o.locked);
+                        if tool_button(ui, if locked { icons::LOCK_SIMPLE } else { icons::LOCK_SIMPLE_OPEN }, locked).on_hover_text(lang.tr(if locked { "Unlock" } else { "Lock (players cannot move it)" })).clicked() {
+                            changes = objs.iter().cloned().map(|mut o| {
+                                o.locked = !locked;
+                                o
+                            }).collect();
+                        }
+                        let hidden = objs.iter().all(|o| o.hidden);
+                        if tool_button(ui, icons::EYE_SLASH, hidden).on_hover_text(lang.tr(if hidden { "Show to players" } else { "Hide from players" })).clicked() {
+                            changes = objs.iter().cloned().map(|mut o| {
+                                o.hidden = !hidden;
+                                o
+                            }).collect();
+                        }
+                    }
+                    widgets::divider(ui, Some(20.0));
+                    if tool_button(ui, icons::COPY, false).on_hover_text(format!("{} (Ctrl+D)", lang.tr("Duplicate"))).clicked() {
+                        action = Some("dup");
+                    }
+                    if ui.add(egui::Button::new(icons::icon(icons::TRASH, 15.0, ws.error)).frame(false).min_size(egui::vec2(26.0, 26.0))).on_hover_text(format!("{} (Delete)", lang.tr("Delete"))).clicked() {
+                        action = Some("delete");
+                    }
+                });
+            });
+        });
+        let u = unit(scene);
+        if !changes.is_empty() {
+            let mut step = Vec::new();
+            for o in changes {
+                let cmd = SceneCmd::Replace { object: o };
+                if let Ok(undo) = scene.apply(&cmd, who) {
+                    step.extend(undo);
+                    out.applied.push(cmd);
+                }
+            }
+            if !step.is_empty() {
+                self.undo.push(step);
+                self.redo.clear();
+            }
+        }
+        match action {
+            Some("front") | Some("back") => {
+                let front = action == Some("front");
+                let mut step = Vec::new();
+                let ids: Vec<ObjectId> = scene.objects.iter().filter(|o| self.selection.contains(&o.id)).map(|o| o.id).collect();
+                let list: Vec<ObjectId> = if front { ids } else { ids.into_iter().rev().collect() };
+                for id in list {
+                    let cmd = SceneCmd::Reorder { id, index: if front { usize::MAX } else { 0 } };
+                    if let Ok(undo) = scene.apply(&cmd, who) {
+                        step.push(undo);
+                        out.applied.push(cmd);
+                    }
+                }
+                if !step.is_empty() {
+                    step.reverse();
+                    self.undo.push(step.into_iter().flatten().collect());
+                    self.redo.clear();
+                }
+            }
+            Some("dup") => self.duplicate(scene, who, u, out),
+            Some("delete") => self.remove_selection(scene, who, out),
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn context_menu(&mut self, ui: &mut egui::Ui, scene: &mut Scene, view: Rect, who: Author, editable: bool, u: f64, at: Option<Pos2>, lang: &Language, out: &mut Out) {
+        let w = at.map_or(self.cam.center, |p| self.cam.to_world(view, p));
+        let now = ui.input(|i| i.time);
+        if editable {
+            if ui.button(lang.tr("Paste")).clicked() {
+                ui.close();
+                self.paste(scene, None, w, who, u, out, now);
+            }
+            if ui.button(lang.tr("Add a note here")).clicked() {
+                ui.close();
+                self.create_note(scene, w, who, u, out);
+            }
+        }
+        if !self.selection.is_empty() {
+            ui.separator();
+            if ui.button(lang.tr("Copy")).clicked() {
+                ui.close();
+                self.copy(ui, scene);
+            }
+            if editable {
+                if ui.button(lang.tr("Duplicate")).clicked() {
+                    ui.close();
+                    self.duplicate(scene, who, u, out);
+                }
+                if ui.button(lang.tr("Delete")).clicked() {
+                    ui.close();
+                    self.remove_selection(scene, who, out);
+                }
+            }
+            if who == Author::Gm {
+                ui.separator();
+                ui.menu_button(lang.tr("Layer"), |ui| {
+                    for l in Layer::ALL {
+                        if ui.button(lang.tr(l.label())).clicked() {
+                            ui.close();
+                            let mut step = Vec::new();
+                            for id in self.selection.clone() {
+                                let Some(mut o) = scene.get(id).cloned() else { continue };
+                                o.layer = l;
+                                let cmd = SceneCmd::Replace { object: o };
+                                if let Ok(undo) = scene.apply(&cmd, who) {
+                                    step.extend(undo);
+                                    out.applied.push(cmd);
+                                }
+                            }
+                            if !step.is_empty() {
+                                self.undo.push(step);
+                                self.redo.clear();
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        ui.separator();
+        if ui.button(lang.tr("Show everything")).clicked() {
+            ui.close();
+            self.fit(scene, view);
+        }
+        if who == Author::Gm {
+            let shared = scene.visibility == Visibility::Players;
+            let label = if shared { "Keep for the GM only" } else { "Share with the players" };
+            if ui.button(lang.tr(label)).clicked() {
+                ui.close();
+                let v = if shared { Visibility::Gm } else { Visibility::Players };
+                self.exec(scene, SceneCmd::SetMeta(Meta { visibility: Some(v), ..Default::default() }), who, out);
+            }
+        }
+    }
+}
+
+/// May `who` change `o` at all (ignoring locks)?
+fn who_may(who: Author, o: &Object) -> bool {
+    who == Author::Gm || Scene::player_sees(o)
+}
+
+/// The bounds of some objects.
+pub fn bounds<'a>(objs: impl Iterator<Item = &'a Object>) -> Option<[f64; 4]> {
+    objs.map(|o| o.bounds()).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+}
+
+/// The height a note needs for `text` at width `w`.
+fn note_height(text: &str, w: f64, u: f64) -> f64 {
+    // About 0.5 em per character, 1.3 em per line.
+    let em = draw::NOTE_TEXT * u;
+    let per_line = ((w - 2.0 * draw::NOTE_PAD * u) / (em * 0.5)).max(1.0) as usize;
+    let lines: usize = text.lines().map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().max(1);
+    lines as f64 * em * 1.3 + 2.0 * draw::NOTE_PAD * u
+}
+
+/// Does `w` touch `o`?
+fn hits(o: &Object, w: World, tol: f64) -> bool {
+    let b = o.bounds();
+    if w[0] < b[0] - tol || w[0] > b[2] + tol || w[1] < b[1] - tol || w[1] > b[3] + tol {
+        return false;
+    }
+    match &o.kind {
+        Kind::Line { points, width, .. } => {
+            let t = tol + width / 2.0;
+            points.windows(2).any(|s| seg_dist([o.x + s[0][0], o.y + s[0][1]], [o.x + s[1][0], o.y + s[1][1]], w) <= t)
+        }
+        Kind::Shape { shape: ShapeKind::Ellipse, .. } | Kind::Token { .. } => {
+            let (rx, ry) = ((o.w / 2.0).abs() + tol, (o.h / 2.0).abs() + tol);
+            let (dx, dy) = ((w[0] - o.x) / rx, (w[1] - o.y) / ry);
+            dx * dx + dy * dy <= 1.0
+        }
+        _ => true,
+    }
+}
+
+fn seg_dist(a: World, b: World, p: World) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 == 0.0 { 0.0 } else { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) };
+    (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dy))
+}
+
+/// The eight resize handles of `r`: corners and edge middles, clockwise
+/// from the top left.
+fn handles(r: Rect) -> [Pos2; 8] {
+    [r.left_top(), r.center_top(), r.right_top(), r.right_center(), r.right_bottom(), r.center_bottom(), r.left_bottom(), r.left_center()]
+}
+
+/// `o` resized by dragging handle `h` to `w`. Pictures and tokens keep
+/// their shape at the corners; Shift keeps it for everything else.
+fn resized(o: &Object, h: usize, w: World, shift: bool) -> Object {
+    let b = o.bounds();
+    let (mut x0, mut y0, mut x1, mut y1) = (b[0], b[1], b[2], b[3]);
+    match h {
+        0 => (x0, y0) = (w[0], w[1]),
+        1 => y0 = w[1],
+        2 => (x1, y0) = (w[0], w[1]),
+        3 => x1 = w[0],
+        4 => (x1, y1) = (w[0], w[1]),
+        5 => y1 = w[1],
+        6 => (x0, y1) = (w[0], w[1]),
+        _ => x0 = w[0],
+    }
+    let min = 1.0e-3;
+    if x1 - x0 < min {
+        if matches!(h, 0 | 6 | 7) {
+            x0 = x1 - min;
+        } else {
+            x1 = x0 + min;
+        }
+    }
+    if y1 - y0 < min {
+        if matches!(h, 0..=2) {
+            y0 = y1 - min;
+        } else {
+            y1 = y0 + min;
+        }
+    }
+    let keep = (shift || matches!(o.kind, Kind::Image { .. } | Kind::Token { .. })) && matches!(h, 0 | 2 | 4 | 6);
+    if keep && o.w > 0.0 && o.h > 0.0 {
+        let aspect = o.w / o.h;
+        let (w2, h2) = (x1 - x0, y1 - y0);
+        let (nw, nh) = if w2 / h2 > aspect { (h2 * aspect, h2) } else { (w2, w2 / aspect) };
+        // Keep the opposite corner where it is.
+        match h {
+            0 => (x0, y0) = (x1 - nw, y1 - nh),
+            2 => (x1, y0) = (x0 + nw, y1 - nh),
+            4 => (x1, y1) = (x0 + nw, y0 + nh),
+            _ => (x0, y1) = (x1 - nw, y0 + nh),
+        }
+    }
+    let mut n = o.clone();
+    let (nw, nh) = (x1 - x0, y1 - y0);
+    if let Kind::Line { points, .. } = &mut n.kind {
+        let (sx, sy) = (if o.w > 0.0 { nw / o.w } else { 1.0 }, if o.h > 0.0 { nh / o.h } else { 1.0 });
+        for p in points.iter_mut() {
+            p[0] *= sx;
+            p[1] *= sy;
+        }
+    }
+    n.x = (x0 + x1) / 2.0;
+    n.y = (y0 + y1) / 2.0;
+    n.w = nw;
+    n.h = nh;
+    n
+}
+
+/// A square tool button, highlighted when `on`.
+pub fn tool_button(ui: &mut egui::Ui, glyph: &str, on: bool) -> egui::Response {
+    let ws = theme::ws(ui);
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::click());
+    let fill = if on {
+        ws.primary.gamma_multiply(0.22)
+    } else if resp.hovered() {
+        ws.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(r, 6.0, fill);
+    icons::paint(ui.painter(), r, glyph, 17.0, if on { ws.primary } else { ws.text });
+    resp
+}
+
+/// A colour swatch.
+fn swatch(ui: &mut egui::Ui, c: Color32, on: bool) -> egui::Response {
+    let ws = theme::ws(ui);
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
+    ui.painter().circle_filled(r.center(), 8.0, c);
+    ui.painter().circle_stroke(r.center(), 8.0, Stroke::new(1.0_f32, ws.divider));
+    if on || resp.hovered() {
+        ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(1.5_f32, if on { ws.primary } else { ws.muted }));
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Object {
+        Object::new(Layer::Objects, x, y, w, h, Kind::Shape { shape: ShapeKind::Rect, stroke: Rgba::WHITE, fill: Rgba::TRANSPARENT, width: 2.0 })
+    }
+
+    #[test]
+    fn the_top_object_is_hit_and_lines_only_near_them() {
+        let mut s = Scene::new("b", SceneKind::Board);
+        let (a, b) = (rect(0.0, 0.0, 100.0, 100.0), rect(20.0, 0.0, 100.0, 100.0));
+        let line = Object::new(Layer::Objects, 0.0, 200.0, 100.0, 100.0, Kind::Line { points: vec![[-50.0, -50.0], [50.0, 50.0]], color: Rgba::WHITE, width: 2.0, arrow: false });
+        for o in [&a, &b, &line] {
+            s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
+        }
+        assert_eq!(Canvas::hit(&s, [30.0, 0.0], 1.0), Some(b.id));
+        assert_eq!(Canvas::hit(&s, [-40.0, 0.0], 1.0), Some(a.id));
+        assert_eq!(Canvas::hit(&s, [0.0, 200.0], 1.0), Some(line.id));
+        assert_eq!(Canvas::hit(&s, [40.0, 160.0], 1.0), None, "inside the line's box but far from it");
+    }
+
+    #[test]
+    fn resizing_keeps_the_opposite_corner_and_pictures_keep_their_shape() {
+        let o = rect(0.0, 0.0, 100.0, 50.0);
+        let n = resized(&o, 4, [100.0, 100.0], false);
+        assert_eq!(n.bounds(), [-50.0, -25.0, 100.0, 100.0]);
+        let mut pic = o.clone();
+        pic.kind = Kind::Image { image: Default::default() };
+        let n = resized(&pic, 4, [150.0, 100.0], false);
+        assert!(((n.w / n.h) - 2.0).abs() < 1.0e-9, "{} x {}", n.w, n.h);
+        assert_eq!([n.bounds()[0], n.bounds()[1]], [-50.0, -25.0]);
+    }
+}

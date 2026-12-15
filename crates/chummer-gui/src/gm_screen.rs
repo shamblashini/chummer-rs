@@ -18,6 +18,7 @@
 //! member's `Doc` by the campaign authority instead, and the feed is the
 //! authority's, with Revert.
 
+pub(crate) mod boards;
 pub(crate) mod chat;
 pub(crate) mod drawer;
 pub(crate) mod online;
@@ -224,6 +225,8 @@ pub struct GmScreen {
     pub(crate) save_now: bool,
     /// The encounter's typed-in initiative adjustment.
     adjust_form: crate::init_adjust::AdjustForm,
+    /// The Boards tab.
+    pub(crate) boards: boards::BoardsState,
 }
 
 /// The member's document, wherever it is.
@@ -307,6 +310,7 @@ impl GmScreen {
             chat_focus: false,
             save_now: false,
             adjust_form: Default::default(),
+            boards: Default::default(),
         }
     }
 

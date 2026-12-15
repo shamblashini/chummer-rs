@@ -170,8 +170,8 @@ pub enum Kind {
     Image { image: BlobRef },
     /// A rectangle or ellipse.
     Shape { shape: ShapeKind, stroke: Rgba, fill: Rgba, width: f64 },
-    /// A drawn line or arrow. Points are relative to the centre, in the
-    /// object's own (unscaled) frame: `w`, `h` scale them from `bw`, `bh`.
+    /// A drawn line or arrow. Points are relative to the centre, in world
+    /// units; `w`, `h` are their extent (resizing scales the points).
     Line { points: Vec<[f64; 2]>, color: Rgba, width: f64, arrow: bool },
     /// A token: a character, NPC, critter or drone.
     Token { label: String, color: Rgba, image: Option<BlobRef>, member: Option<String> },
