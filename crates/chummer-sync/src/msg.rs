@@ -57,9 +57,9 @@ use serde::{Deserialize, Serialize};
 /// commands changed (`SetSpecialization`). 7: authority servers (the
 /// invite's member key in `Join`, no mail), chat, roll requests, the GM's
 /// administration, history. 9: boards and battle scenes
-/// ([`ClientMessage::Scenes`]), picture downloads ([`ClientMessage::BlobToken`]).
-/// 10: the campaign's knowledge base ([`ClientMessage::Knowledge`]).
-pub const SYNC_VERSION: u8 = 10;
+/// ([`ClientMessage::Scenes`]), picture downloads ([`ClientMessage::BlobToken`]),
+/// the campaign's knowledge base ([`ClientMessage::Knowledge`]).
+pub const SYNC_VERSION: u8 = 9;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
