@@ -64,7 +64,7 @@ async fn boards_reach_players_as_the_gm_shares_them() -> Result<()> {
     let (c, _) = Connection::connect(&url, &gm_key, tls.clone()).await?;
     c.server_request(ServerRequest::Claim { setup_key: "let-me-in".into(), name: "GM".into() }).await?;
     let campaign = CampaignId::random();
-    assert_eq!(c.server_request(ServerRequest::CreateCampaign { id: campaign, name: "Wrocław".into() }).await?, ServerReply::Done);
+    assert_eq!(c.server_request(ServerRequest::CreateCampaign { id: campaign, name: "Seattle".into() }).await?, ServerReply::Done);
     drop(c);
     let session = |key: &SecretKey, name: &str, link: InviteLink| -> Result<PlayerSession> {
         let mut cfg = PlayerConfig::new(name, link);
@@ -118,7 +118,7 @@ async fn boards_reach_players_as_the_gm_shares_them() -> Result<()> {
     gm.edit_scenes(|s| s.local(id, vec![SceneCmd::SetMeta(Meta { players_edit: Some(true), ..Default::default() })]));
     gm.sync().await;
     until("Anna to see she may edit", || anna.replica().scenes().shown().get(&id).is_some_and(|s| s.players_edit)).await?;
-    let hers = note("Meet at the Rynek");
+    let hers = note("Meet at the docks");
     anna.edit_scenes(|s| s.local(id, vec![SceneCmd::Add { object: hers.clone(), index: None }]));
     anna.sync().await;
     until("the GM to see Anna's note", || gm.replica().scenes().shown().get(&id).is_some_and(|s| s.get(hers.id).is_some())).await?;

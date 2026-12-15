@@ -42,7 +42,7 @@ impl GmScreen {
         }
         let Some(map) = self.city.as_mut() else {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 60, bottom: 8 })).show(ctx, |ui| {
-                widgets::empty_state(ui, icons::MAP_TRIFOLD, &lang.tr("City map"), &lang.tr("Choose your city's folder: the one with its .gpkg file and districts.json (the Wrocław 2080 pipeline's city folder). The map stays on this computer and is yours alone; your pins, notes and district changes are kept beside it in city-overrides.json."));
+                widgets::empty_state(ui, icons::MAP_TRIFOLD, &lang.tr("City map"), &lang.tr("Choose your city's folder: the one with its .gpkg file and districts.json. The map stays on this computer and is yours alone; your pins, notes and district changes are kept beside it in city-overrides.json."));
                 ui.vertical_centered(|ui| {
                     if let Some(e) = &self.city_error {
                         ui.label(RichText::new(e).color(ws.error));

@@ -1,4 +1,4 @@
-//! A city folder: `wroclaw2080.gpkg` (the features), `districts.json`
+//! A city folder: a `.gpkg` file (the features), `districts.json`
 //! (the districts and their suggested 2080 profiles) and the overlays.
 
 use std::path::{Path, PathBuf};
@@ -273,9 +273,9 @@ impl Reader {
 mod tests {
     use super::*;
 
-    /// The Wrocław 2080 city folder, when this machine has it.
-    fn wroclaw() -> Option<City> {
-        let dir = std::env::var_os("CHUMMER_CITY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home/shambla/Work/wroclaw-2080-maps/city"));
+    /// The city folder named by `CHUMMER_CITY`, when it is set.
+    fn real_city() -> Option<City> {
+        let dir = PathBuf::from(std::env::var_os("CHUMMER_CITY")?);
         match City::open(&dir) {
             Ok(c) => Some(c),
             Err(e) => {
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn every_districts_label_point_is_in_its_own_district() {
-        let Some(city) = wroclaw() else { return };
+        let Some(city) = real_city() else { return };
         let r = city.reader().unwrap();
         let mut checked = 0;
         for d in city.districts.iter().take(60) {
@@ -305,11 +305,12 @@ mod tests {
     }
 
     #[test]
-    fn the_old_town_has_buildings_roads_and_places() {
-        let Some(city) = wroclaw() else { return };
+    fn a_district_has_buildings_roads_and_places() {
+        let Some(city) = real_city() else { return };
         let r = city.reader().unwrap();
-        // About a kilometre around Rynek.
-        let c = proj::forward([17.0327, 51.1101]);
+        // About a kilometre around the first district's label point.
+        let d = &city.districts[0];
+        let c = d.label_point_2180;
         let b = [c[0] - 500.0, c[1] - 350.0, c[0] + 500.0, c[1] + 350.0];
         let t = std::time::Instant::now();
         let buildings = r.features(Layer::Buildings, b, &[]).unwrap();
@@ -318,6 +319,6 @@ mod tests {
         assert!(buildings.len() > 300 && roads.len() > 50, "{} buildings, {} roads", buildings.len(), roads.len());
         assert!(buildings.iter().all(|f| !f.geom.polygons().is_empty()));
         eprintln!("{} buildings and {} roads in {ms} ms", buildings.len(), roads.len());
-        assert!(!r.search("Rynek", 10).unwrap().is_empty() || !r.search("Ratusz", 10).unwrap().is_empty());
+        assert!(!r.search(&d.name, 10).unwrap().is_empty(), "a search for {}", d.name);
     }
 }

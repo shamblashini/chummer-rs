@@ -126,8 +126,8 @@ mod tests {
     }
 
     #[test]
-    fn the_wroclaw_overlays_read() {
-        let dir = std::path::PathBuf::from("/home/shambla/Work/wroclaw-2080-maps/city");
+    fn a_real_citys_overlays_read() {
+        let Some(dir) = std::env::var_os("CHUMMER_CITY").map(std::path::PathBuf::from) else { return };
         let Ok(o) = Overlays::open(&dir) else { return };
         let s = o.security.unwrap();
         assert_eq!((s.width, s.height), (o.grid.width, o.grid.height));

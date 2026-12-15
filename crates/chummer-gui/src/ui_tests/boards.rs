@@ -98,7 +98,7 @@ fn gm_board_shapes_and_shot() {
     h.key(Key::T, Modifiers::NONE);
     h.click_at(c + Vec2::new(-260.0, 60.0));
     h.frames(2);
-    h.type_text("Warehouse 7, Nadodrze");
+    h.type_text("Warehouse 7, the docks");
     h.key(Key::Escape, Modifiers::NONE);
     h.key(Key::N, Modifiers::NONE);
     h.click_at(c + Vec2::new(180.0, 0.0));
@@ -183,8 +183,8 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     };
     assert_eq!(battle(&h).kind, SceneKind::Battle);
     // The map picture, put in directly (no file dialog in tests).
-    let map = Path::new("/home/shambla/Work/wroclaw-2080-maps/out/rynek_battlemap.png");
-    if let Ok(bytes) = std::fs::read(map) {
+    // A real map picture from `CHUMMER_BATTLEMAP`, when it is set.
+    if let Some(bytes) = std::env::var_os("CHUMMER_BATTLEMAP").and_then(|p| std::fs::read(p).ok()) {
         let img = crate::canvas::images::import_file(&bytes).unwrap();
         let blob = img.clone();
         let (w, hh) = (img.width as f64 / 50.0 * 1.5, img.height as f64 / 50.0 * 1.5);
@@ -235,12 +235,12 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     h.shot("dark-battle-map");
 }
 
-/// The city map, on the Wrocław 2080 city when this machine has it: the
-/// whole city, a district, the streets around the Rynek; a district
-/// picked by clicking it; a search.
+/// The city map, on the city folder named by `CHUMMER_CITY` when it is
+/// set: the whole city, a district, the streets around a district's label
+/// point; that district picked by clicking it; a search for its name.
 #[test]
 fn gm_city_map_levels_districts_and_search() {
-    let dir = std::env::var_os("CHUMMER_CITY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home/shambla/Work/wroclaw-2080-maps/city"));
+    let Some(dir) = std::env::var_os("CHUMMER_CITY").map(PathBuf::from) else { return };
     if !dir.join("districts.json").is_file() {
         return;
     }
@@ -270,26 +270,30 @@ fn gm_city_map_levels_districts_and_search() {
     h.frames(3);
     h.shot("dark-city-whole");
     h.app.gm.as_mut().unwrap().city.as_mut().unwrap().overlay = crate::citymap::Overlay::None;
-    // Into the old town (the Rynek).
-    let rynek = chummer_map::proj::forward([17.0327, 51.1101]);
-    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([rynek[0], -rynek[1]], 0.3));
+    // Into the first district, at its label point.
+    let (district, at) = {
+        let city = h.app.gm.as_ref().unwrap().city.as_ref().unwrap();
+        let d = &city.city.districts[0];
+        ((d.id.clone(), d.name.clone()), d.label_point_2180)
+    };
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([at[0], -at[1]], 0.3));
     settle(&mut h);
     h.shot("dark-city-district");
-    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([rynek[0], -rynek[1]], 2.5));
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([at[0], -at[1]], 2.5));
     settle(&mut h);
     // Click the middle: the district there is selected and shown.
     let view = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().canvas.view;
     h.click_at(view.center());
     h.frames(3);
     let picked = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().selected.as_ref().map(|s| s.0.clone());
-    assert_eq!(picked.as_deref(), Some("wro-stare-miasto"), "the Rynek is in the old town");
+    assert_eq!(picked.as_deref(), Some(district.0.as_str()), "the district under its label point");
     assert!(h.find_text("2080 NAME").is_some(), "{:?}", h.on_screen());
     h.shot("dark-city-streets");
     // Search.
     h.click_text("Find a place or district");
-    h.type_text("Nadodrze");
+    h.type_text(&district.1);
     h.frames(3);
-    assert!(h.find_where(|t| t.contains("Nadodrze")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains(district.1.as_str())).is_some(), "{:?}", h.on_screen());
 }
 
 /// Planning on a battle map: a character's weapon ranges round its

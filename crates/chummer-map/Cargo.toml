@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "chummer-rs city maps: reads a GeoPackage city (the Wrocław 2080 pipeline's format), projects it to metres and answers what is where"
+description = "chummer-rs city maps: reads a city folder (a GeoPackage and districts.json), projects it to metres and answers what is where"
 
 [dependencies]
 rusqlite.workspace = true
