@@ -328,8 +328,30 @@ impl GmScreen {
         ui.label(widgets::overline(&lang.tr("Map"), &ws));
         self.battle_controls(ui, s, env);
         ui.add_space(12.0);
+        // Drawing the map: buildings, walls, doors, trees, surfaces.
+        ui.label(widgets::overline(&lang.tr("Draw"), &ws));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for t in crate::canvas::Tool::DRAW {
+                let on = self.battle.canvas.tool == t;
+                if crate::canvas::tool_button(ui, t.icon(), on).on_hover_text(lang.tr(t.label())).clicked() {
+                    self.battle.canvas.tool = if on { crate::canvas::Tool::Select } else { t };
+                }
+            }
+        });
+        if self.battle.canvas.tool == crate::canvas::Tool::Surface {
+            use chummer_core::campaign::scene::Surface;
+            let names: Vec<String> = Surface::ALL.iter().map(|s| lang.tr(s.noun())).collect();
+            let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+            let at = Surface::ALL.iter().position(|s| *s == self.battle.canvas.surface).unwrap_or(0);
+            if let Some(i) = widgets::segmented(ui, &items, at, 24.0) {
+                self.battle.canvas.surface = Surface::ALL[i];
+            }
+        }
+        ui.label(widgets::text(lang.tr("Points snap to half a square; hold Ctrl to place freely. Enter or a double-click finishes an outline or a wall."), widgets::Role::Caption, ws.muted));
+        ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Tools"), &ws));
-        ui.label(widgets::text(lang.tr("Measure (M): drag for a quick look, or click, then click again to leave the measurement on the map. Blasts (B), cones (C), lines (L), routes (W); reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players."), widgets::Role::Caption, ws.muted));
+        ui.label(widgets::text(lang.tr("Measure (M): drag for a quick look, or click, then click again to leave the measurement on the map. Line of sight (K): drag; buildings, walls and hedges block it. Blasts (B), cones (C), lines (L), routes (W); reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players."), widgets::Role::Caption, ws.muted));
     }
 
     /// The board's name in its header: click it to rename it there
@@ -432,7 +454,7 @@ impl GmScreen {
         for m in &self.campaign.members {
             let Some(doc) = super::doc_ref(&self.live, env.views, m.id) else { continue };
             let Some(sheet) = self.live.get(&m.id).map(|l| &l.sheet) else { continue };
-            let mut info = crate::canvas::draw::TokenInfo { physical: (chummer_core::play::ai::physical_filled(doc), sheet.physical_cm), stun: (chummer_core::play::ai::stun_filled(doc), sheet.stun_cm), ..Default::default() };
+            let mut info = crate::canvas::draw::TokenInfo { physical: (chummer_core::play::ai::physical_filled(doc), sheet.physical_cm), stun: (chummer_core::play::ai::stun_filled(doc), sheet.stun_cm), agility: Some(sheet.attr("AGI")).filter(|a| *a > 0), ..Default::default() };
             if let Some(e) = enc {
                 if let Some((i, c)) = e.combatants.iter().enumerate().find(|(_, c)| c.member == Some(m.id)) {
                     if e.round > 0 {

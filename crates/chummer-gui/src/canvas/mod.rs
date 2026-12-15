@@ -52,12 +52,36 @@ pub enum Tool {
     Pin,
     /// A route of waypoints.
     Route,
+    /// Line of sight: drag from one point to another (seen by this user only).
+    Sight,
+    /// Battle map drawing (from the side panel): a building outline
+    /// (click corners), a rectangular building (drag), walls, fences and
+    /// hedges (click along), doors, windows, trees, bushes, a surface
+    /// (click corners), a Matrix link (drag).
+    Building,
+    Room,
+    Wall,
+    Fence,
+    Hedge,
+    Door,
+    Window,
+    Tree,
+    Bush,
+    Surface,
+    Link,
 }
 
 impl Tool {
     pub const BOARD: [Tool; 8] = [Tool::Select, Tool::Hand, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen];
     pub const CITY: [Tool; 9] = [Tool::Select, Tool::Hand, Tool::Pin, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Pen, Tool::Ruler];
-    pub const BATTLE: [Tool; 12] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Route, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
+    pub const BATTLE: [Tool; 13] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Sight, Tool::Route, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
+    /// The battle map's drawing tools (in its side panel).
+    pub const DRAW: [Tool; 11] = [Tool::Room, Tool::Building, Tool::Wall, Tool::Fence, Tool::Hedge, Tool::Door, Tool::Window, Tool::Tree, Tool::Bush, Tool::Surface, Tool::Link];
+
+    /// Tools that click out points (Enter or a double-click finishes).
+    pub fn clicks_points(self) -> bool {
+        matches!(self, Tool::Route | Tool::Building | Tool::Wall | Tool::Fence | Tool::Hedge | Tool::Surface)
+    }
 
     /// The tools of a scene of `kind`.
     pub fn of(kind: SceneKind) -> &'static [Tool] {
@@ -69,7 +93,7 @@ impl Tool {
 
     /// Tools that change nothing (anyone may use them).
     pub fn reads_only(self) -> bool {
-        matches!(self, Tool::Select | Tool::Hand | Tool::Ruler)
+        matches!(self, Tool::Select | Tool::Hand | Tool::Ruler | Tool::Sight)
     }
 
     /// Tools for the GM only.
@@ -96,6 +120,18 @@ impl Tool {
             Tool::Darken => "Hide from the players (fog)",
             Tool::Pin => "Pin a place",
             Tool::Route => "Route (click waypoints, Enter to finish)",
+            Tool::Sight => "Line of sight (drag; buildings, walls and hedges block it)",
+            Tool::Building => "Building (click its corners, Enter to finish)",
+            Tool::Room => "Rectangular building (drag)",
+            Tool::Wall => "Wall (click along it, Enter to finish)",
+            Tool::Fence => "Fence (click along it, Enter to finish)",
+            Tool::Hedge => "Hedge (click along it, Enter to finish)",
+            Tool::Door => "Door (click on a wall)",
+            Tool::Window => "Window (click on a wall)",
+            Tool::Tree => "Tree (click, or drag its size)",
+            Tool::Bush => "Bush (click, or drag its size)",
+            Tool::Surface => "Surface (click its corners, Enter to finish)",
+            Tool::Link => "Matrix link (drag)",
         }
     }
 
@@ -117,6 +153,18 @@ impl Tool {
             Tool::Darken => Key::D,
             Tool::Pin => Key::I,
             Tool::Route => Key::W,
+            Tool::Sight => Key::K,
+            Tool::Building => Key::G,
+            Tool::Room => Key::Q,
+            Tool::Wall => Key::J,
+            Tool::Fence => Key::U,
+            Tool::Hedge => Key::Y,
+            Tool::Door => Key::E,
+            Tool::Window => Key::X,
+            Tool::Tree => Key::Num1,
+            Tool::Bush => Key::Num2,
+            Tool::Surface => Key::Num3,
+            Tool::Link => Key::Num4,
         }
     }
 
@@ -138,6 +186,18 @@ impl Tool {
             Tool::Darken => icons::CLOUD_FOG,
             Tool::Pin => icons::MAP_PIN,
             Tool::Route => icons::PATH,
+            Tool::Sight => icons::BINOCULARS,
+            Tool::Building => icons::POLYGON,
+            Tool::Room => icons::BUILDING,
+            Tool::Wall => icons::WALL,
+            Tool::Fence => icons::DOTS_THREE_OUTLINE,
+            Tool::Hedge => icons::PLANT,
+            Tool::Door => icons::DOOR_OPEN,
+            Tool::Window => icons::FRAME_CORNERS,
+            Tool::Tree => icons::TREE,
+            Tool::Bush => icons::TREE_EVERGREEN,
+            Tool::Surface => icons::BOUNDING_BOX,
+            Tool::Link => icons::LINK_SIMPLE,
         }
     }
 }
@@ -154,6 +214,7 @@ enum Drag {
     Create { tool: Tool, start: World, now: World },
     Pen { points: Vec<World> },
     Ruler { start: World, now: World },
+    Sight { start: World, now: World },
     Fog { reveal: bool, start: World, now: World },
 }
 
@@ -222,6 +283,10 @@ pub struct Canvas {
     route: Vec<World>,
     /// The plan step shown (0: everything).
     pub step_view: u32,
+    /// What the Surface tool lays.
+    pub surface: chummer_core::campaign::scene::Surface,
+    /// Walk and run rings shown around this token.
+    moves: Option<ObjectId>,
 }
 
 /// A weapon a token's character has, for range rings and blasts.
@@ -244,7 +309,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0 }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None }
     }
 }
 
@@ -462,7 +527,7 @@ impl Canvas {
                 Some(Drag::Move { now, .. }) => *now = w,
                 Some(Drag::Resize { handle, orig, now }) => **now = resized(orig, *handle, w, shift),
                 Some(Drag::Marquee { now, .. }) => *now = p,
-                Some(Drag::Create { now, .. }) | Some(Drag::Ruler { now, .. }) | Some(Drag::Fog { now, .. }) => *now = w,
+                Some(Drag::Create { now, .. }) | Some(Drag::Ruler { now, .. }) | Some(Drag::Sight { now, .. }) | Some(Drag::Fog { now, .. }) => *now = w,
                 Some(Drag::Pen { points }) => {
                     let last = *points.last().expect("starts with a point");
                     let min = 2.0 / self.cam.zoom;
@@ -503,6 +568,15 @@ impl Canvas {
                 match self.tool {
                     Tool::Note | Tool::Text if editable => self.create_text(scene, w, who, u, &mut out),
                     Tool::Route if editable => self.route.push(w),
+                    t if editable && t.clicks_points() => {
+                        let q = snap(scene, w, ui.input(|i| i.modifiers.command));
+                        self.route.push(q);
+                    }
+                    Tool::Tree | Tool::Bush | Tool::Door | Tool::Window if editable => {
+                        let q = snap(scene, w, ui.input(|i| i.modifiers.command));
+                        let obj = place_feature(scene, self.tool, q, None);
+                        self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out);
+                    }
                     Tool::Ruler => match self.measuring.take() {
                         None => self.measuring = Some(w),
                         // The second click leaves the measurement on the map.
@@ -553,8 +627,8 @@ impl Canvas {
                 }
             }
         }
-        if double && self.tool == Tool::Route {
-            // The double-click's first click added the last waypoint.
+        if double && self.tool.clicks_points() {
+            // The double-click's first click added the last point.
             self.finish_route(scene, who, &mut out);
         } else if double && editable && self.editing.is_none() {
             if let Some(p) = resp.interact_pointer_pos() {
@@ -678,6 +752,17 @@ impl Canvas {
                 let r = Rect::from_two_pos(*start, *now);
                 painter.rect(r, 2.0, ws.primary.gamma_multiply(0.12), Stroke::new(1.0_f32, ws.primary), StrokeKind::Middle);
             }
+            Some(Drag::Create { tool: Tool::Room, start, now }) => {
+                let now = snap(scene, *now, false);
+                let r = Rect::from_two_pos(self.cam.to_screen(view, *start), self.cam.to_screen(view, now));
+                painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, ws.accent), StrokeKind::Middle);
+                tactical::label(&painter, r.center_top() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, &format!("{} × {}", tactical::metres((now[0] - start[0]).abs()), tactical::metres((now[1] - start[1]).abs())), 12.0, ws.accent, true);
+            }
+            Some(Drag::Create { tool: Tool::Link, start, now }) => tactical::link(&painter, &self.cam, view, *start, *now, false),
+            Some(Drag::Create { tool: t @ (Tool::Tree | Tool::Bush), start, now }) => {
+                let r = (now[0] - start[0]).hypot(now[1] - start[1]).max(if *t == Tool::Bush { 1.0 } else { 2.5 });
+                tactical::tree(&painter, &self.cam, view, *start, r, *t == Tool::Bush, true);
+            }
             Some(Drag::Create { tool: t @ (Tool::Blast | Tool::Cone | Tool::Strip), start, now }) => {
                 let shape = match t {
                     Tool::Blast => chummer_core::campaign::scene::TemplateShape::Circle,
@@ -738,13 +823,40 @@ impl Canvas {
                 None => self.rings = None,
             }
         }
-        // The route being clicked out, to the pointer.
+        // The route or outline being clicked out, to the pointer.
         if !self.route.is_empty() {
             let mut pts: Vec<World> = self.route.clone();
             if let Some(p) = hover {
-                pts.push(self.cam.to_world(view, p));
+                pts.push(snap(scene, self.cam.to_world(view, p), ui.input(|i| i.modifiers.command)));
             }
-            tactical::waypoints(&painter, &self.cam, view, &pts, tactical::rgb(chummer_map::style::AMBER));
+            if self.tool == Tool::Route {
+                tactical::waypoints(&painter, &self.cam, view, &pts, tactical::rgb(chummer_map::style::AMBER));
+            } else {
+                let mut scr: Vec<Pos2> = pts.iter().map(|q| self.cam.to_screen(view, *q)).collect();
+                if matches!(self.tool, Tool::Building | Tool::Surface) && scr.len() > 2 {
+                    scr.push(scr[0]);
+                }
+                painter.extend(egui::Shape::dashed_line(&scr, Stroke::new(2.0_f32, ws.accent), 8.0, 5.0));
+                for q in &scr {
+                    painter.circle_filled(*q, 3.5, ws.accent);
+                }
+                // Each side's length while drawing.
+                tactical::ruler(&painter, &self.cam, view, &pts[pts.len().saturating_sub(2)..], sq, true);
+            }
+        }
+        // Line of sight while dragging.
+        if let Some(Drag::Sight { start, now }) = &self.drag {
+            tactical::sight(&painter, &self.cam, view, *start, *now, tactical::sight_blocked(scene, *start, *now));
+        }
+        // Walk and run rings round a token (its Agility × 2 and × 4).
+        if let Some(tid) = self.moves {
+            match scene.get(tid).and_then(|o| match &o.kind {
+                Kind::Token { member: Some(m), .. } => self.token_info.get(m).and_then(|i| i.agility).map(|a| ([o.x, o.y], a)),
+                _ => None,
+            }) {
+                Some((c, agi)) => tactical::movement(&painter, &self.cam, view, c, agi as f64 * 2.0, agi as f64 * 4.0),
+                None => self.moves = None,
+            }
         }
         // Pings: rings that grow and fade, and who.
         let mut live = false;
@@ -851,6 +963,8 @@ impl Canvas {
             }
             Tool::Blast | Tool::Cone | Tool::Strip if editable => Some(Drag::Create { tool: self.tool, start: w, now: w }),
             Tool::Reveal | Tool::Darken => Some(Drag::Fog { reveal: self.tool == Tool::Reveal, start: w, now: w }),
+            Tool::Sight => Some(Drag::Sight { start: w, now: w }),
+            Tool::Room | Tool::Link | Tool::Tree | Tool::Bush if editable => Some(Drag::Create { tool: self.tool, start: snap(scene, w, false), now: w }),
             _ => None,
         }
     }
@@ -859,8 +973,8 @@ impl Canvas {
     fn finish_drag(&mut self, scene: &mut Scene, d: Drag, view: Rect, who: Author, u: f64, ws: &theme::WsPalette, out: &mut Out) {
         match d {
             Drag::Pan => {}
-            // A dragged measurement is a quick look: gone on release.
-            Drag::Ruler { .. } => {}
+            // A dragged measurement or sight line is a quick look: gone on release.
+            Drag::Ruler { .. } | Drag::Sight { .. } => {}
             Drag::Fog { reveal, start, now } => {
                 let b = [start[0].min(now[0]), start[1].min(now[1]), start[0].max(now[0]), start[1].max(now[1])];
                 let cells: Vec<[i32; 2]> = scene.cells_in(b).collect();
@@ -898,6 +1012,27 @@ impl Canvas {
                     if inside && !self.selection.contains(&o.id) {
                         self.selection.push(o.id);
                     }
+                }
+            }
+            Drag::Create { tool: tool @ (Tool::Room | Tool::Link | Tool::Tree | Tool::Bush), start, now } => {
+                let now = snap(scene, now, false);
+                let tiny = self.cam.len((now[0] - start[0]).hypot(now[1] - start[1])) < CLICK_SLOP;
+                let obj = match tool {
+                    Tool::Room => {
+                        let (a, b) = if tiny { (start, [start[0] + 8.0, start[1] + 6.0]) } else { (start, now) };
+                        let pts = vec![[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+                        feature_object(Layer::Objects, &pts, |p| Kind::Building { points: p, floors: 2.0 })
+                    }
+                    Tool::Link => {
+                        let b = if tiny { [start[0] + 10.0, start[1]] } else { now };
+                        let c = [(start[0] + b[0]) / 2.0, (start[1] + b[1]) / 2.0];
+                        Object::new(Layer::Objects, c[0], c[1], (b[0] - start[0]).abs(), (b[1] - start[1]).abs(), Kind::Link { points: [[start[0] - c[0], start[1] - c[1]], [b[0] - c[0], b[1] - c[1]]] })
+                    }
+                    _ => place_feature(scene, tool, start, (!tiny).then(|| (now[0] - start[0]).hypot(now[1] - start[1]))),
+                };
+                let id = obj.id;
+                if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+                    self.selection = vec![id];
                 }
             }
             Drag::Create { tool, start, now } => {
@@ -960,20 +1095,38 @@ impl Canvas {
         self.tool = Tool::Blast;
     }
 
-    /// The clicked waypoints become a route.
+    /// The clicked points become a route, a building, a wall, a fence, a
+    /// hedge or a surface (by the tool).
     fn finish_route(&mut self, scene: &mut Scene, who: Author, out: &mut Out) {
-        let pts = std::mem::take(&mut self.route);
-        if pts.len() < 2 {
+        use chummer_core::campaign::scene::BarrierKind;
+        let mut pts = std::mem::take(&mut self.route);
+        // A double-click adds its point twice.
+        pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6);
+        let need = if matches!(self.tool, Tool::Building | Tool::Surface) { 3 } else { 2 };
+        if pts.len() < need {
             return;
         }
-        let b = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
-        let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
-        let obj = Object::new(Layer::Objects, c[0], c[1], (b[2] - b[0]).max(0.1), (b[3] - b[1]).max(0.1), Kind::Path { points: pts.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect(), color: Rgba::TRANSPARENT });
+        let surface = self.surface;
+        let obj = match self.tool {
+            Tool::Building => feature_object(Layer::Objects, &pts, |p| Kind::Building { points: p, floors: 2.0 }),
+            Tool::Surface => {
+                let mut o = feature_object(Layer::Map, &pts, |p| Kind::Area { points: p, surface });
+                o.layer = Layer::Map;
+                o
+            }
+            Tool::Wall => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Wall, thick: 0.3 }),
+            Tool::Fence => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Fence, thick: 0.1 }),
+            Tool::Hedge => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Hedge, thick: 1.2 }),
+            _ => feature_object(Layer::Objects, &pts, |p| Kind::Path { points: p, color: Rgba::TRANSPARENT }),
+        };
         let id = obj.id;
         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
             self.selection = vec![id];
         }
-        self.tool = Tool::Select;
+        // A route is done; drawing tools stay for the next.
+        if self.tool == Tool::Route {
+            self.tool = Tool::Select;
+        }
     }
 
     fn create_note(&mut self, scene: &mut Scene, w: World, who: Author, u: f64, out: &mut Out) {
@@ -1544,6 +1697,90 @@ impl Canvas {
                         }).response.on_hover_text(lang.tr("What it is: the icon in its frame"));
                         widgets::divider(ui, Some(20.0));
                     }
+                    // A token with a character: its walk and run rings.
+                    if let [o] = &objs[..] {
+                        if let Kind::Token { member: Some(m), .. } = &o.kind {
+                            if self.token_info.get(m).and_then(|i| i.agility).is_some() {
+                                let on = self.moves == Some(o.id);
+                                if tool_button(ui, icons::PERSON_SIMPLE_RUN, on).on_hover_text(lang.tr("Movement: walk (Agility × 2) and run (Agility × 4)")).clicked() {
+                                    self.moves = if on { None } else { Some(o.id) };
+                                }
+                                widgets::divider(ui, Some(20.0));
+                            }
+                        }
+                    }
+                    // Drawn map features: floors, what a barrier is and how
+                    // thick, a surface, a door or window.
+                    if let [o] = &objs[..] {
+                        use chummer_core::campaign::scene::{BarrierKind, OpeningKind, Surface};
+                        let mut n = o.clone();
+                        let mut changed = false;
+                        match &mut n.kind {
+                            Kind::Building { floors, .. } => {
+                                if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("Fewer floors")).clicked() && *floors > 1.0 {
+                                    *floors -= 1.0;
+                                    changed = true;
+                                }
+                                ui.label(egui::RichText::new(lang.tr_fmt("{0} floors", &[&floors.round()])).size(11.5).color(ws.text));
+                                if tool_button(ui, icons::PLUS, false).on_hover_text(lang.tr("More floors")).clicked() {
+                                    *floors += 1.0;
+                                    changed = true;
+                                }
+                                widgets::divider(ui, Some(20.0));
+                            }
+                            Kind::Barrier { kind, thick, .. } => {
+                                let cur = *kind;
+                                ui.menu_button(lang.tr(cur.noun()), |ui| {
+                                    for b in BarrierKind::ALL {
+                                        if ui.button(lang.tr(b.noun())).clicked() {
+                                            ui.close();
+                                            *kind = b;
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("Thinner")).clicked() && *thick > 0.15 {
+                                    *thick = ((*thick - 0.1) * 10.0).round() / 10.0;
+                                    changed = true;
+                                }
+                                ui.label(egui::RichText::new(tactical::metres(*thick)).size(11.5).color(ws.text));
+                                if tool_button(ui, icons::PLUS, false).on_hover_text(lang.tr("Thicker")).clicked() {
+                                    *thick = ((*thick + 0.1) * 10.0).round() / 10.0;
+                                    changed = true;
+                                }
+                                widgets::divider(ui, Some(20.0));
+                            }
+                            Kind::Area { surface, .. } => {
+                                let cur = *surface;
+                                ui.menu_button(lang.tr(cur.noun()), |ui| {
+                                    for sf in Surface::ALL {
+                                        if ui.button(lang.tr(sf.noun())).clicked() {
+                                            ui.close();
+                                            *surface = sf;
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                widgets::divider(ui, Some(20.0));
+                            }
+                            Kind::Opening { kind } => {
+                                let other = if *kind == OpeningKind::Door { OpeningKind::Window } else { OpeningKind::Door };
+                                if ui.button(lang.tr(if other == OpeningKind::Door { "Make it a door" } else { "Make it a window" })).clicked() {
+                                    *kind = other;
+                                    changed = true;
+                                }
+                                if tool_button(ui, icons::ARROW_CLOCKWISE, false).on_hover_text(lang.tr("Turn 90°")).clicked() {
+                                    n.rot += std::f64::consts::FRAC_PI_2;
+                                    changed = true;
+                                }
+                                widgets::divider(ui, Some(20.0));
+                            }
+                            _ => {}
+                        }
+                        if changed {
+                            changes = vec![n];
+                        }
+                    }
                     // A template: what it is (its colour, stripes when it hurts) and its label.
                     if let [o] = &objs[..] {
                         if let Kind::Template { shape, kind, label, .. } = &o.kind {
@@ -1754,6 +1991,76 @@ impl Canvas {
     }
 }
 
+/// A point snapped to half a grid square on a battle map (Ctrl: free).
+fn snap(scene: &Scene, w: World, free: bool) -> World {
+    if free || scene.kind != SceneKind::Battle || scene.grid.kind == chummer_core::campaign::scene::GridKind::None || scene.grid.size <= 0.0 {
+        return w;
+    }
+    let s = scene.grid.size / 2.0;
+    let o = scene.grid.origin;
+    [((w[0] - o[0]) / s).round() * s + o[0], ((w[1] - o[1]) / s).round() * s + o[1]]
+}
+
+/// An object holding `pts` (world) relative to their centre.
+fn feature_object(layer: Layer, pts: &[World], kind: impl FnOnce(Vec<[f64; 2]>) -> Kind) -> Object {
+    let b = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    let rel = pts.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect();
+    Object::new(layer, c[0], c[1], (b[2] - b[0]).max(0.1), (b[3] - b[1]).max(0.1), kind(rel))
+}
+
+/// A tree, bush, door or window at `at` (a tree's radius when dragged;
+/// doors and windows along the nearest wall or building side).
+fn place_feature(scene: &Scene, tool: Tool, at: World, radius: Option<f64>) -> Object {
+    use chummer_core::campaign::scene::OpeningKind;
+    match tool {
+        Tool::Tree | Tool::Bush => {
+            let r = radius.unwrap_or(if tool == Tool::Bush { 1.0 } else { 2.5 }).clamp(0.4, 15.0);
+            Object::new(Layer::Objects, at[0], at[1], 2.0 * r, 2.0 * r, Kind::Tree { bush: tool == Tool::Bush })
+        }
+        _ => {
+            let (kind, width) = if tool == Tool::Window { (OpeningKind::Window, 1.5) } else { (OpeningKind::Door, 1.0) };
+            let mut o = Object::new(Layer::Objects, at[0], at[1], width, 0.7, Kind::Opening { kind });
+            o.rot = nearest_side(scene, at).unwrap_or(0.0);
+            o
+        }
+    }
+}
+
+/// The direction (radians) of the wall or building side nearest `at`,
+/// within 2 m.
+fn nearest_side(scene: &Scene, at: World) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for o in &scene.objects {
+        let pts: Vec<World> = match &o.kind {
+            Kind::Building { points, .. } => points.iter().chain(points.first()).map(|q| [o.x + q[0], o.y + q[1]]).collect(),
+            Kind::Barrier { points, .. } => points.iter().map(|q| [o.x + q[0], o.y + q[1]]).collect(),
+            _ => continue,
+        };
+        for s in pts.windows(2) {
+            let d = seg_dist(s[0], s[1], at);
+            if d <= 2.0 && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, (s[1][1] - s[0][1]).atan2(s[1][0] - s[0][0])));
+            }
+        }
+    }
+    best.map(|(_, a)| a)
+}
+
+fn tactical_point_in(q: World, pts: &[World]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[j]);
+        if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
 /// The kind a template tool makes: a blast, a shotgun's cone, a zone.
 fn default_kind(shape: chummer_core::campaign::scene::TemplateShape) -> chummer_core::campaign::scene::TemplateKind {
     use chummer_core::campaign::scene::{TemplateKind, TemplateShape};
@@ -1808,7 +2115,12 @@ fn hits(o: &Object, w: World, tol: f64) -> bool {
             let t = tol + width / 2.0;
             points.windows(2).any(|s| seg_dist([o.x + s[0][0], o.y + s[0][1]], [o.x + s[1][0], o.y + s[1][1]], w) <= t)
         }
-        Kind::Measure { points: [a, b] } => seg_dist([o.x + a[0], o.y + a[1]], [o.x + b[0], o.y + b[1]], w) <= tol * 2.0,
+        Kind::Measure { points: [a, b] } | Kind::Link { points: [a, b] } => seg_dist([o.x + a[0], o.y + a[1]], [o.x + b[0], o.y + b[1]], w) <= tol * 2.0,
+        Kind::Barrier { points, thick, .. } => points.windows(2).any(|s| seg_dist([o.x + s[0][0], o.y + s[0][1]], [o.x + s[1][0], o.y + s[1][1]], w) <= tol + thick / 2.0),
+        Kind::Building { points, .. } | Kind::Area { points, .. } => {
+            let pts: Vec<World> = points.iter().map(|q| [o.x + q[0], o.y + q[1]]).collect();
+            tactical_point_in(w, &pts) || pts.iter().zip(pts.iter().cycle().skip(1)).any(|(a, b)| seg_dist(*a, *b, w) <= tol)
+        }
         Kind::Shape { shape: ShapeKind::Ellipse, .. } | Kind::Token { .. } => {
             let (rx, ry) = ((o.w / 2.0).abs() + tol, (o.h / 2.0).abs() + tol);
             let (dx, dy) = ((w[0] - o.x) / rx, (w[1] - o.y) / ry);
@@ -1879,7 +2191,8 @@ fn resized(o: &Object, h: usize, w: World, shift: bool) -> Object {
     let (sx, sy) = (if o.w > 0.0 { nw / o.w } else { 1.0 }, if o.h > 0.0 { nh / o.h } else { 1.0 });
     let points: &mut [[f64; 2]] = match &mut n.kind {
         Kind::Line { points, .. } => points,
-        Kind::Measure { points } => points,
+        Kind::Measure { points } | Kind::Link { points } => points,
+        Kind::Building { points, .. } | Kind::Barrier { points, .. } | Kind::Area { points, .. } => points,
         _ => &mut [],
     };
     for p in points.iter_mut() {

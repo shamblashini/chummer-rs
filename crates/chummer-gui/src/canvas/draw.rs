@@ -71,6 +71,8 @@ pub struct TokenInfo {
     pub initiative: Option<i32>,
     /// Its turn now.
     pub acting: bool,
+    /// Its Agility (for walk and run rings).
+    pub agility: Option<i32>,
 }
 
 
@@ -152,6 +154,21 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             }
         }
         Kind::Template { .. } | Kind::Path { .. } => {}
+        Kind::Building { points, floors } => {
+            let pts: Vec<[f64; 2]> = points.iter().map(|q| [o.x + offset[0] + q[0], o.y + offset[1] + q[1]]).collect();
+            super::tactical::building(cx.painter, &cx.cam, cx.view, &pts, *floors, o.hidden);
+        }
+        Kind::Barrier { points, kind, thick } => {
+            let pts: Vec<[f64; 2]> = points.iter().map(|q| [o.x + offset[0] + q[0], o.y + offset[1] + q[1]]).collect();
+            super::tactical::barrier(cx.painter, &cx.cam, cx.view, &pts, *kind, *thick, o.hidden);
+        }
+        Kind::Opening { kind } => super::tactical::opening(cx.painter, &cx.cam, cx.view, [o.x + offset[0], o.y + offset[1]], o.w, o.rot, *kind, o.hidden),
+        Kind::Tree { bush } => super::tactical::tree(cx.painter, &cx.cam, cx.view, [o.x + offset[0], o.y + offset[1]], o.w.max(o.h) / 2.0, *bush, o.hidden),
+        Kind::Area { points, surface } => {
+            let pts: Vec<[f64; 2]> = points.iter().map(|q| [o.x + offset[0] + q[0], o.y + offset[1] + q[1]]).collect();
+            super::tactical::area(cx.painter, &cx.cam, cx.view, &pts, *surface, o.hidden);
+        }
+        Kind::Link { points } => super::tactical::link(cx.painter, &cx.cam, cx.view, [o.x + offset[0] + points[0][0], o.y + offset[1] + points[0][1]], [o.x + offset[0] + points[1][0], o.y + offset[1] + points[1][1]], o.hidden),
         Kind::Measure { points } => {
             let at = |p: [f64; 2]| [o.x + offset[0] + p[0], o.y + offset[1] + p[1]];
             super::tactical::ruler(cx.painter, &cx.cam, cx.view, &[at(points[0]), at(points[1])], cx.grid, o.hidden);

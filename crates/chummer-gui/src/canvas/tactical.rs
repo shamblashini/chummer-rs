@@ -545,3 +545,292 @@ pub fn template_label(kind: TemplateKind, own: &str, blast: Option<&chummer_core
     }
     lang.tr(kind.noun()).to_uppercase()
 }
+
+// ---------------------------------------------------------------- drawn map features
+
+/// Fill any simple polygon (screen points), concave too.
+pub fn fill_poly(p: &Painter, pts: &[Pos2], color: Color32) {
+    if pts.len() < 3 {
+        return;
+    }
+    let flat: Vec<f64> = pts.iter().flat_map(|q| [q.x as f64, q.y as f64]).collect();
+    let Ok(tris) = earcutr::earcut(&flat, &[], 2) else { return };
+    let mut m = egui::Mesh::default();
+    for q in pts {
+        m.colored_vertex(*q, color);
+    }
+    m.indices.extend(tris.into_iter().map(|i| i as u32));
+    p.add(Shape::mesh(m));
+}
+
+fn closed(pts: &[Pos2]) -> Vec<Pos2> {
+    let mut v = pts.to_vec();
+    if let Some(f) = pts.first() {
+        v.push(*f);
+    }
+    v
+}
+
+/// A building: a shadow, the roof coloured by floors (the city map's
+/// ramp over the ground), its edge, a wall line inside, and "4F".
+pub fn building(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], floors: f64, faint: bool) {
+    let th = MapTheme::of(p.ctx());
+    let k = if faint { 0.5 } else { 1.0 };
+    let o = (0.6 + 0.45 * floors.max(1.0)).min(6.0);
+    let shadow: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, [q[0] + 0.7 * o, q[1] + o])).collect();
+    fill_poly(p, &shadow, Color32::from_black_alpha((if th.light { 50.0 } else { 90.0 } * k) as u8));
+    let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
+    let roof = mix(th.ground, rgb(st::city_roof(floors)), if th.light { 0.55 } else { 0.85 });
+    fill_poly(p, &scr, roof.gamma_multiply(k));
+    let edge = th.sem(rgb(st::BUILDING_EDGE)).gamma_multiply(k);
+    p.add(Shape::line(closed(&scr), Stroke::new(1.5_f32, edge)));
+    if cam.len(0.9) >= 3.0 {
+        let inner: Vec<Pos2> = chummer_map::battle::inset_ring(pts, 0.9).iter().map(|q| cam.to_screen(view, *q)).collect();
+        p.add(Shape::line(closed(&inner), Stroke::new(0.8_f32, edge.gamma_multiply(0.45))));
+    }
+    let area = {
+        let mut a = 0.0;
+        for i in 0..pts.len() {
+            let (x, y) = (pts[i], pts[(i + 1) % pts.len()]);
+            a += x[0] * y[1] - y[0] * x[1];
+        }
+        (a / 2.0).abs()
+    };
+    if area > 60.0 && cam.len(3.0) >= 18.0 {
+        let c = pts.iter().fold([0.0, 0.0], |s, q| [s[0] + q[0], s[1] + q[1]]);
+        let c = [c[0] / pts.len() as f64, c[1] / pts.len() as f64];
+        label(p, cam.to_screen(view, c), egui::Align2::CENTER_CENTER, &format!("{}F", floors.max(1.0).round()), 11.0, th.text.gamma_multiply(0.75 * k), false);
+    }
+}
+
+/// A wall (hard cover), fence or hedge along `pts`, `thick` metres.
+#[allow(clippy::too_many_arguments)]
+pub fn barrier(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], kind: chummer_core::campaign::scene::BarrierKind, thick: f64, faint: bool) {
+    use chummer_core::campaign::scene::BarrierKind;
+    let th = MapTheme::of(p.ctx());
+    let k = if faint { 0.5 } else { 1.0 };
+    let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
+    let w = cam.len(thick).max(2.0);
+    match kind {
+        BarrierKind::Wall => {
+            p.add(Shape::line(scr.clone(), Stroke::new(w + 2.0, th.text.gamma_multiply(0.9 * k))));
+            p.add(Shape::line(scr, Stroke::new(w, th.sem(rgb(st::DIM)).gamma_multiply(k))));
+        }
+        BarrierKind::Fence => {
+            p.extend(Shape::dashed_line(&scr, Stroke::new(1.5_f32, th.sem(rgb(st::RAIL)).gamma_multiply(k)), 6.0, 3.0));
+        }
+        BarrierKind::Hedge => {
+            let g = th.sem(rgb(st::CANOPY_EDGE));
+            p.add(Shape::line(scr.clone(), Stroke::new(w + 2.0, g.gamma_multiply(0.8 * k))));
+            p.add(Shape::line(scr, Stroke::new(w, th.tint(g, 0.35).gamma_multiply(k))));
+        }
+    }
+}
+
+/// A door or window `width` metres wide at `c`, along `rot` (radians).
+#[allow(clippy::too_many_arguments)]
+pub fn opening(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], width: f64, rot: f64, kind: chummer_core::campaign::scene::OpeningKind, faint: bool) {
+    use chummer_core::campaign::scene::OpeningKind;
+    let th = MapTheme::of(p.ctx());
+    let k = if faint { 0.5 } else { 1.0 };
+    let (s, co) = rot.sin_cos();
+    let along = |d: f64, across: f64| cam.to_screen(view, [c[0] + co * d - s * across, c[1] + s * d + co * across]);
+    let h = width / 2.0;
+    let gap = [along(-h, -0.35), along(h, -0.35), along(h, 0.35), along(-h, 0.35)];
+    // The gap in the wall: the ground showing through.
+    p.add(Shape::convex_polygon(gap.to_vec(), th.ground, Stroke::NONE));
+    let col = th.text.gamma_multiply(k);
+    let st = Stroke::new(1.5_f32, col);
+    match kind {
+        OpeningKind::Door => {
+            // The leaf, open 90°, and its swing.
+            let hinge = along(-h, 0.0);
+            p.line_segment([hinge, along(-h, width)], st);
+            let n = 16;
+            let arc: Vec<Pos2> = (0..=n)
+                .map(|i| {
+                    let a = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+                    along(-h + width * a.cos(), width * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.0_f32, col.gamma_multiply(0.6))));
+            p.line_segment([along(-h, -0.35), along(-h, 0.35)], st);
+            p.line_segment([along(h, -0.35), along(h, 0.35)], st);
+        }
+        OpeningKind::Window => {
+            let glass = th.sem(rgb(st::WATER_EDGE)).gamma_multiply(k);
+            p.line_segment([along(-h, -0.12), along(h, -0.12)], Stroke::new(1.2_f32, glass));
+            p.line_segment([along(-h, 0.12), along(h, 0.12)], Stroke::new(1.2_f32, glass));
+            p.line_segment([along(-h, -0.35), along(-h, 0.35)], st);
+            p.line_segment([along(h, -0.35), along(h, 0.35)], st);
+        }
+    }
+}
+
+/// A tree or bush: an irregular crown (lobes from its place, so it keeps
+/// its shape), a shadow, a lit spot.
+pub fn tree(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], r: f64, bush: bool, faint: bool) {
+    let th = MapTheme::of(p.ctx());
+    let k = if faint { 0.5 } else { 1.0 };
+    let mut seed = (c[0] * 1000.0) as i64 as u64 ^ ((c[1] * 1000.0) as i64 as u64).rotate_left(29) | 1;
+    let mut rnd = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut parts = vec![(c, r * 0.8)];
+    for _ in 0..(3 + (rnd() * 3.0) as usize) {
+        let a = rnd() * std::f64::consts::TAU;
+        let d = r * (0.25 + 0.25 * rnd());
+        parts.push(([c[0] + a.cos() * d, c[1] + a.sin() * d], r * (0.45 + 0.2 * rnd())));
+    }
+    let edge = th.sem(rgb(if bush { [42, 143, 85] } else { st::CANOPY_EDGE }));
+    let body = th.tint(edge, if th.light { 0.35 } else { 0.45 });
+    if !bush {
+        // One shadow (overlapping lobes would darken where they cross).
+        p.circle_filled(cam.to_screen(view, [c[0] + 1.2, c[1] + 1.5]), cam.len(r * 0.95), Color32::from_black_alpha((if th.light { 30.0 } else { 70.0 } * k) as u8));
+    }
+    for (q, rr) in &parts {
+        p.circle_filled(cam.to_screen(view, *q), cam.len(*rr) + 1.2, edge.gamma_multiply(k));
+    }
+    for (q, rr) in &parts {
+        p.circle_filled(cam.to_screen(view, *q), cam.len(*rr), body.gamma_multiply(k));
+    }
+    p.circle_filled(cam.to_screen(view, [c[0] - r * 0.3, c[1] - r * 0.3]), cam.len(r * 0.35), edge.gamma_multiply(0.3 * k));
+}
+
+/// A surface: a tint of its hue with an edge; loose ones dotted.
+pub fn area(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], surface: chummer_core::campaign::scene::Surface, faint: bool) {
+    use chummer_core::campaign::scene::Surface;
+    let th = MapTheme::of(p.ctx());
+    let k = if faint { 0.5 } else { 1.0 };
+    let hue = th.sem(rgb(match surface {
+        Surface::Paved => st::DIM,
+        Surface::Grass => st::CANOPY_EDGE,
+        Surface::Gravel | Surface::Rubble => [150, 125, 90],
+        Surface::Water => st::WATER_EDGE,
+    }));
+    let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
+    fill_poly(p, &scr, th.tint(hue, if surface == Surface::Water { 0.22 } else { 0.14 }).gamma_multiply(k));
+    p.add(Shape::line(closed(&scr), Stroke::new(1.2_f32, hue.gamma_multiply(0.6 * k))));
+    if matches!(surface, Surface::Gravel | Surface::Rubble) && cam.len(1.0) >= 4.0 {
+        // Dots (rubble: chunks), the same each frame.
+        let b = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]);
+        let step = if surface == Surface::Rubble { 1.4 } else { 0.8 };
+        let mut y = (b[1] / step).floor() * step;
+        while y < b[3] {
+            let mut x = (b[0] / step).floor() * step;
+            while x < b[2] {
+                let jx = ((x * 12.9898 + y * 78.233).sin() * 43_758.545).fract() * step;
+                let jy = ((x * 39.346 + y * 11.135).sin() * 24_634.634).fract() * step;
+                let q = [x + jx, y + jy];
+                if point_in(q, pts) {
+                    let r = if surface == Surface::Rubble { cam.len(0.35) } else { cam.len(0.08).max(1.0) };
+                    p.circle_filled(cam.to_screen(view, q), r, hue.gamma_multiply(0.6 * k));
+                }
+                x += step;
+            }
+            y += step;
+        }
+    }
+}
+
+fn point_in(q: [f64; 2], pts: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[j]);
+        if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// A Matrix or PAN link: a dotted line between two points.
+pub fn link(p: &Painter, cam: &Camera, view: Rect, a: [f64; 2], b: [f64; 2], faint: bool) {
+    let th = MapTheme::of(p.ctx());
+    let col = th.sem(rgb(st::CYAN)).gamma_multiply(if faint { 0.5 } else { 1.0 });
+    let (sa, sb) = (cam.to_screen(view, a), cam.to_screen(view, b));
+    p.extend(Shape::dashed_line(&[sa, sb], Stroke::new(1.6_f32, col), 2.0, 5.0));
+    p.circle_filled(sa, 3.0, col);
+    p.circle_filled(sb, 3.0, col);
+}
+
+/// Line of sight from `a` to `b`: green while clear; green to where it is
+/// blocked, a red ✕, red dashed after.
+pub fn sight(p: &Painter, cam: &Camera, view: Rect, a: [f64; 2], b: [f64; 2], blocked: Option<[f64; 2]>) {
+    let th = MapTheme::of(p.ctx());
+    let (g, r) = (th.sem(rgb(st::GREEN)), th.sem(rgb(st::RED)));
+    let (sa, sb) = (cam.to_screen(view, a), cam.to_screen(view, b));
+    let w = 2.0_f32;
+    match blocked {
+        None => {
+            p.line_segment([sa, sb], Stroke::new(w, g));
+        }
+        Some(c) => {
+            let sc = cam.to_screen(view, c);
+            p.line_segment([sa, sc], Stroke::new(w, g));
+            p.extend(Shape::dashed_line(&[sc, sb], Stroke::new(w, r), 5.0, 5.0));
+            let x = 6.0;
+            p.line_segment([sc - Vec2::splat(x), sc + Vec2::splat(x)], Stroke::new(2.5_f32, r));
+            p.line_segment([sc + Vec2::new(x, -x), sc + Vec2::new(-x, x)], Stroke::new(2.5_f32, r));
+        }
+    }
+    let d = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let text = if blocked.is_some() { format!("{} · blocked", metres(d)) } else { metres(d) };
+    label(p, sb + Vec2::new(10.0, -14.0), egui::Align2::LEFT_CENTER, &text, 12.0, if blocked.is_some() { r } else { g }, true);
+}
+
+/// Where a line from `a` to `b` first hits a building's outline or a wall
+/// or hedge (fences do not block sight).
+pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    use chummer_core::campaign::scene::Kind;
+    let mut best: Option<(f64, [f64; 2])> = None;
+    let mut hit = |p: [f64; 2], q: [f64; 2]| {
+        let (r, s) = ([b[0] - a[0], b[1] - a[1]], [q[0] - p[0], q[1] - p[1]]);
+        let den = r[0] * s[1] - r[1] * s[0];
+        if den.abs() < 1e-12 {
+            return;
+        }
+        let t = ((p[0] - a[0]) * s[1] - (p[1] - a[1]) * s[0]) / den;
+        let u = ((p[0] - a[0]) * r[1] - (p[1] - a[1]) * r[0]) / den;
+        if (1e-6..=1.0).contains(&t) && (0.0..=1.0).contains(&u) && best.is_none_or(|(bt, _)| t < bt) {
+            best = Some((t, [a[0] + r[0] * t, a[1] + r[1] * t]));
+        }
+    };
+    for o in &scene.objects {
+        let at = |q: &[f64; 2]| [o.x + q[0], o.y + q[1]];
+        match &o.kind {
+            Kind::Building { points, .. } => {
+                for i in 0..points.len() {
+                    hit(at(&points[i]), at(&points[(i + 1) % points.len()]));
+                }
+            }
+            Kind::Barrier { points, kind, .. } if kind.blocks_sight() => {
+                for w in points.windows(2) {
+                    hit(at(&w[0]), at(&w[1]));
+                }
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Movement rings: walking (green, faint fill) and running (amber, dashed).
+pub fn movement(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], walk: f64, run: f64) {
+    let th = MapTheme::of(p.ctx());
+    let (g, a) = (th.sem(rgb(st::GREEN)), th.sem(rgb(st::AMBER)));
+    let sc = cam.to_screen(view, c);
+    let mut ring = circle_poly(sc, cam.len(run));
+    ring.push(ring[0]);
+    p.extend(Shape::dashed_line(&ring, Stroke::new(1.6_f32, a), 8.0, 5.0));
+    p.circle_filled(sc, cam.len(walk), g.gamma_multiply(0.05));
+    p.circle_stroke(sc, cam.len(walk), Stroke::new(1.6_f32, g));
+    label(p, sc - Vec2::new(0.0, cam.len(walk) - 10.0), egui::Align2::CENTER_CENTER, &format!("WALK {}", metres(walk)), 11.0, g, true);
+    label(p, sc - Vec2::new(0.0, cam.len(run) - 10.0), egui::Align2::CENTER_CENTER, &format!("RUN {}", metres(run)), 11.0, a, true);
+}

@@ -318,7 +318,7 @@ fn offset_line(pts: &[En], off: f64) -> Vec<En> {
 
 /// A ring shrunk by `d` metres (vertex offsets; good for building
 /// footprints, rough on very concave ones).
-fn inset_ring(r: &[En], d: f64) -> Vec<En> {
+pub fn inset_ring(r: &[En], d: f64) -> Vec<En> {
     // Inside is left of the edges when the ring turns anticlockwise.
     let mut signed = 0.0;
     for i in 0..r.len() {

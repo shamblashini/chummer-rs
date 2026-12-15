@@ -672,3 +672,106 @@ fn gm_battle_map_from_the_city() {
     h.frames(3);
     h.shot("light-battle-from-city");
 }
+
+/// Drawing a battle map: a building (dragged), a wall (clicked, Enter), a
+/// door on it, trees, a surface; a link; line of sight blocked by the
+/// building; a token's walk and run rings.
+#[test]
+fn gm_battle_drawing_tools() {
+    use crate::canvas::Tool;
+    use chummer_core::campaign::scene::{Kind, OpeningKind};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    // 1.5 m squares; zoomed so a metre is 20 points.
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [12.0, 9.0];
+    h.frames(2);
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    let at = |x: f64, y: f64| cam.to_screen(view, [x, y]);
+    let tool = |h: &mut Harness, t: Tool| {
+        let label = h.app.lang.tr(t.label());
+        // The side panel's button for it.
+        let icon = t.icon();
+        let r = h.texts.iter().filter(|(s, r)| s == icon && r.left() > view.right()).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("{label}: {:?}", h.on_screen()));
+        h.click_at(r.center());
+        h.frames(2);
+        assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, t);
+    };
+    tool(&mut h, Tool::Room);
+    drag(&mut h, at(9.0, 6.0), at(15.0, 12.0));
+    tool(&mut h, Tool::Wall);
+    for p in [(3.0, 15.0), (21.0, 15.0)] {
+        h.click_at(at(p.0, p.1));
+        h.frames(1);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    tool(&mut h, Tool::Door);
+    h.click_at(at(6.0, 15.2));
+    h.frames(2);
+    tool(&mut h, Tool::Tree);
+    h.click_at(at(4.0, 4.0));
+    h.frames(1);
+    drag(&mut h, at(19.5, 4.5), at(22.5, 4.5));
+    tool(&mut h, Tool::Surface);
+    for p in [(16.5, 16.5), (22.5, 16.5), (22.5, 21.0), (16.5, 21.0)] {
+        h.click_at(at(p.0, p.1));
+        h.frames(1);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    tool(&mut h, Tool::Link);
+    drag(&mut h, at(3.0, 19.5), at(12.0, 19.5));
+    h.frames(2);
+    let s = battle(&h);
+    let count = |f: &dyn Fn(&Kind) -> bool| s.objects.iter().filter(|o| f(&o.kind)).count();
+    assert_eq!(count(&|k| matches!(k, Kind::Building { points, .. } if points.len() == 4)), 1, "{:?}", s.objects);
+    assert_eq!(count(&|k| matches!(k, Kind::Barrier { .. })), 1);
+    let door = s.objects.iter().find(|o| matches!(o.kind, Kind::Opening { kind: OpeningKind::Door })).expect("a door");
+    assert!(door.rot.abs() < 1e-6 || (door.rot.abs() - std::f64::consts::PI).abs() < 1e-6, "along the wall: {}", door.rot);
+    assert_eq!(count(&|k| matches!(k, Kind::Tree { bush: false })), 2);
+    let big = s.objects.iter().filter(|o| matches!(o.kind, Kind::Tree { .. })).map(|o| o.w).fold(0.0, f64::max);
+    assert!((big - 6.0).abs() < 0.8, "the dragged tree's crown: {big}");
+    assert_eq!(count(&|k| matches!(k, Kind::Area { .. })), 1);
+    assert_eq!(count(&|k| matches!(k, Kind::Link { .. })), 1);
+    // The building's corners on half squares.
+    let b = s.objects.iter().find(|o| matches!(o.kind, Kind::Building { .. })).unwrap();
+    assert!(((b.x - 12.0).abs() < 1e-6) && (b.w - 6.0).abs() < 1e-6, "snapped: {} {}", b.x, b.w);
+    // Line of sight across the building: blocked.
+    h.key(Key::K, Modifiers::NONE);
+    let (a, z) = (at(6.0, 9.0), at(18.0, 9.0));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![Event::PointerMoved(a)]);
+    h.frame(vec![button(a, true)]);
+    for i in 1..=6 {
+        h.frame(vec![Event::PointerMoved(a + (z - a) * (i as f32 / 6.0))]);
+    }
+    assert!(h.find_where(|t| t.contains("blocked")).is_some(), "the sight line is blocked: {:?}", h.on_screen());
+    h.shot("dark-battle-drawing");
+    h.frame(vec![button(z, false)]);
+    h.frames(2);
+    // A character's token: its movement rings.
+    let (_, name) = members[0].clone();
+    h.key(Key::V, Modifiers::NONE);
+    h.click_where("Token", |t| t.ends_with("Token"));
+    h.frames(2);
+    h.click_text(&name);
+    h.frames(3);
+    let tok = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
+    h.click_at(cam.to_screen(view, [tok.x, tok.y]));
+    h.frames(2);
+    let run = crate::workspace::icons::PERSON_SIMPLE_RUN;
+    h.click_where("Movement", |t| t == run);
+    h.frames(2);
+    assert!(h.find_where(|t| t.starts_with("WALK ")).is_some() && h.find_where(|t| t.starts_with("RUN ")).is_some(), "{:?}", h.on_screen());
+    h.set_kind(ThemeKind::Light);
+    h.frames(3);
+    h.shot("light-battle-drawing");
+}

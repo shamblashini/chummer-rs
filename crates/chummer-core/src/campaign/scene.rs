@@ -218,6 +218,78 @@ pub enum Kind {
     /// A measurement left on the map: its two ends, relative to the
     /// centre, drawn with the distance between them.
     Measure { points: [[f64; 2]; 2] },
+    /// A building drawn on a battle map: its outline (relative to the
+    /// centre, metres) and its floors (the roof's colour).
+    Building { points: Vec<[f64; 2]>, floors: f64 },
+    /// A wall, fence or hedge along a line, `thick` metres.
+    Barrier { points: Vec<[f64; 2]>, kind: BarrierKind, thick: f64 },
+    /// A door or window across a wall: `w` wide, along the object's `rot`.
+    Opening { kind: OpeningKind },
+    /// A tree or a bush: its crown fills the object's size.
+    Tree { bush: bool },
+    /// A surface: paving, grass, gravel, water, rubble (an outline).
+    Area { points: Vec<[f64; 2]>, surface: Surface },
+    /// A Matrix or PAN link between two points.
+    Link { points: [[f64; 2]; 2] },
+}
+
+/// What a [`Kind::Barrier`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum BarrierKind {
+    /// Hard cover.
+    #[default]
+    Wall,
+    /// Blocks movement, not sight.
+    Fence,
+    /// Blocks sight, soft cover.
+    Hedge,
+}
+
+impl BarrierKind {
+    pub const ALL: [BarrierKind; 3] = [BarrierKind::Wall, BarrierKind::Fence, BarrierKind::Hedge];
+    pub fn noun(self) -> &'static str {
+        match self {
+            BarrierKind::Wall => "Wall",
+            BarrierKind::Fence => "Fence",
+            BarrierKind::Hedge => "Hedge",
+        }
+    }
+    /// Does it block a line of sight?
+    pub fn blocks_sight(self) -> bool {
+        !matches!(self, BarrierKind::Fence)
+    }
+}
+
+/// What a [`Kind::Opening`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum OpeningKind {
+    #[default]
+    Door,
+    Window,
+}
+
+/// What a [`Kind::Area`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Surface {
+    #[default]
+    Paved,
+    Grass,
+    Gravel,
+    Water,
+    Rubble,
+}
+
+impl Surface {
+    pub const ALL: [Surface; 5] = [Surface::Paved, Surface::Grass, Surface::Gravel, Surface::Water, Surface::Rubble];
+    pub fn noun(self) -> &'static str {
+        match self {
+            Surface::Paved => "Paved",
+            Surface::Grass => "Grass",
+            Surface::Gravel => "Gravel",
+            Surface::Water => "Water",
+            Surface::Rubble => "Rubble",
+        }
+    }
 }
 
 /// A blast's Damage Value at its centre and its fall-off: `per_m` less a
@@ -484,6 +556,14 @@ impl Kind {
             Kind::Template { kind, .. } => kind.noun(),
             Kind::Path { .. } => "Route",
             Kind::Measure { .. } => "Measurement",
+            Kind::Building { .. } => "Building",
+            Kind::Barrier { kind, .. } => kind.noun(),
+            Kind::Opening { kind: OpeningKind::Door } => "Door",
+            Kind::Opening { kind: OpeningKind::Window } => "Window",
+            Kind::Tree { bush: false } => "Tree",
+            Kind::Tree { bush: true } => "Bush",
+            Kind::Area { surface, .. } => surface.noun(),
+            Kind::Link { .. } => "Link",
             Kind::Pin { .. } => "Pin",
         }
     }
@@ -535,7 +615,11 @@ impl Object {
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,
             Kind::Path { points, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
-            Kind::Measure { points } => points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
+            Kind::Measure { points } | Kind::Link { points } => points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
+            Kind::Building { points, floors } => points.len() >= 3 && points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && floors.is_finite() && *floors >= 0.0 && *floors <= 500.0,
+            Kind::Area { points, .. } => points.len() >= 3 && points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
+            Kind::Barrier { points, thick, .. } => points.len() >= 2 && points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && thick.is_finite() && *thick > 0.0 && *thick < 100.0,
+            Kind::Opening { .. } | Kind::Tree { .. } => true,
             Kind::Template { shape, points, .. } => {
                 let shape_ok = match shape {
                     TemplateShape::Circle => true,
