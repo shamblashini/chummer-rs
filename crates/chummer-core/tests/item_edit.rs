@@ -215,3 +215,24 @@ fn sensor_functions_have_no_quantity() {
     let c = items::add("gear", &mut ch, &store, rec, &Purchase { rating: 1, ..Default::default() }).unwrap();
     assert!(edit::set_quantity(&mut ch, &c, 3.0));
 }
+
+/// `SetItemText` sets notes, a location, a custom name or the Ignore
+/// availability mark, never a priced or checked field (cost, rating,
+/// quantity, damage): those have commands that check them.
+#[test]
+fn item_text_cannot_set_priced_fields() {
+    use chummer_core::command::{self, Command, Envelope};
+    let engine = chummer_core::engine::Engine::load().unwrap();
+    let base = chummer_core::character::Character::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Munin.chum5")).unwrap();
+    let gear = base.items("gears", "gear").first().map(|g| g.get("guid")).unwrap();
+    for field in ["cost", "rating", "qty", "avail", "name", "physicalcmfilled", "extra"] {
+        let mut ch = base.clone();
+        let r = command::apply(&mut ch, &engine, &Envelope::new(Command::SetItemText { guid: gear.clone(), field: field.into(), value: "1".into() }, 1, 0, ""));
+        assert!(r.is_err(), "{field} was accepted");
+    }
+    for field in ["notes", "gearname"] {
+        let mut ch = base.clone();
+        let r = command::apply(&mut ch, &engine, &Envelope::new(Command::SetItemText { guid: gear.clone(), field: field.into(), value: "x".into() }, 1, 0, ""));
+        assert!(r.is_ok(), "{field} was refused");
+    }
+}

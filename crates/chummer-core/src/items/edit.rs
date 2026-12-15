@@ -669,6 +669,16 @@ pub fn add_location(ch: &mut Character, guid: &str, name: &str) -> Option<String
 }
 
 /// Set a plain text field of an item (custom name, location, notes).
+/// The text fields `Command::SetItemText` may set on an item of kind
+/// `tag`: its notes, location, custom name, the Ignore availability mark
+/// and a vehicle's rigging state. Everything else (cost, rating,
+/// quantity, damage) has a command of its own that checks it.
+pub fn text_field_allowed(tag: &str, field: &str) -> bool {
+    matches!(field, "notes" | "location" | crate::chargen::issues::IGNORE_AVAIL)
+        || custom_name_field(tag) == Some(field)
+        || (tag == "vehicle" && crate::play::rigging::STATE_FIELDS.contains(&field))
+}
+
 pub fn set_text(ch: &mut Character, guid: &str, field: &str, value: &str) -> bool {
     let Some(e) = find_mut(ch, guid) else { return false };
     e.set_child_text(field, value);

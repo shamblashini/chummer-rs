@@ -7,6 +7,7 @@ pub mod ai;
 pub mod ammo;
 pub mod choke;
 pub mod matrix;
+pub mod rigging;
 pub mod vehicle;
 
 use crate::character::Character;

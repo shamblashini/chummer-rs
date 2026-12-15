@@ -292,6 +292,12 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         SetItemWireless { guid, on } => flag(edit::set_wireless(ch, store, guid, *on)),
         SetItemText { guid, field, value } => {
             field_name(field)?;
+            let tag = edit::find(ch, guid).map(|e| edit::tag_of(e).to_owned()).unwrap_or_default();
+            if !edit::text_field_allowed(&tag, field) {
+                // Cost, rating, quantity and the like change through their
+                // own commands, which check and charge for them.
+                return Err(Rejected::new(format!("{field:?} cannot be set as text")));
+            }
             flag(edit::set_text(ch, guid, field, value))
         }
         AddItemLocation { guid, name } => match edit::add_location(ch, guid, name) {
