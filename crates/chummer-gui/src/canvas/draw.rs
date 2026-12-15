@@ -312,34 +312,40 @@ pub fn dots(p: &Painter, cam: &Camera, view: Rect, step: f64, color: Color32) {
     }
 }
 
-/// The battle grid: a dot on each square's corner (every fifth a little
-/// bigger, for the 10 m blocks), like a board's dots. Each dot is a light
-/// core in a dark ring, so it reads on dark ground, light ground and any
-/// map picture alike (the nearest a flat painter gets to inverting what is
-/// under it).
+/// The battle grid: a dot on each square's corner, every fifth (the 10 m
+/// blocks) a little stronger. Quiet: the small dots fade in only once
+/// squares are big enough on screen to tell apart (zoomed out, only the
+/// blocks' dots show). Each dot has a faint dark ring, so it still shows
+/// on light ground and map pictures.
 pub fn grid_lines(p: &Painter, cam: &Camera, view: Rect, size: f64, origin: [f64; 2], color: Color32) {
-    if cam.len(size) < 6.0 {
+    let cell = cam.len(size);
+    if cell * 5.0 < 12.0 {
         return;
     }
+    // The small dots: none under 16 points a square, full from 40.
+    let small = ((cell - 16.0) / 24.0).clamp(0.0, 1.0);
+    let step = if small <= 0.0 { 5 } else { 1 };
     let v = cam.visible(view);
     let x0 = ((v[0] - origin[0]) / size).floor() as i64;
     let x1 = ((v[2] - origin[0]) / size).ceil() as i64;
     let y0 = ((v[1] - origin[1]) / size).floor() as i64;
     let y1 = ((v[3] - origin[1]) / size).ceil() as i64;
-    // Too many to draw: every fifth only.
-    let step = if (x1 - x0) * (y1 - y0) > 40_000 { 5 } else { 1 };
-    let core = super::tactical::mix(color, Color32::WHITE, 0.45).gamma_multiply(0.9);
-    let ring = Color32::from_black_alpha(130);
-    let r = (cam.len(size) * 0.03).clamp(1.1, 1.8);
-    for gx in (x0..=x1).filter(|g| g % step == 0) {
+    if ((x1 - x0) / step) * ((y1 - y0) / step) > 60_000 {
+        return;
+    }
+    let core = super::tactical::mix(color, Color32::WHITE, 0.35);
+    for gx in (x0..=x1).filter(|g| g.rem_euclid(step) == 0) {
         let x = cam.to_screen(view, [origin[0] + gx as f64 * size, 0.0]).x;
-        for gy in (y0..=y1).filter(|g| g % step == 0) {
+        for gy in (y0..=y1).filter(|g| g.rem_euclid(step) == 0) {
             let y = cam.to_screen(view, [0.0, origin[1] + gy as f64 * size]).y;
-            let big = gx % 5 == 0 && gy % 5 == 0;
-            let rr = if big { r * 1.5 } else { r };
+            let big = gx.rem_euclid(5) == 0 && gy.rem_euclid(5) == 0;
+            let (r, a) = if big { (1.4, 0.55) } else { (1.0, 0.35 * small) };
+            if a <= 0.02 {
+                continue;
+            }
             let at = Pos2::new(x, y);
-            p.circle_filled(at, rr + 1.0, ring);
-            p.circle_filled(at, rr, core);
+            p.circle_filled(at, r + 0.8, Color32::from_black_alpha((a * 120.0) as u8));
+            p.circle_filled(at, r, core.gamma_multiply(a));
         }
     }
 }
