@@ -1044,12 +1044,15 @@ impl<'a> Table<'a> {
                         let mut hovered = false;
                         let mut toggle_hit = false;
                         let h = row_height_of(v.kind, self.row_h, if v.kind == Kind::Detail { self.detail_height_of(&ctx, key) } else { self.detail_h });
+                        // The whole row (from its first cell).
+                        let mut row_full = Rect::NOTHING;
                         for (k, &ci) in lay.shown.iter().enumerate() {
                             let c = &cols[ci];
                             row.col(|ui| {
                                 let r = ui.max_rect();
                                 let full = Rect::from_min_size(r.min, egui::vec2(total_w, h));
                                 if k == 0 {
+                                    row_full = full;
                                     hovered = ui.rect_contains_pointer(full);
                                     paint_row_back(ui, &ws, full, v.kind, selected, hovered, added, is_target);
                                     if let Some(d) = drop {
@@ -1059,7 +1062,11 @@ impl<'a> Table<'a> {
                                 let inner = cell_inner(r, k == 0, k + 1 == n_shown, first_w, last_w);
                                 match v.kind {
                                     Kind::Detail => {
-                                        if k == 0 {
+                                        // With the last cell: what it shows lies over the
+                                        // row's other cells (they sense clicks and drags),
+                                        // so its buttons take clicks across the row.
+                                        if k + 1 == n_shown {
+                                            let full = row_full;
                                             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(egui::vec2(EDGE + 10.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
                                             child.set_clip_rect(full.intersect(ui.clip_rect()));
                                             detail(&mut child, key);
