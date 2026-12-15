@@ -1,21 +1,26 @@
 //! A battle map of a square of the city: the ground drawn into a picture
 //! (areas and their surfaces, roads and pavements as real-width bands,
-//! rails, trees as merged canopy, barriers, buildings with a shadow and a
-//! roof coloured by height), and the labels beside it (street names,
-//! places, floors) for the GM's own layer.
+//! rails), and what stands on it as shapes for the scene (buildings with
+//! their floors, walls, fences and hedges, trees and bushes), so they can
+//! be moved, changed and deleted, block sight, and follow the app's theme.
 //!
 //! The picture has no background and translucent fills, so the app's
-//! own ground shows through: it reads on a light or a dark theme. Its
-//! scale is `PX_PER_CELL` points a grid square (70: the usual VTT size).
+//! own ground shows through: it reads on a light or a dark theme. It is
+//! drawn in tiles, so a sharp picture of a big square stays light on
+//! memory.
 
-use tiny_skia::{BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform};
+use tiny_skia::{BlendMode, Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform};
 
 use crate::city::{CityError, Feature, Layer, Reader};
 use crate::geom::En;
 use crate::style;
 
-/// Pixels a grid square.
-pub const PX_PER_CELL: f64 = 70.0;
+/// The picture's side at most (pixels), and its sharpness at most
+/// (pixels a metre): a 200 m square is 5000 pixels, an 80 m one 3840.
+pub const MAX_SIDE: f64 = 5000.0;
+pub const MAX_PX_PER_M: f64 = 48.0;
+/// Tiles drawn at a time (pixels).
+const TILE: u32 = 2048;
 
 /// What to draw: the square's centre (metres), its side and the grid's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,36 +43,32 @@ impl Square {
     pub fn cells(&self) -> u32 {
         (self.size / self.cell).round().max(1.0) as u32
     }
+
+    /// The picture's pixels a metre.
+    pub fn px_per_m(&self) -> f64 {
+        (MAX_SIDE / self.size).min(MAX_PX_PER_M)
+    }
 }
 
-/// A label for the GM's layer. `at` is in metres from the square's top
-/// left corner, y down (the battle scene's units).
+/// What stands on the ground, in metres from the square's top left
+/// corner, y down (the battle scene's units), clipped to the square.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MapLabel {
-    pub at: [f64; 2],
-    pub text: String,
-    pub kind: LabelKind,
+pub enum MapShape {
+    /// An outline and its 2080 floors.
+    Building { outline: Vec<[f64; 2]>, floors: f64 },
+    /// A wall, fence or hedge ("wall", "fence", "hedge").
+    Barrier { points: Vec<[f64; 2]>, kind: &'static str },
+    /// A tree or bush: where, its crown's radius.
+    Tree { at: [f64; 2], r: f64, bush: bool },
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum LabelKind {
-    Street,
-    /// A place: its owner ("corp", "city"...) and its type.
-    Place { owner: String, what: String },
-    /// A building's 2080 floors ("4F").
-    Floors,
-}
-
-/// A generated battle map: the picture (RGBA, not premultiplied) and
-/// the labels.
+/// A generated battle map: the ground picture (RGBA, not premultiplied)
+/// and the shapes on it.
 pub struct BattleMap {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-    pub labels: Vec<MapLabel>,
-    /// What blocks sight (building outlines, walls, hedges), in metres from
-    /// the top left, y down: (points, closed).
-    pub blockers: Vec<(Vec<[f64; 2]>, bool)>,
+    pub shapes: Vec<MapShape>,
 }
 
 /// The features a square needs, loaded once.
@@ -81,7 +82,6 @@ pub struct Features {
     pub trees: Vec<Feature>,
     pub barriers: Vec<Feature>,
     pub buildings: Vec<Feature>,
-    pub pois: Vec<Feature>,
 }
 
 impl Features {
@@ -100,7 +100,6 @@ impl Features {
             trees: opt(Layer::Trees),
             barriers: opt(Layer::Barriers),
             buildings: r.features(Layer::Buildings, bb, &[])?,
-            pois: r.features(Layer::Pois, [b[0], b[1], b[2], b[3]], &[])?,
         })
     }
 }
@@ -148,13 +147,16 @@ fn underground(tunnel: &str) -> bool {
 
 // ---------------------------------------------------------------- drawing
 
-/// The square's pixels: metres to pixels.
-struct Canvas {
-    pix: Pixmap,
+/// Metres to the pixels of one tile of the picture.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
     e0: f64,
     n1: f64,
     /// Pixels a metre.
     k: f64,
+    /// The tile's top left in the picture (pixels).
+    ox: f64,
+    oy: f64,
 }
 
 /// A colour: the style's, at `a` opacity.
@@ -169,19 +171,9 @@ fn paint(c: Color) -> Paint<'static> {
     p
 }
 
-impl Canvas {
-    fn new(sq: &Square) -> Canvas {
-        let side = (sq.cells() as f64 * PX_PER_CELL).round() as u32;
-        let b = sq.bounds();
-        Canvas { pix: Pixmap::new(side, side).expect("a picture"), e0: b[0], n1: b[3], k: side as f64 / sq.size }
-    }
-
-    fn blank(&self) -> Pixmap {
-        Pixmap::new(self.pix.width(), self.pix.height()).expect("a layer")
-    }
-
+impl Frame {
     fn xy(&self, p: En) -> (f32, f32) {
-        (((p[0] - self.e0) * self.k) as f32, ((self.n1 - p[1]) * self.k) as f32)
+        (((p[0] - self.e0) * self.k - self.ox) as f32, ((self.n1 - p[1]) * self.k - self.oy) as f32)
     }
 
     fn line(&self, pts: &[En]) -> Option<Path> {
@@ -215,25 +207,32 @@ impl Canvas {
         b.finish()
     }
 
-    fn circle(&self, c: En, r: f64) -> Option<Path> {
-        let (x, y) = self.xy(c);
-        PathBuilder::from_circle(x, y, (r * self.k) as f32)
+    /// Whether metres box `b` touches this tile (`w`, `h` pixels).
+    fn touches(&self, b: [f64; 4], w: u32, h: u32) -> bool {
+        let (x0, y0) = self.xy([b[0], b[3]]);
+        let (x1, y1) = self.xy([b[2], b[1]]);
+        x1 >= -4.0 && y1 >= -4.0 && x0 <= w as f32 + 4.0 && y0 <= h as f32 + 4.0
     }
 }
 
-fn fill(pix: &mut Pixmap, path: &Path, c: Color) {
-    pix.fill_path(path, &paint(c), FillRule::EvenOdd, Transform::identity(), None);
+fn fill(pix: &mut Pixmap, path: &Path, c: Color, mask: Option<&Mask>) {
+    pix.fill_path(path, &paint(c), FillRule::EvenOdd, Transform::identity(), mask);
 }
 
 /// Stroke `width` pixels; `dash` (on, off) in pixels.
-fn stroke(pix: &mut Pixmap, path: &Path, width: f32, c: Color, cap: LineCap, dash: Option<(f32, f32)>) {
+fn stroke(pix: &mut Pixmap, path: &Path, width: f32, c: Color, cap: LineCap, dash: Option<(f32, f32)>, mask: Option<&Mask>) {
     let s = Stroke { width, line_cap: cap, line_join: LineJoin::Round, dash: dash.and_then(|(a, b)| StrokeDash::new(vec![a.max(0.1), b.max(0.1)], 0.0)), ..Default::default() };
-    pix.stroke_path(path, &paint(c), &s, Transform::identity(), None);
+    pix.stroke_path(path, &paint(c), &s, Transform::identity(), mask);
 }
 
 /// Lay `layer` on `under` at `opacity`.
 fn lay(under: &mut Pixmap, layer: &Pixmap, opacity: f32) {
     under.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, ..Default::default() }, Transform::identity(), None);
+}
+
+/// A random source for one feature (the same in every tile).
+fn feature_rng(seed: u64, fid: i64) -> Rng {
+    Rng((seed ^ (fid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0x2545_F491_4F6C_DD1D) | 1)
 }
 
 // ---------------------------------------------------------------- geometry
@@ -454,12 +453,41 @@ fn hatch_lines(rings: &[Vec<En>], spacing: f64, angle: f64) -> Vec<[En; 2]> {
 
 // ---------------------------------------------------------------- render
 
-/// Draw the battle map of `sq` from loaded features.
+/// Draw the battle map of `sq`: the ground, tile by tile, and the shapes.
 pub fn render(f: &Features, sq: &Square) -> BattleMap {
+    let k = sq.px_per_m();
+    let side = (sq.size * k).round().max(1.0) as u32;
+    let b = sq.bounds();
+    let mut rgba = vec![0u8; side as usize * side as usize * 4];
+    let mut ty = 0;
+    while ty < side {
+        let mut tx = 0;
+        while tx < side {
+            let (w, h) = (TILE.min(side - tx), TILE.min(side - ty));
+            let fr = Frame { e0: b[0], n1: b[3], k, ox: tx as f64, oy: ty as f64 };
+            let mut pix = Pixmap::new(w, h).expect("a tile");
+            ground(&mut pix, &fr, f, sq.seed);
+            // Into the picture, not premultiplied.
+            for (y, row) in pix.pixels().chunks(w as usize).enumerate() {
+                let at = ((ty as usize + y) * side as usize + tx as usize) * 4;
+                for (x, px) in row.iter().enumerate() {
+                    let c = px.demultiply();
+                    rgba[at + x * 4..at + x * 4 + 4].copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+                }
+            }
+            tx += TILE;
+        }
+        ty += TILE;
+    }
+    BattleMap { width: side, height: side, rgba, shapes: shapes(f, sq) }
+}
+
+/// One tile of the ground: areas, surfaces, roads, rails.
+fn ground(pix: &mut Pixmap, fr: &Frame, f: &Features, seed: u64) {
     use style::*;
-    let mut cv = Canvas::new(sq);
-    let k = cv.k as f32;
-    let mut rng = Rng(sq.seed.max(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let k = fr.k as f32;
+    let (w, h) = (pix.width(), pix.height());
+    let blank = || Pixmap::new(w, h).expect("a layer");
 
     // ---- Areas: faint tints of their hue.
     let area_style = |class: &str, kind: &str| -> Option<(Color, Option<Color>)> {
@@ -478,75 +506,77 @@ pub fn render(f: &Features, sq: &Square) -> BattleMap {
     let mut areas: Vec<&Feature> = f.areas.iter().collect();
     // Water and pitches over the land.
     areas.sort_by_key(|a| (a.class == "water", a.tag == "leisure=pitch"));
+    let line_w = (k / 12.0).clamp(1.0, 3.0);
     for a in &areas {
         let Some((fc, edge)) = area_style(&a.class, &a.tag) else { continue };
         for rings in a.geom.polygons() {
-            if let Some(p) = cv.poly(rings) {
-                fill(&mut cv.pix, &p, fc);
+            if !fr.touches(ring_bounds(rings), w, h) {
+                continue;
+            }
+            if let Some(p) = fr.poly(rings) {
+                fill(pix, &p, fc, None);
                 if let Some(e) = edge {
-                    stroke(&mut cv.pix, &p, 1.2, e, LineCap::Butt, None);
+                    stroke(pix, &p, line_w * 1.2, e, LineCap::Butt, None, None);
                 }
             }
         }
     }
 
     // ---- Surface patterns.
-    surfaces(&mut cv, f, &mut rng);
+    surfaces(pix, fr, f, seed);
 
     // ---- Roads: pavements and paths, then carriageways, then markings.
     let roads: Vec<&Feature> = f.roads.iter().filter(|r| !underground(&r.tag) && !matches!(r.class.as_str(), "proposed" | "construction" | "rest_area" | "raceway")).collect();
     {
-        let mut layer = cv.blank();
-        let edge = col(TEXT, 1.0);
-        let body = col(DIM, 1.0);
+        let mut layer = blank();
         let bands: Vec<(Path, f32, LineCap)> = roads
             .iter()
             .flat_map(|r| {
-                let (w, cap) = match (road_width(&r.class), walk_width(&r.class)) {
-                    (Some(w), _) => (w + if w >= 5.0 { 2.0 * 2.5 } else { 1.2 }, LineCap::Butt),
-                    (None, Some(w)) => (w, LineCap::Round),
+                let (wd, cap) = match (road_width(&r.class), walk_width(&r.class)) {
+                    (Some(wd), _) => (wd + if wd >= 5.0 { 2.0 * 2.5 } else { 1.2 }, LineCap::Butt),
+                    (None, Some(wd)) => (wd, LineCap::Round),
                     _ => (0.0, LineCap::Butt),
                 };
-                r.geom.lines().into_iter().filter(move |_| w > 0.0).filter_map(|l| cv.line(l)).map(move |p| (p, (w * cv.k) as f32, cap)).collect::<Vec<_>>()
+                r.geom.lines().into_iter().filter(move |_| wd > 0.0).filter_map(|l| fr.line(l)).map(move |p| (p, (wd * fr.k) as f32, cap)).collect::<Vec<_>>()
             })
             .collect();
-        for (p, w, cap) in &bands {
-            stroke(&mut layer, p, w + 2.0, edge, *cap, None);
+        for (p, wd, cap) in &bands {
+            stroke(&mut layer, p, wd + 2.0 * line_w, col(TEXT, 1.0), *cap, None, None);
         }
-        for (p, w, cap) in &bands {
-            stroke(&mut layer, p, *w, body, *cap, None);
+        for (p, wd, cap) in &bands {
+            stroke(&mut layer, p, *wd, col(DIM, 1.0), *cap, None, None);
         }
-        lay(&mut cv.pix, &layer, 0.22);
+        lay(pix, &layer, 0.22);
     }
     {
-        let mut layer = cv.blank();
-        let lanes: Vec<(Path, f32)> = roads.iter().filter_map(|r| road_width(&r.class).map(|w| (r, w))).flat_map(|(r, w)| r.geom.lines().into_iter().filter_map(|l| cv.line(l)).map(move |p| (p, w as f32)).collect::<Vec<_>>()).collect();
-        for (p, w) in &lanes {
-            stroke(&mut layer, p, w * k + 2.4, col(DIM, 1.0), LineCap::Butt, None);
+        let mut layer = blank();
+        let lanes: Vec<(Path, f32)> = roads.iter().filter_map(|r| road_width(&r.class).map(|wd| (r, wd))).flat_map(|(r, wd)| r.geom.lines().into_iter().filter_map(|l| fr.line(l)).map(move |p| (p, wd as f32)).collect::<Vec<_>>()).collect();
+        for (p, wd) in &lanes {
+            stroke(&mut layer, p, wd * k + 2.4 * line_w, col(DIM, 1.0), LineCap::Butt, None, None);
         }
-        for (p, w) in &lanes {
-            stroke(&mut layer, p, w * k, col([58, 66, 86], 1.0), LineCap::Butt, None);
+        for (p, wd) in &lanes {
+            stroke(&mut layer, p, wd * k, col([58, 66, 86], 1.0), LineCap::Butt, None, None);
         }
-        lay(&mut cv.pix, &layer, 0.5);
+        lay(pix, &layer, 0.5);
         for r in &roads {
-            let Some(w) = road_width(&r.class) else { continue };
+            let Some(wd) = road_width(&r.class) else { continue };
             for l in r.geom.lines() {
-                let Some(p) = cv.line(l) else { continue };
-                if w >= 8.0 {
-                    stroke(&mut cv.pix, &p, 1.4, col(AMBER, 0.8), LineCap::Butt, Some((6.0 * k, 5.0 * k)));
-                } else if w >= 5.0 {
-                    stroke(&mut cv.pix, &p, 1.0, col([107, 119, 153], 0.7), LineCap::Butt, Some((3.0 * k, 6.0 * k)));
+                let Some(p) = fr.line(l) else { continue };
+                if wd >= 8.0 {
+                    stroke(pix, &p, 0.12 * k, col(AMBER, 0.8), LineCap::Butt, Some((6.0 * k, 5.0 * k)), None);
+                } else if wd >= 5.0 {
+                    stroke(pix, &p, 0.08 * k, col([107, 119, 153], 0.7), LineCap::Butt, Some((3.0 * k, 6.0 * k)), None);
                 }
             }
         }
         for r in roads.iter().filter(|r| r.class == "steps" || r.class == "cycleway") {
             for l in r.geom.lines() {
-                let Some(p) = cv.line(l) else { continue };
+                let Some(p) = fr.line(l) else { continue };
                 if r.class == "steps" {
-                    stroke(&mut cv.pix, &p, 2.4 * k, col(RAIL, 0.45), LineCap::Butt, Some((0.15 * k, 0.3 * k)));
+                    stroke(pix, &p, 2.4 * k, col(RAIL, 0.45), LineCap::Butt, Some((0.15 * k, 0.3 * k)), None);
                 } else {
-                    stroke(&mut cv.pix, &p, 2.0 * k, col(TEAL, 0.25), LineCap::Butt, None);
-                    stroke(&mut cv.pix, &p, 1.0, col(TEAL, 0.8), LineCap::Butt, None);
+                    stroke(pix, &p, 2.0 * k, col(TEAL, 0.25), LineCap::Butt, None, None);
+                    stroke(pix, &p, line_w, col(TEAL, 0.8), LineCap::Butt, None, None);
                 }
             }
         }
@@ -557,99 +587,54 @@ pub fn render(f: &Features, sq: &Square) -> BattleMap {
         let tram = r.class == "tram";
         let (bed, rail) = if tram { (TRAM, TRAM) } else { (RAIL, [195, 202, 216]) };
         for l in r.geom.lines() {
-            let Some(p) = cv.line(l) else { continue };
-            stroke(&mut cv.pix, &p, 3.2 * k, col(bed, 0.12), LineCap::Butt, None);
-            stroke(&mut cv.pix, &p, 2.5 * k, col(bed, 0.3), LineCap::Butt, Some((0.15 * k, 0.75 * k)));
+            let Some(p) = fr.line(l) else { continue };
+            stroke(pix, &p, 3.2 * k, col(bed, 0.12), LineCap::Butt, None, None);
+            stroke(pix, &p, 2.5 * k, col(bed, 0.3), LineCap::Butt, Some((0.15 * k, 0.75 * k)), None);
             for off in [-0.72, 0.72] {
-                if let Some(q) = cv.line(&offset_line(l, off)) {
-                    stroke(&mut cv.pix, &q, 1.3, col(rail, 0.9), LineCap::Butt, None);
+                if let Some(q) = fr.line(&offset_line(l, off)) {
+                    stroke(pix, &q, (0.1 * k).max(1.3), col(rail, 0.9), LineCap::Butt, None, None);
                 }
             }
         }
     }
-
-    // ---- Trees and bushes, barriers.
-    trees(&mut cv, f, &roads, &mut rng);
-    barriers(&mut cv, f);
-
-    // ---- Buildings: shadow, roof by floors, edge, wall hint.
-    {
-        let mut shadow = cv.blank();
-        for b in &f.buildings {
-            let floors = b.num.max(1.0);
-            let o = (0.6 + 0.45 * floors).min(6.0);
-            for rings in b.geom.polygons() {
-                let moved: Vec<Vec<En>> = rings.iter().map(|r| r.iter().map(|p| [p[0] + 0.7 * o, p[1] - o]).collect()).collect();
-                if let Some(p) = cv.poly(&moved) {
-                    fill(&mut shadow, &p, Color::BLACK);
-                }
-            }
-        }
-        lay(&mut cv.pix, &shadow, 0.3);
-        for b in &f.buildings {
-            let roof = battle_roof(b.num);
-            for rings in b.geom.polygons() {
-                let Some(p) = cv.poly(rings) else { continue };
-                fill(&mut cv.pix, &p, col(roof, 0.78));
-                stroke(&mut cv.pix, &p, 1.4, col(BUILDING_EDGE, 0.9), LineCap::Butt, None);
-                if let Some(outer) = rings.first() {
-                    if ring_area(outer) > 30.0 {
-                        if let Some(q) = cv.poly(&[inset_ring(outer, 0.9)]) {
-                            stroke(&mut cv.pix, &q, 0.6, col(BUILDING_EDGE, 0.45), LineCap::Butt, None);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let labels = labels(f, sq);
-    let blockers = blockers(f, sq);
-    // Not premultiplied.
-    let mut rgba = Vec::with_capacity(cv.pix.data().len());
-    for px in cv.pix.pixels() {
-        let c = px.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    BattleMap { width: cv.pix.width(), height: cv.pix.height(), rgba, labels, blockers }
 }
 
-/// Surface patterns over the area tints.
-fn surfaces(cv: &mut Canvas, f: &Features, rng: &mut Rng) {
+/// Surface patterns over the area tints, kept inside their areas.
+fn surfaces(pix: &mut Pixmap, fr: &Frame, f: &Features, seed: u64) {
     use style::*;
-    let k = cv.k as f32;
+    let k = fr.k as f32;
+    let (w, h) = (pix.width(), pix.height());
     let loose = ["gravel", "compacted", "fine_gravel", "unpaved", "ground", "dirt", "earth", "sand", "pebblestone", "mud"];
     let tiled = ["paving_stones", "sett", "cobblestone", "unhewn_cobblestone", "bricks", "concrete:plates", "grass_paver"];
-    // Clip a pattern to a polygon: drawn on a layer, kept where the polygon is.
-    let clipped = |cv: &mut Canvas, rings: &[Vec<En>], draw: &mut dyn FnMut(&Canvas, &mut Pixmap)| {
-        let Some(shape) = cv.poly(rings) else { return };
-        let mut layer = cv.blank();
-        draw(cv, &mut layer);
-        let mut mask = tiny_skia::Mask::new(layer.width(), layer.height()).expect("a mask");
+    let fine = (k / 30.0).clamp(0.5, 1.5);
+    // A pattern drawn through a mask of its area.
+    let masked = |pix: &mut Pixmap, rings: &[Vec<En>], draw: &mut dyn FnMut(&mut Pixmap, &Mask)| {
+        let Some(shape) = fr.poly(rings) else { return };
+        let mut mask = Mask::new(w, h).expect("a mask");
         mask.fill_path(&shape, FillRule::EvenOdd, true, Transform::identity());
-        let mut kept = cv.blank();
-        kept.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
-        lay(&mut cv.pix, &kept, 1.0);
+        draw(pix, &mask);
     };
-    let dots = |cv: &Canvas, layer: &mut Pixmap, rings: &[Vec<En>], per_m2: f64, rng: &mut Rng| {
+    let dots = |pix: &mut Pixmap, mask: Option<&Mask>, rings: &[Vec<En>], per_m2: f64, rng: &mut Rng| {
         let n = (poly_area(rings) * per_m2).min(40_000.0) as usize;
         for p in scatter(rings, n, rng) {
-            let (x, y) = cv.xy(p);
-            if let Some(c) = PathBuilder::from_circle(x, y, (rng.range(0.04, 0.12) * cv.k) as f32) {
-                fill(layer, &c, col([140, 120, 90], 0.55));
+            let (x, y) = fr.xy(p);
+            if x < -4.0 || y < -4.0 || x > w as f32 + 4.0 || y > h as f32 + 4.0 {
+                continue;
+            }
+            if let Some(c) = PathBuilder::from_circle(x, y, (rng.range(0.04, 0.12) * fr.k) as f32) {
+                fill(pix, &c, col([140, 120, 90], 0.55), mask);
             }
         }
     };
-    // Only the parts near the square (whole areas can be huge).
-    let b = {
-        let h = (cv.pix.width() as f64 / cv.k) / 2.0;
-        let c = [cv.e0 + h, cv.n1 - h];
-        [c[0] - h - 5.0, c[1] - h - 5.0, c[0] + h + 5.0, c[1] + h + 5.0]
+    let lines = |pix: &mut Pixmap, mask: &Mask, segs: Vec<[En; 2]>, width: f32, c: Color| {
+        for [a, b] in segs {
+            if let Some(path) = fr.line(&[a, b]) {
+                stroke(pix, &path, width, c, LineCap::Butt, None, Some(mask));
+            }
+        }
     };
-    let near = |rings: &[Vec<En>]| {
-        let r = ring_bounds(rings);
-        r[0] < b[2] && r[2] > b[0] && r[1] < b[3] && r[3] > b[1] && poly_area(rings) < 200_000.0
-    };
+    // Only areas near the tile (whole areas can be huge).
+    let near = |rings: &[Vec<En>]| fr.touches(ring_bounds(rings), w, h) && poly_area(rings) < 200_000.0;
     for s in &f.surfaces {
         for rings in s.geom.polygons() {
             if !near(rings) {
@@ -658,34 +643,22 @@ fn surfaces(cv: &mut Canvas, f: &Features, rng: &mut Rng) {
             let parking = s.class == "amenity=parking";
             let surf = s.tag.as_str();
             if loose.contains(&surf) {
-                clipped(cv, rings, &mut |cv, l| dots(cv, l, rings, 1.2, &mut Rng(rng.0 ^ 0x5151)));
+                masked(pix, rings, &mut |pix, m| dots(pix, Some(m), rings, 1.2, &mut feature_rng(seed, s.fid)));
             } else if parking {
                 let a = axis(rings);
                 let tight = tiled.contains(&surf);
-                clipped(cv, rings, &mut |cv, l| {
+                masked(pix, rings, &mut |pix, m| {
                     // Painted bays across the long axis, every 2.5 m.
-                    for [p, q] in hatch_lines(rings, 2.5, a + std::f64::consts::FRAC_PI_2) {
-                        if let Some(path) = cv.line(&[p, q]) {
-                            stroke(l, &path, 1.0, col(DIM, 0.45), LineCap::Butt, None);
-                        }
-                    }
+                    lines(pix, m, hatch_lines(rings, 2.5, a + std::f64::consts::FRAC_PI_2), 0.08 * k, col(DIM, 0.5));
                     if tight {
-                        for [p, q] in hatch_lines(rings, 1.0, a) {
-                            if let Some(path) = cv.line(&[p, q]) {
-                                stroke(l, &path, 0.5, col(DIM, 0.25), LineCap::Butt, None);
-                            }
-                        }
+                        lines(pix, m, hatch_lines(rings, 1.0, a), fine, col(DIM, 0.25));
                     }
                 });
             } else if !matches!(surf, "asphalt" | "concrete") {
                 let a = axis(rings);
-                clipped(cv, rings, &mut |cv, l| {
+                masked(pix, rings, &mut |pix, m| {
                     for ang in [a, a + std::f64::consts::FRAC_PI_2] {
-                        for [p, q] in hatch_lines(rings, 1.5, ang) {
-                            if let Some(path) = cv.line(&[p, q]) {
-                                stroke(l, &path, 0.6, col(DIM, 0.3), LineCap::Butt, None);
-                            }
-                        }
+                        lines(pix, m, hatch_lines(rings, 1.5, ang), fine, col(DIM, 0.3));
                     }
                 });
             }
@@ -697,29 +670,24 @@ fn surfaces(cv: &mut Canvas, f: &Features, rng: &mut Rng) {
                 continue;
             }
             match (a.class.as_str(), a.tag.as_str()) {
-                (_, "leisure=pitch") => pitch(cv, rings),
+                (_, "leisure=pitch") => pitch(pix, fr, rings),
                 (_, "landuse=construction") => {
-                    // Amber stripes along the edge.
-                    clipped(cv, rings, &mut |cv, l| {
-                        for [p, q] in hatch_lines(rings, 2.0, std::f64::consts::FRAC_PI_4) {
-                            if let Some(path) = cv.line(&[p, q]) {
-                                stroke(l, &path, 0.5 * k, col(AMBER, 0.3), LineCap::Butt, None);
-                            }
-                        }
-                    });
-                    if let Some(p) = cv.poly(rings) {
-                        stroke(&mut cv.pix, &p, 1.6, col(AMBER, 0.85), LineCap::Butt, None);
+                    // Amber stripes, an amber edge.
+                    masked(pix, rings, &mut |pix, m| lines(pix, m, hatch_lines(rings, 2.0, std::f64::consts::FRAC_PI_4), 0.5 * k, col(AMBER, 0.3)));
+                    if let Some(p) = fr.poly(rings) {
+                        stroke(pix, &p, 0.15 * k, col(AMBER, 0.85), LineCap::Butt, None, None);
                     }
                 }
-                (_, "landuse=brownfield" | "landuse=quarry" | "landuse=landfill") => clipped(cv, rings, &mut |cv, l| dots(cv, l, rings, 1.2, &mut Rng(rng.0 ^ 0x7777))),
+                (_, "landuse=brownfield" | "landuse=quarry" | "landuse=landfill") => masked(pix, rings, &mut |pix, m| dots(pix, Some(m), rings, 1.2, &mut feature_rng(seed, a.fid))),
                 ("water", _) => {
                     // Short ripples.
+                    let mut rng = feature_rng(seed, a.fid);
                     let n = (poly_area(rings) / 25.0).min(4000.0) as usize;
-                    for p in scatter(rings, n, rng) {
+                    for p in scatter(rings, n, &mut rng) {
                         let len = rng.range(1.5, 4.0);
                         let pts = [[p[0] - len / 2.0, p[1]], [p[0] - len / 6.0, p[1] + 0.25], [p[0] + len / 6.0, p[1] - 0.25], [p[0] + len / 2.0, p[1]]];
-                        if let Some(path) = cv.line(&pts) {
-                            stroke(&mut cv.pix, &path, 0.9, col(WATER_EDGE, 0.45), LineCap::Round, None);
+                        if let Some(path) = fr.line(&pts) {
+                            stroke(pix, &path, 0.07 * k, col(WATER_EDGE, 0.45), LineCap::Round, None, None);
                         }
                     }
                 }
@@ -739,19 +707,24 @@ fn surfaces(cv: &mut Canvas, f: &Features, rng: &mut Rng) {
             "path" => 0.8,
             _ => 1.1,
         };
+        let mut rng = feature_rng(seed, s.fid);
         for l in s.geom.lines() {
-            let n = (line_length(l) * half * 2.0 * 1.2).min(5000.0) as usize;
+            let bb = ring_bounds(&[l.clone()]);
+            if !fr.touches([bb[0] - 2.0, bb[1] - 2.0, bb[2] + 2.0, bb[3] + 2.0], w, h) {
+                continue;
+            }
+            let len = line_length(l);
+            let n = (len * half * 2.0 * 1.2).min(5000.0) as usize;
             for _ in 0..n {
-                let d = rng.range(0.0, line_length(l));
+                let d = rng.range(0.0, len);
                 let p = along(l, d);
-                let q = along(l, (d + 0.5).min(line_length(l)));
+                let q = along(l, (d + 0.5).min(len));
                 let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-                let len = dx.hypot(dy).max(1e-9);
+                let dl = dx.hypot(dy).max(1e-9);
                 let o = rng.range(-half, half);
-                let at = [p[0] - dy / len * o, p[1] + dx / len * o];
-                let (x, y) = cv.xy(at);
-                if let Some(c) = PathBuilder::from_circle(x, y, (rng.range(0.04, 0.12) * cv.k) as f32) {
-                    fill(&mut cv.pix, &c, col([140, 120, 90], 0.55));
+                let (x, y) = fr.xy([p[0] - dy / dl * o, p[1] + dx / dl * o]);
+                if let Some(c) = PathBuilder::from_circle(x, y, (rng.range(0.04, 0.12) * fr.k) as f32) {
+                    fill(pix, &c, col([140, 120, 90], 0.55), None);
                 }
             }
         }
@@ -760,7 +733,7 @@ fn surfaces(cv: &mut Canvas, f: &Features, rng: &mut Rng) {
 
 /// A pitch's markings: the outline 1 m in, the halfway line, the centre
 /// circle and the goal boxes.
-fn pitch(cv: &mut Canvas, rings: &[Vec<En>]) {
+fn pitch(pix: &mut Pixmap, fr: &Frame, rings: &[Vec<En>]) {
     let a = axis(rings);
     let Some(outer) = rings.first() else { return };
     let c = {
@@ -793,8 +766,8 @@ fn pitch(cv: &mut Canvas, rings: &[Vec<En>]) {
     }
     for sh in shapes {
         let pts: Vec<En> = sh.into_iter().map(back).collect();
-        if let Some(p) = cv.line(&pts) {
-            stroke(&mut cv.pix, &p, 1.4, col(style::DIM, 0.8), LineCap::Butt, None);
+        if let Some(p) = fr.line(&pts) {
+            stroke(pix, &p, (0.12 * fr.k as f32).max(1.2), col(style::DIM, 0.8), LineCap::Butt, None, None);
         }
     }
 }
@@ -802,54 +775,108 @@ fn pitch(cv: &mut Canvas, rings: &[Vec<En>]) {
 /// A tree: (where, crown radius, a bush).
 type Tree = (En, f64, bool);
 
-/// A crown: its circles, a bush, its centre and radius.
-type Crown = (Vec<(En, f64)>, bool, En, f64);
-
-/// Trees and bushes: the real ones, then fill in woods, parks and scrub;
-/// crowns merged into one canopy.
-fn trees(cv: &mut Canvas, f: &Features, roads: &[&Feature], rng: &mut Rng) {
-    use style::*;
-    let mut out: Vec<Tree> = Vec::new();
-    for t in &f.trees {
-        match t.class.as_str() {
-            "row" if t.geom.lines().is_empty() => {
-                // Rows come as their trees too.
-                for p in t.geom.points() {
-                    out.push((p, rng.range(2.2, 3.2), false));
-                }
+/// What stands on the ground: buildings, walls, fences and hedges, and
+/// trees (the real ones, then fill in woods, parks and scrub), in the
+/// square's units and clipped to it.
+fn shapes(f: &Features, sq: &Square) -> Vec<MapShape> {
+    let b = sq.bounds();
+    let local = |p: En| [p[0] - b[0], b[3] - p[1]];
+    let inside = |p: En| p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
+    let mut out = Vec::new();
+    for bd in &f.buildings {
+        for rings in bd.geom.polygons() {
+            let Some(outer) = rings.first() else { continue };
+            let clipped = clip_ring(outer, b);
+            if clipped.len() >= 3 && ring_area(&clipped) > 1.0 {
+                out.push(MapShape::Building { outline: clipped.into_iter().map(local).collect(), floors: bd.num.max(1.0) });
             }
-            "row" => {
-                for l in t.geom.lines() {
-                    let mut d = 2.0;
-                    while d < line_length(l) {
-                        out.push((along(l, d), rng.range(2.2, 3.2), false));
-                        d += 7.0;
-                    }
-                }
-            }
-            kind => {
-                for p in t.geom.points() {
-                    let bush = kind == "shrub";
-                    out.push((p, if bush { rng.range(0.8, 1.4) } else { rng.range(2.0, 3.4) }, bush));
+        }
+    }
+    for w in &f.barriers {
+        let kind = match w.class.as_str() {
+            "wall" | "city_wall" | "retaining_wall" => "wall",
+            "fence" | "guard_rail" | "railing" => "fence",
+            "hedge" => "hedge",
+            _ => continue,
+        };
+        for l in w.geom.lines().into_iter().chain(w.geom.polygons().into_iter().filter_map(|r| r.first())) {
+            for piece in clip_line(l, b) {
+                if line_length(&piece) >= 0.5 {
+                    out.push(MapShape::Barrier { points: piece.into_iter().map(local).collect(), kind });
                 }
             }
         }
     }
+    let mut rng = Rng(sq.seed.max(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for (p, r, bush) in trees(f, sq, &mut rng) {
+        if inside(p) {
+            out.push(MapShape::Tree { at: local(p), r, bush });
+        }
+    }
+    out
+}
+
+/// A ring clipped to a box (Sutherland–Hodgman).
+fn clip_ring(r: &[En], b: [f64; 4]) -> Vec<En> {
+    let mut pts: Vec<En> = r.to_vec();
+    if pts.first() == pts.last() {
+        pts.pop();
+    }
+    let edges: [(Box<dyn Fn(En) -> bool>, Box<dyn Fn(En, En) -> En>); 4] = [
+        (Box::new(move |p: En| p[0] >= b[0]), Box::new(move |a: En, c: En| [b[0], a[1] + (c[1] - a[1]) * (b[0] - a[0]) / (c[0] - a[0])])),
+        (Box::new(move |p: En| p[0] <= b[2]), Box::new(move |a: En, c: En| [b[2], a[1] + (c[1] - a[1]) * (b[2] - a[0]) / (c[0] - a[0])])),
+        (Box::new(move |p: En| p[1] >= b[1]), Box::new(move |a: En, c: En| [a[0] + (c[0] - a[0]) * (b[1] - a[1]) / (c[1] - a[1]), b[1]])),
+        (Box::new(move |p: En| p[1] <= b[3]), Box::new(move |a: En, c: En| [a[0] + (c[0] - a[0]) * (b[3] - a[1]) / (c[1] - a[1]), b[3]])),
+    ];
+    for (keep, cut) in &edges {
+        if pts.is_empty() {
+            break;
+        }
+        let input = std::mem::take(&mut pts);
+        for i in 0..input.len() {
+            let (cur, prev) = (input[i], input[(i + input.len() - 1) % input.len()]);
+            match (keep(cur), keep(prev)) {
+                (true, true) => pts.push(cur),
+                (true, false) => {
+                    pts.push(cut(prev, cur));
+                    pts.push(cur);
+                }
+                (false, true) => pts.push(cut(prev, cur)),
+                (false, false) => {}
+            }
+        }
+    }
+    pts
+}
+
+/// Trees and bushes: the real ones, then fill in woods, parks and scrub
+/// (off buildings and carriageways, away from the real ones).
+fn trees(f: &Features, sq: &Square, rng: &mut Rng) -> Vec<Tree> {
+    let mut out: Vec<Tree> = Vec::new();
+    for t in &f.trees {
+        let row = t.class == "row";
+        for l in t.geom.lines() {
+            let mut d = 2.0;
+            while d < line_length(l) {
+                out.push((along(l, d), rng.range(2.2, 3.2), false));
+                d += 7.0;
+            }
+        }
+        for p in t.geom.points() {
+            let bush = t.class == "shrub";
+            out.push((p, if bush { rng.range(0.8, 1.4) } else if row { rng.range(2.2, 3.2) } else { rng.range(2.0, 3.4) }, bush));
+        }
+    }
     let real: Vec<En> = out.iter().map(|t| t.0).collect();
-    // What fill stays off: buildings and carriageways.
     let blocked = |p: En| {
         f.buildings.iter().any(|b| {
             b.geom.polygons().iter().any(|rings| {
                 let bb = ring_bounds(rings);
                 p[0] >= bb[0] - 1.0 && p[0] <= bb[2] + 1.0 && p[1] >= bb[1] - 1.0 && p[1] <= bb[3] + 1.0 && point_in_poly(p, rings)
             })
-        }) || roads.iter().any(|r| road_width(&r.class).is_some_and(|w| r.geom.lines().iter().any(|l| l.windows(2).any(|s| seg_dist(s[0], s[1], p) < w / 2.0 + 0.5))))
+        }) || f.roads.iter().any(|r| road_width(&r.class).is_some_and(|w| r.geom.lines().iter().any(|l| l.windows(2).any(|s| seg_dist(s[0], s[1], p) < w / 2.0 + 0.5))))
     };
-    let sq = {
-        let h = (cv.pix.width() as f64 / cv.k) / 2.0;
-        let c = [cv.e0 + h, cv.n1 - h];
-        [c[0] - h - 4.0, c[1] - h - 4.0, c[0] + h + 4.0, c[1] + h + 4.0]
-    };
+    let sb = sq.bounds();
     let woody = ["landuse=forest", "natural=wood"];
     let parks = ["leisure=park", "landuse=cemetery", "leisure=garden"];
     let grassy = ["landuse=grass", "landuse=meadow", "natural=grassland", "landuse=village_green", "landuse=recreation_ground", "landuse=greenfield"];
@@ -869,11 +896,11 @@ fn trees(cv: &mut Canvas, f: &Features, roads: &[&Feature], rng: &mut Rng) {
         for rings in a.geom.polygons() {
             // Only the part in the square.
             let bb = ring_bounds(rings);
-            let ib = [bb[0].max(sq[0]), bb[1].max(sq[1]), bb[2].min(sq[2]), bb[3].min(sq[3])];
+            let ib = [bb[0].max(sb[0]), bb[1].max(sb[1]), bb[2].min(sb[2]), bb[3].min(sb[3])];
             if ib[0] >= ib[2] || ib[1] >= ib[3] {
                 continue;
             }
-            let want = ((ib[2] - ib[0]) * (ib[3] - ib[1]) * (poly_area(rings) / ((bb[2] - bb[0]) * (bb[3] - bb[1])).max(1.0)) / per).min(3000.0) as usize;
+            let want = ((ib[2] - ib[0]) * (ib[3] - ib[1]) * (poly_area(rings) / ((bb[2] - bb[0]) * (bb[3] - bb[1])).max(1.0)) / per).min(1500.0) as usize;
             let mut kept: Vec<Tree> = Vec::new();
             let mut tries = 0;
             while kept.len() < want && tries < want * 12 + 20 {
@@ -894,182 +921,6 @@ fn trees(cv: &mut Canvas, f: &Features, roads: &[&Feature], rng: &mut Rng) {
             out.extend(kept);
         }
     }
-    // Crowns: a circle of 0.8 r and a few lobes.
-    let crowns: Vec<Crown> = out
-        .iter()
-        .map(|(p, r, bush)| {
-            let mut parts = vec![(*p, r * 0.8)];
-            let n = 3 + (rng.next() * 3.0) as usize;
-            for _ in 0..n {
-                let a = rng.range(0.0, std::f64::consts::TAU);
-                let d = r * rng.range(0.25, 0.5);
-                parts.push(([p[0] + a.cos() * d, p[1] + a.sin() * d], r * rng.range(0.45, 0.65)));
-            }
-            (parts, *bush, *p, *r)
-        })
-        .collect();
-    for bushes in [true, false] {
-        let set: Vec<&Crown> = crowns.iter().filter(|c| c.1 == bushes).collect();
-        if set.is_empty() {
-            continue;
-        }
-        // Shadow, then one merged canopy with an edge.
-        if !bushes {
-            let mut shadow = cv.blank();
-            for (parts, ..) in &set {
-                for (c, r) in parts {
-                    if let Some(p) = cv.circle([c[0] + 1.2, c[1] - 1.5], *r) {
-                        fill(&mut shadow, &p, Color::BLACK);
-                    }
-                }
-            }
-            lay(&mut cv.pix, &shadow, 0.22);
-        }
-        let mut canopy = cv.blank();
-        let edge = if bushes { col([42, 143, 85], 1.0) } else { col(CANOPY_EDGE, 1.0) };
-        let body = if bushes { col([30, 110, 64], 1.0) } else { col(CANOPY_INNER, 1.0) };
-        let e = (1.4 / cv.k).max(0.08);
-        for (parts, ..) in &set {
-            for (c, r) in parts {
-                if let Some(p) = cv.circle(*c, r + e) {
-                    fill(&mut canopy, &p, edge);
-                }
-            }
-        }
-        for (parts, ..) in &set {
-            for (c, r) in parts {
-                if let Some(p) = cv.circle(*c, *r) {
-                    fill(&mut canopy, &p, body);
-                }
-            }
-        }
-        // Each crown keeps a faint outline and a lit spot, so single trees
-        // read inside a wood.
-        for (_, _, c, r) in &set {
-            if let Some(p) = cv.circle(*c, r * 0.8) {
-                stroke(&mut canopy, &p, 0.8, edge, LineCap::Butt, None);
-            }
-            if let Some(p) = cv.circle([c[0] - r * 0.3, c[1] + r * 0.3], r * 0.35) {
-                fill(&mut canopy, &p, col(CANOPY_EDGE, 1.0));
-            }
-        }
-        lay(&mut cv.pix, &canopy, if bushes { 0.45 } else { 0.5 });
-    }
-}
-
-/// Walls, fences, hedges, gates.
-fn barriers(cv: &mut Canvas, f: &Features) {
-    use style::*;
-    let k = cv.k as f32;
-    for b in &f.barriers {
-        for l in b.geom.lines().into_iter().chain(b.geom.polygons().into_iter().filter_map(|r| r.first())) {
-            let Some(p) = cv.line(l) else { continue };
-            match b.class.as_str() {
-                "wall" | "city_wall" => {
-                    stroke(&mut cv.pix, &p, 0.5 * k + 1.6, col(TEXT, 0.9), LineCap::Butt, None);
-                    stroke(&mut cv.pix, &p, 0.5 * k, col(DIM, 1.0), LineCap::Butt, None);
-                }
-                "retaining_wall" => {
-                    stroke(&mut cv.pix, &p, 2.0, col(DIM, 0.9), LineCap::Butt, None);
-                    if let Some(q) = cv.line(&offset_line(l, -0.5)) {
-                        stroke(&mut cv.pix, &q, 0.9, col(DIM, 0.6), LineCap::Round, Some((1.0, 2.5)));
-                    }
-                }
-                "fence" | "guard_rail" | "railing" => stroke(&mut cv.pix, &p, 1.0, col(RAIL, 0.85), LineCap::Butt, Some((4.0, 2.0))),
-                "hedge" => {
-                    stroke(&mut cv.pix, &p, 1.2 * k + 1.6, col(CANOPY_EDGE, 0.7), LineCap::Round, None);
-                    stroke(&mut cv.pix, &p, 1.2 * k, col([15, 58, 34], 0.6), LineCap::Round, None);
-                }
-                "gate" => stroke(&mut cv.pix, &p, 2.0, col(GOLD, 0.95), LineCap::Butt, None),
-                _ => {}
-            }
-        }
-    }
-}
-
-/// What blocks sight: building outlines, walls, city walls and hedges
-/// within the square (and a little around it).
-fn blockers(f: &Features, sq: &Square) -> Vec<(Vec<[f64; 2]>, bool)> {
-    let b = sq.bounds();
-    let near = |pts: &[En]| pts.iter().any(|p| p[0] >= b[0] - 10.0 && p[0] <= b[2] + 10.0 && p[1] >= b[1] - 10.0 && p[1] <= b[3] + 10.0);
-    let local = |pts: &[En]| pts.iter().map(|p| [p[0] - b[0], b[3] - p[1]]).collect::<Vec<_>>();
-    let mut out = Vec::new();
-    for bd in &f.buildings {
-        for rings in bd.geom.polygons() {
-            if let Some(r) = rings.first().filter(|r| near(r)) {
-                out.push((local(r), true));
-            }
-        }
-    }
-    for w in f.barriers.iter().filter(|w| matches!(w.class.as_str(), "wall" | "city_wall" | "hedge")) {
-        for l in w.geom.lines() {
-            if near(l) {
-                out.push((local(l), false));
-            }
-        }
-    }
-    out
-}
-
-/// Labels for the GM: places (2080 names), street names, floors.
-fn labels(f: &Features, sq: &Square) -> Vec<MapLabel> {
-    let b = sq.bounds();
-    let kk = sq.size / 200.0;
-    let inner = [b[0] + 6.0 * kk, b[1] + 6.0 * kk, b[2] - 6.0 * kk, b[3] - 6.0 * kk];
-    let inside = |p: En| p[0] >= inner[0] && p[0] <= inner[2] && p[1] >= inner[1] && p[1] <= inner[3];
-    let local = |p: En| [p[0] - b[0], b[3] - p[1]];
-    let mut out = Vec::new();
-    // Places, by priority, kept apart.
-    let mut pois: Vec<&Feature> = f.pois.iter().collect();
-    pois.sort_by(|a, b| b.num.total_cmp(&a.num));
-    let mut placed: Vec<En> = Vec::new();
-    for p in pois {
-        let Some(at) = p.geom.points().first().copied() else { continue };
-        if !inside(at) || placed.iter().any(|q| (q[0] - at[0]).hypot(q[1] - at[1]) < 14.0 * kk) {
-            continue;
-        }
-        let name = if p.name.is_empty() { p.class.clone() } else { p.name.clone() };
-        if name.is_empty() {
-            continue;
-        }
-        placed.push(at);
-        let what = if p.class != name { p.class.clone() } else { String::new() };
-        out.push(MapLabel { at: local(at), text: name, kind: LabelKind::Place { owner: p.tag.clone(), what } });
-    }
-    // Street names along the longest visible piece of each street.
-    let mut done: Vec<String> = Vec::new();
-    let mut named: Vec<(&String, Vec<En>)> = Vec::new();
-    for r in &f.roads {
-        if r.name.is_empty() || (road_width(&r.class).is_none() && r.class != "pedestrian") || underground(&r.tag) {
-            continue;
-        }
-        for l in r.geom.lines() {
-            for pts in clip_line(l, inner) {
-                named.push((&r.name, pts));
-            }
-        }
-    }
-    named.sort_by(|a, b| line_length(&b.1).total_cmp(&line_length(&a.1)));
-    for (name, pts) in named {
-        if done.contains(name) || line_length(&pts) < 30.0 * kk {
-            continue;
-        }
-        done.push(name.clone());
-        out.push(MapLabel { at: local(along(&pts, line_length(&pts) / 2.0)), text: name.to_uppercase(), kind: LabelKind::Street });
-    }
-    // Floors on footprints over 60 m².
-    for bd in &f.buildings {
-        for rings in bd.geom.polygons() {
-            if poly_area(rings) <= 60.0 {
-                continue;
-            }
-            let bb = ring_bounds(rings);
-            let c = [(bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0];
-            if inside(c) && point_in_poly(c, rings) {
-                out.push(MapLabel { at: local(c), text: format!("{}F", bd.num.max(1.0).round()), kind: LabelKind::Floors });
-            }
-        }
-    }
     out
 }
 
@@ -1083,47 +934,40 @@ mod tests {
     }
 
     /// A hand-made square: a road through it, a building beside it, a
-    /// tree, a park, a wall and a place; drawn, labelled.
+    /// tree, a park, a wall; the ground drawn, the rest as shapes.
     #[test]
     fn a_square_from_hand_made_features() {
         let sq = Square { center: [100.0, 100.0], size: 80.0, cell: 2.0, seed: 7 };
-        let mut road = feature("residential", "", 0.0, Geom::Line(vec![[60.0, 100.0], [140.0, 100.0]]));
-        road.name = "Main street".into();
-        let house = feature("house", "", 4.0, Geom::Polygon(vec![vec![[110.0, 110.0], [130.0, 110.0], [130.0, 125.0], [110.0, 125.0], [110.0, 110.0]]]));
+        let road = feature("residential", "", 0.0, Geom::Line(vec![[60.0, 100.0], [140.0, 100.0]]));
+        // Half outside the square: clipped.
+        let house = feature("house", "", 4.0, Geom::Polygon(vec![vec![[110.0, 110.0], [150.0, 110.0], [150.0, 125.0], [110.0, 125.0], [110.0, 110.0]]]));
         let tree = feature("tree", "", 0.0, Geom::Point([80.0, 120.0]));
         let park = feature("green", "leisure=park", 0.0, Geom::Polygon(vec![vec![[65.0, 65.0], [95.0, 65.0], [95.0, 92.0], [65.0, 92.0], [65.0, 65.0]]]));
         let wall = feature("wall", "", 0.0, Geom::Line(vec![[105.0, 70.0], [135.0, 70.0]]));
-        let mut place = feature("Street doc", "independent", 5.0, Geom::Point([120.0, 117.0]));
-        place.name = "Doc Example".into();
-        let f = Features { areas: vec![park], roads: vec![road], buildings: vec![house], trees: vec![tree], barriers: vec![wall], pois: vec![place], ..Default::default() };
+        let f = Features { areas: vec![park], roads: vec![road], buildings: vec![house], trees: vec![tree], barriers: vec![wall], ..Default::default() };
         let m = render(&f, &sq);
-        assert_eq!((m.width, m.height), (40 * 70, 40 * 70));
+        let k = sq.px_per_m();
+        assert_eq!((m.width, m.height), (3840, 3840), "48 px a metre");
         assert_eq!(m.rgba.len(), (m.width * m.height * 4) as usize);
         let at = |e: f64, n: f64| {
-            let x = ((e - 60.0) * 35.0) as usize;
-            let y = ((140.0 - n) * 35.0) as usize;
+            let x = ((e - 60.0) * k) as usize;
+            let y = ((140.0 - n) * k) as usize;
             let i = (y * m.width as usize + x) * 4;
             [m.rgba[i], m.rgba[i + 1], m.rgba[i + 2], m.rgba[i + 3]]
         };
-        // The road is drawn, the corner far from everything is empty
-        // (the app's ground shows through).
+        // The road is drawn (across a tile edge too), the corner is empty.
         assert!(at(100.0, 100.0)[3] > 60, "the carriageway: {:?}", at(100.0, 100.0));
+        assert!(at(103.0, 100.0)[3] > 60, "past the first tile");
         assert_eq!(at(138.0, 138.0)[3], 0, "nothing in the corner");
-        // The building's roof is opaque enough to hide the ground.
-        assert!(at(120.0, 118.0)[3] > 200, "the roof: {:?}", at(120.0, 118.0));
-        // The park got trees (the canopy is green).
-        let green = (0..30).flat_map(|i| (0..27).map(move |j| (66.0 + i as f64, 66.0 + j as f64))).any(|(e, n)| {
-            let c = at(e, n);
-            c[1] > c[0] && c[1] > c[2] && c[3] > 90
-        });
-        assert!(green, "trees in the park");
-        // Labels: the place, the street, the floors; in metres from the top left.
-        let kinds: Vec<&LabelKind> = m.labels.iter().map(|l| &l.kind).collect();
-        assert!(kinds.contains(&&LabelKind::Street) && kinds.contains(&&LabelKind::Floors), "{:?}", m.labels);
-        let doc = m.labels.iter().find(|l| l.text == "Doc Example").expect("the place");
-        assert!((doc.at[0] - 60.0).abs() < 1e-9 && (doc.at[1] - 23.0).abs() < 1e-9, "{:?}", doc.at);
-        assert!(m.labels.iter().any(|l| l.text == "4F"));
-        assert!(m.labels.iter().any(|l| l.text == "MAIN STREET"));
+        // No building in the picture: it is a shape.
+        assert_eq!(at(120.0, 118.0)[3], 0, "the building is not drawn into the ground");
+        let building = m.shapes.iter().find_map(|s| if let MapShape::Building { outline, floors } = s { Some((outline.clone(), *floors)) } else { None }).expect("the building");
+        assert_eq!(building.1, 4.0);
+        assert!(building.0.iter().all(|p| p[0] <= 80.0 + 1e-9), "clipped to the square: {:?}", building.0);
+        assert!(m.shapes.iter().any(|s| matches!(s, MapShape::Barrier { kind: "wall", .. })));
+        let trees: Vec<_> = m.shapes.iter().filter(|s| matches!(s, MapShape::Tree { .. })).collect();
+        assert!(trees.len() >= 3, "the real tree and park fill: {}", trees.len());
+        assert!(m.shapes.iter().any(|s| matches!(s, MapShape::Tree { at, .. } if (at[0] - 20.0).abs() < 1e-9 && (at[1] - 20.0).abs() < 1e-9)), "the real tree, in the square's units");
     }
 
     /// A real city's square, when `CHUMMER_CITY` and `CHUMMER_BATTLE_AT`
@@ -1137,7 +981,7 @@ mod tests {
         let city = crate::City::open(std::path::Path::new(&dir)).unwrap();
         let t = std::time::Instant::now();
         let m = generate(&city.reader().unwrap(), &sq).unwrap();
-        eprintln!("{} × {} in {:?}, {} labels", m.width, m.height, t.elapsed(), m.labels.len());
+        eprintln!("{} × {} in {:?}, {} shapes", m.width, m.height, t.elapsed(), m.shapes.len());
         let out = std::env::var_os("CHUMMER_BATTLE_OUT").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
         for (name, ground) in [("dark", [26u8, 28, 34]), ("light", [246, 247, 250])] {
             let mut img = image::RgbaImage::new(m.width, m.height);

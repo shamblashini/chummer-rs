@@ -521,16 +521,15 @@ pub struct CityMap {
 /// squares across either way.
 pub const BATTLE_SIZES: [(f64, f64); 2] = [(200.0, 5.0), (80.0, 2.0)];
 
-/// A battle map made from a square of the city: the picture (stored),
-/// its labels for the GM, its size and grid, and a name.
+/// A battle map made from a square of the city: the ground's picture
+/// (stored), what stands on it, its size and grid, and a name.
 pub struct MadeBattle {
     pub name: String,
     pub size: f64,
     pub cell: f64,
     pub image: chummer_core::blob::BlobRef,
-    pub labels: Vec<chummer_map::battle::MapLabel>,
-    /// What blocks sight (the picture's buildings, walls, hedges).
-    pub blockers: Vec<(Vec<[f64; 2]>, bool)>,
+    /// Buildings, walls, fences, hedges and trees, for the scene.
+    pub shapes: Vec<chummer_map::battle::MapShape>,
 }
 
 impl CityMap {
@@ -635,7 +634,7 @@ impl CityMap {
                 let sq = chummer_map::battle::Square { center, size, cell, seed };
                 let m = chummer_map::battle::generate(&r, &sq).map_err(|e| e.to_string())?;
                 let image = crate::canvas::images::import_rgba(m.width, m.height, &m.rgba)?;
-                Ok(MadeBattle { name, size, cell, image, labels: m.labels, blockers: m.blockers })
+                Ok(MadeBattle { name, size, cell, image, shapes: m.shapes })
             })();
             let _ = tx.send(made);
             ctx.request_repaint();

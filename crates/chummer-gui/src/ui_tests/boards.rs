@@ -621,7 +621,7 @@ fn battle_tactical_style_sheet() {
 
 /// A battle map from the city (when `CHUMMER_CITY` is set): pick the
 /// square, click; the map opens in a tab of its own with the picture, the
-/// grid on its squares, names on the GM's layer and the credit for all.
+/// grid on its squares, buildings, walls and trees as shapes, no labels.
 #[test]
 fn gm_battle_map_from_the_city() {
     use chummer_core::campaign::scene::{Kind, Layer};
@@ -655,15 +655,14 @@ fn gm_battle_map_from_the_city() {
     let gm = h.app.gm.as_ref().unwrap();
     let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).expect("a battle map");
     assert_eq!((s.grid.size, s.objects.iter().filter(|o| matches!(o.kind, Kind::Image { .. }) && o.layer == Layer::Map && o.locked).count()), (5.0, 1));
-    assert!(s.objects.iter().filter(|o| o.layer == Layer::Gm).count() > 3, "labels for the GM");
+    assert!(s.objects.iter().all(|o| o.layer != Layer::Gm && !matches!(o.kind, Kind::Pin { .. } | Kind::Text { .. })), "no places, names or texts carried over");
     assert!(s.credit.contains("OpenStreetMap"), "the credit, drawn in every view");
-    assert!(s.blockers.iter().filter(|b| b.closed).count() > 3, "the buildings block sight");
-    // A line straight through the middle of the first building is blocked.
-    let b = s.blockers.iter().find(|b| b.closed && b.points.len() >= 3).unwrap();
-    let c = b.points.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / b.points.len() as f64, a[1] + p[1] / b.points.len() as f64]);
-    assert!(crate::canvas::tactical::sight_blocked(s, [c[0] - 300.0, c[1]], c).is_some(), "sight stops at it");
-    let players = { let mut p = s.clone(); p.visibility = chummer_core::campaign::scene::Visibility::Players; p.for_players().unwrap() };
-    assert!(players.objects.iter().all(|o| o.layer != Layer::Gm), "no names for the players");
+    let buildings: Vec<_> = s.objects.iter().filter(|o| matches!(o.kind, Kind::Building { .. })).collect();
+    assert!(buildings.len() > 3 && s.objects.iter().any(|o| matches!(o.kind, Kind::Tree { .. })), "buildings and trees as shapes");
+    assert!(buildings.iter().all(|o| !o.locked), "shapes can be moved and changed");
+    // A line through the middle of a building is blocked by it.
+    let b = buildings[0];
+    assert!(crate::canvas::tactical::sight_blocked(s, [b.x - 500.0, b.y], [b.x, b.y]).is_some(), "sight stops at it");
     frames_until(&mut h, "the picture", |h| {
         let gm = h.app.gm.as_ref().unwrap();
         let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).unwrap();

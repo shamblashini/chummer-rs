@@ -216,46 +216,49 @@ impl GmScreen {
         id
     }
 
-    /// A battle map from a square of the city: the picture under
-    /// everything (locked), the grid on its squares, street and place
-    /// names and floors on the GM's own layer, and the map data's credit
-    /// for everyone. Its id.
+    /// A battle map from a square of the city: the ground's picture under
+    /// everything (locked), the grid on its squares, and what stands on it
+    /// as shapes (trees, walls, fences, hedges, buildings with their
+    /// floors) to move, change or delete. The map data's credit is drawn in
+    /// every view of it. Its id.
     pub(crate) fn battle_from_city(&mut self, m: crate::citymap::MadeBattle, lang: &chummer_core::lang::Language) -> SceneId {
-        use chummer_core::campaign::scene::{GridKind, Kind, Layer, Object, Rgba};
-        use chummer_map::battle::LabelKind;
+        use chummer_core::campaign::scene::{BarrierKind, GridKind, Kind, Layer, Object};
+        use chummer_map::battle::MapShape;
         let name = if m.name.is_empty() { lang.tr("City battle map") } else { lang.tr_fmt("Battle map: {0}", &[&m.name]) };
         let mut s = Scene::new(name, SceneKind::Battle);
         s.grid.kind = GridKind::Square;
         s.grid.size = m.cell;
         s.grid.origin = [0.0, 0.0];
-        // Sight is blocked by what the picture shows; the map data's
-        // credit is drawn in the corner of every view of it.
-        s.blockers = m.blockers.iter().map(|(points, closed)| chummer_core::campaign::scene::Blocker { points: points.clone(), closed: *closed }).collect();
         s.credit = chummer_map::style::CREDIT.to_owned();
-        let mut add = |o: Object| s.objects.push(o);
-        let mut map = Object::new(Layer::Map, m.size / 2.0, m.size / 2.0, m.size, m.size, Kind::Image { image: m.image });
-        map.locked = true;
-        add(map);
-        let text = |at: [f64; 2], t: &str, size: f64, layer: Layer, color: Rgba| {
-            // Wide enough for one line (the box wraps what does not fit).
-            let w = (t.chars().count() as f64 * size * 0.8).max(size) + size;
-            let mut o = Object::new(layer, at[0], at[1], w, size * 1.6, Kind::Text { text: t.to_owned(), size, color });
-            o.locked = true;
-            o
+        let mut ground = Object::new(Layer::Map, m.size / 2.0, m.size / 2.0, m.size, m.size, Kind::Image { image: m.image });
+        ground.locked = true;
+        s.objects.push(ground);
+        // Points about their centre, as the drawing tools keep them.
+        let shaped = |pts: &[[f64; 2]], kind: &dyn Fn(Vec<[f64; 2]>) -> Kind| {
+            let b = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+            let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+            Object::new(Layer::Objects, c[0], c[1], (b[2] - b[0]).max(0.1), (b[3] - b[1]).max(0.1), kind(pts.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect()))
         };
-        let k = m.cell / 5.0;
-        for l in &m.labels {
-            match &l.kind {
-                LabelKind::Street => add(text(l.at, &l.text, 1.8 * k, Layer::Gm, Rgba::TRANSPARENT)),
-                // Light: on the roofs, which are dark on either theme.
-                LabelKind::Floors => add(text(l.at, &l.text, 1.3 * k, Layer::Gm, Rgba::rgb(200, 251, 255))),
-                LabelKind::Place { owner, what } => {
-                    let c = chummer_map::style::owner(owner);
-                    let label = if what.is_empty() { l.text.clone() } else { format!("{} · {what}", l.text) };
-                    let mut o = Object::new(Layer::Gm, l.at[0], l.at[1], 0.0, 0.0, Kind::Pin { label, color: Rgba::rgb(c[0], c[1], c[2]) });
-                    o.locked = true;
-                    add(o);
-                }
+        // Trees under walls, walls under buildings.
+        for sh in &m.shapes {
+            if let MapShape::Tree { at, r, bush } = sh {
+                s.objects.push(Object::new(Layer::Objects, at[0], at[1], 2.0 * r, 2.0 * r, Kind::Tree { bush: *bush }));
+            }
+        }
+        for sh in &m.shapes {
+            if let MapShape::Barrier { points, kind } = sh {
+                let (kind, thick) = match *kind {
+                    "fence" => (BarrierKind::Fence, 0.1),
+                    "hedge" => (BarrierKind::Hedge, 1.2),
+                    _ => (BarrierKind::Wall, 0.4),
+                };
+                s.objects.push(shaped(points, &|p| Kind::Barrier { points: p, kind, thick }));
+            }
+        }
+        for sh in &m.shapes {
+            if let MapShape::Building { outline, floors } = sh {
+                let floors = *floors;
+                s.objects.push(shaped(outline, &|p| Kind::Building { points: p, floors }));
             }
         }
         let id = s.id;
