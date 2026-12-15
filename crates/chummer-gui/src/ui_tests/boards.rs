@@ -233,7 +233,9 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     h.frames(2);
     let measures = |h: &Harness| battle(h).objects.iter().filter(|o| matches!(o.kind, Kind::Measure { .. })).map(|o| o.id).collect::<Vec<_>>();
     assert_eq!(measures(&h).len(), 1);
-    // A second one; both stay.
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, crate::canvas::Tool::Select, "back to Select once placed");
+    // A second one (M again); both stay.
+    h.key(Key::M, Modifiers::NONE);
     h.click_at(cam.to_screen(view, [moved.x, moved.y - 3.0]));
     h.click_at(cam.to_screen(view, [moved.x + 6.0, moved.y - 3.0]));
     h.frames(2);
@@ -659,7 +661,7 @@ fn gm_battle_map_from_the_city() {
     assert!(s.credit.contains("OpenStreetMap"), "the credit, drawn in every view");
     let buildings: Vec<_> = s.objects.iter().filter(|o| matches!(o.kind, Kind::Building { .. })).collect();
     assert!(buildings.len() > 3 && s.objects.iter().any(|o| matches!(o.kind, Kind::Tree { .. })), "buildings and trees as shapes");
-    assert!(buildings.iter().all(|o| !o.locked), "shapes can be moved and changed");
+    assert!(buildings.iter().all(|o| o.locked), "buildings locked: they do not get in the way");
     // A line through the middle of a building is blocked by it.
     let b = buildings[0];
     assert!(crate::canvas::tactical::sight_blocked(s, [b.x - 500.0, b.y], [b.x, b.y]).is_some(), "sight stops at it");
@@ -724,6 +726,7 @@ fn gm_battle_drawing_tools() {
     tool(&mut h, Tool::Tree);
     h.click_at(at(4.0, 4.0));
     h.frames(1);
+    tool(&mut h, Tool::Tree);
     drag(&mut h, at(19.5, 4.5), at(22.5, 4.5));
     tool(&mut h, Tool::Surface);
     for p in [(16.5, 16.5), (22.5, 16.5), (22.5, 21.0), (16.5, 21.0)] {
@@ -787,4 +790,107 @@ fn gm_battle_drawing_tools() {
     h.set_kind(ThemeKind::Light);
     h.frames(3);
     h.shot("light-battle-drawing");
+}
+
+
+/// Battle map handling: things resize by their corners only and keep
+/// their shape; locked things are passed by a plain click and a marquee
+/// (Ctrl+click or a double-click selects them); a right-click cancels a
+/// half-placed wall; placing goes back to Select unless Shift is held;
+/// no Pan tool (the right or middle button pans).
+#[test]
+fn battle_map_handling() {
+    use crate::canvas::Tool;
+    use chummer_core::campaign::scene::{Author, Kind, Layer, Object, SceneCmd};
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(!Tool::BATTLE.iter().chain(Tool::BOARD.iter()).chain(Tool::CITY.iter()).any(|t| t.label() == "Pan"));
+    assert_eq!(Tool::BATTLE[1], Tool::Pen, "the pen where the hand was");
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    // A locked building, and a free tree beside it.
+    let mut house = Object::new(Layer::Objects, 12.0, 9.0, 6.0, 6.0, Kind::Building { points: vec![[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]], floors: 3.0 });
+    house.locked = true;
+    let tree = Object::new(Layer::Objects, 20.0, 9.0, 4.0, 4.0, Kind::Tree { bush: false });
+    let (hid, tid) = (house.id, tree.id);
+    {
+        let gm = h.app.gm.as_mut().unwrap();
+        let id = gm.battle.open.unwrap();
+        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
+        s.apply(&SceneCmd::Add { object: house, index: None }, Author::Gm).unwrap();
+        s.apply(&SceneCmd::Add { object: tree, index: None }, Author::Gm).unwrap();
+        gm.battle.canvas.cam.zoom = 20.0;
+        gm.battle.canvas.cam.center = [16.0, 9.0];
+    }
+    h.frames(2);
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    let at = |x: f64, y: f64| cam.to_screen(view, [x, y]);
+    let sel = |h: &Harness| h.app.gm.as_ref().unwrap().battle.canvas.selection.clone();
+    // A plain click passes the locked building by; a marquee over both
+    // takes only the tree.
+    h.click_at(at(12.0, 9.0));
+    h.frames(1);
+    assert!(sel(&h).is_empty(), "a plain click does not select a locked thing");
+    drag(&mut h, at(11.0, 8.0), at(23.0, 12.0));
+    assert_eq!(sel(&h), vec![tid], "the marquee starts over the locked building and skips it");
+    // Ctrl+click and a double-click select it.
+    let pos = at(12.0, 9.0);
+    h.mods = Modifiers::COMMAND;
+    h.click_at(pos);
+    h.mods = Modifiers::NONE;
+    h.frames(1);
+    assert_eq!(sel(&h), vec![hid], "Ctrl+click");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.click_at(at(30.0, 20.0));
+    h.frames(1);
+    h.click_at(pos);
+    h.click_at(pos);
+    h.frames(1);
+    assert_eq!(sel(&h), vec![hid], "a double-click");
+    // The tree resizes from a corner, keeping its shape.
+    h.click_at(at(20.0, 9.0));
+    h.frames(2);
+    assert_eq!(sel(&h), vec![tid]);
+    let corner = at(22.0, 11.0) + Vec2::new(3.0, 3.0);
+    drag(&mut h, corner, corner + Vec2::new(60.0, 10.0));
+    let t = battle(&h).get(tid).cloned().unwrap();
+    assert!((t.w - t.h).abs() < 1e-6 && t.w > 4.5, "kept its shape: {} × {}", t.w, t.h);
+    // An edge's middle is no handle: dragging there moves nothing.
+    let before = battle(&h).get(tid).cloned().unwrap();
+    let r = cam.rect_to_screen(view, before.bounds()).expand(3.0);
+    drag(&mut h, r.right_center(), r.right_center() + Vec2::new(60.0, 0.0));
+    let after = battle(&h).get(tid).cloned().unwrap();
+    assert!((after.w - before.w).abs() < 1e-6 && (after.h - before.h).abs() < 1e-6, "no edge handles on a battle map");
+    // A half-placed wall: a right-click cancels it.
+    h.app.gm.as_mut().unwrap().battle.canvas.tool = Tool::Wall;
+    h.frames(1);
+    h.click_at(at(4.0, 16.0));
+    h.click_at(at(10.0, 16.0));
+    let pos = at(14.0, 16.0);
+    h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }]);
+    h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }]);
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(!battle(&h).objects.iter().any(|o| matches!(o.kind, Kind::Barrier { .. })), "the right-click cancelled it");
+    assert!(h.find_where(|t| t.ends_with("Copy")).is_none(), "and opened no menu: {:?}", h.on_screen());
+    // Placing returns to Select; with Shift held the tool stays.
+    h.app.gm.as_mut().unwrap().battle.canvas.tool = Tool::Bush;
+    h.frames(1);
+    h.click_at(at(4.0, 4.0));
+    h.frames(1);
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Select);
+    h.app.gm.as_mut().unwrap().battle.canvas.tool = Tool::Bush;
+    h.mods = Modifiers::SHIFT;
+    h.click_at(at(6.0, 4.0));
+    h.mods = Modifiers::NONE;
+    h.frames(1);
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Bush, "Shift keeps the tool");
+    assert_eq!(battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Tree { bush: true })).count(), 2);
 }

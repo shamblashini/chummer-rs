@@ -219,7 +219,7 @@ impl GmScreen {
     /// A battle map from a square of the city: the ground's picture under
     /// everything (locked), the grid on its squares, and what stands on it
     /// as shapes (trees, walls, fences, hedges, buildings with their
-    /// floors) to move, change or delete. The map data's credit is drawn in
+    /// floors; trees and buildings locked) to move, change or delete. The map data's credit is drawn in
     /// every view of it. Its id.
     pub(crate) fn battle_from_city(&mut self, m: crate::citymap::MadeBattle, lang: &chummer_core::lang::Language) -> SceneId {
         use chummer_core::campaign::scene::{BarrierKind, GridKind, Kind, Layer, Object};
@@ -242,7 +242,11 @@ impl GmScreen {
         // Trees under walls, walls under buildings.
         for sh in &m.shapes {
             if let MapShape::Tree { at, r, bush } = sh {
-                s.objects.push(Object::new(Layer::Objects, at[0], at[1], 2.0 * r, 2.0 * r, Kind::Tree { bush: *bush }));
+                // Locked: they do not get in the way (Ctrl+click or a
+                // double-click selects one).
+                let mut o = Object::new(Layer::Objects, at[0], at[1], 2.0 * r, 2.0 * r, Kind::Tree { bush: *bush });
+                o.locked = true;
+                s.objects.push(o);
             }
         }
         for sh in &m.shapes {
@@ -258,7 +262,9 @@ impl GmScreen {
         for sh in &m.shapes {
             if let MapShape::Building { outline, floors } = sh {
                 let floors = *floors;
-                s.objects.push(shaped(outline, &|p| Kind::Building { points: p, floors }));
+                let mut o = shaped(outline, &|p| Kind::Building { points: p, floors });
+                o.locked = true;
+                s.objects.push(o);
             }
         }
         let id = s.id;

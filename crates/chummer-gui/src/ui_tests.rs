@@ -205,6 +205,8 @@ struct Harness {
     /// Textures and the last frame's meshes, for [`Harness::shot`].
     raster: raster::Raster,
     prims: Vec<egui::epaint::ClippedPrimitive>,
+    /// Modifier keys held down (Ctrl, Shift...) for the frames drawn.
+    mods: Modifiers,
 }
 
 impl Harness {
@@ -218,7 +220,7 @@ impl Harness {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let app = App::new(&cc, engine, Vec::new(), None, Some(kind), None);
         assert_eq!(app.appearance.kind(), kind);
-        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new() };
+        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
         h.frame(Vec::new());
         h
     }
@@ -237,6 +239,7 @@ impl Harness {
             predicted_dt: 1.0 / 30.0,
             focused: true,
             events,
+            modifiers: self.mods,
             ..Default::default()
         };
         let app = &mut self.app;
@@ -2700,7 +2703,7 @@ fn command_line_tab_and_theme() {
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let files = vec![own_copy(&fixture("Munin.chum5")), own_copy(&fixture("fixer-chummer.chum5lz"))];
     let app = App::new(&cc, Engine::load().unwrap(), files, Tab::parse("skills"), Some(kind), None);
-    let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new() };
+    let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
     h.wait_loaded(2);
     assert_eq!(h.app.appearance.kind(), kind, "--theme");
     assert_eq!(h.app.views.len(), 2);

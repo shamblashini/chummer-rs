@@ -32,7 +32,6 @@ const HANDLE: f32 = 9.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Select,
-    Hand,
     Note,
     Text,
     Rect,
@@ -72,9 +71,9 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const BOARD: [Tool; 8] = [Tool::Select, Tool::Hand, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen];
-    pub const CITY: [Tool; 9] = [Tool::Select, Tool::Hand, Tool::Pin, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Pen, Tool::Ruler];
-    pub const BATTLE: [Tool; 13] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Sight, Tool::Route, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
+    pub const BOARD: [Tool; 7] = [Tool::Select, Tool::Pen, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow];
+    pub const CITY: [Tool; 8] = [Tool::Select, Tool::Pen, Tool::Pin, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Ruler];
+    pub const BATTLE: [Tool; 12] = [Tool::Select, Tool::Pen, Tool::Ruler, Tool::Sight, Tool::Route, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Text, Tool::Reveal, Tool::Darken];
     /// The battle map's drawing tools (in its side panel).
     pub const DRAW: [Tool; 11] = [Tool::Room, Tool::Building, Tool::Wall, Tool::Fence, Tool::Hedge, Tool::Door, Tool::Window, Tool::Tree, Tool::Bush, Tool::Surface, Tool::Link];
 
@@ -93,7 +92,7 @@ impl Tool {
 
     /// Tools that change nothing (anyone may use them).
     pub fn reads_only(self) -> bool {
-        matches!(self, Tool::Select | Tool::Hand | Tool::Ruler | Tool::Sight)
+        matches!(self, Tool::Select | Tool::Ruler | Tool::Sight)
     }
 
     /// Tools for the GM only.
@@ -105,7 +104,6 @@ impl Tool {
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => "Select",
-            Tool::Hand => "Pan",
             Tool::Note => "Text box",
             Tool::Text => "Text",
             Tool::Rect => "Rectangle",
@@ -138,7 +136,6 @@ impl Tool {
     pub fn key(self) -> Key {
         match self {
             Tool::Select => Key::V,
-            Tool::Hand => Key::H,
             Tool::Note => Key::N,
             Tool::Text => Key::T,
             Tool::Rect => Key::R,
@@ -171,7 +168,6 @@ impl Tool {
     pub fn icon(self) -> &'static str {
         match self {
             Tool::Select => icons::CURSOR,
-            Tool::Hand => icons::HAND,
             Tool::Note => icons::TEXTBOX,
             Tool::Text => icons::TEXT_T,
             Tool::Rect => icons::RECTANGLE,
@@ -289,6 +285,8 @@ pub struct Canvas {
     moves: Option<ObjectId>,
     /// The tool the clicked points (`route`) belong to.
     route_tool: Tool,
+    /// Shift is held (tools stay after placing).
+    shift: bool,
 }
 
 /// A weapon a token's character has, for range rings and blasts.
@@ -311,7 +309,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false }
     }
 }
 
@@ -416,8 +414,16 @@ impl Canvas {
     }
 
     /// [`Canvas::hit`], among the objects the plan step shows.
+    /// The topmost object at `w` that is not locked.
     fn hit_in(&self, scene: &Scene, w: World, tol: f64) -> Option<ObjectId> {
-        scene.drawing_order().into_iter().rev().filter(|o| self.shows(o)).find(|o| hits(o, w, tol)).map(|o| o.id)
+        self.hit_any(scene, w, tol, false)
+    }
+
+    /// The topmost object at `w`; locked ones too when `locked` (Ctrl or
+    /// Shift + click, a double-click: locked things do not get in the way
+    /// of selecting and dragging over them).
+    fn hit_any(&self, scene: &Scene, w: World, tol: f64, locked: bool) -> Option<ObjectId> {
+        scene.drawing_order().into_iter().rev().filter(|o| self.shows(o) && (locked || !o.locked)).find(|o| hits(o, w, tol)).map(|o| o.id)
     }
 
     /// Whether the plan step shown includes `o`.
@@ -474,6 +480,7 @@ impl Canvas {
         if self.tool != Tool::Ruler {
             self.measuring = None;
         }
+        self.shift = ui.input(|i| i.modifiers.shift);
         // Points clicked out with another tool are dropped.
         if self.tool != self.route_tool {
             self.route.clear();
@@ -511,14 +518,14 @@ impl Canvas {
         let world_at = |cam: &Camera, p: Pos2| cam.to_world(view, p);
 
         // Panning: the Pan tool, the middle button, or Space held.
-        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) || (resp.dragged_by(egui::PointerButton::Primary) && (self.tool == Tool::Hand || space)) {
+        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) || (resp.dragged_by(egui::PointerButton::Primary) && space) {
             self.cam.pan(resp.drag_delta());
             if self.drag.is_none() {
                 self.drag = Some(Drag::Pan);
             }
         }
 
-        if resp.drag_started_by(egui::PointerButton::Primary) && self.tool != Tool::Hand && !space && self.editing.is_none() {
+        if resp.drag_started_by(egui::PointerButton::Primary) && !space && self.editing.is_none() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
                 let w = world_at(&self.cam, press);
@@ -532,7 +539,7 @@ impl Canvas {
             let grid = scene.grid.size;
             match &mut self.drag {
                 Some(Drag::Move { now, .. }) => *now = w,
-                Some(Drag::Resize { handle, orig, now }) => **now = resized(orig, *handle, w, shift),
+                Some(Drag::Resize { handle, orig, now }) => **now = resized(orig, *handle, w, shift || scene.kind == SceneKind::Battle),
                 Some(Drag::Marquee { now, .. }) => *now = p,
                 Some(Drag::Create { now, .. }) | Some(Drag::Ruler { now, .. }) | Some(Drag::Sight { now, .. }) | Some(Drag::Fog { now, .. }) => *now = w,
                 Some(Drag::Pen { points }) => {
@@ -582,7 +589,9 @@ impl Canvas {
                     Tool::Tree | Tool::Bush | Tool::Door | Tool::Window if editable => {
                         let q = snap(scene, w, ui.input(|i| i.modifiers.command));
                         let obj = place_feature(scene, self.tool, q, None);
-                        self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out);
+                        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
+                            self.placed();
+                        }
                     }
                     Tool::Ruler => match self.measuring.take() {
                         None => self.measuring = Some(w),
@@ -590,7 +599,9 @@ impl Canvas {
                         Some(a) if editable && self.cam.len((w[0] - a[0]).hypot(w[1] - a[1])) >= CLICK_SLOP => {
                             let c = [(a[0] + w[0]) / 2.0, (a[1] + w[1]) / 2.0];
                             let obj = Object::new(Layer::Objects, c[0], c[1], (w[0] - a[0]).abs(), (w[1] - a[1]).abs(), Kind::Measure { points: [[a[0] - c[0], a[1] - c[1]], [w[0] - c[0], w[1] - c[1]]] });
-                            self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out);
+                            if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
+                                self.placed();
+                            }
                         }
                         Some(_) => {}
                     },
@@ -602,7 +613,7 @@ impl Canvas {
                         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
                             self.selection = vec![id];
                         }
-                        self.tool = Tool::Select;
+                        self.placed();
                     }
                     Tool::Pin if editable => {
                         let obj = Object::new(Layer::Objects, w[0], w[1], 0.0, 0.0, Kind::Pin { label: String::new(), color: Rgba::TRANSPARENT });
@@ -610,12 +621,13 @@ impl Canvas {
                         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
                             self.selection = vec![id];
                             self.editing = Some(Edit { id, text: String::new(), new: true, focused: false });
-                            self.tool = Tool::Select;
+                            self.placed();
                         }
                     }
                     _ => {
                         let tol = 4.0 / self.cam.zoom;
-                        match self.hit_in(scene, w, tol) {
+                        let modded = shift || ui.input(|i| i.modifiers.command);
+                        match self.hit_any(scene, w, tol, modded) {
                             Some(h) if shift => {
                                 if let Some(i) = self.selection.iter().position(|s| *s == h) {
                                     self.selection.remove(i);
@@ -640,7 +652,9 @@ impl Canvas {
         } else if double && editable && self.editing.is_none() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let w = world_at(&self.cam, p);
-                match self.hit_in(scene, w, 4.0 / self.cam.zoom).and_then(|h| scene.get(h)) {
+                match self.hit_any(scene, w, 4.0 / self.cam.zoom, true).and_then(|h| scene.get(h)) {
+                    // A locked one: selected (a plain click passes it by).
+                    Some(o) if o.locked => self.selection = vec![o.id],
                     Some(o) if o.kind.text().is_some() && !matches!(o.kind, Kind::Token { .. }) && (who == Author::Gm || !o.locked) => {
                         self.editing = Some(Edit { id: o.id, text: o.kind.text().unwrap_or_default().to_owned(), new: false, focused: false });
                         self.selection = vec![o.id];
@@ -747,7 +761,11 @@ impl Canvas {
                 icons::paint(&painter, Rect::from_center_size(r.left_top() + Vec2::new(8.0, -10.0), Vec2::splat(14.0)), icons::LOCK_SIMPLE, 12.0, ws.primary);
             }
             if single && editable && !o.locked && who_may(who, o) {
-                for h in handles(r) {
+                // Battle maps: corners only (things keep their shape).
+                for (n, h) in handles(r).into_iter().enumerate() {
+                    if scene.kind == SceneKind::Battle && n % 2 == 1 {
+                        continue;
+                    }
                     let hr = Rect::from_center_size(h, Vec2::splat(HANDLE));
                     painter.rect(hr, 2.0, ws.chrome, Stroke::new(1.5_f32, ws.primary), StrokeKind::Middle);
                 }
@@ -910,15 +928,22 @@ impl Canvas {
         if !self.selection.is_empty() && editable && self.editing.is_none() {
             self.property_bar(ui, view, scene, who, lang, &mut out);
         }
-        // The right-click menu.
-        let menu_at = resp.interact_pointer_pos();
-        resp.context_menu(|ui| self.context_menu(ui, scene, view, who, editable, u, menu_at, lang, &mut out));
+        // A right-click while placing something cancels it (as Esc does);
+        // otherwise it opens the menu.
+        let placing = !self.route.is_empty() || self.measuring.is_some() || self.armed.is_some();
+        if placing && resp.secondary_clicked() {
+            self.route.clear();
+            self.measuring = None;
+            self.armed = None;
+        } else if !placing {
+            let menu_at = resp.interact_pointer_pos();
+            resp.context_menu(|ui| self.context_menu(ui, scene, view, who, editable, u, menu_at, lang, &mut out));
+        }
 
         // The cursor.
         if resp.hovered() {
             let icon = match (&self.drag, self.tool) {
                 (Some(Drag::Pan), _) => egui::CursorIcon::Grabbing,
-                (_, Tool::Hand) => egui::CursorIcon::Grab,
                 (_, Tool::Select) if space => egui::CursorIcon::Grab,
                 (_, Tool::Select) => match hover.map(|p| world_at(&self.cam, p)).and_then(|w| self.hit_in(scene, w, 4.0 / self.cam.zoom)) {
                     Some(_) => egui::CursorIcon::Move,
@@ -941,7 +966,8 @@ impl Canvas {
                     if let Some(o) = scene.get(self.selection[0]) {
                         if !o.locked {
                             let r = self.cam.rect_to_screen(view, o.bounds()).expand(3.0);
-                            if let Some(h) = handles(r).iter().position(|h| Rect::from_center_size(*h, Vec2::splat(HANDLE + 4.0)).contains(press)) {
+                            let battle = scene.kind == SceneKind::Battle;
+                            if let Some(h) = handles(r).iter().enumerate().position(|(n, h)| !(battle && n % 2 == 1) && Rect::from_center_size(*h, Vec2::splat(HANDLE + 4.0)).contains(press)) {
                                 return Some(Drag::Resize { handle: h, orig: Box::new(o.clone()), now: Box::new(o.clone()) });
                             }
                         }
@@ -1018,7 +1044,7 @@ impl Canvas {
                 let a = self.cam.to_world(view, start);
                 let b = self.cam.to_world(view, now);
                 let sel = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])];
-                for o in &scene.objects {
+                for o in scene.objects.iter().filter(|o| !o.locked) {
                     let ob = o.bounds();
                     let inside = ob[0] < sel[2] && ob[2] > sel[0] && ob[1] < sel[3] && ob[3] > sel[1];
                     if inside && !self.selection.contains(&o.id) {
@@ -1045,6 +1071,7 @@ impl Canvas {
                 let id = obj.id;
                 if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
                     self.selection = vec![id];
+                    self.placed();
                 }
             }
             Drag::Create { tool, start, now } => {
@@ -1086,6 +1113,7 @@ impl Canvas {
                 let id = obj.id;
                 if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
                     self.selection = vec![id];
+                    self.placed();
                 }
             }
             Drag::Pen { points } => {
@@ -1098,6 +1126,14 @@ impl Canvas {
                 let obj = Object::new(Layer::Objects, c[0], c[1], b[2] - b[0], b[3] - b[1], Kind::Line { points: pts, color: self.ink, width: 3.0 * u, arrow: false });
                 self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out);
             }
+        }
+    }
+
+    /// Something was placed: back to Select, unless Shift is held (to place
+    /// another).
+    fn placed(&mut self) {
+        if !self.shift {
+            self.tool = Tool::Select;
         }
     }
 
@@ -1135,10 +1171,7 @@ impl Canvas {
         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
             self.selection = vec![id];
         }
-        // A route is done; drawing tools stay for the next.
-        if self.tool == Tool::Route {
-            self.tool = Tool::Select;
-        }
+        self.placed();
     }
 
     fn create_note(&mut self, scene: &mut Scene, w: World, who: Author, u: f64, out: &mut Out) {
@@ -1147,7 +1180,7 @@ impl Canvas {
         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
             self.selection = vec![id];
             self.editing = Some(Edit { id, text: String::new(), new: true, focused: false });
-            self.tool = Tool::Select;
+            self.placed();
         }
     }
 
@@ -1161,7 +1194,7 @@ impl Canvas {
         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
             self.selection = vec![id];
             self.editing = Some(Edit { id, text: String::new(), new: true, focused: false });
-            self.tool = Tool::Select;
+            self.placed();
         }
     }
 
