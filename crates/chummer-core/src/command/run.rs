@@ -102,6 +102,40 @@ fn attribute_mut<'a>(ch: &'a mut Character, name: &str) -> Result<&'a mut crate:
     ch.attribute_mut(name).ok_or_else(|| Rejected::new(format!("no attribute {name}")))
 }
 
+/// Points and karma levels are set outright only while creating.
+fn creating(ch: &Character) -> Result<(), Rejected> {
+    if ch.created {
+        return Err(Rejected::new("In career mode this is raised with karma, not set"));
+    }
+    Ok(())
+}
+
+/// A value for `what` from 0 to `max`; one above `max` that is already
+/// there (an old save, a changed setting) may stay or be lowered.
+fn in_range(what: &str, value: i32, current: i32, max: i32) -> Result<(), Rejected> {
+    if value < 0 || value > max.max(current) {
+        return Err(Rejected::new(format!("{value} is out of range for {what} (0 to {})", max.max(current).max(0))));
+    }
+    Ok(())
+}
+
+fn attribute_values(ch: &Character, engine: &Engine, store: &DataStore, name: &str) -> Result<crate::calc::AttributeValues, Rejected> {
+    if ch.attribute(name).is_none() {
+        return Err(Rejected::new(format!("no attribute {name}")));
+    }
+    Ok(crate::calc::attribute_values_with(ch, name, &engine.rules_for(ch), Some(store)))
+}
+
+/// The most points or karma levels an active skill takes while creating:
+/// the settings' maximum plus `Skill` improvements' maximum (Aptitude).
+fn skill_cap(ch: &Character, engine: &Engine, guid: &str) -> i32 {
+    let cap = engine.rules_for(ch).max_skill_rating_create;
+    let Some(s) = ch.skills.iter().find(|s| s.guid.eq_ignore_ascii_case(guid)) else { return cap };
+    let Some(def) = engine.catalog.get(&s.suid) else { return cap };
+    let key = if def.exotic && !s.specific.is_empty() { format!("{} ({})", def.name, s.specific) } else { def.name.clone() };
+    cap + ch.improvements.of_kind("Skill").filter(|i| i.improved_name == key).map(|i| i.max as i32).sum::<i32>()
+}
+
 /// An item's rating or quantity (`what`) is set only while creating and
 /// only on items bought on their own: in career mode a higher rating or
 /// quantity is bought (Chummer's career screen has no such spinners),
@@ -201,39 +235,72 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         }
 
         // ----- creation -----
+        // Career mode raises these with karma (RaiseAttribute, RaiseSkill,
+        // RaiseSkillGroup, LearnKnowledgeSkill), which charge for it.
         SetAttributeBase { attribute, value } => {
+            creating(ch)?;
+            let v = attribute_values(ch, engine, store, attribute)?;
+            in_range(attribute, *value, v.base, (v.total_max - v.total_min - v.free_base - v.karma).max(v.base))?;
             attribute_mut(ch, attribute)?.base = *value;
             changed()
         }
         SetAttributeKarma { attribute, value } => {
+            creating(ch)?;
+            let v = attribute_values(ch, engine, store, attribute)?;
+            in_range(attribute, *value, v.karma, v.total_max - v.total_base)?;
             attribute_mut(ch, attribute)?.karma = *value;
             changed()
         }
         SetSkillBase { skill, value } => {
-            skill_mut(ch, skill)?.base = *value;
+            creating(ch)?;
+            let cap = skill_cap(ch, engine, skill);
+            let s = skill_mut(ch, skill)?;
+            in_range("the skill", *value, s.base, cap)?;
+            s.base = *value;
             changed()
         }
         SetSkillKarma { skill, value } => {
-            skill_mut(ch, skill)?.karma = *value;
+            creating(ch)?;
+            let cap = skill_cap(ch, engine, skill);
+            let s = skill_mut(ch, skill)?;
+            in_range("the skill", *value, s.karma, cap)?;
+            s.karma = *value;
             changed()
         }
         SetKnowledgeBase { skill, value } => {
-            knowledge_mut(ch, skill)?.base = *value;
+            creating(ch)?;
+            let cap = engine.rules_for(ch).max_skill_rating_create;
+            let s = knowledge_mut(ch, skill)?;
+            in_range(&s.name.clone(), *value, s.base, cap)?;
+            s.base = *value;
             changed()
         }
         SetKnowledgeKarma { skill, value } => {
-            knowledge_mut(ch, skill)?.karma = *value;
+            creating(ch)?;
+            let cap = engine.rules_for(ch).max_skill_rating_create;
+            let s = knowledge_mut(ch, skill)?;
+            in_range(&s.name.clone(), *value, s.karma, cap)?;
+            s.karma = *value;
             changed()
         }
         SetGroupBase { group, value } => {
-            group_mut(ch, group)?.base = *value;
+            creating(ch)?;
+            let cap = engine.rules_for(ch).max_skill_rating_create;
+            let g = group_mut(ch, group)?;
+            in_range(group, *value, g.base, cap)?;
+            g.base = *value;
             changed()
         }
         SetGroupKarma { group, value } => {
-            group_mut(ch, group)?.karma = *value;
+            creating(ch)?;
+            let cap = engine.rules_for(ch).max_skill_rating_create;
+            let g = group_mut(ch, group)?;
+            in_range(group, *value, g.karma, cap)?;
+            g.karma = *value;
             changed()
         }
         AddKnowledgeSkill { name, kind, native } => {
+            creating(ch)?;
             chargen::add_knowledge_skill(ch, name, kind, *native);
             changed()
         }

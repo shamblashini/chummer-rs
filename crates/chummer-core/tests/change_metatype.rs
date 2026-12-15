@@ -98,9 +98,11 @@ fn a_new_metatype_replaces_limits_and_racial_qualities() {
     assert_eq!(agi.2, 5, "kept (Elf AGI 2..7 allows 5 points)");
     assert!(ch.items("qualities", "quality").iter().any(|q| q.get("name") == "Low-Light Vision" && q.get("qualitysource") == "Metatype"));
     same_as_new(&ch, &choice);
-    // Back to human: the elf's vision goes, and a CHA bought up to the
-    // elf's maximum is cut to the human one.
-    command::apply(&mut ch, engine(), &command::Envelope::new(Command::SetAttributeBase { attribute: "CHA".into(), value: 7 }, 1, 0, "")).unwrap();
+    // Back to human: the elf's vision goes, and a CHA above the human
+    // maximum is cut to it. (SetAttributeBase refuses 7 points, past the
+    // elf's own range; an old save may hold them, so they are set
+    // directly.)
+    ch.attribute_mut("CHA").unwrap().base = 7;
     choice.metatype = "Human".into();
     change(&mut ch, choice.clone()).unwrap();
     assert!(!ch.items("qualities", "quality").iter().any(|q| q.get("name") == "Low-Light Vision"));

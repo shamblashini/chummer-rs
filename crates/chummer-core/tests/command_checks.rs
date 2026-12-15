@@ -421,6 +421,98 @@ fn an_included_item_cannot_be_sold_on_its_own() {
 }
 
 // ---------------------------------------------------------------------------
+// Creation-only setters
+// ---------------------------------------------------------------------------
+
+#[test]
+fn points_and_karma_levels_are_not_set_in_career_mode() {
+    let e = engine();
+    let mut ch = career(&e);
+    let skill = ch.skills.iter().find(|s| s.base + s.karma < 6).unwrap().guid.clone();
+    let group = ch.skill_groups.first().map(|g| g.name.clone());
+    let mut refused = vec![
+        Command::SetSkillKarma { skill: skill.clone(), value: 12 },
+        Command::SetSkillBase { skill, value: 6 },
+        Command::SetAttributeKarma { attribute: "BOD".into(), value: 20 },
+        Command::SetAttributeBase { attribute: "BOD".into(), value: 5 },
+        Command::AddKnowledgeSkill { name: "Free".into(), kind: "Street".into(), native: true },
+    ];
+    if let Some(k) = ch.knowledge_skills.first().map(|k| k.guid.clone()) {
+        refused.push(Command::SetKnowledgeBase { skill: k.clone(), value: 6 });
+        refused.push(Command::SetKnowledgeKarma { skill: k, value: 6 });
+    }
+    if let Some(g) = group {
+        refused.push(Command::SetGroupBase { group: g.clone(), value: 6 });
+        refused.push(Command::SetGroupKarma { group: g, value: 6 });
+    }
+    let before = command::canonical(&ch);
+    for cmd in refused {
+        let what = format!("{cmd:?}");
+        assert!(run(&mut ch, &e, cmd).is_err(), "{what} was taken in career mode");
+    }
+    assert_eq!(command::canonical(&ch), before);
+}
+
+#[test]
+fn points_and_karma_levels_stay_within_their_range_while_creating() {
+    let e = engine();
+    let mut ch = load("Barrett");
+    assert!(!ch.created);
+    let skill = ch.skills.iter().find(|s| s.base + s.karma > 0).unwrap().guid.clone();
+    for bad in [-10, -1, 30] {
+        assert!(run(&mut ch, &e, Command::SetSkillKarma { skill: skill.clone(), value: bad }).is_err(), "skill karma {bad}");
+        assert!(run(&mut ch, &e, Command::SetSkillBase { skill: skill.clone(), value: bad }).is_err(), "skill points {bad}");
+        assert!(run(&mut ch, &e, Command::SetAttributeKarma { attribute: "BOD".into(), value: bad }).is_err(), "attribute karma {bad}");
+        assert!(run(&mut ch, &e, Command::SetAttributeBase { attribute: "BOD".into(), value: bad }).is_err(), "attribute points {bad}");
+    }
+    // In range is fine.
+    run(&mut ch, &e, Command::SetAttributeKarma { attribute: "BOD".into(), value: 1 }).unwrap();
+    run(&mut ch, &e, Command::SetSkillKarma { skill: skill.clone(), value: 1 }).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Ware ratings
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ware_with_a_rating_is_bought_at_rating_1_or_more() {
+    let e = engine();
+    for asked in [0, -3] {
+        let mut ch = career(&e);
+        let nuyen = ch.nuyen;
+        // Muscle Replacement has a rating but no <minrating>.
+        let g = add(&mut ch, &e, "cyberware", "Muscle Replacement", Purchase { rating: asked, ..one() }).unwrap();
+        assert_eq!(edit::find(&ch, &g).unwrap().get("rating"), "1", "asked for {asked}");
+        assert!(nuyen - ch.nuyen > 0.0, "it was free at {asked}");
+        assert_eq!(edit::rating_range(&ch, &e.store, &g).map(|r| r.0), Some(1));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// New GUIDs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_reused_seed_does_not_give_a_guid_the_character_has() {
+    let e = engine();
+    let mut ch = load("Barrett");
+    let cmd = || Command::AddItem { tag: "gear".into(), record: RecordRef { id: String::new(), name: "Jazz".into() }, purchase: one() };
+    let env = Envelope::new(cmd(), 42, 1_700_000_000_000, "test");
+    let before = all_guids(&ch);
+    command::apply(&mut ch, &e, &env).unwrap();
+    command::apply(&mut ch, &e, &env).unwrap();
+    let new: Vec<String> = all_guids(&ch).into_iter().filter(|g| !before.contains(g)).collect();
+    assert_eq!(new.len(), 2);
+    assert!(!new[0].eq_ignore_ascii_case(&new[1]), "both got {}", new[0]);
+    // The same state and envelope still give the same result.
+    let mut a = load("Barrett");
+    let mut b = load("Barrett");
+    command::apply(&mut a, &e, &env).unwrap();
+    command::apply(&mut b, &e, &env).unwrap();
+    assert_eq!(command::state_hash(&a), command::state_hash(&b));
+}
+
+// ---------------------------------------------------------------------------
 // Ammunition
 // ---------------------------------------------------------------------------
 
