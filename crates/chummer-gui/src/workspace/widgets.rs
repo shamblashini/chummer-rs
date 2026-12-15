@@ -1621,3 +1621,65 @@ pub fn card(ws: &WsPalette, tint: Option<Color32>) -> egui::Frame {
 pub fn count(lang: &chummer_core::lang::Language, n: i64, one: &str, many: &str) -> String {
     lang.tr_fmt(if n == 1 { one } else { many }, &[&n])
 }
+
+// ----- a bonus selection's answer -----
+
+/// A choice's prompt as a short caption: "Enter a value for [Model]
+/// Stealth Autosoft" → "Model", "Choose a skill for X" → "Skill".
+pub fn choice_caption(prompt: &str, item: &str) -> String {
+    let base = prompt.split(" for ").next().unwrap_or(prompt).trim();
+    if base.eq_ignore_ascii_case("Enter a value") {
+        // The item's placeholder names what is asked: "[Model]", "[Weapon]".
+        if let (Some(a), Some(b)) = (item.find('['), item.find(']')) {
+            if b > a + 1 {
+                return item[a + 1..b].to_owned();
+            }
+        }
+        return "Value".into();
+    }
+    let rest = base.strip_prefix("Choose an ").or_else(|| base.strip_prefix("Choose a ")).or_else(|| base.strip_prefix("Choose ")).unwrap_or(base);
+    let rest = if rest.starts_with("Name of the ") { "Name".to_owned() } else { rest.to_owned() };
+    let mut cs = rest.chars();
+    cs.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + cs.as_str())
+}
+
+/// The answer to a bonus selection (a skill, a side, an autosoft's
+/// model): a searchable list of its options, or a text field when any
+/// text goes. One option is taken at once. `answer` empty = not yet
+/// answered (the list then says "Choose…" in the warning colour).
+pub fn answer_picker(ui: &mut Ui, id: impl std::hash::Hash, choice: &chummer_core::bonus::Choice, answer: &mut String, hint: &str, width: f32) -> Response {
+    let ws = theme::ws(ui);
+    if choice.options.is_empty() {
+        return text_field(ui, answer, &choice.prompt, width);
+    }
+    if choice.options.len() == 1 && answer.is_empty() {
+        answer.clone_from(&choice.options[0]);
+    }
+    let shown = if answer.is_empty() { RichText::new(hint).color(ws.warning) } else { RichText::new(answer.as_str()) };
+    let mut changed = false;
+    let mut r = crate::combo::Combo::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, |ui| {
+        for o in &choice.options {
+            if crate::combo::selectable_label(ui, *answer == *o, o).clicked() && *answer != *o {
+                answer.clone_from(o);
+                changed = true;
+            }
+        }
+    });
+    if changed {
+        r.response.mark_changed();
+    }
+    r.response.on_hover_text(&choice.prompt)
+}
+
+#[cfg(test)]
+mod choice_tests {
+    #[test]
+    fn captions_are_short() {
+        use super::choice_caption as c;
+        assert_eq!(c("Enter a value for [Model] Stealth Autosoft", "[Model] Stealth Autosoft"), "Model");
+        assert_eq!(c("Choose a skill for Aptitude", "Aptitude"), "Skill");
+        assert_eq!(c("Choose an attribute for X", "X"), "Attribute");
+        assert_eq!(c("Name of the custom item", "Custom Item"), "Name");
+        assert_eq!(c("Weapon category for Ammo", "Ammo"), "Weapon category");
+    }
+}

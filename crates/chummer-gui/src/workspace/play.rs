@@ -406,10 +406,7 @@ impl CharacterView {
                 false
             }
             Panel::Weapons => self.play_weapons(ui, lang, status),
-            Panel::AtHand => {
-                self.play_at_hand(ui, lang);
-                false
-            }
+            Panel::AtHand => self.play_at_hand(ui, lang),
             Panel::Matrix => self.play_matrix(ui, lang),
             Panel::Vehicles => self.play_vehicles(ui, lang, status),
             Panel::Notes => self.play_notes(ui, lang),
@@ -629,26 +626,20 @@ impl CharacterView {
 
     // ----- quick rolls -----
 
-    /// The tiles: the table's pools, the best skills, the weapons.
-    fn play_pools(&self, lang: &Language) -> Vec<(String, i32, String)> {
-        let mut out: Vec<(String, i32, String)> = campaign_ui::quick_pools(&self.doc, &self.sheet, lang, 8)
-            .into_iter()
-            .map(|p| {
-                let shown = match p.spec {
-                    Some(s) => format!("{} ({s})", p.pool),
-                    None => p.pool.to_string(),
-                };
-                (p.label, p.pool, shown)
-            })
-            .collect();
-        for w in self.doc.items("weapons", "weapon").into_iter().take(4) {
+    /// The tiles: the table's pools, the best skills, the weapons, as
+    /// (label, pool, pool with the specialization, limit).
+    fn play_pools(&self, lang: &Language) -> Vec<(String, i32, Option<i32>, Option<i32>)> {
+        let mut out: Vec<(String, i32, Option<i32>, Option<i32>)> = campaign_ui::quick_pools(&self.doc, &self.sheet, lang, 8).into_iter().map(|p| (p.label, p.pool, p.spec, None)).collect();
+        let weapons = self.doc.items("weapons", "weapon");
+        for w in weapons.iter().take(4) {
             let st = self.weapon_stats(w, false);
             let name = super::display_name(&sections::WEAPONS, w, lang);
+            // The weapon's pool already counts a specialization that fits it.
             let label = match &st.spec {
                 Some(spec) => format!("{name} · {spec}"),
                 None => name,
             };
-            out.push((label, st.dice_pool, st.dice_pool.to_string()));
+            out.push((label, st.dice_pool, None, Some(st.accuracy)));
         }
         out
     }
@@ -663,16 +654,32 @@ impl CharacterView {
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
             for row in pools.chunks(cols) {
                 ui.horizontal(|ui| {
-                    for (label, pool, shown) in row {
-                        if widgets::roll_tile(ui, label, shown, w, 28.0).on_hover_text(lang.tr_fmt("Roll {0} dice", &[pool])).clicked() {
-                            roll = Some((label.clone(), *pool));
+                    for (label, pool, spec, limit) in row {
+                        let shown = match (spec, limit) {
+                            (Some(s), _) => format!("{pool} ({s})"),
+                            (None, Some(l)) => format!("{pool} [{l}]"),
+                            _ => pool.to_string(),
+                        };
+                        let mut tip = lang.tr_fmt("Roll {0} dice", &[pool]);
+                        if let Some(l) = limit {
+                            tip = format!("{tip}, {}", lang.tr_fmt("limit {0}", &[l]));
+                        }
+                        if let Some(s) = spec {
+                            tip = format!("{tip}\n{}", lang.tr_fmt("Shift+click: {0} dice, with your specialization", &[s]));
+                        }
+                        let r = widgets::roll_tile(ui, label, &shown, w, 28.0).on_hover_text(tip);
+                        if r.clicked() {
+                            let with_spec = ui.input(|i| i.modifiers.shift);
+                            let n = if with_spec { spec.unwrap_or(*pool) } else { *pool };
+                            let label = if with_spec && spec.is_some() { format!("{label} · {}", lang.tr("Specialization")) } else { label.clone() };
+                            roll = Some((label, n, *limit));
                         }
                     }
                 });
             }
         });
-        if let Some((label, pool)) = roll {
-            self.play.roller.roll_as(&label, pool.max(0) as u32, None);
+        if let Some((label, pool, limit)) = roll {
+            self.play.roller.roll_as(&label, pool.max(0) as u32, limit.map(|l| l.max(0) as u32));
         }
     }
 
@@ -983,8 +990,9 @@ impl CharacterView {
         out
     }
 
-    fn play_at_hand(&mut self, ui: &mut egui::Ui, lang: &Language) {
+    fn play_at_hand(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
         let mut show = None;
+        let mut used: Option<(String, f64)> = None;
         for (i, (name, qty, section, guid)) in self.at_hand(lang).into_iter().enumerate() {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
@@ -995,8 +1003,24 @@ impl CharacterView {
                 }
                 row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if widgets::button(ui, None, &lang.tr("Show"), Look::Secondary, 22.0).on_hover_text(lang.tr("Open the item")).clicked() {
+                    if widgets::icon_button(ui, icons::ARROW_RIGHT, 22.0).on_hover_text(lang.tr("Open the item")).clicked() {
                         show = Some((section, guid.clone()));
+                    }
+                    // Use one: the last one goes (a second click confirms).
+                    let n: f64 = qty.parse().unwrap_or(1.0);
+                    let cid = egui::Id::new(("ws_use_last", &guid));
+                    let armed: bool = ui.data(|d| d.get_temp(cid)).unwrap_or(false);
+                    let (label, look) = if n <= 1.0 && armed { (lang.tr("Use the last"), Look::Danger) } else { (lang.tr("Use one"), Look::Secondary) };
+                    let tip = if n <= 1.0 { lang.tr("The last one: it is removed (click again)") } else { lang.tr("One fewer") };
+                    if widgets::button(ui, Some(icons::MINUS), &label, look, 22.0).on_hover_text(tip).clicked() {
+                        if n > 1.0 {
+                            used = Some((guid.clone(), n - 1.0));
+                        } else if armed {
+                            used = Some((guid.clone(), 0.0));
+                            ui.data_mut(|d| d.remove::<bool>(cid));
+                        } else {
+                            ui.data_mut(|d| d.insert_temp(cid, true));
+                        }
                     }
                     ui.label(widgets::mono(format!("×{qty}"), 11.5, ws.muted));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1008,13 +1032,18 @@ impl CharacterView {
         if let Some((section, guid)) = show {
             self.ws_show_item(section, &guid);
         }
+        match used {
+            Some((guid, q)) if q >= 1.0 => self.doc.set(Command::SetItemQuantity { guid, qty: q }),
+            Some((guid, _)) => self.doc.set(Command::DeleteItem { guid }),
+            None => false,
+        }
     }
 
     // ----- matrix -----
 
     /// The device shown: the active commlink, else the first commlink.
     fn play_device(&self) -> Option<&Element> {
-        matrix::active_commlink(&self.doc).or_else(|| matrix::commlinks(&self.doc).into_iter().next())
+        matrix::shown_device(&self.doc)
     }
 
     fn play_matrix(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {

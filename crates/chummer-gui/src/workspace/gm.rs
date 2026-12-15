@@ -1308,7 +1308,7 @@ impl GmScreen {
         let created = doc.created;
         let edge_total = sheet.attr("EDG").max(0);
         let edge_used = doc.doc.get_i32("edgeused").unwrap_or(0).clamp(0, edge_total);
-        let device = matrix::active_commlink(doc).cloned();
+        let device = matrix::shown_device(doc).cloned();
         let vehicles: Vec<_> = doc.items("vehicles", "vehicle").into_iter().take(4).cloned().collect();
         // Name, stats, guid, whether it has a choke and the choke set.
         type Choke = Option<chummer_core::play::choke::Choke>;
@@ -1316,20 +1316,35 @@ impl GmScreen {
             .items("weapons", "weapon")
             .into_iter()
             .take(5)
-            .map(|w| (w.get("name"), chummer_core::items::weapon::stats(doc, &sheet, w), w.get("guid"), chummer_core::play::choke::has_choke(w), chummer_core::play::choke::choke(w)))
+            .map(|w| ({ let n = w.get("weaponname"); if n.is_empty() { w.get("name") } else { n } }, chummer_core::items::weapon::stats(doc, &sheet, w), w.get("guid"), chummer_core::play::choke::has_choke(w), chummer_core::play::choke::choke(w)))
             .collect();
         let mut rated: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
         rated.sort_by(|a, b| b.rating.cmp(&a.rating).then(a.name.cmp(&b.name)));
-        let skills: Vec<(String, String)> = rated.into_iter().take(6).map(|s| (lang.data_name("skills.xml", "", &s.name), s.rating.to_string())).collect();
+        // A list cut short says how many more there are.
+        let more = |mut v: Vec<(String, String)>, total: usize, shown: usize| {
+            if total > shown {
+                v.push((lang.tr_fmt("+{0} more", &[&(total - shown)]), String::new()));
+            }
+            v
+        };
+        let rated_n = rated.len();
+        let skills: Vec<(String, String)> = more(rated.into_iter().take(6).map(|s| (lang.data_name("skills.xml", "", &s.name), s.rating.to_string())).collect(), rated_n, 6);
+        // Custom names, as the player sees them.
+        let named = |e: &chummer_core::xml::Element, field: &str| {
+            let n = e.get(field);
+            if n.is_empty() { e.get("name") } else { n }
+        };
         let gear: Vec<(String, String)> = doc
             .items("armors", "armor")
             .into_iter()
             .filter(|a| a.get_bool("equipped").unwrap_or(false))
-            .map(|a| (a.get("name"), format!("{} {}", lang.tr("Armor"), a.get("armor"))))
-            .chain(doc.items("gears", "gear").into_iter().map(|g| (g.get("name"), g.get_f64("qty").filter(|q| *q > 1.0).map(|q| format!("×{}", chummer_core::improvement::fmt_num(q))).unwrap_or_default())))
-            .take(6)
+            .map(|a| (named(a, "armorname"), format!("{} {}", lang.tr("Armor"), a.get("armor"))))
+            .chain(doc.items("gears", "gear").into_iter().map(|g| (named(g, "gearname"), g.get_f64("qty").filter(|q| *q > 1.0).map(|q| format!("×{}", chummer_core::improvement::fmt_num(q))).unwrap_or_default())))
             .collect();
-        let qualities: Vec<(String, String)> = doc.items("qualities", "quality").into_iter().take(6).map(|q| (q.get("name"), String::new())).collect();
+        let gear_n = gear.len();
+        let gear = more(gear.into_iter().take(6).collect(), gear_n, 6);
+        let all_q = doc.items("qualities", "quality");
+        let qualities: Vec<(String, String)> = more(all_q.iter().take(6).map(|q| (q.get("name"), String::new())).collect(), all_q.len(), 6);
         let tag = [lang.tr(m.kind.as_str()), m.group.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let mut rename = self.renaming.as_ref().filter(|(a, _)| *a == RenameAt::Card(id)).map(|(_, t)| t.clone());
         let mut title = TitleOut::default();

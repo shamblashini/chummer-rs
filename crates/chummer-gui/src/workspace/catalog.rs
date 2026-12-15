@@ -1734,7 +1734,7 @@ impl CharacterView {
                     Some(a) if first.options.is_empty() || first.options.iter().any(|o| o == a) => purchase.answer = Some(a.to_owned()),
                     _ if first.options.len() == 1 => purchase.answer = Some(first.options[0].clone()),
                     _ => {
-                        let cap = lang.tr(&choice_caption(&first.prompt, &rec.get("name")));
+                        let cap = lang.tr(&widgets::choice_caption(&first.prompt, &rec.get("name")));
                         *status = Some((lang.tr_fmt("Choose the {0} first", &[&cap.to_lowercase()]), true));
                         return false;
                     }
@@ -2102,25 +2102,6 @@ fn sort_options(options: &mut [String], owned: &[String]) {
     options.sort_by_key(|a| (!owned.contains(a), a.to_lowercase()));
 }
 
-/// A choice's prompt as a short caption: "Enter a value for [Model]
-/// Stealth Autosoft" → "Model", "Choose a skill for X" → "Skill".
-fn choice_caption(prompt: &str, item: &str) -> String {
-    let base = prompt.split(" for ").next().unwrap_or(prompt).trim();
-    if base.eq_ignore_ascii_case("Enter a value") {
-        // The item's placeholder names what is asked: "[Model]", "[Weapon]".
-        if let (Some(a), Some(b)) = (item.find('['), item.find(']')) {
-            if b > a + 1 {
-                return item[a + 1..b].to_owned();
-            }
-        }
-        return "Value".into();
-    }
-    let rest = base.strip_prefix("Choose an ").or_else(|| base.strip_prefix("Choose a ")).or_else(|| base.strip_prefix("Choose ")).unwrap_or(base);
-    let rest = rest.strip_prefix("Name of the ").map_or(rest.to_owned(), |_| "Name".to_owned());
-    let mut cs = rest.chars();
-    cs.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + cs.as_str())
-}
-
 /// The selected record's purchase card, under its row in the results:
 /// the choices (rating, grade, quantity, a bonus selection, a mount's
 /// options), what it costs and changes, what stands in the way, and
@@ -2239,28 +2220,14 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     let choice = c.choices.as_ref().and_then(|(_, v)| v.first().cloned());
     let mut missing_choice: Option<String> = None;
     if let Some(ch) = &choice {
-        let cap = choice_caption(&ch.prompt, &r.name());
+        let cap = widgets::choice_caption(&ch.prompt, &r.name());
         let cap = lang.tr(&cap);
         ui.horizontal(|ui| {
             caption(ui, &cap);
             let w = (ui.available_width() - 4.0).clamp(140.0, 340.0);
-            if ch.options.is_empty() {
-                let mut text = c.purchase.answer.clone().unwrap_or_default();
-                if widgets::text_field(ui, &mut text, &ch.prompt, w).changed() {
-                    c.purchase.answer = (!text.trim().is_empty()).then_some(text);
-                }
-            } else {
-                let cur = c.purchase.answer.clone();
-                let shown = cur.clone().map_or_else(|| RichText::new(lang.tr("Choose…")).color(ws.warning), RichText::new);
-                crate::combo::Combo::from_id_salt("ws_catalog_card_choice").selected_text(shown).width(w).show_ui(ui, |ui| {
-                    for o in &ch.options {
-                        if crate::combo::selectable_label(ui, cur.as_deref() == Some(o.as_str()), o).clicked() {
-                            c.purchase.answer = Some(o.clone());
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(&ch.prompt);
+            let mut text = c.purchase.answer.clone().unwrap_or_default();
+            if widgets::answer_picker(ui, "ws_catalog_card_choice", ch, &mut text, &lang.tr("Choose…"), w).changed() || c.purchase.answer.as_deref().unwrap_or("") != text {
+                c.purchase.answer = (!text.trim().is_empty()).then_some(text);
             }
         });
         if c.purchase.answer.as_deref().is_none_or(|a| a.trim().is_empty()) {

@@ -228,6 +228,12 @@ pub fn active_commlink(ch: &Character) -> Option<&Element> {
 }
 
 /// Data Processing of the active commlink, for matrix initiative.
+/// The device the table shows for the character: the active commlink,
+/// else the first one owned (Play and the GM's card show the same).
+pub fn shown_device(ch: &Character) -> Option<&Element> {
+    active_commlink(ch).or_else(|| commlinks(ch).into_iter().next())
+}
+
 pub fn active_commlink_dp(ch: &Character) -> i32 {
     active_commlink(ch).map_or(0, |c| total(c, "Data Processing"))
 }

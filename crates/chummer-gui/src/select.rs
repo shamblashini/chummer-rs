@@ -143,19 +143,7 @@ impl SelectDialog {
                 let c = &choices[0];
                 dialog::heading(ui, &recs[index].name());
                 dialog::caption(ui, &c.prompt);
-                if c.options.is_empty() {
-                    dialog::text_input(ui, answer, "", 280.0);
-                } else {
-                    dialog::list_frame(ui).show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                            for o in &c.options {
-                                if dialog::list_row(ui, answer == o, o, "", false).clicked() {
-                                    *answer = o.clone();
-                                }
-                            }
-                        });
-                    });
-                }
+                crate::workspace::widgets::answer_picker(ui, "select_answer", c, answer, &lang.tr("Choose…"), 320.0);
                 let mut back = false;
                 dialog::buttons(ui, |ui| {
                     if ui.add_enabled_ui(!answer.trim().is_empty(), |ui| dialog::button(ui, &lang.tr("Add"), true)).inner.clicked() {

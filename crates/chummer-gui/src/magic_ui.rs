@@ -177,18 +177,7 @@ impl Picker {
                         let ch = choices(*r);
                         if let Some(c) = ch.first() {
                             dialog::caption(ui, &c.prompt);
-                            if c.options.is_empty() {
-                                dialog::text_input(ui, &mut self.answer, "", 260.0);
-                            } else {
-                                if c.options.len() == 1 && self.answer.is_empty() {
-                                    self.answer = c.options[0].clone();
-                                }
-                                crate::combo::Combo::from_id_salt("picker_answer").selected_text(self.answer.clone()).width(260.0).show_ui(ui, |ui| {
-                                    for o in &c.options {
-                                        crate::combo::selectable_value(ui, &mut self.answer, o.clone(), o);
-                                    }
-                                });
-                            }
+                            crate::workspace::widgets::answer_picker(ui, "picker_answer", c, &mut self.answer, &lang.tr("Choose…"), 260.0);
                         }
                         dialog::rule(ui);
                         crate::browser::record_fields(ui, r.el(), 0);
