@@ -17,6 +17,10 @@ use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 use crate::view::cm_track;
+use crate::workspace::widgets::{self, Look};
+
+/// Height of the item pane's play buttons.
+const BUTTON_H: f32 = 24.0;
 
 
 // ----- shotgun choke (SR5 p. 180) -----
@@ -112,10 +116,12 @@ fn choke_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element) -> bo
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(lang.tr("Choke")).strong()).on_hover_text(lang.tr("Click the setting again to clear it (slugs)."));
-        for (i, c) in Choke::ALL.into_iter().enumerate() {
-            if ui.selectable_label(current == Some(c), lang.tr(c.short_label())).on_hover_text(choke_tip(lang, c, None)).clicked() {
-                changed |= ch.set(Command::SetChoke { weapon: w.get("guid"), choke: choke_click(current, i) });
-            }
+        let names: Vec<String> = Choke::ALL.iter().map(|c| lang.tr(c.short_label())).collect();
+        let tips: Vec<String> = Choke::ALL.iter().map(|c| choke_tip(lang, *c, None)).collect();
+        let items: Vec<(&str, &str)> = names.iter().zip(&tips).map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        let at = current.map_or(usize::MAX, |c| c as usize);
+        if let Some(i) = ui.push_id("choke", |ui| widgets::segmented(ui, &items, at, BUTTON_H)).inner {
+            changed |= ch.set(Command::SetChoke { weapon: w.get("guid"), choke: choke_click(current, i) });
         }
     });
     if let Some(c) = current {
@@ -213,7 +219,7 @@ impl PlayPanel {
                 }
                 let n = ammo::rounds(w, mode);
                 let unit = lang.tr(if n == 1 { "Bullet" } else { "Bullets" });
-                let b = ui.add_enabled(left > 0 && self.confirm.is_none(), egui::Button::new(lang.tr_fmt(mode.label(), &[&n, &unit])));
+                let b = ui.add_enabled_ui(left > 0 && self.confirm.is_none(), |ui| widgets::button(ui, None, &lang.tr_fmt(mode.label(), &[&n, &unit]), Look::Secondary, BUTTON_H)).inner;
                 if b.clicked() {
                     changed |= self.fire(ch, lang, &guid, mode, status);
                 }
@@ -269,11 +275,11 @@ impl PlayPanel {
         if let Some(m) = self.confirm.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(crate::theme::warn(ui), lang.tr(&m));
-                if ui.button(lang.tr("OK")).clicked() {
+                if widgets::button(ui, None, &lang.tr("OK"), Look::Primary, BUTTON_H).clicked() {
                     changed |= ch.set(Command::SetAmmoRemaining { weapon: guid.to_owned(), count: 0 });
                     self.confirm = None;
                 }
-                if ui.button(lang.tr("Cancel")).clicked() {
+                if widgets::button(ui, None, &lang.tr("Cancel"), Look::Secondary, BUTTON_H).clicked() {
                     self.confirm = None;
                 }
             });
@@ -286,13 +292,13 @@ impl PlayPanel {
         let guid = w.get("guid");
         let left = ammo::remaining(w);
         let max = ammo::capacity(ch, w);
-        if self.charges < left {
-            self.charges = left;
-        }
+        // The old field clamped to its range when drawn; the stepper does not.
+        self.charges = self.charges.clamp(left, max.max(left));
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.charges).range(left..=max.max(left)));
-            if ui.add_enabled(self.charges != left, egui::Button::new(lang.tr("Reload"))).on_hover_text(lang.tr_fmt("Select the new number of charges/ammo that {0} should have.", &[&w.get("name")])).clicked() {
+            widgets::num_stepper(ui, ("charges", &guid), &mut self.charges, left, max.max(left), &lang.tr("Fewer"), &lang.tr("More"));
+            let reload = ui.add_enabled_ui(self.charges != left, |ui| widgets::button(ui, None, &lang.tr("Reload"), Look::Secondary, BUTTON_H)).inner;
+            if reload.on_hover_text(lang.tr_fmt("Select the new number of charges/ammo that {0} should have.", &[&w.get("name")])).clicked() {
                 changed |= ch.set(Command::SetCharges { weapon: guid.clone(), count: self.charges });
             }
         });
@@ -343,13 +349,13 @@ impl PlayPanel {
                     });
                 }
                 let n: i32 = self.count.trim().parse().unwrap_or(0);
-                if ui.add_enabled(self.ammo.is_some() && n > 0, egui::Button::new(lang.tr("Reload"))).clicked() {
+                if ui.add_enabled_ui(self.ammo.is_some() && n > 0, |ui| widgets::button(ui, None, &lang.tr("Reload"), Look::Secondary, BUTTON_H)).inner.clicked() {
                     let a = self.ammo.clone().unwrap_or_default();
                     changed |= ch.run(Command::Reload { weapon: guid.clone(), ammo: (!a.is_empty()).then_some(a), count: n }, status).is_some();
                 }
             }
             let can_unload = ammo::loaded(ch, w).is_some() && ammo::remaining(w) != 0;
-            if ui.add_enabled(can_unload, egui::Button::new(lang.tr("Unload"))).clicked() {
+            if ui.add_enabled_ui(can_unload, |ui| widgets::button(ui, None, &lang.tr("Unload"), Look::Secondary, BUTTON_H)).inner.clicked() {
                 changed |= ch.set(Command::Unload { weapon: guid.clone() });
             }
         });
@@ -388,7 +394,7 @@ fn device_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, e: &Element) -> b
     });
     if matrix::is_commlink(e) {
         let mut on = e.get_bool("active").unwrap_or(false);
-        if ui.checkbox(&mut on, lang.tr("Active Commlink")).changed() {
+        if widgets::check(ui, &mut on, &lang.tr("Active Commlink")).changed() {
             changed |= ch.set(Command::SetActiveCommlink { device: guid.clone(), on });
         }
     }
@@ -397,7 +403,7 @@ fn device_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, e: &Element) -> b
         let mut on = e.get_bool("homenode").unwrap_or(false);
         let depth = chummer_core::calc::attribute_values(ch, "DEP", &Default::default()).total;
         let can = on || matrix::can_be_home_node(e, depth);
-        if ui.add_enabled(can, egui::Checkbox::new(&mut on, lang.tr("Home Node"))).changed() {
+        if ui.add_enabled_ui(can, |ui| widgets::check(ui, &mut on, &lang.tr("Home Node"))).inner.changed() {
             changed |= ch.set(Command::SetHomeNode { device: guid.clone(), on });
         }
     }

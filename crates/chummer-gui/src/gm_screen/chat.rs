@@ -370,7 +370,7 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
             let open = st.fold_open;
             let text = if open { lang.tr("Fold the earlier messages") } else { lang.tr_fmt("{0} earlier messages", &[&cut]) };
             let glyph = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-            let r = ui.add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(11.5).color(ws.muted)).fill(ws.well).min_size(egui::vec2(ui.available_width(), 22.0)));
+            let r = widgets::wide_button(ui, Some(glyph), &text, widgets::Look::Secondary, 22.0);
             if r.on_hover_text(lang.tr("Cleared with /clear: the messages are kept, folded away")).clicked() {
                 st.fold_open = !open;
             }
@@ -708,7 +708,8 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, (label, full)) in choices.iter().enumerate() {
-                let r = ui.add(egui::Button::selectable(i == st.pick, RichText::new(label).size(12.0)).min_size(egui::vec2(ui.available_width(), 20.0)));
+                // Justified: each row spans the list, as one click target.
+                let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| crate::combo::selectable_label(ui, i == st.pick, RichText::new(label).size(12.0))).inner;
                 if r.clicked() {
                     st.text = full.clone();
                     st.pick = 0;

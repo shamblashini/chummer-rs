@@ -46,6 +46,11 @@ use crate::campaign_ui::{self, AwardForm, DamageForm, KitForm};
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
 use crate::view::CharacterView;
+use crate::workspace::dialog;
+use crate::workspace::widgets::{self, Look};
+
+/// Height of the member pane's buttons.
+const BUTTON_H: f32 = 24.0;
 
 pub(crate) use rolls::GmRoll;
 
@@ -600,7 +605,7 @@ impl GmScreen {
         egui::Grid::new("gm_member").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
             ui.label(lang.tr("Name"));
             let has_doc = doc_ref(&self.live, views, id).is_some();
-            if ui.add_enabled(has_doc, egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY)).changed() {
+            if ui.add_enabled_ui(has_doc, |ui| widgets::text_field(ui, &mut name, "", ui.available_width())).inner.changed() {
                 if let Some(d) = doc_mut(&mut self.live, views, id) {
                     let cmd = campaign::rename_command(d.ch(), &name);
                     d.run(cmd, status);
@@ -617,18 +622,19 @@ impl GmScreen {
             });
             ui.end_row();
             ui.label(lang.tr("Player"));
-            changed |= ui.add(egui::TextEdit::singleline(&mut m.player).desired_width(f32::INFINITY)).changed();
+            changed |= widgets::text_field(ui, &mut m.player, "", ui.available_width()).changed();
             ui.end_row();
             changed |= self.owner_row(ui, lang, id);
             let m = self.campaign.member_mut(id).expect("checked");
             ui.label(lang.tr("Group"));
-            changed |= ui.add(egui::TextEdit::singleline(&mut m.group).desired_width(f32::INFINITY)).changed();
+            changed |= widgets::text_field(ui, &mut m.group, "", ui.available_width()).changed();
             ui.end_row();
             ui.label(lang.tr("Notes"));
-            changed |= ui.add(egui::TextEdit::multiline(&mut m.notes).desired_rows(2).desired_width(f32::INFINITY)).changed();
+            let color = ui.visuals().text_color();
+            changed |= dialog::text_area(ui, &mut m.notes, 2, color).changed();
             ui.end_row();
             ui.label("");
-            changed |= ui.checkbox(&mut m.visible_to_players, lang.tr("Visible to players")).on_hover_text(lang.tr("For online campaigns")).changed();
+            changed |= widgets::check(ui, &mut m.visible_to_players, &lang.tr("Visible to players")).on_hover_text(lang.tr("For online campaigns")).changed();
             ui.end_row();
             ui.label(lang.tr("File"));
             match &m.character {
@@ -646,31 +652,36 @@ impl GmScreen {
         self.dirty |= changed;
         let loaded = self.live.contains_key(&id);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(loaded, egui::Button::new(lang.tr("Open"))).clicked() {
+            if ui.add_enabled_ui(loaded, |ui| widgets::button(ui, None, &lang.tr("Open"), Look::Secondary, BUTTON_H)).inner.clicked() {
                 *action = Some(Action::Open(id));
             }
             let in_enc = self.campaign.encounters.get(self.encounter).is_some_and(|e| e.has_member(id));
-            if ui.add_enabled(loaded && !in_enc && !self.campaign.encounters.is_empty(), egui::Button::new(lang.tr("Add to encounter"))).clicked() {
+            if ui.add_enabled_ui(loaded && !in_enc && !self.campaign.encounters.is_empty(), |ui| widgets::button(ui, None, &lang.tr("Add to encounter"), Look::Secondary, BUTTON_H)).inner.clicked() {
                 self.add_to_encounter(id, views, true);
             }
         });
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.copies).range(1..=20).prefix("× "));
-            if ui.add_enabled(loaded, egui::Button::new(lang.tr("Duplicate"))).on_hover_text(lang.tr("Copies with new GUIDs and numbered names")).clicked() {
+            ui.label("×");
+            let mut copies = i32::try_from(self.copies).unwrap_or(1);
+            if widgets::num_stepper(ui, "gm_member_copies", &mut copies, 1, 20, &lang.tr("Fewer"), &lang.tr("More")).changed() {
+                self.copies = u32::try_from(copies).unwrap_or(1);
+            }
+            let dup = ui.add_enabled_ui(loaded, |ui| widgets::button(ui, None, &lang.tr("Duplicate"), Look::Secondary, BUTTON_H)).inner;
+            if dup.on_hover_text(lang.tr("Copies with new GUIDs and numbered names")).clicked() {
                 self.duplicate(id, engine, views, status);
             }
         });
         ui.horizontal(|ui| {
             if !self.confirm_remove {
-                if ui.button(lang.tr("Remove")).clicked() {
+                if widgets::button(ui, Some(crate::workspace::icons::TRASH), &lang.tr("Remove"), Look::Danger, BUTTON_H).clicked() {
                     self.confirm_remove = true;
                 }
             } else {
                 ui.label(lang.tr("Remove from the campaign?"));
-                if ui.button(lang.tr("Yes")).clicked() {
+                if widgets::button(ui, None, &lang.tr("Yes"), Look::Danger, BUTTON_H).clicked() {
                     self.remove(id, views);
                 }
-                if ui.button(lang.tr("No")).clicked() {
+                if widgets::button(ui, None, &lang.tr("No"), Look::Secondary, BUTTON_H).clicked() {
                     self.confirm_remove = false;
                 }
             }
