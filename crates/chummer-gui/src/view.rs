@@ -548,15 +548,6 @@ impl CharacterView {
         changed
     }
 
-    /// Formerly the Classic layout's tab pages. The Workspace draws every
-    /// tab itself (`ws_tab_page`, `ws_items_page`); its call here for the
-    /// item tabs is never reached, since `ws_items_page` takes those.
-    /// Draws nothing.
-    #[allow(clippy::too_many_arguments)]
-    fn tab_page(&mut self, _ui: &mut egui::Ui, _tab: Tab, _engine: &Arc<Engine>, _lang: &Language, _pdfs: &SourcebookLibrary, _status: &mut Status, _roll: &mut Option<u32>) -> bool {
-        false
-    }
-
     /// End of a frame: the dialogs, a career purchase picked while
     /// drawing, and the sheet and budgets after a change.
     fn end_frame(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, mut changed: bool) {
