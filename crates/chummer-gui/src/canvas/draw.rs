@@ -149,7 +149,7 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
                 }
             }
         }
-        Kind::Template { .. } => {}
+        Kind::Template { .. } | Kind::Path { .. } => {}
         Kind::Pin { label, color: c } => {
             // A marker standing on the point, and its label.
             let col = fade(if c.0[3] == 0 { cx.ws.accent } else { color(*c) });
@@ -195,8 +195,15 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             }
         }
     }
-    if let Kind::Template { shape, points, color: c } = &o.kind {
-        template(cx, [o.x + offset[0], o.y + offset[1]], *shape, points, if c.0[3] == 0 { TEMPLATE } else { color(*c) });
+    if let Kind::Template { shape, points, color: c, blast } = &o.kind {
+        let col = if c.0[3] == 0 { TEMPLATE } else { color(*c) };
+        match blast {
+            Some(b) => blast_rings(cx, [o.x + offset[0] + points[0][0], o.y + offset[1] + points[0][1]], b, col),
+            None => template(cx, [o.x + offset[0], o.y + offset[1]], *shape, points, col),
+        }
+    }
+    if let Kind::Path { points, color: c } = &o.kind {
+        route(cx, [o.x + offset[0], o.y + offset[1]], points, if c.0[3] == 0 { cx.ws.accent } else { color(*c) });
     }
     if o.hidden {
         let at = Rect::from_min_size(r.right_top() + Vec2::new(-16.0, 2.0), Vec2::splat(14.0));
@@ -474,4 +481,90 @@ pub fn fog(cx: &Cx<'_>, cache: &mut Option<FogTexture>, scene: &Scene, gm: bool)
             cx.painter.rect_filled(r, 0.0, dark);
         }
     }
+}
+
+/// A blast: rings where the Damage Value drops, labelled, and its reach.
+pub fn blast_rings(cx: &Cx<'_>, c: [f64; 2], b: &chummer_core::campaign::scene::Blast, col: Color32) {
+    let at = cx.cam.to_screen(cx.view, c);
+    let reach = b.reach();
+    cx.painter.circle_filled(at, cx.cam.len(reach), col.gamma_multiply(0.12));
+    // A ring a metre (or more, when they would crowd) apart.
+    let step = if b.radius.is_some() { reach.max(0.1) } else { ((reach / 12.0).ceil()).max(1.0) };
+    let mut d = step;
+    let mut n = 0;
+    while d <= reach + 1e-6 && n < 40 {
+        let r = cx.cam.len(d);
+        let fade = 1.0 - (d / reach.max(0.1)) as f32 * 0.6;
+        cx.painter.circle_stroke(at, r, Stroke::new(1.5_f32, col.gamma_multiply(fade)));
+        if r > 14.0 {
+            let dv = b.dv_at(d - 0.5 * step.min(1.0));
+            let p = at + Vec2::new(r * 0.707, -r * 0.707);
+            let g = galley(cx.painter, &format!("{dv}{}", b.kind.chars().next().unwrap_or('P')), 10.5, Color32::WHITE, 80.0);
+            cx.painter.rect_filled(Rect::from_center_size(p, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(160));
+            cx.painter.galley(p - g.size() / 2.0, g, Color32::WHITE);
+        }
+        d += step;
+        n += 1;
+    }
+    cx.painter.circle_filled(at, 4.0, col);
+    let label = format!("{} · {}{} · {}", b.name, b.dv, b.kind, metres(reach));
+    let g = galley(cx.painter, &label, 12.0, Color32::WHITE, 320.0);
+    let p = keep_in(cx.view, at + Vec2::new(10.0, 8.0), g.size(), 6.0);
+    cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(180));
+    cx.painter.galley(p, g, Color32::WHITE);
+}
+
+/// A route: its legs, numbered waypoints, each leg's length and the total.
+pub fn route(cx: &Cx<'_>, c: [f64; 2], points: &[[f64; 2]], col: Color32) {
+    let pts: Vec<Pos2> = points.iter().map(|p| cx.cam.to_screen(cx.view, [c[0] + p[0], c[1] + p[1]])).collect();
+    if pts.len() < 2 {
+        return;
+    }
+    cx.painter.add(Shape::line(pts.clone(), Stroke::new(4.0_f32, Color32::from_black_alpha(120))));
+    cx.painter.add(Shape::dashed_line(&pts, Stroke::new(2.5_f32, col), 10.0, 6.0));
+    let mut total = 0.0;
+    for (i, w) in points.windows(2).enumerate() {
+        let d = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        total += d;
+        let mid = pts[i] + (pts[i + 1] - pts[i]) / 2.0;
+        if (pts[i + 1] - pts[i]).length() > 50.0 {
+            let g = galley(cx.painter, &metres(d), 10.5, Color32::WHITE, 120.0);
+            cx.painter.rect_filled(Rect::from_center_size(mid, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(150));
+            cx.painter.galley(mid - g.size() / 2.0, g, Color32::WHITE);
+        }
+    }
+    arrow_head(cx.painter, pts[pts.len() - 2], pts[pts.len() - 1], 2.5, col);
+    for (n, p) in pts.iter().enumerate() {
+        cx.painter.circle_filled(*p, 8.0, col);
+        cx.painter.text(*p, egui::Align2::CENTER_CENTER, (n + 1).to_string(), FontId::monospace(9.5), Color32::BLACK);
+    }
+    let last = *pts.last().expect("two or more");
+    let g = galley(cx.painter, &format!("{} total", metres(total)), 11.5, Color32::WHITE, 200.0);
+    let p = keep_in(cx.view, last + Vec2::new(12.0, 6.0), g.size(), 6.0);
+    cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(180));
+    cx.painter.galley(p, g, Color32::WHITE);
+}
+
+/// Range rings around a token: each band's reach and its dice modifier.
+pub fn range_rings(cx: &Cx<'_>, c: [f64; 2], name: &str, bands: &[f64; 4]) {
+    let at = cx.cam.to_screen(cx.view, c);
+    let names = [("Short", "0"), ("Medium", "-1"), ("Long", "-3"), ("Extreme", "-6")];
+    let cols = [Color32::from_rgb(110, 210, 130), Color32::from_rgb(230, 210, 90), Color32::from_rgb(240, 150, 70), Color32::from_rgb(230, 80, 80)];
+    for (i, m) in bands.iter().enumerate().rev() {
+        if *m <= 0.0 {
+            continue;
+        }
+        let r = cx.cam.len(*m);
+        cx.painter.circle_stroke(at, r, Stroke::new(2.0_f32, cols[i].gamma_multiply(0.85)));
+        if r > 18.0 {
+            let p = at + Vec2::new(0.0, -r);
+            let g = galley(cx.painter, &format!("{} {} · {}", names[i].0, names[i].1, metres(*m)), 10.5, Color32::WHITE, 220.0);
+            cx.painter.rect_filled(Rect::from_center_size(p, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(170));
+            cx.painter.galley(p - g.size() / 2.0, g, Color32::WHITE);
+        }
+    }
+    let g = galley(cx.painter, name, 11.5, Color32::WHITE, 260.0);
+    let p = keep_in(cx.view, at + Vec2::new(-g.size().x / 2.0, 28.0), g.size(), 6.0);
+    cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
+    cx.painter.galley(p, g, Color32::WHITE);
 }

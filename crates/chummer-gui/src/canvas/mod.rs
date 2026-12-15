@@ -49,12 +49,14 @@ pub enum Tool {
     Darken,
     /// A point of interest.
     Pin,
+    /// A route of waypoints.
+    Route,
 }
 
 impl Tool {
     pub const BOARD: [Tool; 8] = [Tool::Select, Tool::Hand, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen];
     pub const CITY: [Tool; 9] = [Tool::Select, Tool::Hand, Tool::Pin, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Pen, Tool::Ruler];
-    pub const BATTLE: [Tool; 11] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
+    pub const BATTLE: [Tool; 12] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Route, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
 
     /// The tools of a scene of `kind`.
     pub fn of(kind: SceneKind) -> &'static [Tool] {
@@ -92,6 +94,7 @@ impl Tool {
             Tool::Reveal => "Reveal to the players",
             Tool::Darken => "Hide from the players (fog)",
             Tool::Pin => "Pin a place",
+            Tool::Route => "Route (click waypoints, Enter to finish)",
         }
     }
 
@@ -112,6 +115,7 @@ impl Tool {
             Tool::Reveal => Key::F,
             Tool::Darken => Key::D,
             Tool::Pin => Key::I,
+            Tool::Route => Key::W,
         }
     }
 
@@ -132,6 +136,7 @@ impl Tool {
             Tool::Reveal => icons::EYE,
             Tool::Darken => icons::CLOUD_FOG,
             Tool::Pin => icons::MAP_PIN,
+            Tool::Route => icons::PATH,
         }
     }
 }
@@ -205,11 +210,39 @@ pub struct Canvas {
     pub tools: Option<&'static [Tool]>,
     /// No background of its own (the caller's underlay draws one).
     pub plain: bool,
+    /// What tokens can attack with, by their character: set by the caller.
+    pub token_weapons: std::collections::HashMap<String, Vec<WeaponInfo>>,
+    /// Range rings shown around a token: (token, weapon).
+    rings: Option<(ObjectId, usize)>,
+    /// A blast to place with the next Blast click (a grenade picked).
+    armed: Option<chummer_core::campaign::scene::Blast>,
+    /// A route being clicked out.
+    route: Vec<World>,
+    /// The plan step shown (0: everything).
+    pub step_view: u32,
+}
+
+/// A weapon a token's character has, for range rings and blasts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeaponInfo {
+    pub name: String,
+    /// The far end of short, medium, long and extreme, in metres (0: none).
+    pub bands: [f64; 4],
+    pub blast: Option<chummer_core::campaign::scene::Blast>,
+}
+
+impl WeaponInfo {
+    /// From a weapon's stats: its ranges ("0-5", "6-20"...) and blast.
+    pub fn of(name: &str, st: &chummer_core::items::weapon::WeaponStats) -> WeaponInfo {
+        let top = |s: &str| s.rsplit('-').next().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        let r = &st.ranges;
+        WeaponInfo { name: name.to_owned(), bands: [top(&r.short), top(&r.medium), top(&r.long), top(&r.extreme)], blast: chummer_core::campaign::scene::Blast::parse(name, &st.damage) }
+    }
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0 }
     }
 }
 
@@ -308,8 +341,19 @@ impl Canvas {
     }
 
     /// The top object at `w`, if any (`tol`: how near counts, world units).
+    #[cfg(test)]
     pub fn hit(scene: &Scene, w: World, tol: f64) -> Option<ObjectId> {
         scene.drawing_order().into_iter().rev().find(|o| hits(o, w, tol)).map(|o| o.id)
+    }
+
+    /// [`Canvas::hit`], among the objects the plan step shows.
+    fn hit_in(&self, scene: &Scene, w: World, tol: f64) -> Option<ObjectId> {
+        scene.drawing_order().into_iter().rev().filter(|o| self.shows(o)).find(|o| hits(o, w, tol)).map(|o| o.id)
+    }
+
+    /// Whether the plan step shown includes `o`.
+    fn shows(&self, o: &Object) -> bool {
+        self.step_view == 0 || o.step <= self.step_view
     }
 
     /// Fit the view to everything in the scene.
@@ -451,6 +495,17 @@ impl Canvas {
                 let shift = ui.input(|i| i.modifiers.shift);
                 match self.tool {
                     Tool::Note | Tool::Text if editable => self.create_text(scene, w, who, u, &mut out),
+                    Tool::Route if editable => self.route.push(w),
+                    Tool::Blast if editable && self.armed.is_some() => {
+                        let b = self.armed.take().expect("armed");
+                        let r = b.reach();
+                        let obj = Object::new(Layer::Objects, w[0], w[1], 2.0 * r, 2.0 * r, Kind::Template { shape: chummer_core::campaign::scene::TemplateShape::Circle, points: [[0.0, 0.0], [r, 0.0]], color: Rgba::TRANSPARENT, blast: Some(b) });
+                        let id = obj.id;
+                        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
+                            self.selection = vec![id];
+                        }
+                        self.tool = Tool::Select;
+                    }
                     Tool::Pin if editable => {
                         let obj = Object::new(Layer::Objects, w[0], w[1], 0.0, 0.0, Kind::Pin { label: String::new(), color: Rgba::TRANSPARENT });
                         let id = obj.id;
@@ -462,7 +517,7 @@ impl Canvas {
                     }
                     _ => {
                         let tol = 4.0 / self.cam.zoom;
-                        match Canvas::hit(scene, w, tol) {
+                        match self.hit_in(scene, w, tol) {
                             Some(h) if shift => {
                                 if let Some(i) = self.selection.iter().position(|s| *s == h) {
                                     self.selection.remove(i);
@@ -481,10 +536,13 @@ impl Canvas {
                 }
             }
         }
-        if double && editable && self.editing.is_none() {
+        if double && self.tool == Tool::Route {
+            // The double-click's first click added the last waypoint.
+            self.finish_route(scene, who, &mut out);
+        } else if double && editable && self.editing.is_none() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let w = world_at(&self.cam, p);
-                match Canvas::hit(scene, w, 4.0 / self.cam.zoom).and_then(|h| scene.get(h)) {
+                match self.hit_in(scene, w, 4.0 / self.cam.zoom).and_then(|h| scene.get(h)) {
                     Some(o) if o.kind.text().is_some() && !matches!(o.kind, Kind::Token { .. }) && (who == Author::Gm || !o.locked) => {
                         self.editing = Some(Edit { id: o.id, text: o.kind.text().unwrap_or_default().to_owned(), new: false, focused: false });
                         self.selection = vec![o.id];
@@ -554,6 +612,9 @@ impl Canvas {
                     // The fog lies over the map, under everything else.
                     draw::fog(&cx, &mut self.fog_tex, scene, who == Author::Gm);
                 }
+                if !self.shows(o) {
+                    continue;
+                }
                 let shown = resizing.as_ref().filter(|r| r.id == o.id).unwrap_or(o);
                 let off = if moving.contains(&o.id) { delta } else { [0.0, 0.0] };
                 let info = match &o.kind {
@@ -561,6 +622,15 @@ impl Canvas {
                     _ => None,
                 };
                 draw::object(&mut cx, shown, off, editing == Some(o.id), info);
+                if o.step > 0 {
+                    // Its plan step, in a badge at the top left.
+                    let b = shown.bounds();
+                    let at = self.cam.to_screen(view, [b[0] + off[0], b[1] + off[1]]) + Vec2::new(-4.0, -4.0);
+                    let now = self.step_view == o.step;
+                    painter.circle_filled(at, 9.0, if now { ws.primary } else { ws.chrome });
+                    painter.circle_stroke(at, 9.0, Stroke::new(1.0_f32, ws.primary));
+                    painter.text(at, egui::Align2::CENTER_CENTER, o.step.to_string(), egui::FontId::monospace(10.5), if now { ws.on_primary } else { ws.text });
+                }
             }
             if split == order.len() {
                 draw::fog(&cx, &mut self.fog_tex, scene, who == Author::Gm);
@@ -636,6 +706,29 @@ impl Canvas {
                 ruler(&painter, &self.cam, view, scene, a, b);
             }
         }
+        // A weapon's range around its token.
+        if let Some((tid, wi)) = self.rings {
+            let found = scene.get(tid).and_then(|o| match &o.kind {
+                Kind::Token { member: Some(m), .. } => self.token_weapons.get(m).and_then(|ws| ws.get(wi)).map(|w| ([o.x, o.y], w.clone())),
+                _ => None,
+            });
+            match found {
+                Some((c, w)) => {
+                    let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+                    draw::range_rings(&cx, c, &w.name, &w.bands);
+                }
+                None => self.rings = None,
+            }
+        }
+        // The route being clicked out, to the pointer.
+        if !self.route.is_empty() {
+            let mut pts: Vec<World> = self.route.clone();
+            if let Some(p) = hover {
+                pts.push(self.cam.to_world(view, p));
+            }
+            let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+            draw::route(&cx, [0.0, 0.0], &pts, ws.accent);
+        }
         // Pings: rings that grow and fade, and who.
         let mut live = false;
         for (w, age, who) in &self.pings {
@@ -686,7 +779,7 @@ impl Canvas {
                 (Some(Drag::Pan), _) => egui::CursorIcon::Grabbing,
                 (_, Tool::Hand) => egui::CursorIcon::Grab,
                 (_, Tool::Select) if space => egui::CursorIcon::Grab,
-                (_, Tool::Select) => match hover.map(|p| world_at(&self.cam, p)).and_then(|w| Canvas::hit(scene, w, 4.0 / self.cam.zoom)) {
+                (_, Tool::Select) => match hover.map(|p| world_at(&self.cam, p)).and_then(|w| self.hit_in(scene, w, 4.0 / self.cam.zoom)) {
                     Some(_) => egui::CursorIcon::Move,
                     None => egui::CursorIcon::Default,
                 },
@@ -713,7 +806,7 @@ impl Canvas {
                         }
                     }
                 }
-                match Canvas::hit(scene, w, 4.0 / self.cam.zoom) {
+                match self.hit_in(scene, w, 4.0 / self.cam.zoom) {
                     Some(h) => {
                         if !self.selection.contains(&h) {
                             if shift {
@@ -808,7 +901,7 @@ impl Canvas {
                             chummer_core::campaign::scene::TemplateShape::Circle => (start, 2.0 * r, 2.0 * r),
                             _ => ([(start[0] + e[0]) / 2.0, (start[1] + e[1]) / 2.0], (e[0] - start[0]).abs().max(r * 0.8), (e[1] - start[1]).abs().max(r * 0.8)),
                         };
-                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT });
+                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT, blast: None });
                         if who == Author::Gm {
                             o.layer = Layer::Objects;
                         }
@@ -841,6 +934,28 @@ impl Canvas {
                 self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out);
             }
         }
+    }
+
+    /// The next Blast click places `b` (a grenade picked elsewhere).
+    pub fn arm(&mut self, b: chummer_core::campaign::scene::Blast) {
+        self.armed = Some(b);
+        self.tool = Tool::Blast;
+    }
+
+    /// The clicked waypoints become a route.
+    fn finish_route(&mut self, scene: &mut Scene, who: Author, out: &mut Out) {
+        let pts = std::mem::take(&mut self.route);
+        if pts.len() < 2 {
+            return;
+        }
+        let b = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+        let obj = Object::new(Layer::Objects, c[0], c[1], (b[2] - b[0]).max(0.1), (b[3] - b[1]).max(0.1), Kind::Path { points: pts.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect(), color: Rgba::TRANSPARENT });
+        let id = obj.id;
+        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
+            self.selection = vec![id];
+        }
+        self.tool = Tool::Select;
     }
 
     fn create_note(&mut self, scene: &mut Scene, w: World, who: Author, u: f64, out: &mut Out) {
@@ -995,6 +1110,10 @@ impl Canvas {
                         Key::A if cmd => self.selection = scene.objects.iter().map(|o| o.id).collect(),
                         Key::D if cmd && editable => self.duplicate(scene, who, u, out),
                         Key::Delete | Key::Backspace if editable => self.remove_selection(scene, who, out),
+                        Key::Escape if !self.route.is_empty() || self.armed.is_some() => {
+                            self.route.clear();
+                            self.armed = None;
+                        }
                         Key::Escape => {
                             if self.drag.take().is_none() {
                                 if self.selection.is_empty() {
@@ -1003,6 +1122,7 @@ impl Canvas {
                                 self.selection.clear();
                             }
                         }
+                        Key::Enter if !self.route.is_empty() => self.finish_route(scene, who, out),
                         Key::Enter if self.selection.len() == 1 && editable => {
                             if let Some(o) = scene.get(self.selection[0]) {
                                 if matches!(o.kind, Kind::Note { .. } | Kind::Text { .. }) {
@@ -1209,11 +1329,27 @@ impl Canvas {
 
     fn zoom_bar(&mut self, ui: &mut egui::Ui, view: Rect, scene: &Scene, lang: &Language) {
         let ws = theme::ws(ui);
-        let at = view.right_bottom() - Vec2::new(12.0, 12.0);
-        egui::Area::new(ui.id().with("canvas_zoom")).order(egui::Order::Middle).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
+        // Bottom left: the app's notices come up bottom right.
+        let at = view.left_bottom() + Vec2::new(12.0, -12.0);
+        egui::Area::new(ui.id().with("canvas_zoom")).order(egui::Order::Middle).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
             widgets::card(&ws, None).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    // The plan, step by step (when it has steps).
+                    let last = scene.objects.iter().map(|o| o.step).max().unwrap_or(0);
+                    if last > 0 {
+                        let label = if self.step_view == 0 { lang.tr("Whole plan") } else { lang.tr_fmt("Step {0} of {1}", &[&self.step_view, &last]) };
+                        if tool_button(ui, icons::CARET_LEFT, false).on_hover_text(lang.tr("The step before")).clicked() {
+                            self.step_view = self.step_view.saturating_sub(1);
+                        }
+                        if ui.add(egui::Button::new(widgets::mono(label, 11.5, ws.text)).frame(false).min_size(egui::vec2(90.0, 26.0))).on_hover_text(lang.tr("Show the whole plan")).clicked() {
+                            self.step_view = 0;
+                        }
+                        if tool_button(ui, icons::CARET_RIGHT, false).on_hover_text(lang.tr("The next step")).clicked() {
+                            self.step_view = (self.step_view + 1).min(last);
+                        }
+                        widgets::divider(ui, Some(20.0));
+                    }
                     if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("Zoom out")).clicked() {
                         self.cam.zoom_at(view, view.center(), 0.8);
                     }
@@ -1288,7 +1424,52 @@ impl Canvas {
                             }
                         }
                     }
-                    widgets::divider(ui, Some(20.0));
+                    // A token's weapons: range rings, or a grenade to throw.
+                    if let [o] = &objs[..] {
+                        if let Kind::Token { member: Some(m), .. } = &o.kind {
+                            if let Some(list) = self.token_weapons.get(m).cloned().filter(|l| !l.is_empty()) {
+                                ui.menu_button(format!("{} {}", icons::CROSSHAIR_SIMPLE, lang.tr("Weapons")), |ui| {
+                                    if self.rings.is_some() && ui.button(lang.tr("Hide the ranges")).clicked() {
+                                        ui.close();
+                                        self.rings = None;
+                                    }
+                                    for (i, w) in list.iter().enumerate() {
+                                        if w.bands.iter().any(|b| *b > 0.0) && ui.button(lang.tr_fmt("Ranges: {0}", &[&w.name])).clicked() {
+                                            ui.close();
+                                            self.rings = Some((o.id, i));
+                                        }
+                                        if let Some(b) = &w.blast {
+                                            if ui.button(lang.tr_fmt("Throw or fire: {0} (click where)", &[&w.name])).clicked() {
+                                                ui.close();
+                                                self.arm(b.clone());
+                                            }
+                                        }
+                                    }
+                                });
+                                widgets::divider(ui, Some(20.0));
+                            }
+                        }
+                    }
+                    if scene.kind == SceneKind::Battle {
+                        // The plan step these belong to.
+                        let step = objs[0].step;
+                        let same = objs.iter().all(|o| o.step == step);
+                        let label = if !same { "–".to_owned() } else if step == 0 { lang.tr("No step") } else { lang.tr_fmt("Step {0}", &[&step]) };
+                        if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("An earlier plan step")).clicked() && step > 0 {
+                            changes = objs.iter().cloned().map(|mut o| {
+                                o.step = step - 1;
+                                o
+                            }).collect();
+                        }
+                        ui.label(egui::RichText::new(label).size(11.5).color(ws.text)).on_hover_text(lang.tr("Plan steps: show the plan one step at a time (bottom right)"));
+                        if tool_button(ui, icons::PLUS, false).on_hover_text(lang.tr("A later plan step")).clicked() {
+                            changes = objs.iter().cloned().map(|mut o| {
+                                o.step = if same { step + 1 } else { o.step + 1 };
+                                o
+                            }).collect();
+                        }
+                        widgets::divider(ui, Some(20.0));
+                    }
                     if tool_button(ui, icons::ARROW_LINE_UP, false).on_hover_text(lang.tr("Bring to front")).clicked() {
                         action = Some("front");
                     }

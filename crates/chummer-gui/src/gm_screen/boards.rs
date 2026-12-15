@@ -33,6 +33,8 @@ pub struct BoardsState {
     mirrored: u64,
     /// This GM's own pings: where, when (Unix ms).
     pings: Vec<([f64; 2], i64)>,
+    /// The characters' weapons, by member, with the revision they are from.
+    weapons: std::collections::HashMap<chummer_core::campaign::MemberId, (u64, Vec<crate::canvas::WeaponInfo>)>,
     pictures: BlobSync,
 }
 
@@ -196,6 +198,7 @@ impl GmScreen {
             self.board_header(ui, &scene, env);
             if kind == SceneKind::Battle {
                 self.battle.canvas.token_info = self.token_infos(env);
+                self.battle.canvas.token_weapons = self.token_weapons(env);
             }
             let now = chummer_core::campaign::now_ms();
             let session = self.online.as_ref().map(|o| o.session.clone());
@@ -357,6 +360,24 @@ impl GmScreen {
                 }
             }
             out.insert(m.id.to_string(), info);
+        }
+        out
+    }
+
+    /// What each character can attack with (cached until it changes).
+    fn token_weapons(&mut self, env: &Env) -> std::collections::HashMap<String, Vec<crate::canvas::WeaponInfo>> {
+        let mut out = std::collections::HashMap::new();
+        let ids: Vec<chummer_core::campaign::MemberId> = self.campaign.members.iter().map(|m| m.id).collect();
+        for id in ids {
+            let Some(doc) = super::doc_ref(&self.live, env.views, id) else { continue };
+            let Some(sheet) = self.live.get(&id).map(|l| &l.sheet) else { continue };
+            let rev = doc.revision();
+            let fresh = self.battle.weapons.get(&id).is_some_and(|(r, _)| *r == rev);
+            if !fresh {
+                let list = doc.items("weapons", "weapon").into_iter().map(|w| crate::canvas::WeaponInfo::of(&w.get("name"), &chummer_core::items::weapon::stats(doc, sheet, w))).filter(|w| w.bands.iter().any(|b| *b > 0.0) || w.blast.is_some()).collect();
+                self.battle.weapons.insert(id, (rev, list));
+            }
+            out.insert(id.to_string(), self.battle.weapons[&id].1.clone());
         }
         out
     }

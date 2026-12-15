@@ -156,6 +156,9 @@ pub struct Object {
     /// Seen by the GM only, wherever it is.
     #[serde(default)]
     pub hidden: bool,
+    /// The step of a plan it belongs to (0: not part of one, always shown).
+    #[serde(default)]
+    pub step: u32,
     pub kind: Kind,
 }
 
@@ -181,7 +184,61 @@ pub enum Kind {
     /// An area of effect: `points` are its origin and where it reaches,
     /// relative to the centre (a blast's centre and edge; a cone's tip and
     /// the middle of its far side; a line's ends).
-    Template { shape: TemplateShape, points: [[f64; 2]; 2], color: Rgba },
+    Template {
+        shape: TemplateShape,
+        points: [[f64; 2]; 2],
+        color: Rgba,
+        /// A blast's damage and how it falls off (grenades, rockets).
+        #[serde(default)]
+        blast: Option<Blast>,
+    },
+    /// A planned route: waypoints relative to the centre, drawn with each
+    /// leg's length (drones, a run across the roof).
+    Path { points: Vec<[f64; 2]>, color: Rgba },
+}
+
+/// A blast's Damage Value at its centre and its fall-off: `per_m` less a
+/// metre out, or the same over a fixed `radius`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Blast {
+    /// What it is ("Grenade: Fragmentation").
+    pub name: String,
+    pub dv: i32,
+    /// "P" or "S" (and any flag, "P(f)").
+    pub kind: String,
+    pub per_m: f64,
+    pub radius: Option<f64>,
+}
+
+impl Blast {
+    /// Read from a damage text: "18P(f) (-1/m)", "10S (10m Radius)".
+    pub fn parse(name: &str, damage: &str) -> Option<Blast> {
+        let dv: i32 = damage.trim().chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()?;
+        let after = damage.trim().trim_start_matches(|c: char| c.is_ascii_digit());
+        let kind: String = after.split_whitespace().next().unwrap_or("").to_owned();
+        let per_m = damage.find("/m)").and_then(|end| damage[..end].rfind('(').map(|start| &damage[start + 1..end])).and_then(|s| s.trim().trim_start_matches('-').parse::<f64>().ok());
+        let radius = damage.find("m Radius").and_then(|end| damage[..end].rfind('(').map(|start| &damage[start + 1..end])).and_then(|s| s.trim().parse::<f64>().ok());
+        (per_m.is_some() || radius.is_some()).then(|| Blast { name: name.to_owned(), dv, kind, per_m: per_m.unwrap_or(0.0), radius })
+    }
+
+    /// How far it reaches (where the DV falls to 0, or its radius).
+    pub fn reach(&self) -> f64 {
+        match self.radius {
+            Some(r) => r,
+            None if self.per_m > 0.0 => self.dv as f64 / self.per_m,
+            None => 0.0,
+        }
+    }
+
+    /// The DV `d` metres out.
+    pub fn dv_at(&self, d: f64) -> i32 {
+        match self.radius {
+            Some(r) if d <= r => self.dv,
+            Some(_) => 0,
+            None => (self.dv as f64 - self.per_m * d.floor()).max(0.0) as i32,
+        }
+    }
 }
 
 /// The shape of a [`Kind::Template`].
@@ -230,7 +287,9 @@ impl Kind {
             Kind::Line { arrow: true, .. } => "Arrow",
             Kind::Line { .. } => "Drawing",
             Kind::Token { .. } => "Token",
+            Kind::Template { blast: Some(_), .. } => "Blast",
             Kind::Template { shape, .. } => shape.noun(),
+            Kind::Path { .. } => "Route",
             Kind::Pin { .. } => "Pin",
         }
     }
@@ -257,7 +316,7 @@ impl Kind {
 
 impl Object {
     pub fn new(layer: Layer, x: f64, y: f64, w: f64, h: f64, kind: Kind) -> Object {
-        Object { id: ObjectId::random(), layer, x, y, w, h, rot: 0.0, locked: false, hidden: false, kind }
+        Object { id: ObjectId::random(), layer, x, y, w, h, rot: 0.0, locked: false, hidden: false, step: 0, kind }
     }
 
     /// The axis-aligned bounds (min x, min y, max x, max y), rotation included.
@@ -281,6 +340,7 @@ impl Object {
             Kind::Image { image } => image.id.is_valid(),
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,
+            Kind::Path { points, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
             Kind::Template { shape, points, .. } => {
                 let shape_ok = match shape {
                     TemplateShape::Circle => true,
@@ -706,6 +766,18 @@ mod tests {
         }
         assert!(s.fog.revealed.is_empty());
         assert_eq!(s.for_players().unwrap().objects.len(), 1, "only the map");
+    }
+
+    #[test]
+    fn blasts_read_from_the_damage_text() {
+        let frag = Blast::parse("Grenade: Fragmentation", "18P(f) (-1/m)").unwrap();
+        assert_eq!((frag.dv, frag.kind.as_str(), frag.per_m, frag.reach()), (18, "P(f)", 1.0, 18.0));
+        assert_eq!((frag.dv_at(0.5), frag.dv_at(3.2), frag.dv_at(30.0)), (18, 15, 0));
+        let he = Blast::parse("HE", "16P (-2/m)").unwrap();
+        assert_eq!(he.reach(), 8.0);
+        let flash = Blast::parse("Flash-Bang", "10S (10m Radius)").unwrap();
+        assert_eq!((flash.reach(), flash.dv_at(9.9), flash.dv_at(10.1)), (10.0, 10, 0));
+        assert_eq!(Blast::parse("Pistol", "8P"), None);
     }
 
     #[test]

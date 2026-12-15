@@ -39,6 +39,7 @@ pub struct SceneOp {
 
 /// What a [`SceneOp`] does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum SceneChange {
     /// A command on one scene.
     Cmd { scene: SceneId, cmd: SceneCmd },

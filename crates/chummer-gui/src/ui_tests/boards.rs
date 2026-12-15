@@ -285,3 +285,78 @@ fn gm_city_map_levels_districts_and_search() {
     h.frames(3);
     assert!(h.find_where(|t| t.contains("Nadodrze")).is_some(), "{:?}", h.on_screen());
 }
+
+/// Planning on a battle map: a character's weapon ranges round its
+/// token, a route of waypoints, plan steps shown one at a time, and a
+/// fragmentation grenade's blast with its falling Damage Value.
+#[test]
+fn gm_battle_planning_ranges_route_steps_blast() {
+    use chummer_core::campaign::scene::{Blast, Kind};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Battle;
+    h.frames(3);
+    h.click_text("New");
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    let (_, name) = members[0].clone();
+    h.click_where("Token", |t| t.ends_with("Token"));
+    h.frames(2);
+    h.click_text(&name);
+    h.frames(3);
+    let token = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    // Zoom out so the rings fit.
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 8.0;
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [token.x, token.y];
+    h.frames(2);
+    let cam8 = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    let _ = cam;
+    h.click_at(cam8.to_screen(view, [token.x, token.y]));
+    h.frames(2);
+    h.click_where("Weapons", |t| t.ends_with("Weapons"));
+    h.frames(2);
+    h.click_where("a range", |t| t.starts_with("Ranges: "));
+    h.frames(3);
+    assert!(h.find_where(|t| t.starts_with("Short 0 · ")).is_some(), "the short band: {:?}", h.on_screen());
+    // A route: three waypoints and Enter.
+    h.key(Key::W, Modifiers::NONE);
+    for (dx, dy) in [(3.0, 0.0), (6.0, 6.0), (12.0, 6.0)] {
+        h.click_at(cam8.to_screen(view, [token.x + dx, token.y + dy]));
+        h.frames(1);
+        // Clicks far enough apart in time not to be a double-click.
+        h.frames(12);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let route = battle(&h).objects.iter().find(|o| matches!(&o.kind, Kind::Path { points, .. } if points.len() == 3)).cloned().expect("a route of three waypoints");
+    // The route is step 1 of the plan; the viewer shows it step by step.
+    h.click_where("later step", |t| t == crate::workspace::icons::PLUS);
+    h.frames(2);
+    assert_eq!(battle(&h).get(route.id).unwrap().step, 1);
+    assert!(h.find_text("Whole plan").is_some());
+    // The viewer's "next" arrow: right of its label.
+    let label = h.find_text("Whole plan").unwrap();
+    let next = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_RIGHT && (r.center().y - label.center().y).abs() < 6.0 && r.left() > label.right()).map(|(_, r)| *r).next().expect("the next arrow");
+    h.click_at(next.center());
+    h.frames(2);
+    assert!(h.find_text("Step 1 of 1").is_some(), "{:?}", h.on_screen());
+    h.click_text("Step 1 of 1");
+    h.frames(1);
+    // A fragmentation grenade, thrown where the route ends.
+    h.app.gm.as_mut().unwrap().battle.canvas.arm(Blast::parse("Grenade: Fragmentation", "18P(f) (-1/m)").unwrap());
+    h.click_at(cam8.to_screen(view, [token.x + 12.0, token.y + 6.0]));
+    h.frames(3);
+    let blast = battle(&h).objects.iter().find_map(|o| match &o.kind {
+        Kind::Template { blast: Some(b), .. } => Some(b.clone()),
+        _ => None,
+    });
+    assert_eq!(blast.map(|b| b.reach()), Some(18.0));
+    assert!(h.find_where(|t| t.starts_with("Grenade: Fragmentation · 18P(f)")).is_some(), "{:?}", h.on_screen());
+    h.shot("dark-battle-plan");
+}
