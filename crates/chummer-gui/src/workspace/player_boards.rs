@@ -61,6 +61,9 @@ impl App {
         // Pictures: fetch the boards', send this player's own.
         let want: Vec<_> = scenes.iter().flat_map(|s| s.blobs().into_iter().map(|b| b.id.clone())).collect();
         self.ws.boards.pictures.tick(ctx, &session, &want, &self.ws.boards.mine);
+        if let Some(p) = self.ws.boards.pictures.problem() {
+            self.status = Some((p, true));
+        }
         let b = &mut self.ws.boards;
         if b.open.is_none_or(|id| !scenes.iter().any(|s| s.id == id)) {
             b.open = scenes.first().map(|s| s.id);

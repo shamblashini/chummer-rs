@@ -20,6 +20,10 @@ struct State {
     /// Pictures the server has (checked or uploaded).
     on_server: HashSet<BlobId>,
     retry_at: HashMap<BlobId, f64>,
+    /// Why the last transfer failed, not shown yet ([`BlobSync::problem`]).
+    problem: Option<String>,
+    /// The last problem shown (the same one is not shown again).
+    shown: Option<String>,
 }
 
 /// One session's picture transfers. Cheap to clone.
@@ -86,6 +90,7 @@ impl BlobSync {
                 }
                 Err(e) => {
                     eprintln!("chummer-rs: pictures: {e}");
+                    st.problem = Some(format!("Pictures: {e}"));
                     for id in down.iter().chain(&up) {
                         st.retry_at.insert(id.clone(), now + RETRY);
                     }
@@ -94,6 +99,18 @@ impl BlobSync {
             drop(st);
             ctx.request_repaint();
         });
+    }
+
+    /// A picture transfer that failed since the last call, with the
+    /// server's reason (each different one once): for the status line.
+    pub fn problem(&self) -> Option<String> {
+        let mut st = self.state.lock().expect("blob sync");
+        let p = st.problem.take()?;
+        if st.shown.as_ref() == Some(&p) {
+            return None;
+        }
+        st.shown = Some(p.clone());
+        Some(p)
     }
 
     /// Whether `id` is known to be on the server (checked or uploaded).
@@ -118,19 +135,37 @@ impl BlobSync {
         let client = http(session)?;
         let token = self.token(session).await?;
         let mut failed = Vec::new();
+        let problem = |what: String| {
+            eprintln!("chummer-rs: {what}");
+            self.state.lock().expect("blob sync").problem = Some(what);
+        };
         for id in down {
-            let r = client.get(url(session, Some(id))).bearer_auth(&token).send().await.and_then(reqwest::Response::error_for_status);
+            let r = client.get(url(session, Some(id))).bearer_auth(&token).send().await;
             match r {
-                Ok(resp) => match resp.bytes().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                     Ok(b) if chummer_core::blob::BlobId::of(&b) == *id => {
                         if let Err(e) = store.put(&b) {
-                            eprintln!("chummer-rs: could not keep picture {id}: {e}");
+                            problem(format!("A picture could not be kept on this computer: {e}"));
                             failed.push(id.clone());
                         }
                     }
-                    _ => failed.push(id.clone()),
+                    Ok(_) => {
+                        problem("A picture from the server arrived damaged; trying again.".into());
+                        failed.push(id.clone());
+                    }
+                    Err(e) => {
+                        problem(format!("A picture's download broke off: {e}"));
+                        failed.push(id.clone());
+                    }
                 },
-                Err(_) => failed.push(id.clone()),
+                Ok(resp) => {
+                    problem(format!("The server would not send a picture: {}", resp.status()));
+                    failed.push(id.clone());
+                }
+                Err(e) => {
+                    problem(format!("A picture could not be downloaded: {e}"));
+                    failed.push(id.clone());
+                }
             }
         }
         for id in up {
@@ -138,10 +173,21 @@ impl BlobSync {
             let there = client.head(url(session, Some(id))).bearer_auth(&token).send().await.is_ok_and(|r| r.status().is_success());
             if !there {
                 let Some(bytes) = store.get(id) else { continue };
-                let ok = client.put(url(session, None)).bearer_auth(&token).body(bytes).send().await.is_ok_and(|r| r.status().is_success());
-                if !ok {
-                    failed.push(id.clone());
-                    continue;
+                let mb = bytes.len() as f64 / 1_048_576.0;
+                match client.put(url(session, None)).bearer_auth(&token).body(bytes).send().await {
+                    Ok(r) if r.status().is_success() => {}
+                    Ok(r) => {
+                        // 413 from a proxy in front of the server: its upload limit.
+                        let hint = if r.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE { " (a proxy in front of the server may limit uploads: allow at least 50 MB)" } else { "" };
+                        problem(format!("The server refused a picture of {mb:.1} MB: {}{hint}", r.status()));
+                        failed.push(id.clone());
+                        continue;
+                    }
+                    Err(e) => {
+                        problem(format!("A picture of {mb:.1} MB could not be uploaded: {e}"));
+                        failed.push(id.clone());
+                        continue;
+                    }
                 }
             }
             self.state.lock().expect("blob sync").on_server.insert(id.clone());

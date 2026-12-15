@@ -38,6 +38,8 @@ pub struct BoardsState {
     /// The characters' weapons, by member, with the revision they are from.
     weapons: std::collections::HashMap<chummer_core::campaign::MemberId, (u64, Vec<crate::canvas::WeaponInfo>)>,
     pictures: BlobSync,
+    /// A picture transfer that failed, for the status line.
+    problem: Option<String>,
 }
 
 /// A member's usual symbol: side by colour, domain by frame, what it is.
@@ -219,6 +221,9 @@ impl GmScreen {
         let want: Vec<_> = shown.iter().flat_map(|s| s.blobs().into_iter().map(|b| b.id.clone())).collect();
         // The GM's app has every picture of the GM's boards to give.
         self.boards.pictures.tick(ctx, &session, &want, &want);
+        if let Some(p) = self.boards.pictures.problem() {
+            self.boards.problem = Some(p);
+        }
     }
 
     /// A new board or battle map (the GM's until shared); its id.
@@ -294,6 +299,9 @@ impl GmScreen {
         let ws = theme::current(ctx).ws;
         let lang = env.lang;
         self.sync_boards(ctx);
+        if let Some(p) = self.boards.problem.take() {
+            *env.status = Some((p, true));
+        }
         let scenes = self.board_scenes();
         let Some(mut scene) = scenes.iter().find(|s| s.id == open).cloned() else {
             // Deleted (here or by the server): back to the Table.

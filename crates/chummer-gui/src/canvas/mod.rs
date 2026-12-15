@@ -531,8 +531,19 @@ impl Canvas {
     /// The topmost object at `w`; locked ones too when `locked` (Ctrl or
     /// Shift + click, a double-click: locked things do not get in the way
     /// of selecting and dragging over them).
+    /// Of everything there, the smallest wins (a sign drawn inside a
+    /// room, a token on a surface); the same size: the topmost.
     fn hit_any(&self, scene: &Scene, w: World, tol: f64, locked: bool) -> Option<ObjectId> {
-        scene.drawing_order().into_iter().rev().filter(|o| self.shows(o) && (locked || !o.locked)).find(|o| hits(o, w, tol)).map(|o| o.id)
+        let mut best: Option<(f64, ObjectId)> = None;
+        for o in scene.drawing_order().into_iter().rev().filter(|o| self.shows(o) && (locked || !o.locked)) {
+            if hits(o, w, tol) {
+                let size = hit_size(o, tol);
+                if best.is_none_or(|(b, _)| size < b * 0.999) {
+                    best = Some((size, o.id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
     }
 
     /// Whether the plan step shown includes `o`.
@@ -2592,12 +2603,52 @@ fn hits(o: &Object, w: World, tol: f64) -> bool {
             let pts: Vec<World> = points.iter().map(|q| [o.x + q[0], o.y + q[1]]).collect();
             tactical_point_in(w, &pts) || pts.iter().zip(pts.iter().cycle().skip(1)).any(|(a, b)| seg_dist(*a, *b, w) <= tol)
         }
+        Kind::Path { points, .. } => points.windows(2).any(|s| seg_dist([o.x + s[0][0], o.y + s[0][1]], [o.x + s[1][0], o.y + s[1][1]], w) <= tol * 2.0),
+        // An outline only (no fill): its line.
+        Kind::Shape { shape, fill, width, .. } if fill.0[3] == 0 => {
+            let t = tol + width / 2.0;
+            match shape {
+                ShapeKind::Ellipse => {
+                    let (rx, ry) = ((o.w / 2.0).abs().max(1e-9), (o.h / 2.0).abs().max(1e-9));
+                    let (s, c) = (-o.rot).sin_cos();
+                    let (px, py) = (w[0] - o.x, w[1] - o.y);
+                    let (lx, ly) = (px * c - py * s, px * s + py * c);
+                    // Near the ring: within `t` of the edge (roughly, in the
+                    // smaller radius' units).
+                    let d = ((lx / rx).powi(2) + (ly / ry).powi(2)).sqrt();
+                    (d - 1.0).abs() * rx.min(ry) <= t
+                }
+                _ => {
+                    let (s, c) = o.rot.sin_cos();
+                    let (hw, hh) = (o.w.abs() / 2.0, o.h.abs() / 2.0);
+                    let corner = |x: f64, y: f64| [o.x + x * c - y * s, o.y + x * s + y * c];
+                    let pts = [corner(-hw, -hh), corner(hw, -hh), corner(hw, hh), corner(-hw, hh)];
+                    (0..4).any(|i| seg_dist(pts[i], pts[(i + 1) % 4], w) <= t)
+                }
+            }
+        }
         Kind::Shape { shape: ShapeKind::Ellipse, .. } | Kind::Token { .. } => {
             let (rx, ry) = ((o.w / 2.0).abs() + tol, (o.h / 2.0).abs() + tol);
             let (dx, dy) = ((w[0] - o.x) / rx, (w[1] - o.y) / ry);
             dx * dx + dy * dy <= 1.0
         }
         _ => true,
+    }
+}
+
+/// How much of the plane `o` takes up, for choosing among things under
+/// the pointer: a line its length times its width, anything else its
+/// box.
+fn hit_size(o: &Object, tol: f64) -> f64 {
+    let len = |pts: &[[f64; 2]]| pts.windows(2).map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1])).sum::<f64>();
+    let stroke = |l: f64, w: f64| l * (w + tol * 2.0);
+    match &o.kind {
+        Kind::Line { points, width, .. } => stroke(len(points), *width),
+        Kind::Path { points, .. } => stroke(len(points), tol),
+        Kind::Barrier { points, thick, .. } => stroke(len(points), *thick),
+        Kind::Measure { points } | Kind::Link { points } => stroke(len(points), tol),
+        Kind::Shape { fill, width, .. } if fill.0[3] == 0 => stroke(2.0 * (o.w.abs() + o.h.abs()), *width),
+        _ => (o.w.abs() * o.h.abs()).max(1e-9),
     }
 }
 
