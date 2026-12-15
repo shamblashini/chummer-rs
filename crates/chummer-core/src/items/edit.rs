@@ -714,9 +714,46 @@ pub fn total_cost(ch: &Character, store: &DataStore, guid: &str) -> f64 {
     }
 }
 
-/// What selling the item pays at `fraction` of its total cost.
+/// How many of the item there are through the stacks it sits in: the
+/// product of the quantities of the gear above it. A plugin in a stack of
+/// 10 commlinks is in each of them (`Gear.TotalCost` counts the plugins
+/// once per unit of the stack).
+pub fn stack_count(ch: &Character, guid: &str) -> f64 {
+    let mut n = 1.0;
+    let mut cur = guid.to_owned();
+    for _ in 0..64 {
+        let Some(p) = parent(ch, &cur) else { break };
+        if p.name == "gear" {
+            n *= p.get_f64("qty").unwrap_or(1.0);
+        }
+        cur = p.get("guid");
+    }
+    n
+}
+
+/// What the item adds to the worth of the character's things: its
+/// [`total_cost`] once for each unit of the stacks it is in
+/// ([`stack_count`]). What buying it costs in career mode and what
+/// selling it removes.
+pub fn value(ch: &Character, store: &DataStore, guid: &str) -> f64 {
+    total_cost(ch, store, guid) * stack_count(ch, guid)
+}
+
+/// The worth of everything the character owns that is bought with nuyen:
+/// the [`total_cost`] of each top-level item.
+pub fn inventory_value(ch: &Character, store: &DataStore) -> f64 {
+    let mut sum = 0.0;
+    for list in ["gears", "cyberwares", "armors", "weapons", "vehicles", "lifestyles", "drugs"] {
+        let Some(l) = ch.doc.child(list) else { continue };
+        let top: Vec<String> = l.elements().filter(|e| is_item(e)).map(|e| e.get("guid")).collect();
+        sum += top.iter().map(|g| total_cost(ch, store, g)).sum::<f64>();
+    }
+    sum
+}
+
+/// What selling the item pays at `fraction` of its [`value`].
 pub fn sale_value(ch: &Character, store: &DataStore, guid: &str, fraction: f64) -> f64 {
-    total_cost(ch, store, guid) * fraction
+    value(ch, store, guid) * fraction
 }
 
 /// Availability as shown (`TotalAvail`, own part): ware with its grade

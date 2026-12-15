@@ -306,8 +306,25 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         },
         MoveItem { item, to } => {
             let enforce = items::place::enforces_capacity(ch, engine);
+            let worth = ch.created.then(|| edit::inventory_value(ch, store));
             match items::place::move_item(ch, store, item, to, enforce) {
-                Ok(true) => changed(),
+                Ok(true) => {
+                    // Career mode: a move must not make nuyen (a plugin
+                    // priced by its parent, a plugin into a bigger stack).
+                    if let Some(before) = worth {
+                        let after = edit::inventory_value(ch, store);
+                        if (after - before).abs() > 0.005 {
+                            let name = edit::find(ch, item).map(|e| e.get("name")).unwrap_or_else(|| "That item".into());
+                            return Err(Rejected::new(format!(
+                                "Moving {name} to {} would change what your things are worth ({} to {}); in career mode sell it and buy it again there",
+                                items::place::place_name(ch, to),
+                                format::nuyen(before),
+                                format::nuyen(after)
+                            )));
+                        }
+                    }
+                    changed()
+                }
                 Ok(false) => Ok(Done::Unchanged),
                 Err(m) => {
                     let name = edit::find(ch, item).map(|e| e.get("name")).unwrap_or_else(|| "That item".into());
@@ -619,7 +636,9 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
             return said(format!("Added {name} for free"));
         }
         if ch.created && nuyen_kind {
-            let cost = edit::total_cost(ch, store, &guid);
+            // Once for each unit of the stack it goes into (a plugin in
+            // 10 commlinks is 10 plugins).
+            let cost = edit::value(ch, store, &guid);
             let parent_tag = purchase.parent.as_ref().and_then(|p| items::find_by_guid_mut(&mut ch.doc, p).map(|e| e.name.clone()));
             if cost > 0.0 {
                 career::pay_for_item(ch, tag, parent_tag.as_deref(), &guid, cost).map_err(reject)?;

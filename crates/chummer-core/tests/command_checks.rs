@@ -108,3 +108,51 @@ fn a_weapon_mount_bought_in_career_mode_is_paid_for() {
     assert!(paid > 0.0);
     assert!(close(paid, added), "paid {paid}, the vehicle's value grew by {added}");
 }
+
+// ---------------------------------------------------------------------------
+// Plugins in a stack
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_plugin_bought_into_a_stack_is_paid_for_every_unit_of_the_stack() {
+    let e = engine();
+    let mut ch = career(&e);
+    let start = ch.nuyen;
+    let jazz = add(&mut ch, &e, "gear", "Jazz", Purchase { qty: 100.0, ..one() }).unwrap();
+    let value_before = edit::total_cost(&ch, &e.store, &jazz);
+    let nuyen = ch.nuyen;
+    let grade = add(&mut ch, &e, "gear", "Pharmaceutical", into(&jazz)).unwrap();
+    let paid = nuyen - ch.nuyen;
+    let added = edit::total_cost(&ch, &e.store, &jazz) - value_before;
+    assert!(paid > 0.0);
+    assert!(close(paid, added), "paid {paid}, the stack's value grew by {added}");
+    assert!(close(edit::sale_value(&ch, &e.store, &grade, 1.0), paid), "selling the plugin returns what it cost");
+    run(&mut ch, &e, Command::SellItem { guid: jazz, fraction: 1.0 }).unwrap();
+    assert!(close(ch.nuyen, start), "buying and selling at full price comes out even");
+}
+
+#[test]
+fn moving_a_plugin_that_would_change_its_value_is_refused_in_career_mode() {
+    let e = engine();
+    let mut ch = career(&e);
+    let cheap = add(&mut ch, &e, "gear", "Jazz", one()).unwrap();
+    let dear = add(&mut ch, &e, "gear", "Psyche", one()).unwrap();
+    // Designer costs `Parent Cost * 5`.
+    let designer = add(&mut ch, &e, "gear", "Designer", into(&cheap)).unwrap();
+    let to = chummer_core::items::place::Dest::Item(dear.clone());
+    let r = run(&mut ch, &e, Command::MoveItem { item: designer.clone(), to });
+    assert!(r.is_err(), "the move was allowed: {r:?}");
+    assert_eq!(edit::parent(&ch, &designer).map(|p| p.get("guid")), Some(cheap));
+}
+
+#[test]
+fn moving_a_plugin_between_items_of_the_same_worth_is_allowed_in_career_mode() {
+    let e = engine();
+    let mut ch = career(&e);
+    let a = add(&mut ch, &e, "gear", "Jazz", one()).unwrap();
+    let b = add(&mut ch, &e, "gear", "Jazz", one()).unwrap();
+    let designer = add(&mut ch, &e, "gear", "Designer", into(&a)).unwrap();
+    let to = chummer_core::items::place::Dest::Item(b.clone());
+    run(&mut ch, &e, Command::MoveItem { item: designer.clone(), to }).unwrap();
+    assert_eq!(edit::parent(&ch, &designer).map(|p| p.get("guid")), Some(b));
+}
