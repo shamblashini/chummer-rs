@@ -374,10 +374,14 @@ fn find_by_guid<'a>(e: &'a Element, guid: &str) -> Option<&'a Element> {
 pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p: &Purchase) -> Result<String, String> {
     if tag == "accessory" {
         let parent = p.parent.clone().ok_or("an accessory needs a parent weapon")?;
-        let w = find_by_guid(&ch.doc, &parent).ok_or_else(|| format!("no weapon with guid {parent}"))?;
-        let mount = match p.answer.clone().or_else(|| mount_options(w, rec).into_iter().next()) {
-            Some(m) => m,
-            None => return Err(format!("no free mount for {} on this weapon", rec.name())),
+        let w = find_by_guid(&ch.doc, &parent).filter(|w| w.name == "weapon").ok_or_else(|| format!("no weapon with guid {parent}"))?;
+        let options = mount_options(w, rec);
+        // A mount the player picked must be one the accessory fits and
+        // the weapon has free.
+        let mount = match &p.answer {
+            Some(m) if options.contains(m) => m.clone(),
+            Some(m) => return Err(format!("{} cannot go on the {m} mount of this weapon", rec.name())),
+            None => options.into_iter().next().ok_or_else(|| format!("no free mount for {} on this weapon", rec.name()))?,
         };
         let extra = rec.el().child_text("extramount").map(|x| x.split('/').next().unwrap_or("None").to_owned()).unwrap_or_else(|| "None".into());
         return add_accessory(ch, store, rec, &parent, &mount, &extra, p.rating, p.free);

@@ -643,3 +643,28 @@ fn set_field_only_sets_the_fields_the_character_page_edits() {
     set_field(&mut ch, &e, "nuyenbp", "5").unwrap();
     assert!(set_field(&mut ch, &e, "nuyenbp", "500").is_err(), "more karma for nuyen than the settings allow");
 }
+
+// ---------------------------------------------------------------------------
+// Weapons and accessories
+// ---------------------------------------------------------------------------
+
+fn accessory_mounts(ch: &Character, weapon: &str) -> Vec<(String, String)> {
+    let w = edit::find(ch, weapon).unwrap();
+    w.child("accessories").map(|a| a.elements().map(|x| (x.get("name"), x.get("mount"))).collect()).unwrap_or_default()
+}
+
+#[test]
+fn an_accessory_goes_only_on_a_mount_it_fits() {
+    let e = engine();
+    let mut ch = mundane(&e);
+    let pistol = add(&mut ch, &e, "weapon", "Ares Predator V", one()).unwrap();
+    // An imaging scope fits the top mount, not the barrel.
+    let barrel = add(&mut ch, &e, "accessory", "Imaging Scope", Purchase { answer: Some("Barrel".into()), ..into(&pistol) });
+    assert!(barrel.is_err(), "scope on the barrel");
+    assert!(!accessory_mounts(&ch, &pistol).iter().any(|(n, _)| n == "Imaging Scope"));
+    add(&mut ch, &e, "accessory", "Imaging Scope", Purchase { answer: Some("Top".into()), ..into(&pistol) }).unwrap();
+    assert!(accessory_mounts(&ch, &pistol).contains(&("Imaging Scope".into(), "Top".into())));
+    // The top mount is taken now.
+    assert!(add(&mut ch, &e, "accessory", "Imaging Scope", Purchase { answer: Some("Top".into()), ..into(&pistol) }).is_err());
+}
+
