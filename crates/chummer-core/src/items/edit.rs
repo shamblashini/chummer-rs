@@ -1056,8 +1056,15 @@ pub fn remove(ch: &mut Character, guid: &str) -> bool {
 /// `Pair`/`Wireless` improvements, objects the item's bonuses created and
 /// weapons it added. Returns the nuyen received.
 pub fn sell(ch: &mut Character, store: &DataStore, guid: &str, fraction: f64) -> Result<f64, CareerError> {
-    let value = sale_value(ch, store, guid, fraction);
+    // At most what it is worth, and never a payment for taking it away.
+    if !(0.0..=1.0).contains(&fraction) {
+        return Err(CareerError::Refused(format!("an item sells for 0% to 100% of its value, not {}%", crate::improvement::fmt_num(fraction * 100.0))));
+    }
     let e = find(ch, guid).cloned().ok_or_else(|| CareerError::NotFound(format!("item {guid}")))?;
+    if is_included(ch, guid) {
+        return Err(CareerError::Refused(format!("{} comes with its parent item and is sold with it", e.get("name"))));
+    }
+    let value = sale_value(ch, store, guid, fraction);
     let mut guids = Vec::new();
     subtree_guids(&e, &mut guids);
     let weapons = granted_weapons(ch, &guids);
