@@ -240,7 +240,7 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     assert_eq!(measures(&h).len(), 2);
     h.frame(vec![Event::PointerMoved(view.center() + Vec2::new(0.0, 200.0))]);
     h.frames(2);
-    assert!(h.find_where(|t| t.contains("6.0 m · 4 sq")).is_some() && h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("6 m · 4 sq")).is_some() && h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "{:?}", h.on_screen());
     // Selected and deleted: gone.
     h.key(Key::V, Modifiers::NONE);
     h.click_at(cam.to_screen(view, [moved.x + 3.0, moved.y - 3.0]));
@@ -405,7 +405,7 @@ fn gm_battle_planning_ranges_route_steps_blast() {
         _ => None,
     });
     assert_eq!(blast.map(|b| b.reach()), Some(18.0));
-    assert!(h.find_where(|t| t.starts_with("Grenade: Fragmentation · 18P(f)")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("FRAGMENTATION 18P(f) −1/m")).is_some(), "{:?}", h.on_screen());
     h.shot("dark-battle-plan");
 }
 
@@ -554,4 +554,59 @@ fn gm_recent_and_open_dialog() {
     h.frames(3);
     assert!(matches!(page(&h), crate::gm_screen::drawer::GmPage::Scene(SceneKind::Battle, _)), "{:?}", page(&h));
     assert!(!h.app.ws.palette.open);
+}
+
+/// The battle map's tactical style: every side, domain and icon, the
+/// templates by kind, a ruler and waypoints, on the dark ground and grid.
+#[test]
+fn battle_tactical_style_sheet() {
+    use chummer_core::campaign::scene::{Author, Blast, Domain, Icon, Kind, Layer, Object, Rgba, SceneCmd, Side, TemplateKind, TemplateShape};
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let mut objs = Vec::new();
+    // Symbols: a row per side, the icons across; then the domains.
+    for (row, side) in Side::ALL.into_iter().enumerate() {
+        for (col, icon) in Icon::ALL.into_iter().enumerate() {
+            let domain = if icon == Icon::Spirit { Domain::Astral } else { Domain::Ground };
+            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon }));
+        }
+    }
+    for (col, domain) in Domain::ALL.into_iter().enumerate() {
+        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone }));
+    }
+    let tpl = |x: f64, y: f64, shape: TemplateShape, kind: TemplateKind, reach: [f64; 2], blast: Option<Blast>| {
+        Object::new(Layer::Objects, x, y, 1.0, 1.0, Kind::Template { shape, points: [[0.0, 0.0], reach], color: Rgba::TRANSPARENT, blast, kind, label: String::new() })
+    };
+    let frag = Blast::parse("Grenade: Fragmentation", "18P(f) (-1/m)");
+    objs.push(tpl(36.0, 6.0, TemplateShape::Circle, TemplateKind::Blast, [5.0, 0.0], frag));
+    objs.push(tpl(50.0, 6.0, TemplateShape::Circle, TemplateKind::Strike, [3.0, 0.0], None));
+    objs.push(tpl(36.0, 20.0, TemplateShape::Circle, TemplateKind::Spell, [4.0, 0.0], None));
+    objs.push(tpl(48.0, 20.0, TemplateShape::Circle, TemplateKind::Sensor, [5.0, 0.0], None));
+    objs.push(tpl(58.0, 20.0, TemplateShape::Circle, TemplateKind::Fire, [3.0, 0.0], None));
+    objs.push(tpl(6.0, 20.0, TemplateShape::Cone { angle: 30.0 }, TemplateKind::Cone, [0.0, 8.0], None));
+    objs.push(tpl(14.0, 20.0, TemplateShape::Cone { angle: 22.0 }, TemplateKind::Flamer, [0.0, 7.0], None));
+    objs.push(tpl(20.0, 32.0, TemplateShape::Line { width: 3.0 }, TemplateKind::Zone, [10.0, 0.0], None));
+    objs.push(tpl(36.0, 32.0, TemplateShape::Line { width: 1.0 }, TemplateKind::Ward, [8.0, -2.0], None));
+    objs.push(Object::new(Layer::Objects, 6.0, 34.0, 1.0, 1.0, Kind::Measure { points: [[-4.0, 0.0], [8.0, -3.0]] }));
+    objs.push(Object::new(Layer::Objects, 52.0, 32.0, 1.0, 1.0, Kind::Path { points: vec![[-4.0, 3.0], [-1.0, -3.0], [4.0, -2.0], [6.0, 3.0]], color: Rgba::TRANSPARENT }));
+    {
+        let gm = h.app.gm.as_mut().unwrap();
+        let id = gm.battle.open.unwrap();
+        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
+        for o in objs {
+            s.apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap();
+        }
+    }
+    h.frames(2);
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 22.0;
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [32.0, 18.0];
+    h.frames(3);
+    assert!(h.find_where(|t| t.contains("FRAGMENTATION 18P")).is_some(), "the blast's label: {:?}", h.on_screen());
+    h.shot("dark-battle-tactical");
+    h.set_kind(ThemeKind::Light);
+    h.frames(3);
+    h.shot("light-battle-tactical");
 }

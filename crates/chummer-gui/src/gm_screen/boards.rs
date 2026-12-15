@@ -430,20 +430,25 @@ impl GmScreen {
         ui.horizontal(|ui| {
         ui.menu_button(format!("{} {}", icons::USER_CIRCLE_PLUS, lang.tr("Token")), |ui| {
             for m in &self.campaign.members {
-                let color = match m.kind {
-                    MemberKind::Player => Rgba::rgb(70, 130, 230),
-                    MemberKind::Npc => Rgba::rgb(220, 170, 60),
-                    MemberKind::Enemy => Rgba::rgb(210, 60, 60),
-                    MemberKind::Critter | MemberKind::Spirit => Rgba::rgb(150, 90, 210),
-                    MemberKind::Drone => Rgba::rgb(130, 140, 150),
-                    MemberKind::Other(_) => Rgba::rgb(120, 120, 120),
+                use chummer_core::campaign::scene::{Domain, Icon, Side};
+                // Side by colour, domain by frame, the icon what it is.
+                let (side, domain, icon) = match m.kind {
+                    MemberKind::Player => (Side::Friend, Domain::Ground, Icon::Contact),
+                    MemberKind::Npc => (Side::Neutral, Domain::Ground, Icon::Contact),
+                    MemberKind::Enemy => (Side::Hostile, Domain::Ground, Icon::Armed),
+                    MemberKind::Critter => (Side::Hostile, Domain::Ground, Icon::Critter),
+                    MemberKind::Spirit => (Side::Friend, Domain::Astral, Icon::Spirit),
+                    MemberKind::Drone => (Side::Friend, Domain::Ground, Icon::Drone),
+                    MemberKind::Other(_) => (Side::Unknown, Domain::Ground, Icon::Contact),
                 };
+                let sc = crate::canvas::tactical::side_color(side);
+                let color = Rgba::rgb(sc.r(), sc.g(), sc.b());
                 let on_map = s.objects.iter().any(|o| matches!(&o.kind, Kind::Token { member: Some(x), .. } if *x == m.id.to_string()));
                 let label = if on_map { format!("{}  ·  {}", m.name, lang.tr("on the map")) } else { m.name.clone() };
                 if ui.button(label).clicked() {
                     ui.close();
                     let c = snap(cam_center);
-                    let mut o = Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: m.name.clone(), color, image: None, member: Some(m.id.to_string()) });
+                    let mut o = Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: m.name.clone(), color, image: None, member: Some(m.id.to_string()), side, domain, icon });
                     // The GM's own until shown: enemies start hidden.
                     o.hidden = matches!(m.kind, MemberKind::Enemy);
                     add = Some(o);
@@ -453,7 +458,7 @@ impl GmScreen {
             if ui.button(lang.tr("A plain token")).clicked() {
                 ui.close();
                 let c = snap(cam_center);
-                add = Some(Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: lang.tr("Token"), color: Rgba::rgb(120, 120, 120), image: None, member: None }));
+                add = Some(Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: lang.tr("Token"), color: Rgba::rgb(255, 210, 63), image: None, member: None, side: Default::default(), domain: Default::default(), icon: Default::default() }));
             }
         });
         if widgets::button(ui, Some(icons::IMAGE), &lang.tr("Map picture…"), Look::Ghost, 24.0).on_hover_text(lang.tr("A picture under everything, at 50 px a square; locked, so tokens move over it")).clicked() {

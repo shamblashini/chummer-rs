@@ -10,6 +10,7 @@ pub mod camera;
 pub mod draw;
 pub mod images;
 pub mod remote;
+pub mod tactical;
 
 use chummer_core::campaign::scene::{Author, Kind, Layer, Meta, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind, Visibility};
 use chummer_core::lang::Language;
@@ -515,7 +516,7 @@ impl Canvas {
                     Tool::Blast if editable && self.armed.is_some() => {
                         let b = self.armed.take().expect("armed");
                         let r = b.reach();
-                        let obj = Object::new(Layer::Objects, w[0], w[1], 2.0 * r, 2.0 * r, Kind::Template { shape: chummer_core::campaign::scene::TemplateShape::Circle, points: [[0.0, 0.0], [r, 0.0]], color: Rgba::TRANSPARENT, blast: Some(b) });
+                        let obj = Object::new(Layer::Objects, w[0], w[1], 2.0 * r, 2.0 * r, Kind::Template { shape: chummer_core::campaign::scene::TemplateShape::Circle, points: [[0.0, 0.0], [r, 0.0]], color: Rgba::TRANSPARENT, blast: Some(b), kind: chummer_core::campaign::scene::TemplateKind::Blast, label: String::new() });
                         let id = obj.id;
                         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
                             self.selection = vec![id];
@@ -597,7 +598,9 @@ impl Canvas {
         // ----- paint -----
         let painter = ui.painter_at(view);
         if !self.plain {
-            painter.rect_filled(view, 0.0, ws.ground);
+            // Battle maps: the map style's dark ground, whatever the theme.
+            let ground = if scene.kind == SceneKind::Battle { tactical::rgb(chummer_map::style::INK) } else { ws.ground };
+            painter.rect_filled(view, 0.0, ground);
         }
         underlay(&painter, &self.cam, view);
         match scene.kind {
@@ -620,7 +623,7 @@ impl Canvas {
         };
         let editing = self.editing.as_ref().map(|e| e.id);
         {
-            let mut cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
+            let mut cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq, lang };
             let order = scene.drawing_order();
             let split = order.iter().position(|o| o.layer != Layer::Map).unwrap_or(order.len());
             for (n, o) in order.iter().enumerate() {
@@ -683,8 +686,9 @@ impl Canvas {
                     Tool::Cone => chummer_core::campaign::scene::TemplateShape::Cone { angle: 45.0 },
                     _ => chummer_core::campaign::scene::TemplateShape::Line { width: scene.grid.size.max(0.5) },
                 };
-                let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
-                draw::template(&cx, [0.0, 0.0], shape, &[*start, *now], draw::TEMPLATE);
+                let kind = default_kind(shape);
+                let t = tactical::TemplateDraw { kind, shape, a: *start, b: *now, color: tactical::template_color(kind, None), label: &lang.tr(kind.noun()).to_uppercase(), faint: false };
+                tactical::template(&painter, &self.cam, view, &t);
             }
             Some(Drag::Create { tool, start, now }) => {
                 let a = self.cam.to_screen(view, *start);
@@ -705,7 +709,7 @@ impl Canvas {
                     _ => {}
                 }
             }
-            Some(Drag::Ruler { start, now }) => draw::measure(&painter, &self.cam, view, sq, *start, *now, false),
+            Some(Drag::Ruler { start, now }) => tactical::ruler(&painter, &self.cam, view, &[*start, *now], sq, false),
             Some(Drag::Fog { reveal, start, now }) => {
                 let r = Rect::from_two_pos(self.cam.to_screen(view, *start), self.cam.to_screen(view, *now));
                 let c = if *reveal { ws.success } else { ws.error };
@@ -720,7 +724,7 @@ impl Canvas {
         // A measurement begun with a click: to the pointer, until the
         // next click leaves it on the map.
         if let (None, Some(a), Some(h)) = (&self.drag, self.measuring, hover) {
-            draw::measure(&painter, &self.cam, view, sq, a, self.cam.to_world(view, h), false);
+            tactical::ruler(&painter, &self.cam, view, &[a, self.cam.to_world(view, h)], sq, false);
         }
         // A weapon's range around its token.
         if let Some((tid, wi)) = self.rings {
@@ -730,7 +734,7 @@ impl Canvas {
             });
             match found {
                 Some((c, w)) => {
-                    let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
+                    let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq, lang };
                     draw::range_rings(&cx, c, &w.name, &w.bands);
                 }
                 None => self.rings = None,
@@ -742,8 +746,7 @@ impl Canvas {
             if let Some(p) = hover {
                 pts.push(self.cam.to_world(view, p));
             }
-            let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
-            draw::route(&cx, [0.0, 0.0], &pts, ws.accent);
+            tactical::waypoints(&painter, &self.cam, view, &pts, tactical::rgb(chummer_map::style::AMBER));
         }
         // Pings: rings that grow and fade, and who.
         let mut live = false;
@@ -918,7 +921,7 @@ impl Canvas {
                             chummer_core::campaign::scene::TemplateShape::Circle => (start, 2.0 * r, 2.0 * r),
                             _ => ([(start[0] + e[0]) / 2.0, (start[1] + e[1]) / 2.0], (e[0] - start[0]).abs().max(r * 0.8), (e[1] - start[1]).abs().max(r * 0.8)),
                         };
-                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT, blast: None });
+                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT, blast: None, kind: default_kind(shape), label: String::new() });
                         if who == Author::Gm {
                             o.layer = Layer::Objects;
                         }
@@ -1496,6 +1499,89 @@ impl Canvas {
                             }
                         }
                     }
+                    // Tokens: side (the colour), domain (the frame), what it is (the icon).
+                    if objs.iter().all(|o| matches!(o.kind, Kind::Token { .. })) {
+                        use chummer_core::campaign::scene::{Domain, Icon, Side};
+                        let first = |f: &dyn Fn(&Kind) -> Option<String>| objs.iter().filter_map(|o| f(&o.kind)).next().unwrap_or_default();
+                        for sd in Side::ALL {
+                            let on = objs.iter().all(|o| matches!(o.kind, Kind::Token { side, .. } if side == sd));
+                            if swatch(ui, tactical::side_color(sd), on).on_hover_text(lang.tr(sd.noun())).clicked() {
+                                let c = tactical::side_color(sd);
+                                changes = objs.iter().cloned().map(|mut o| {
+                                    if let Kind::Token { side, color, .. } = &mut o.kind {
+                                        *side = sd;
+                                        *color = Rgba::rgb(c.r(), c.g(), c.b());
+                                    }
+                                    o
+                                }).collect();
+                            }
+                        }
+                        let dom = first(&|k| if let Kind::Token { domain, .. } = k { Some(lang.tr(domain.noun())) } else { None });
+                        ui.menu_button(dom, |ui| {
+                            for d in Domain::ALL {
+                                if ui.button(lang.tr(d.noun())).clicked() {
+                                    ui.close();
+                                    changes = objs.iter().cloned().map(|mut o| {
+                                        if let Kind::Token { domain, .. } = &mut o.kind {
+                                            *domain = d;
+                                        }
+                                        o
+                                    }).collect();
+                                }
+                            }
+                        }).response.on_hover_text(lang.tr("Where it is: the frame (air open at the bottom, astral dashed, Matrix dotted)"));
+                        let ic = first(&|k| if let Kind::Token { icon, .. } = k { Some(lang.tr(icon.noun())) } else { None });
+                        ui.menu_button(ic, |ui| {
+                            for i in Icon::ALL {
+                                if ui.button(lang.tr(i.noun())).clicked() {
+                                    ui.close();
+                                    changes = objs.iter().cloned().map(|mut o| {
+                                        if let Kind::Token { icon, .. } = &mut o.kind {
+                                            *icon = i;
+                                        }
+                                        o
+                                    }).collect();
+                                }
+                            }
+                        }).response.on_hover_text(lang.tr("What it is: the icon in its frame"));
+                        widgets::divider(ui, Some(20.0));
+                    }
+                    // A template: what it is (its colour, stripes when it hurts) and its label.
+                    if let [o] = &objs[..] {
+                        if let Kind::Template { shape, kind, label, .. } = &o.kind {
+                            let kinds = chummer_core::campaign::scene::TemplateKind::for_shape(*shape);
+                            let cur = *kind;
+                            ui.menu_button(lang.tr(cur.noun()), |ui| {
+                                for k in kinds {
+                                    if ui.add(egui::Button::new(egui::RichText::new(lang.tr(k.noun())).color(tactical::template_color(*k, None))).selected(*k == cur)).clicked() {
+                                        ui.close();
+                                        let mut n = o.clone();
+                                        if let Kind::Template { kind, .. } = &mut n.kind {
+                                            *kind = *k;
+                                        }
+                                        changes = vec![n];
+                                    }
+                                }
+                            }).response.on_hover_text(lang.tr("What it is: its colour, and stripes when it does damage"));
+                            let id = ui.id().with(("template_label", o.id));
+                            let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| label.clone());
+                            let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text(lang.tr("Label")).desired_width(130.0));
+                            if r.changed() {
+                                ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                            }
+                            if r.lost_focus() {
+                                ui.data_mut(|d| d.remove::<String>(id));
+                                if text != *label {
+                                    let mut n = o.clone();
+                                    if let Kind::Template { label, .. } = &mut n.kind {
+                                        *label = text.trim().to_owned();
+                                    }
+                                    changes = vec![n];
+                                }
+                            }
+                            widgets::divider(ui, Some(20.0));
+                        }
+                    }
                     if scene.kind == SceneKind::Battle {
                         // The plan step these belong to.
                         let step = objs[0].step;
@@ -1670,11 +1756,21 @@ impl Canvas {
     }
 }
 
-/// The grid's colour: the default (and transparent) follow the theme, so
-/// the lines show on light and dark alike.
-fn grid_color(c: Rgba, ws: &theme::WsPalette) -> Color32 {
+/// The kind a template tool makes: a blast, a shotgun's cone, a zone.
+fn default_kind(shape: chummer_core::campaign::scene::TemplateShape) -> chummer_core::campaign::scene::TemplateKind {
+    use chummer_core::campaign::scene::{TemplateKind, TemplateShape};
+    match shape {
+        TemplateShape::Circle => TemplateKind::Blast,
+        TemplateShape::Cone { .. } => TemplateKind::Cone,
+        TemplateShape::Line { .. } => TemplateKind::Zone,
+    }
+}
+
+/// The grid's colour: the map style's cyan (half strength: every fifth
+/// line is full), unless the scene sets its own.
+fn grid_color(c: Rgba, _ws: &theme::WsPalette) -> Color32 {
     if c.0[3] == 0 || c == chummer_core::campaign::scene::Grid::default().color {
-        ws.text.gamma_multiply(0.22)
+        tactical::rgba(chummer_map::style::CYAN, 0.5)
     } else {
         draw::color(c)
     }

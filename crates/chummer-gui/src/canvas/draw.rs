@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use chummer_core::campaign::scene::{Kind, Object, Rgba, Scene, ShapeKind, TemplateShape};
+use chummer_core::campaign::scene::{Kind, Object, Rgba, Scene, ShapeKind};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 use super::camera::Camera;
@@ -48,6 +48,7 @@ pub struct Cx<'a> {
     pub unit: f64,
     /// A battle map's square, for measurements' square counts.
     pub grid: Option<f64>,
+    pub lang: &'a chummer_core::lang::Language,
 }
 
 /// The text size on screen: in half points (galleys are cached per size).
@@ -72,8 +73,6 @@ pub struct TokenInfo {
     pub acting: bool,
 }
 
-/// The colour templates take when none is set.
-pub const TEMPLATE: Color32 = Color32::from_rgb(240, 140, 60);
 
 /// Paint `o`, moved by `offset` (a drag not yet made).
 pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info: Option<&TokenInfo>) {
@@ -155,7 +154,7 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
         Kind::Template { .. } | Kind::Path { .. } => {}
         Kind::Measure { points } => {
             let at = |p: [f64; 2]| [o.x + offset[0] + p[0], o.y + offset[1] + p[1]];
-            measure(cx.painter, &cx.cam, cx.view, cx.grid, at(points[0]), at(points[1]), o.hidden);
+            super::tactical::ruler(cx.painter, &cx.cam, cx.view, &[at(points[0]), at(points[1])], cx.grid, o.hidden);
         }
         Kind::Pin { label, color: c } => {
             // A marker standing on the point, and its label.
@@ -172,45 +171,38 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
                 cx.painter.galley(at, g, Color32::WHITE);
             }
         }
-        Kind::Token { label, color: c, image, .. } => {
-            let rad = r.width().min(r.height()) / 2.0;
-            let ring = (rad * 0.12).clamp(1.5, 4.0);
-            cx.painter.circle_filled(center, rad, fade(color(*c)));
-            let mut drew = false;
-            if let Some(img) = image {
-                if let Shown::Ready(tiles) = cx.images.get(cx.ctx, img) {
-                    if let [(t, _)] = &tiles.0[..] {
-                        circle_image(cx.painter, t.id(), center, rad - ring, fade(Color32::WHITE));
-                        drew = true;
-                    }
-                }
-            }
-            if !drew && rad > 8.0 {
-                let initials: String = label.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
-                cx.painter.text(center, egui::Align2::CENTER_CENTER, initials, FontId::proportional((rad * 0.8).min(40.0)), Color32::WHITE);
-            }
-            let ring_color = if info.is_some_and(|i| i.acting) { cx.ws.success } else { Color32::from_black_alpha(140) };
-            cx.painter.circle_stroke(center, rad, Stroke::new(if info.is_some_and(|i| i.acting) { ring * 1.8 } else { ring }, fade(ring_color)));
+        Kind::Token { label, side, domain, icon, .. } => {
+            // The tactical symbol, one square wide.
+            let cell = r.width().max(r.height()) / 0.92;
+            let frame = super::tactical::symbol(cx.painter, center, cell, *side, *domain, *icon, label, o.hidden);
             if let Some(i) = info {
-                token_bars(cx, center, rad, i);
-            }
-            if rad > 6.0 && !label.is_empty() {
-                let g = galley(cx.painter, label, 12.0, cx.ws.text, 200.0);
-                let at = Pos2::new(center.x - g.size().x / 2.0, center.y + rad + 3.0);
-                cx.painter.rect_filled(Rect::from_min_size(at, g.size()).expand(2.0), 3.0, cx.ws.chrome.gamma_multiply(0.85));
-                cx.painter.galley(at, g, cx.ws.text);
+                if i.acting {
+                    // Its turn: a light outline (not a side's colour).
+                    cx.painter.rect_stroke(frame.expand(cell * 0.08), 3.0, Stroke::new(2.0_f32, super::tactical::rgb(chummer_map::style::TEXT)), StrokeKind::Outside);
+                }
+                token_bars(cx, frame, i);
             }
         }
     }
-    if let Kind::Template { shape, points, color: c, blast } = &o.kind {
-        let col = if c.0[3] == 0 { TEMPLATE } else { color(*c) };
-        match blast {
-            Some(b) => blast_rings(cx, [o.x + offset[0] + points[0][0], o.y + offset[1] + points[0][1]], b, col),
-            None => template(cx, [o.x + offset[0], o.y + offset[1]], *shape, points, col),
-        }
+    if let Kind::Template { shape, points, color: c, blast, kind, label } = &o.kind {
+        let kind = if blast.is_some() && *kind == chummer_core::campaign::scene::TemplateKind::Area { chummer_core::campaign::scene::TemplateKind::Blast } else { *kind };
+        let base = [o.x + offset[0], o.y + offset[1]];
+        let text = super::tactical::template_label(kind, label, blast.as_ref(), cx.lang);
+        let t = super::tactical::TemplateDraw {
+            kind,
+            shape: *shape,
+            a: [base[0] + points[0][0], base[1] + points[0][1]],
+            b: [base[0] + points[1][0], base[1] + points[1][1]],
+            color: super::tactical::template_color(kind, (c.0[3] > 0).then(|| color(*c))),
+            label: &text,
+            faint: o.hidden,
+        };
+        super::tactical::template(cx.painter, &cx.cam, cx.view, &t);
     }
     if let Kind::Path { points, color: c } = &o.kind {
-        route(cx, [o.x + offset[0], o.y + offset[1]], points, if c.0[3] == 0 { cx.ws.accent } else { color(*c) });
+        let pts: Vec<[f64; 2]> = points.iter().map(|p| [o.x + offset[0] + p[0], o.y + offset[1] + p[1]]).collect();
+        let col = if c.0[3] == 0 { super::tactical::rgb(chummer_map::style::AMBER) } else { color(*c) };
+        super::tactical::waypoints(cx.painter, &cx.cam, cx.view, &pts, fade(col));
     }
     if o.hidden {
         hidden_mark(cx, o, r, center);
@@ -220,7 +212,8 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
 /// What marks an object the players do not see (only the GM is sent
 /// it): a dashed outline and a badge with a crossed-out eye.
 fn hidden_mark(cx: &Cx<'_>, o: &Object, r: Rect, center: Pos2) {
-    let col = cx.ws.warning;
+    // Light, not a side's colour.
+    let col = super::tactical::rgb(chummer_map::style::TEXT);
     let dash = |a: Pos2, b: Pos2| cx.painter.add(Shape::dashed_line(&[a, b], Stroke::new(1.5_f32, col), 5.0, 4.0));
     let badge_at = match &o.kind {
         Kind::Token { .. } => {
@@ -281,21 +274,6 @@ pub fn arrow_head(p: &Painter, from: Pos2, to: Pos2, width: f32, color: Color32)
     p.add(Shape::convex_polygon(vec![to + d * (width * 0.5), base + n * len * 0.5, base - n * len * 0.5], color, Stroke::NONE));
 }
 
-/// A texture drawn as a disc.
-fn circle_image(p: &Painter, tex: egui::TextureId, c: Pos2, r: f32, tint: Color32) {
-    let n = 40;
-    let mut m = egui::Mesh::with_texture(tex);
-    m.vertices.push(egui::epaint::Vertex { pos: c, uv: Pos2::new(0.5, 0.5), color: tint });
-    for i in 0..=n {
-        let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        let (s, co) = a.sin_cos();
-        m.vertices.push(egui::epaint::Vertex { pos: c + Vec2::new(co, s) * r, uv: Pos2::new(0.5 + co * 0.5, 0.5 + s * 0.5), color: tint });
-    }
-    for i in 1..=n as u32 {
-        m.indices.extend([0, i, i + 1]);
-    }
-    p.add(Shape::mesh(m));
-}
 
 /// A dotted background (a board) or grid lines (a battle map), only where
 /// the spacing is wide enough to read.
@@ -318,7 +296,8 @@ pub fn dots(p: &Painter, cam: &Camera, view: Rect, step: f64, color: Color32) {
     }
 }
 
-/// Square grid lines, `size` world units apart from `origin`.
+/// Square grid lines, `size` world units apart from `origin`: thin, every
+/// fifth stronger (the map style's 5 m grid with 25 m blocks).
 pub fn grid_lines(p: &Painter, cam: &Camera, view: Rect, size: f64, origin: [f64; 2], color: Color32) {
     if cam.len(size) < 6.0 {
         return;
@@ -328,85 +307,43 @@ pub fn grid_lines(p: &Painter, cam: &Camera, view: Rect, size: f64, origin: [f64
     let x1 = ((v[2] - origin[0]) / size).ceil() as i64;
     let y0 = ((v[1] - origin[1]) / size).floor() as i64;
     let y1 = ((v[3] - origin[1]) / size).ceil() as i64;
-    let st = Stroke::new(1.0_f32, color);
+    let thin = Stroke::new(1.0_f32, color.gamma_multiply(0.35));
+    let thick = Stroke::new(1.2_f32, color.gamma_multiply(0.8));
     for gx in x0..=x1 {
         let x = cam.to_screen(view, [origin[0] + gx as f64 * size, 0.0]).x;
-        p.line_segment([Pos2::new(x, view.top()), Pos2::new(x, view.bottom())], st);
+        p.line_segment([Pos2::new(x, view.top()), Pos2::new(x, view.bottom())], if gx % 5 == 0 { thick } else { thin });
     }
     for gy in y0..=y1 {
         let y = cam.to_screen(view, [0.0, origin[1] + gy as f64 * size]).y;
-        p.line_segment([Pos2::new(view.left(), y), Pos2::new(view.right(), y)], st);
+        p.line_segment([Pos2::new(view.left(), y), Pos2::new(view.right(), y)], if gy % 5 == 0 { thick } else { thin });
     }
 }
 
-/// Condition bars over a token, and its initiative score.
-fn token_bars(cx: &Cx<'_>, center: Pos2, rad: f32, i: &TokenInfo) {
-    if rad < 7.0 {
+/// Condition bars over a token's frame, and its initiative score.
+fn token_bars(cx: &Cx<'_>, frame: Rect, i: &TokenInfo) {
+    if frame.width() < 14.0 {
         return;
     }
-    let w = (rad * 1.8).max(18.0);
-    let h = (rad * 0.16).clamp(2.5, 5.0);
-    let mut y = center.y - rad - h * 2.0 - 4.0;
+    let w = frame.width();
+    let h = (frame.height() * 0.1).clamp(2.5, 5.0);
+    let mut y = frame.top() - h * 2.0 - 5.0;
     for ((filled, boxes), col) in [(i.physical, cx.ws.physical), (i.stun, cx.ws.stun)] {
         if boxes <= 0 {
             continue;
         }
-        let r = Rect::from_min_size(Pos2::new(center.x - w / 2.0, y), Vec2::new(w, h));
-        cx.painter.rect_filled(r.expand(1.0), 2.0, Color32::from_black_alpha(160));
+        let r = Rect::from_min_size(Pos2::new(frame.left(), y), Vec2::new(w, h));
+        cx.painter.rect_filled(r.expand(1.0), 1.0, super::tactical::rgb(chummer_map::style::BG));
         let left = 1.0 - (filled.clamp(0, boxes) as f32 / boxes as f32);
-        cx.painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(w * left, h)), 1.0, col);
+        cx.painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(w * left, h)), 0.0, col);
         y += h + 2.0;
     }
     if let Some(n) = i.initiative {
-        let at = center + Vec2::new(rad * 0.75, rad * 0.75);
-        let col = if i.acting { cx.ws.success } else { cx.ws.chrome };
-        cx.painter.circle_filled(at, 9.0, col);
-        cx.painter.text(at, egui::Align2::CENTER_CENTER, n.to_string(), FontId::monospace(10.0), if i.acting { Color32::BLACK } else { cx.ws.text });
+        let at = frame.right_bottom() + Vec2::new(-2.0, 2.0);
+        let text = super::tactical::rgb(chummer_map::style::TEXT);
+        cx.painter.circle_filled(at, 9.0, super::tactical::rgb(chummer_map::style::INK));
+        cx.painter.circle_stroke(at, 9.0, Stroke::new(if i.acting { 2.0_f32 } else { 1.0 }, text));
+        cx.painter.text(at, egui::Align2::CENTER_CENTER, n.to_string(), FontId::monospace(10.0), text);
     }
-}
-
-/// An area of effect, with its size in metres.
-pub fn template(cx: &Cx<'_>, c: [f64; 2], shape: TemplateShape, points: &[[f64; 2]; 2], col: Color32) {
-    let a = [c[0] + points[0][0], c[1] + points[0][1]];
-    let b = [c[0] + points[1][0], c[1] + points[1][1]];
-    let (sa, sb) = (cx.cam.to_screen(cx.view, a), cx.cam.to_screen(cx.view, b));
-    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-    let fill = col.gamma_multiply(0.2);
-    let st = Stroke::new(2.0_f32, col);
-    let label = match shape {
-        TemplateShape::Circle => {
-            let r = cx.cam.len(len);
-            cx.painter.circle_filled(sa, r, fill);
-            cx.painter.circle_stroke(sa, r, st);
-            cx.painter.line_segment([sa, sb], Stroke::new(1.0_f32, col.gamma_multiply(0.7)));
-            format!("r {}", metres(len))
-        }
-        TemplateShape::Cone { angle } => {
-            let dir = (b[1] - a[1]).atan2(b[0] - a[0]);
-            let half = angle.to_radians() / 2.0;
-            let n = 24;
-            let mut pts = vec![sa];
-            for k in 0..=n {
-                let t = dir - half + (2.0 * half) * k as f64 / n as f64;
-                pts.push(cx.cam.to_screen(cx.view, [a[0] + len * t.cos(), a[1] + len * t.sin()]));
-            }
-            cx.painter.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
-            pts.push(sa);
-            cx.painter.add(Shape::line(pts, st));
-            format!("{} · {}°", metres(len), angle.round())
-        }
-        TemplateShape::Line { width } => {
-            let d = (sb - sa).normalized();
-            let n = Vec2::new(-d.y, d.x) * (cx.cam.len(width) / 2.0);
-            let quad = vec![sa + n, sb + n, sb - n, sa - n];
-            cx.painter.add(Shape::convex_polygon(quad, fill, st));
-            format!("{} × {}", metres(len), metres(width))
-        }
-    };
-    let g = galley(cx.painter, &label, 12.0, Color32::WHITE, 300.0);
-    let at = keep_in(cx.view, sb + Vec2::new(8.0, -8.0 - g.size().y), g.size(), 6.0);
-    cx.painter.rect_filled(Rect::from_min_size(at, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
-    cx.painter.galley(at, g, Color32::WHITE);
 }
 
 /// Where a label of `size` goes so it stays inside `view` (by `margin`).
@@ -522,73 +459,12 @@ pub fn fog(cx: &Cx<'_>, cache: &mut Option<FogTexture>, scene: &Scene, gm: bool)
     }
 }
 
-/// A blast: rings where the Damage Value drops, labelled, and its reach.
-pub fn blast_rings(cx: &Cx<'_>, c: [f64; 2], b: &chummer_core::campaign::scene::Blast, col: Color32) {
-    let at = cx.cam.to_screen(cx.view, c);
-    let reach = b.reach();
-    cx.painter.circle_filled(at, cx.cam.len(reach), col.gamma_multiply(0.12));
-    // A ring a metre (or more, when they would crowd) apart.
-    let step = if b.radius.is_some() { reach.max(0.1) } else { ((reach / 12.0).ceil()).max(1.0) };
-    let mut d = step;
-    let mut n = 0;
-    while d <= reach + 1e-6 && n < 40 {
-        let r = cx.cam.len(d);
-        let fade = 1.0 - (d / reach.max(0.1)) as f32 * 0.6;
-        cx.painter.circle_stroke(at, r, Stroke::new(1.5_f32, col.gamma_multiply(fade)));
-        if r > 14.0 {
-            let dv = b.dv_at(d - 0.5 * step.min(1.0));
-            let p = at + Vec2::new(r * 0.707, -r * 0.707);
-            let g = galley(cx.painter, &format!("{dv}{}", b.kind.chars().next().unwrap_or('P')), 10.5, Color32::WHITE, 80.0);
-            cx.painter.rect_filled(Rect::from_center_size(p, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(160));
-            cx.painter.galley(p - g.size() / 2.0, g, Color32::WHITE);
-        }
-        d += step;
-        n += 1;
-    }
-    cx.painter.circle_filled(at, 4.0, col);
-    let label = format!("{} · {}{} · {}", b.name, b.dv, b.kind, metres(reach));
-    let g = galley(cx.painter, &label, 12.0, Color32::WHITE, 320.0);
-    let p = keep_in(cx.view, at + Vec2::new(10.0, 8.0), g.size(), 6.0);
-    cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(180));
-    cx.painter.galley(p, g, Color32::WHITE);
-}
-
-/// A route: its legs, numbered waypoints, each leg's length and the total.
-pub fn route(cx: &Cx<'_>, c: [f64; 2], points: &[[f64; 2]], col: Color32) {
-    let pts: Vec<Pos2> = points.iter().map(|p| cx.cam.to_screen(cx.view, [c[0] + p[0], c[1] + p[1]])).collect();
-    if pts.len() < 2 {
-        return;
-    }
-    cx.painter.add(Shape::line(pts.clone(), Stroke::new(4.0_f32, Color32::from_black_alpha(120))));
-    cx.painter.add(Shape::dashed_line(&pts, Stroke::new(2.5_f32, col), 10.0, 6.0));
-    let mut total = 0.0;
-    for (i, w) in points.windows(2).enumerate() {
-        let d = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
-        total += d;
-        let mid = pts[i] + (pts[i + 1] - pts[i]) / 2.0;
-        if (pts[i + 1] - pts[i]).length() > 50.0 {
-            let g = galley(cx.painter, &metres(d), 10.5, Color32::WHITE, 120.0);
-            cx.painter.rect_filled(Rect::from_center_size(mid, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(150));
-            cx.painter.galley(mid - g.size() / 2.0, g, Color32::WHITE);
-        }
-    }
-    arrow_head(cx.painter, pts[pts.len() - 2], pts[pts.len() - 1], 2.5, col);
-    for (n, p) in pts.iter().enumerate() {
-        cx.painter.circle_filled(*p, 8.0, col);
-        cx.painter.text(*p, egui::Align2::CENTER_CENTER, (n + 1).to_string(), FontId::monospace(9.5), Color32::BLACK);
-    }
-    let last = *pts.last().expect("two or more");
-    let g = galley(cx.painter, &format!("{} total", metres(total)), 11.5, Color32::WHITE, 200.0);
-    let p = keep_in(cx.view, last + Vec2::new(12.0, 6.0), g.size(), 6.0);
-    cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(180));
-    cx.painter.galley(p, g, Color32::WHITE);
-}
-
 /// Range rings around a token: each band's reach and its dice modifier.
 pub fn range_rings(cx: &Cx<'_>, c: [f64; 2], name: &str, bands: &[f64; 4]) {
     let at = cx.cam.to_screen(cx.view, c);
     let names = [("Short", "0"), ("Medium", "-1"), ("Long", "-3"), ("Extreme", "-6")];
-    let cols = [Color32::from_rgb(110, 210, 130), Color32::from_rgb(230, 210, 90), Color32::from_rgb(240, 150, 70), Color32::from_rgb(230, 80, 80)];
+    use chummer_map::style as st;
+    let cols = [st::GREEN, st::GOLD, st::AMBER, st::RED].map(super::tactical::rgb);
     for (i, m) in bands.iter().enumerate().rev() {
         if *m <= 0.0 {
             continue;
@@ -606,27 +482,4 @@ pub fn range_rings(cx: &Cx<'_>, c: [f64; 2], name: &str, bands: &[f64; 4]) {
     let p = keep_in(cx.view, at + Vec2::new(-g.size().x / 2.0, 28.0), g.size(), 6.0);
     cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
     cx.painter.galley(p, g, Color32::WHITE);
-}
-
-/// A measurement: the line, its length in metres and, on a battle map
-/// (`grid` its square), in squares. `faint`: one hidden from the players.
-pub fn measure(p: &Painter, cam: &Camera, view: Rect, grid: Option<f64>, a: [f64; 2], b: [f64; 2], faint: bool) {
-    let (sa, sb) = (cam.to_screen(view, a), cam.to_screen(view, b));
-    let k = if faint { 0.45 } else { 1.0 };
-    let col = Color32::from_rgb(255, 220, 90).gamma_multiply(k);
-    p.line_segment([sa, sb], Stroke::new(2.5_f32, Color32::from_black_alpha(160).gamma_multiply(k)));
-    p.line_segment([sa, sb], Stroke::new(1.5_f32, col));
-    p.circle_filled(sa, 3.5, col);
-    p.circle_filled(sb, 3.5, col);
-    let d = (b[0] - a[0]).hypot(b[1] - a[1]);
-    let mut text = metres(d);
-    if let Some(s) = grid.filter(|s| *s > 0.0) {
-        // Squares the way the table counts them: the longer side.
-        let n = ((b[0] - a[0]).abs() / s).round().max(((b[1] - a[1]).abs() / s).round());
-        text = format!("{text} · {n} sq");
-    }
-    let g = galley(p, &text, 13.0, Color32::WHITE, 300.0);
-    let at = keep_in(view, sb + Vec2::new(10.0, -g.size().y - 6.0), g.size(), 6.0);
-    p.rect_filled(Rect::from_min_size(at, g.size()).expand(4.0), 4.0, Color32::from_black_alpha(190).gamma_multiply(k));
-    p.galley(at, g, Color32::WHITE.gamma_multiply(k));
 }

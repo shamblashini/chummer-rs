@@ -177,8 +177,21 @@ pub enum Kind {
     /// A drawn line or arrow. Points are relative to the centre, in world
     /// units; `w`, `h` are their extent (resizing scales the points).
     Line { points: Vec<[f64; 2]>, color: Rgba, width: f64, arrow: bool },
-    /// A token: a character, NPC, critter or drone.
-    Token { label: String, color: Rgba, image: Option<BlobRef>, member: Option<String> },
+    /// A token: a character, NPC, critter or drone, drawn as a tactical
+    /// symbol: the side is its colour, the domain its frame, the icon what
+    /// it is.
+    Token {
+        label: String,
+        color: Rgba,
+        image: Option<BlobRef>,
+        member: Option<String>,
+        #[serde(default)]
+        side: Side,
+        #[serde(default)]
+        domain: Domain,
+        #[serde(default)]
+        icon: Icon,
+    },
     /// A point of interest: a marker and its label, the same size on
     /// screen at every zoom.
     Pin { label: String, color: Rgba },
@@ -192,6 +205,12 @@ pub enum Kind {
         /// A blast's damage and how it falls off (grenades, rockets).
         #[serde(default)]
         blast: Option<Blast>,
+        /// What it is (its colour, and stripes when it hurts).
+        #[serde(default)]
+        kind: TemplateKind,
+        /// Its label ("STUNBALL F5"); empty: the kind's name.
+        #[serde(default)]
+        label: String,
     },
     /// A planned route: waypoints relative to the centre, drawn with each
     /// leg's length (drones, a run across the roof).
@@ -267,6 +286,176 @@ impl TemplateShape {
     }
 }
 
+/// Whose a token is: shown by its colour only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Side {
+    /// The team, their drones, spirits and contacts.
+    Friend,
+    /// Anyone actively against them.
+    Hostile,
+    /// Bystanders, civilians.
+    Neutral,
+    /// Not identified yet.
+    #[default]
+    Unknown,
+}
+
+impl Side {
+    pub const ALL: [Side; 4] = [Side::Friend, Side::Hostile, Side::Neutral, Side::Unknown];
+
+    /// English; goes through `lang.tr`.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Side::Friend => "Friend",
+            Side::Hostile => "Hostile",
+            Side::Neutral => "Neutral",
+            Side::Unknown => "Unknown",
+        }
+    }
+}
+
+/// Where a token is: shown by its frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Domain {
+    #[default]
+    Ground,
+    /// Flying: the frame is open at the bottom.
+    Air,
+    /// On the astral plane: a dashed frame.
+    Astral,
+    /// In the Matrix: a dotted frame.
+    Matrix,
+}
+
+impl Domain {
+    pub const ALL: [Domain; 4] = [Domain::Ground, Domain::Air, Domain::Astral, Domain::Matrix];
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Domain::Ground => "Ground",
+            Domain::Air => "Air",
+            Domain::Astral => "Astral",
+            Domain::Matrix => "Matrix",
+        }
+    }
+}
+
+/// What a token is: the icon in its frame (none: just a contact).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Icon {
+    #[default]
+    Contact,
+    Armed,
+    Security,
+    Awakened,
+    Decker,
+    Vehicle,
+    Drone,
+    Spirit,
+    Critter,
+}
+
+impl Icon {
+    pub const ALL: [Icon; 9] = [Icon::Contact, Icon::Armed, Icon::Security, Icon::Awakened, Icon::Decker, Icon::Vehicle, Icon::Drone, Icon::Spirit, Icon::Critter];
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Icon::Contact => "Contact",
+            Icon::Armed => "Armed",
+            Icon::Security => "Security",
+            Icon::Awakened => "Awakened",
+            Icon::Decker => "Decker",
+            Icon::Vehicle => "Vehicle",
+            Icon::Drone => "Drone",
+            Icon::Spirit => "Spirit",
+            Icon::Critter => "Critter",
+        }
+    }
+}
+
+/// What an area template is: its colour, and stripes for what hurts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum TemplateKind {
+    /// Any area.
+    #[default]
+    Area,
+    /// Explosives: grenades, rockets (a blast's DV falls off with distance).
+    Blast,
+    /// A missile or drone strike, with its scatter.
+    Strike,
+    /// A spell's area.
+    Spell,
+    /// A sensor's range.
+    Sensor,
+    Smoke,
+    ThermalSmoke,
+    Fire,
+    Gas,
+    /// Matrix noise.
+    Noise,
+    /// A shotgun's spread (a cone).
+    Cone,
+    /// A flamethrower (a cone that burns).
+    Flamer,
+    /// A camera's view (a cone).
+    Camera,
+    /// A kill zone, cordon or minefield (a strip).
+    Zone,
+    /// A ward (a line).
+    Ward,
+    /// A laser tripwire (a line).
+    Laser,
+    /// Monowire (a line).
+    Wire,
+}
+
+impl TemplateKind {
+    /// The kinds a shape can be.
+    pub fn for_shape(shape: TemplateShape) -> &'static [TemplateKind] {
+        use TemplateKind::*;
+        match shape {
+            TemplateShape::Circle => &[Area, Blast, Strike, Spell, Sensor, Smoke, ThermalSmoke, Fire, Gas, Noise],
+            TemplateShape::Cone { .. } => &[Cone, Flamer, Camera],
+            TemplateShape::Line { .. } => &[Zone, Ward, Laser, Wire],
+        }
+    }
+
+    /// English; goes through `lang.tr`.
+    pub fn noun(self) -> &'static str {
+        use TemplateKind::*;
+        match self {
+            Area => "Area",
+            Blast => "Blast",
+            Strike => "Strike",
+            Spell => "Spell",
+            Sensor => "Sensor",
+            Smoke => "Smoke",
+            ThermalSmoke => "Thermal smoke",
+            Fire => "Fire",
+            Gas => "Gas",
+            Noise => "Matrix noise",
+            Cone => "Cone",
+            Flamer => "Flamer",
+            Camera => "Camera",
+            Zone => "Zone",
+            Ward => "Ward",
+            Laser => "Laser",
+            Wire => "Monowire",
+        }
+    }
+
+    /// Does it do damage (drawn with stripes)?
+    pub fn hurts(self) -> bool {
+        use TemplateKind::*;
+        matches!(self, Blast | Strike | Fire | Gas | Flamer | Zone)
+    }
+
+    /// A line, not an area (wards, lasers, monowire).
+    pub fn is_line(self) -> bool {
+        matches!(self, TemplateKind::Ward | TemplateKind::Laser | TemplateKind::Wire)
+    }
+}
+
 /// Fog of war: the grid squares players see; everything else is dark to
 /// them, and what lies wholly in the dark (but the map) is not sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -292,7 +481,7 @@ impl Kind {
             Kind::Line { .. } => "Drawing",
             Kind::Token { .. } => "Token",
             Kind::Template { blast: Some(_), .. } => "Blast",
-            Kind::Template { shape, .. } => shape.noun(),
+            Kind::Template { kind, .. } => kind.noun(),
             Kind::Path { .. } => "Route",
             Kind::Measure { .. } => "Measurement",
             Kind::Pin { .. } => "Pin",
@@ -756,7 +945,7 @@ mod tests {
     fn fog_hides_what_lies_wholly_in_the_dark_from_players() {
         let mut s = Scene::new("Warehouse", SceneKind::Battle);
         s.visibility = Visibility::Players;
-        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None });
+        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed });
         let (near, far) = (token(0.75), token(30.75));
         let map = Object::new(Layer::Map, 0.0, 0.0, 100.0, 100.0, Kind::Image { image: BlobRef { id: crate::blob::BlobId::of(b"map"), width: 1, height: 1 } });
         for o in [&map, &near, &far] {
@@ -804,7 +993,7 @@ mod tests {
     #[test]
     fn scenes_round_trip_through_json() {
         let mut s = Scene::new("Map", SceneKind::Battle);
-        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None }), index: None }, Author::Gm).unwrap();
+        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact }), index: None }, Author::Gm).unwrap();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), s);
     }

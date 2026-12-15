@@ -1,0 +1,504 @@
+//! The battle map's tactical primitives, in the map style (flat, the
+//! colour on the edges, no glow): token symbols (the side is the colour,
+//! the domain the frame, the icon what it is), area templates (one shape,
+//! a radius ruler and a label; stripes when it hurts), rulers and routes.
+//! Sizes are metres, so they fit any grid; text keeps a readable size.
+
+use chummer_core::campaign::scene::{Domain, Icon, Side, TemplateKind, TemplateShape};
+use chummer_map::style::{self as st, Rgb};
+use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+
+use super::camera::Camera;
+
+pub fn rgb(c: Rgb) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+pub fn rgba(c: Rgb, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+/// A side's colour.
+pub fn side_color(s: Side) -> Color32 {
+    rgb(match s {
+        Side::Friend => st::CYAN,
+        Side::Hostile => st::RED,
+        Side::Neutral => st::GREEN,
+        Side::Unknown => st::GOLD,
+    })
+}
+
+/// Text with a halo of the map's background, so it reads on any fill.
+pub fn label(p: &Painter, at: Pos2, align: egui::Align2, text: &str, size: f32, color: Color32, bold: bool) -> Rect {
+    let font = FontId::monospace(size);
+    let bg = rgba(st::BG, color.a() as f32 / 255.0);
+    let r = p.text(at, align, text, font.clone(), Color32::TRANSPARENT);
+    for d in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
+        p.text(at + d, align, text, font.clone(), bg);
+    }
+    // (No fake bold: doubled strokes fill small letters in.)
+    let _ = bold;
+    p.text(at, align, text, font, color);
+    r
+}
+
+/// A stroke `m` metres wide, at least `min` points.
+fn width(cam: &Camera, m: f64, min: f32) -> f32 {
+    cam.len(m).max(min)
+}
+
+/// Text `m` metres tall, kept between 9 and 15 points.
+fn text_px(cam: &Camera, m: f64) -> f32 {
+    cam.len(m).clamp(9.0, 15.0)
+}
+
+// ---------------------------------------------------------------- symbols
+
+/// The frame of a symbol in its unit box (about 1 × 1, centred): closed
+/// for ground, astral and matrix, open at the bottom for air.
+fn frame(domain: Domain) -> (Vec<[f32; 2]>, bool) {
+    match domain {
+        Domain::Air => (vec![[-0.48, 0.3], [-0.48, -0.14], [-0.26, -0.4], [0.26, -0.4], [0.48, -0.14], [0.48, 0.3]], false),
+        _ => (vec![[-0.37, -0.32], [0.37, -0.32], [0.48, -0.21], [0.48, 0.21], [0.37, 0.32], [-0.37, 0.32], [-0.48, 0.21], [-0.48, -0.21]], true),
+    }
+}
+
+/// A token's symbol centred at `c`, one grid square (`cell` points) wide.
+/// Returns the frame's screen rectangle.
+#[allow(clippy::too_many_arguments)]
+pub fn symbol(p: &Painter, c: Pos2, cell: f32, side: Side, domain: Domain, icon: Icon, label_text: &str, faint: bool) -> Rect {
+    let k = if faint { 0.45 } else { 1.0 };
+    let col = side_color(side).gamma_multiply(k);
+    let at = |q: [f32; 2]| c + Vec2::new(q[0], q[1]) * cell;
+    let sw = (0.06 * cell).max(1.3);
+    let (pts, closed) = frame(domain);
+    let screen: Vec<Pos2> = pts.iter().map(|q| at(*q)).collect();
+    // The fill: the side's colour, faint.
+    let fill = col.gamma_multiply(if closed { 0.16 } else { 0.12 });
+    p.add(Shape::convex_polygon(screen.clone(), rgba(st::INK, k), Stroke::NONE));
+    p.add(Shape::convex_polygon(screen.clone(), fill, Stroke::NONE));
+    let mut outline = screen.clone();
+    if closed {
+        outline.push(screen[0]);
+    }
+    let stroke = Stroke::new(sw, col);
+    match domain {
+        Domain::Astral => p.extend(Shape::dashed_line(&outline, stroke, 0.12 * cell, 0.08 * cell)),
+        Domain::Matrix => p.extend(Shape::dashed_line(&outline, stroke, (0.03 * cell).max(1.5), 0.07 * cell)),
+        _ => {
+            p.add(Shape::line(outline, stroke));
+        }
+    }
+    let line = |a: [f32; 2], b: [f32; 2]| p.line_segment([at(a), at(b)], stroke);
+    let poly = |q: &[[f32; 2]], close: bool| {
+        let mut v: Vec<Pos2> = q.iter().map(|x| at(*x)).collect();
+        if close {
+            v.push(v[0]);
+        }
+        p.add(Shape::line(v, stroke));
+    };
+    let ring = |x: f32, y: f32, r: f32| p.circle_stroke(at([x, y]), r * cell, stroke);
+    match icon {
+        Icon::Contact => {}
+        Icon::Armed => {
+            if domain == Domain::Air {
+                line([-0.4, -0.2], [0.4, 0.28]);
+                line([0.4, -0.2], [-0.4, 0.28]);
+            } else {
+                line([-0.42, -0.28], [0.42, 0.28]);
+                line([0.42, -0.28], [-0.42, 0.28]);
+            }
+        }
+        Icon::Security => {
+            // A helmet with a visor slit.
+            let mut dome = vec![[-0.2, 0.16], [-0.2, 0.0]];
+            for i in 0..=8 {
+                let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+                dome.push([0.2 * a.cos(), -0.21 * a.sin().abs() + 0.0]);
+            }
+            dome.push([0.2, 0.16]);
+            poly(&dome, true);
+            poly(&[[-0.2, -0.01], [0.2, -0.01], [0.2, 0.06], [-0.2, 0.06]], true);
+        }
+        Icon::Awakened => poly(&[[0.0, -0.22], [0.04, -0.04], [0.22, 0.0], [0.04, 0.04], [0.0, 0.22], [-0.04, 0.04], [-0.22, 0.0], [-0.04, -0.04]], true),
+        Icon::Decker => {
+            poly(&[[-0.08, -0.13], [-0.21, 0.0], [-0.08, 0.13]], false);
+            poly(&[[0.08, -0.13], [0.21, 0.0], [0.08, 0.13]], false);
+        }
+        Icon::Vehicle => {
+            poly(&[[-0.24, 0.04], [-0.17, -0.1], [0.17, -0.1], [0.24, 0.04]], true);
+            ring(-0.13, 0.13, 0.05);
+            ring(0.13, 0.13, 0.05);
+        }
+        Icon::Drone => {
+            line([-0.15, -0.15], [0.15, 0.15]);
+            line([0.15, -0.15], [-0.15, 0.15]);
+            for (x, y) in [(-0.17, -0.17), (0.17, -0.17), (-0.17, 0.17), (0.17, 0.17)] {
+                ring(x, y, 0.065);
+            }
+        }
+        Icon::Spirit => {
+            let s = 1.15;
+            let flame: Vec<[f32; 2]> = [[0.0, -0.24], [0.08, -0.12], [0.17, 0.0], [0.17, 0.09], [0.11, 0.18], [0.0, 0.21], [-0.11, 0.18], [-0.17, 0.09], [-0.15, -0.02], [-0.06, -0.11], [-0.03, -0.17]].iter().map(|q| [q[0] * s, q[1] * s]).collect();
+            poly(&flame, true);
+            ring(0.0, 0.07, 0.055);
+        }
+        Icon::Critter => {
+            line([-0.18, -0.16], [-0.08, 0.18]);
+            line([-0.04, -0.2], [0.06, 0.16]);
+            line([0.1, -0.16], [0.2, 0.16]);
+        }
+    }
+    let r = Rect::from_min_max(at([-0.48, -0.4]), at([0.48, 0.32]));
+    if !label_text.is_empty() && cell >= 10.0 {
+        label(p, at([0.58, 0.0]), egui::Align2::LEFT_CENTER, label_text, (0.22 * cell).clamp(10.0, 14.0), col, true);
+    }
+    r
+}
+
+// ---------------------------------------------------------------- rulers
+
+/// A straight ruler from `a` (world) along `dir` (a unit vector in the
+/// world) for `len` metres: a tick every metre (or more when they would
+/// crowd), numbered every 1, 2, 5, 10... so numbers never collide, and
+/// `end` at its end.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_ruler(p: &Painter, cam: &Camera, view: Rect, a: [f64; 2], dir: [f64; 2], len: f64, col: Color32, end: Option<&str>) {
+    let to = |m: f64| cam.to_screen(view, [a[0] + dir[0] * m, a[1] + dir[1] * m]);
+    let (sa, sb) = (to(0.0), to(len));
+    p.line_segment([sa, sb], Stroke::new(width(cam, 0.07, 1.2), col));
+    let px_per_m = cam.len(1.0);
+    let every = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0].into_iter().find(|e| px_per_m * *e as f32 >= 5.0).unwrap_or(100.0);
+    let numbers = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0].into_iter().find(|e| px_per_m * *e as f32 >= 26.0 && *e >= every).unwrap_or(500.0);
+    let n = Vec2::new(-(dir[1] as f32), dir[0] as f32);
+    let tick = Stroke::new(width(cam, 0.06, 1.0), col);
+    let small = cam.len(0.2).clamp(3.0, 6.0);
+    let font = text_px(cam, 0.45) - 1.0;
+    let mut m = every;
+    let mut count = 0;
+    while m <= len + 1e-6 && count < 400 {
+        let big = ((m / numbers) - (m / numbers).round()).abs() < 1e-6;
+        let at = to(m);
+        p.line_segment([at, at + n * if big { small * 2.0 } else { small }], tick);
+        if big && m < len - numbers * 0.6 {
+            label(p, at + n * (small * 2.0 + font * 0.8), egui::Align2::CENTER_CENTER, &format!("{m}"), font, col, false);
+        }
+        m += every;
+        count += 1;
+    }
+    if let Some(e) = end {
+        let at = sb + n * (small * 2.0 + font);
+        label(p, at, egui::Align2::CENTER_CENTER, e, font + 1.0, col, true);
+    }
+}
+
+/// A distance: "6 m", "18.4 m", "1.25 km".
+pub fn metres(m: f64) -> String {
+    if m >= 1000.0 {
+        format!("{:.2} km", m / 1000.0)
+    } else if (m - m.round()).abs() < 0.05 && m >= 1.0 {
+        format!("{} m", m.round())
+    } else {
+        format!("{m:.1} m")
+    }
+}
+
+/// A measured path (two or more points, world): the line, a tick every
+/// metre, numbers every 5 m and the total at the end (with squares on a
+/// battle map, `grid` its square).
+pub fn ruler(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], grid: Option<f64>, faint: bool) {
+    if pts.len() < 2 {
+        return;
+    }
+    let k = if faint { 0.45 } else { 1.0 };
+    let col = rgb(st::TEXT).gamma_multiply(k);
+    let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
+    p.add(Shape::line(scr.clone(), Stroke::new(width(cam, 0.08, 1.5), col)));
+    let px_per_m = cam.len(1.0);
+    let every = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0].into_iter().find(|e| px_per_m * *e as f32 >= 5.0).unwrap_or(100.0);
+    let numbers = [5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0].into_iter().find(|e| px_per_m * *e as f32 >= 30.0 && *e >= every).unwrap_or(1000.0);
+    let tick = Stroke::new(width(cam, 0.06, 1.0), col);
+    let small = cam.len(0.2).clamp(3.0, 6.0);
+    let font = text_px(cam, 0.45) - 1.0;
+    let (mut total, mut next) = (0.0, every);
+    let mut count = 0;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if l <= 0.0 {
+            continue;
+        }
+        let u = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+        let n = Vec2::new(-(u[1] as f32), u[0] as f32);
+        while next <= total + l + 1e-9 && count < 600 {
+            let t = next - total;
+            let at = cam.to_screen(view, [a[0] + u[0] * t, a[1] + u[1] * t]);
+            let big = ((next / numbers) - (next / numbers).round()).abs() < 1e-6;
+            p.line_segment([at, at + n * if big { small * 2.0 } else { small }], tick);
+            if big {
+                label(p, at + n * (small * 2.0 + font * 0.8), egui::Align2::CENTER_CENTER, &format!("{next}"), font, col, false);
+            }
+            next += every;
+            count += 1;
+        }
+        total += l;
+    }
+    let last = *scr.last().expect("two or more");
+    p.circle_filled(last, width(cam, 0.2, 3.0), col);
+    let mut text = metres(total);
+    if let (Some(s), [a, .., b]) = (grid.filter(|s| *s > 0.0), pts) {
+        // Squares the way the table counts them (straight: the longer side).
+        let n = if pts.len() == 2 { ((b[0] - a[0]).abs() / s).round().max(((b[1] - a[1]).abs() / s).round()) } else { (total / s).round() };
+        text = format!("{text} · {n} sq");
+    }
+    let at = super::draw::keep_in(view, last + Vec2::new(10.0, -22.0), Vec2::new(text.len() as f32 * (font + 2.0) * 0.62, font + 4.0), 6.0);
+    label(p, at, egui::Align2::LEFT_TOP, &text, font + 2.0, col, true);
+}
+
+/// Waypoints: a dashed path, numbered discs after the start, the total.
+pub fn waypoints(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], col: Color32) {
+    let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
+    if scr.len() < 2 {
+        return;
+    }
+    let sw = width(cam, 0.07, 1.6);
+    p.extend(Shape::dashed_line(&scr, Stroke::new(sw, col), cam.len(0.4).max(6.0), cam.len(0.3).max(4.0)));
+    p.circle_filled(scr[0], sw * 1.5, col);
+    let r = cam.len(0.5).clamp(7.0, 14.0);
+    for (i, q) in scr.iter().enumerate().skip(1) {
+        p.circle_filled(*q, r, rgb(st::INK));
+        p.circle_stroke(*q, r, Stroke::new(sw, col));
+        p.text(*q, egui::Align2::CENTER_CENTER, i.to_string(), FontId::monospace(r * 1.1), col);
+    }
+    let total: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    let last = *scr.last().expect("two or more");
+    label(p, last + Vec2::new(r + 6.0, 0.0), egui::Align2::LEFT_CENTER, &metres(total), 12.0, col, true);
+}
+
+// ---------------------------------------------------------------- templates
+
+/// A template kind's colour (`custom`, when set, wins).
+pub fn template_color(kind: TemplateKind, custom: Option<Color32>) -> Color32 {
+    use TemplateKind::*;
+    custom.unwrap_or_else(|| {
+        rgb(match kind {
+            Area | Blast | Sensor | Fire | Flamer | Wire => st::AMBER,
+            Strike | Cone | Camera | Zone | Laser => st::RED,
+            Spell | Ward => st::VIOLET,
+            Smoke => st::SMOKE,
+            ThermalSmoke => st::TEAL,
+            Gas => st::GREEN,
+            Noise => st::CYAN,
+        })
+    })
+}
+
+/// 45° stripes inside a convex polygon (screen points), 0.45 m wide
+/// every 1.2 m: what hurts. False when too small to draw.
+fn stripes(p: &Painter, cam: &Camera, poly: &[Pos2], col: Color32) -> bool {
+    let gap = cam.len(1.2);
+    if gap < 5.0 || poly.len() < 3 {
+        return false;
+    }
+    let st = Stroke::new(cam.len(0.45), col.gamma_multiply(0.28));
+    let b = Rect::from_points(poly);
+    // Lines x + y = k, every gap·√2 along the diagonal.
+    let step = gap * std::f32::consts::SQRT_2;
+    let (lo, hi) = (b.min.x + b.min.y, b.max.x + b.max.y);
+    let mut k = (lo / step).floor() * step;
+    let mut n = 0;
+    while k <= hi && n < 2000 {
+        // Clip the line (t, k − t) to the polygon (Cyrus–Beck, convex).
+        let (o, d) = (Pos2::new(0.0, k), Vec2::new(1.0, -1.0));
+        let (mut t0, mut t1) = (b.min.x - 1.0, b.max.x + 1.0);
+        let area: f32 = poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, c)| a.x * c.y - c.x * a.y).sum();
+        let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+        let mut ok = true;
+        for (a, c) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+            let e = *c - *a;
+            // Inward normal.
+            let nrm = Vec2::new(-e.y, e.x) * sign;
+            let num = nrm.dot(*a - o);
+            let den = nrm.dot(d);
+            if den.abs() < 1e-6 {
+                if num > 0.0 {
+                    ok = false;
+                    break;
+                }
+                continue;
+            }
+            let t = num / den;
+            if den > 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+        if ok && t1 > t0 {
+            p.line_segment([o + d * t0, o + d * t1], st);
+        }
+        k += step;
+        n += 1;
+    }
+    true
+}
+
+/// A circle as a polygon (screen).
+fn circle_poly(c: Pos2, r: f32) -> Vec<Pos2> {
+    let n = (r / 3.0).clamp(24.0, 96.0) as usize;
+    (0..n).map(|i| c + Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * r).collect()
+}
+
+/// What to draw a template with.
+pub struct TemplateDraw<'a> {
+    pub kind: TemplateKind,
+    pub shape: TemplateShape,
+    /// Origin and reach (world).
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+    pub color: Color32,
+    pub label: &'a str,
+    pub faint: bool,
+}
+
+/// A template: one shape, a ruler and a label.
+pub fn template(p: &Painter, cam: &Camera, view: Rect, t: &TemplateDraw<'_>) {
+    use TemplateKind::*;
+    let k = if t.faint { 0.5 } else { 1.0 };
+    let col = t.color.gamma_multiply(k);
+    let (a, b) = (t.a, t.b);
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let dir = if len > 0.0 { [(b[0] - a[0]) / len, (b[1] - a[1]) / len] } else { [1.0, 0.0] };
+    let sa = cam.to_screen(view, a);
+    let sw = width(cam, 0.1, 1.5);
+    let font = text_px(cam, 0.6);
+    match t.shape {
+        TemplateShape::Circle => {
+            let r = cam.len(len);
+            let dashed = matches!(t.kind, Sensor | Smoke | ThermalSmoke | Fire | Gas);
+            let dotted = t.kind == Noise;
+            let fill = match t.kind {
+                Smoke | ThermalSmoke => 0.22,
+                Spell => 0.1,
+                Noise => 0.05,
+                Sensor => 0.0,
+                _ => 0.08,
+            };
+            let poly = circle_poly(sa, r);
+            let striped = t.kind.hurts() && stripes(p, cam, &poly, col);
+            if !striped && fill > 0.0 {
+                p.circle_filled(sa, r, col.gamma_multiply(fill));
+            }
+            let mut ring = poly.clone();
+            ring.push(poly[0]);
+            let stroke = Stroke::new(sw, col);
+            if dotted {
+                p.extend(Shape::dashed_line(&ring, stroke, cam.len(0.1).max(1.5), cam.len(0.25).max(4.0)));
+            } else if dashed {
+                p.extend(Shape::dashed_line(&ring, stroke, cam.len(0.8).max(6.0), cam.len(0.5).max(4.0)));
+            } else {
+                p.circle_stroke(sa, r, stroke);
+            }
+            // The centre cross.
+            let c = cam.len(0.35).max(4.0);
+            p.line_segment([sa - Vec2::new(c, 0.0), sa + Vec2::new(c, 0.0)], Stroke::new(width(cam, 0.07, 1.2), col));
+            p.line_segment([sa - Vec2::new(0.0, c), sa + Vec2::new(0.0, c)], Stroke::new(width(cam, 0.07, 1.2), col));
+            if t.kind == Strike {
+                // The scatter: where a d6 sends it (1 = north, clockwise).
+                let sc = r * 1.75;
+                let mut sring = circle_poly(sa, sc);
+                sring.push(sring[0]);
+                p.extend(Shape::dashed_line(&sring, Stroke::new(width(cam, 0.06, 1.2), col), cam.len(0.4).max(5.0), cam.len(0.4).max(5.0)));
+                for i in 0..6 {
+                    let ang = (i as f32 * 60.0 - 90.0).to_radians();
+                    label(p, sa + Vec2::angled(ang) * (sc + font), egui::Align2::CENTER_CENTER, &(i + 1).to_string(), font, col, true);
+                }
+            }
+            // Sensors read their ruler at 135° (out of the way of the label).
+            let rdir = if t.kind == Sensor { [std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2] } else { dir };
+            tick_ruler(p, cam, view, a, rdir, len, col, Some(&metres(len)));
+            label(p, sa - Vec2::new(0.0, r + font), egui::Align2::CENTER_BOTTOM, t.label, font, col, true);
+        }
+        TemplateShape::Cone { angle } => {
+            let half = (angle / 2.0).to_radians();
+            let base = dir[1].atan2(dir[0]);
+            let n = 24;
+            let mut wedge = vec![sa];
+            for i in 0..=n {
+                let th = base - half + 2.0 * half * i as f64 / n as f64;
+                wedge.push(cam.to_screen(view, [a[0] + len * th.cos(), a[1] + len * th.sin()]));
+            }
+            let striped = t.kind.hurts() && stripes(p, cam, &wedge, col);
+            if !striped {
+                p.add(Shape::convex_polygon(wedge.clone(), col.gamma_multiply(0.1), Stroke::NONE));
+            }
+            let mut edge = wedge.clone();
+            edge.push(sa);
+            p.add(Shape::line(edge, Stroke::new(width(cam, 0.08, 1.5), col)));
+            if t.kind == Camera {
+                // The camera: a small box at the apex.
+                let s = cam.len(0.5).clamp(6.0, 14.0);
+                p.rect_stroke(Rect::from_center_size(sa, Vec2::new(s * 1.4, s)), 2.0, Stroke::new(1.5_f32, col), egui::StrokeKind::Middle);
+            } else {
+                tick_ruler(p, cam, view, a, dir, len, col, None);
+            }
+            let tip = cam.to_screen(view, [a[0] + dir[0] * (len + 1.1), a[1] + dir[1] * (len + 1.1)]);
+            label(p, tip, egui::Align2::CENTER_CENTER, &format!("{} {}°", t.label, angle.round()), font, col, true);
+        }
+        TemplateShape::Line { width: w } => {
+            let sb = cam.to_screen(view, b);
+            if t.kind.is_line() {
+                let (lw, dash) = match t.kind {
+                    Ward => (0.14, None),
+                    Laser => (0.07, Some((0.3, 0.15))),
+                    _ => (0.04, None),
+                };
+                let stroke = Stroke::new(width(cam, lw, 1.5), col);
+                match dash {
+                    Some((on, off)) => p.extend(Shape::dashed_line(&[sa, sb], stroke, cam.len(on).max(5.0), cam.len(off).max(3.0))),
+                    None => {
+                        p.line_segment([sa, sb], stroke);
+                    }
+                }
+                let dot = cam.len(0.2).max(3.0);
+                p.circle_filled(sa, dot, col);
+                p.circle_filled(sb, dot, col);
+                label(p, sa + (sb - sa) / 2.0 - Vec2::new(0.0, font), egui::Align2::CENTER_BOTTOM, t.label, font * 0.85, col, true);
+            } else {
+                // A zone: a strip `w` wide along a→b, rulers on two sides.
+                let nrm = [-dir[1] * w / 2.0, dir[0] * w / 2.0];
+                let corners = [[a[0] + nrm[0], a[1] + nrm[1]], [b[0] + nrm[0], b[1] + nrm[1]], [b[0] - nrm[0], b[1] - nrm[1]], [a[0] - nrm[0], a[1] - nrm[1]]];
+                let quad: Vec<Pos2> = corners.iter().map(|q| cam.to_screen(view, *q)).collect();
+                let striped = t.kind.hurts() && stripes(p, cam, &quad, col);
+                if !striped {
+                    p.add(Shape::convex_polygon(quad.clone(), col.gamma_multiply(0.08), Stroke::NONE));
+                }
+                let mut edge = quad.clone();
+                edge.push(quad[0]);
+                p.add(Shape::line(edge, Stroke::new(sw, col)));
+                // Rulers 0.6 m outside: along one long side, and across at the far end.
+                let off = 0.6;
+                let side_dir = [nrm[0] / (w / 2.0).max(1e-9), nrm[1] / (w / 2.0).max(1e-9)];
+                let o1 = [corners[3][0] - side_dir[0] * off, corners[3][1] - side_dir[1] * off];
+                tick_ruler(p, cam, view, o1, dir, len, col, Some(&metres(len)));
+                let o2 = [corners[2][0] + dir[0] * off, corners[2][1] + dir[1] * off];
+                tick_ruler(p, cam, view, o2, side_dir, w, col, Some(&metres(w)));
+                let top = cam.to_screen(view, [(a[0] + b[0]) / 2.0 + nrm[0] + side_dir[0] * 0.7, (a[1] + b[1]) / 2.0 + nrm[1] + side_dir[1] * 0.7]);
+                label(p, top, egui::Align2::CENTER_CENTER, t.label, font, col, true);
+            }
+        }
+    }
+}
+
+/// A template's label: its own, or the kind's name (a blast's "FRAG 8P −1/m").
+pub fn template_label(kind: TemplateKind, own: &str, blast: Option<&chummer_core::campaign::scene::Blast>, lang: &chummer_core::lang::Language) -> String {
+    if !own.is_empty() {
+        return own.to_uppercase();
+    }
+    if let Some(b) = blast {
+        let per = if b.radius.is_some() { String::new() } else { format!(" −{}/m", b.per_m) };
+        let name = b.name.rsplit(':').next().unwrap_or(&b.name).trim().to_uppercase();
+        return format!("{name} {}{}{per}", b.dv, b.kind);
+    }
+    lang.tr(kind.noun()).to_uppercase()
+}
