@@ -1417,7 +1417,14 @@ impl GmScreen {
                     }
                     for v in &vehicles {
                         ui.vertical(|ui| {
-                            ui.label(widgets::overline(&v.get("name"), &ws));
+                            // Its name, how it is controlled, and the
+                            // rigger's dice for it on hover.
+                            use chummer_core::play::rigging;
+                            let mode = rigging::mode_of(v);
+                            let vname = { let n = v.get("vehiclename"); if n.is_empty() { v.get("name") } else { n } };
+                            let pools: Vec<String> = sheet.drones.iter().filter(|p| p.vehicle == v.get("guid") && p.test != rigging::Test::Initiative).map(|p| match p.limit { Some(l) => format!("{} {} [{l}]", lang.tr(p.test.label()), p.dice), None => format!("{} {}", lang.tr(p.test.label()), p.dice) }).collect();
+                            let color = if mode.jumped_in() { ws.accent } else { ws.muted };
+                            ui.label(RichText::new(format!("{} · {}", vname.to_uppercase(), lang.tr(mode.label()))).size(10.5).color(color)).on_hover_text(pools.join("\n"));
                             let boxes = vehicle::condition_monitor(v, &Default::default());
                             if let Some(f) = widgets::small_track(ui, ("ws_gm_vcm", v.get("guid")), boxes, vehicle::filled(v), 12, 14.0, ws.physical, &lang.tr("Damage")) {
                                 todo.push(CardDo::Vehicle(v.get("guid"), f));

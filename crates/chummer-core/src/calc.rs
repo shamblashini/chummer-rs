@@ -557,6 +557,9 @@ pub struct Sheet {
     pub contact_points: i32,
     pub skills: Vec<SkillValues>,
     pub knowledge_skills: Vec<SkillValues>,
+    /// Every vehicle's and drone's tests in its control mode
+    /// (`play::rigging`), for the play view and roll requests.
+    pub drones: Vec<crate::play::rigging::DronePool>,
     pub attribute_karma_spent: i32,
     pub skill_karma_spent: i32,
     /// `SkillGroup.CurrentKarmaCost` summed.
@@ -846,6 +849,8 @@ pub fn compute(ch: &Character, rules: &Rules, store: Option<&DataStore>, catalog
         s.skill_group_karma_spent = ch.skill_groups.iter().map(|g| karma_cost::skill_group(ch, g, &skills.iter().filter(|v| v.group == g.name).collect::<Vec<_>>(), rules)).sum();
         s.skills = skills;
         s.knowledge_skills = kno;
+        // The vehicles' tests (they use the skills).
+        s.drones = crate::play::rigging::all_pools(ch, &s);
     }
     s
 }

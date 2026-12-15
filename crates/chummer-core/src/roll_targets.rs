@@ -81,6 +81,10 @@ pub fn targets(sheet: &Sheet) -> Vec<RollTarget> {
     for s in sheet.skills.iter().chain(&sheet.knowledge_skills).filter(|s| !s.disabled && (s.rating > 0 || s.default)) {
         out.push(RollTarget { key: format!("skill:{}", s.name), label: s.name.clone(), group: if s.knowledge { "Knowledge" } else { "Skills" }, pool: (s.pool + wound).max(0), limit: limit_of(sheet, &s.attribute) });
     }
+    // Vehicles and drones, in their control modes (wounds already in).
+    for d in sheet.drones.iter().filter(|d| d.test != crate::play::rigging::Test::Initiative) {
+        out.push(RollTarget { key: d.key.clone(), label: d.label.clone(), group: "Drones", pool: d.dice, limit: d.limit });
+    }
     out
 }
 

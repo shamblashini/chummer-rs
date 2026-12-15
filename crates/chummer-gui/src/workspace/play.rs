@@ -71,7 +71,7 @@ impl Panel {
             Panel::Weapons => "Weapons",
             Panel::AtHand => "At hand",
             Panel::Matrix => "Matrix",
-            Panel::Vehicles => "Vehicles",
+            Panel::Vehicles => "Drones & Vehicles",
             Panel::Notes => "Session notes",
             Panel::Roller => "Dice Roller",
             Panel::Log => "Recent rolls",
@@ -163,6 +163,9 @@ pub struct PlayState {
     pub answering: Option<u64>,
     /// The campaign chat's composer.
     pub chat: crate::gm_screen::chat::ChatState,
+    /// Biofeedback to resist after a jumped-in vehicle took damage:
+    /// (vehicle name, DV, Physical).
+    biofeedback: Option<(String, i32, bool)>,
     /// The chat lines as last copied: (chat revision, lines, pending).
     chat_lines: (u64, Vec<chummer_sync::msg::ChatLine>, usize),
 }
@@ -408,7 +411,7 @@ impl CharacterView {
                 false
             }
             Panel::Matrix => self.play_matrix(ui, lang),
-            Panel::Vehicles => self.play_vehicles(ui, lang),
+            Panel::Vehicles => self.play_vehicles(ui, lang, status),
             Panel::Notes => self.play_notes(ui, lang),
             Panel::Roller => {
                 self.play_roller(ui, lang);
@@ -704,6 +707,13 @@ impl CharacterView {
     }
 
     fn play_weapon(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status, w: &Element) -> bool {
+        self.play_weapon_as(ui, lang, status, w, None)
+    }
+
+    /// A weapon's card; a drone's weapon rolls `drone`'s attack pool (the
+    /// drone's or the rigger's, by its control mode) instead of the
+    /// character's own.
+    fn play_weapon_as(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status, w: &Element, drone: Option<&chummer_core::play::rigging::DronePool>) -> bool {
         let ws = theme::ws(ui);
         let guid = w.get("guid");
         let st = self.weapon_stats(w, false);
@@ -731,6 +741,27 @@ impl CharacterView {
                 ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.0)).color(ws.text)).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let look = if selected { Look::Primary } else { Look::Secondary };
+                    if let Some(d) = drone {
+                        // The drone's attack: its pool and limit, the breakdown on hover.
+                        let limit = d.limit.unwrap_or(accuracy);
+                        let label = format!("{} {} [{limit}]", lang.tr("Roll"), d.dice);
+                        let mut tip: Vec<String> = d.parts.iter().map(|x| format!("{:+}  {}", x.value, lang.tr(&x.label))).collect();
+                        tip.push(format!("{}: {}", lang.tr("Limit"), d.limit_parts.iter().map(|x| format!("{} {}", lang.tr(&x.label), x.value)).collect::<Vec<_>>().join(" + ")));
+                        tip.extend(d.notes.iter().map(|n| lang.tr(n)));
+                        if let Some(b) = &d.blocked {
+                            tip.push(lang.tr(b));
+                        }
+                        let look = if d.blocked.is_some() { Look::Outline } else { look };
+                        if widgets::button(ui, Some(icons::DICE_FIVE), &label, look, 24.0).on_hover_text(tip.join("\n")).clicked() {
+                            let mut what = d.label.clone();
+                            if let Some(n) = &note {
+                                what = format!("{what} · {n}");
+                            }
+                            self.play.roller.roll_as(&what, d.dice.max(0) as u32, Some(limit.max(0) as u32));
+                            self.play.weapon = Some(guid.clone());
+                        }
+                        return;
+                    }
                     let label = format!("{} {}", lang.tr("Roll"), st.dice_pool);
                     let mut tip = lang.tr_fmt("Limit {0}", &[&accuracy]);
                     if let Some(spec) = &st.spec {
@@ -1032,60 +1063,233 @@ impl CharacterView {
 
     // ----- vehicles -----
 
-    fn play_vehicles(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
+    fn play_vehicles(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status) -> bool {
+        use chummer_core::play::rigging::{self, Mode, Test};
         let ws = theme::ws(ui);
         let mut changed = false;
         let mut open = None;
         let vehicles: Vec<Element> = self.doc.items("vehicles", "vehicle").into_iter().cloned().collect();
+        let rig = rigging::rig(&self.doc);
+        let pools = self.sheet.drones.clone();
+        // What the character rigs with, and the rules the pools follow.
+        let slaved_n = vehicles.iter().filter(|v| rigging::slaved(v)).count();
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(9, 7)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
+                let rig_text = if rig.control_rig > 0 { lang.tr_fmt("Control rig {0}", &[&rig.control_rig]) } else { lang.tr("No control rig") };
+                ui.label(RichText::new(rig_text).size(12.0).color(if rig.control_rig > 0 { ws.text } else { ws.muted })).on_hover_text(lang.tr("Jumped in, the rig adds its rating to the vehicle's limits and lowers Vehicle Test thresholds (SR5 p. 199, 266)."));
+                match &rig.rcc {
+                    Some(r) => {
+                        let t = format!("{} · DP {} · FW {} · {}", r.name, r.data_processing, r.firewall, lang.tr_fmt("{0}/{1} slaved", &[&slaved_n, &r.max_slaved()]));
+                        let tip = if r.autosofts.is_empty() { lang.tr("No autosofts running on it.") } else { r.autosofts.iter().map(|a| if a.target.is_empty() { format!("{} {}", a.kind.label(), a.rating) } else { format!("{} {} ({})", a.kind.label(), a.rating, a.target) }).collect::<Vec<_>>().join("\n") };
+                        let color = if slaved_n as i32 > r.max_slaved() { ws.warning } else { ws.text };
+                        ui.label(RichText::new(t).size(12.0).color(color)).on_hover_text(format!("{}\n{tip}", lang.tr("Shared autosofts (slaved drones that run none of their own use these):")));
+                    }
+                    None => {
+                        ui.label(RichText::new(lang.tr("No rigger command console")).size(12.0).color(ws.muted));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let tip_simple = lang.tr("Simplified: an autosoft works for any model or weapon, and a drone without one rolls its Pilot −1 instead of not at all.");
+                let tip_book = lang.tr("By the book: [Model] and [Weapon] autosofts work only for their model or weapon; a drone cannot fire without a Targeting autosoft (SR5 p. 183, 269).");
+                ui.label(RichText::new(lang.tr("Drone rules")).size(11.5).color(ws.muted));
+                let (book, simple) = (lang.tr("By the book"), lang.tr("Simplified"));
+                let items = [(book.as_str(), tip_book.as_str()), (simple.as_str(), tip_simple.as_str())];
+                let at = usize::from(rig.simple);
+                if let Some(i) = ui.push_id("rig_rules", |ui| widgets::segmented(ui, &items, at, 22.0)).inner {
+                    changed |= self.doc.set(Command::SetField { key: rigging::RULES_FIELD.into(), value: if i == 1 { "simple".into() } else { String::new() } });
+                }
+            });
+        });
+        // Biofeedback waiting to be resisted.
+        if let Some((name, dv, physical)) = self.play.biofeedback.clone() {
+            let pool = rigging::biofeedback_pool(&self.sheet, &rig);
+            let dice: i32 = pool.iter().map(|p| p.value).sum();
+            widgets::card_frame(&ws).stroke(egui::Stroke::new(1.0_f32, ws.warning)).inner_margin(egui::Margin::symmetric(9, 7)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let kind = if physical { "P" } else { "S" };
+                widgets::icon_line(ui, icons::LIGHTNING, &lang.tr_fmt("Biofeedback from {0}: resist {1}{2} with Willpower + Firewall ({3} dice).", &[&name, &dv, &kind, &dice]), ws.warning, ws.text);
+                ui.horizontal(|ui| {
+                    if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr_fmt("Roll {0}", &[&dice]), Look::Primary, 24.0).clicked() {
+                        self.play.roller.roll_as(&format!("{} · {}{} {}", lang.tr("Biofeedback"), dv, kind, name), dice.max(0) as u32, None);
+                        self.play.biofeedback = None;
+                    }
+                    if widgets::button(ui, None, &lang.tr("Dismiss"), Look::Ghost, 24.0).clicked() {
+                        self.play.biofeedback = None;
+                    }
+                });
+            });
+        }
         for v in &vehicles {
             let guid = v.get("guid");
             let st = chummer_core::items::vehicle::stats(v);
-            widgets::card_frame(&ws).inner_margin(egui::Margin::same(9)).show(ui, |ui| {
+            let mode = rigging::mode_of(v);
+            let name = super::display_name(&sections::VEHICLES, v, lang);
+            let mine: Vec<&rigging::DronePool> = pools.iter().filter(|p| p.vehicle == guid).collect();
+            let jumped = mode.jumped_in();
+            let frame = widgets::card_frame(&ws).inner_margin(egui::Margin::same(9));
+            let frame = if jumped { frame.stroke(egui::Stroke::new(1.0_f32, ws.primary)) } else { frame };
+            frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.spacing_mut().item_spacing.y = 6.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(icons::icon(if st.is_drone { icons::ROBOT } else { icons::CAR }, 14.0, ws.muted));
+                    ui.label(icons::icon(if st.is_drone { icons::ROBOT } else { icons::CAR }, 14.0, if jumped { ws.accent } else { ws.muted }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &lang.tr("Open"), Look::Ghost, 22.0).clicked() {
+                        if widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(lang.tr("Show it in Vehicles & Drones")).clicked() {
                             open = Some(guid.clone());
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(super::display_name(&sections::VEHICLES, v, lang)).size(12.5).color(ws.text)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(12.5)).color(ws.text)).truncate());
                         });
                     });
                 });
-                let line = format!(
-                    "{} {} · {} {} · {} {} · {} {} · {} {}",
+                // How it is controlled.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                    let tips: Vec<String> = Mode::ALL
+                        .iter()
+                        .map(|m| match m {
+                            Mode::Autopilot => lang.tr("Its own Pilot and autosofts (SR5 p. 269)."),
+                            Mode::Manual => lang.tr("You drive it with physical controls: your skill + Reaction; Gunnery + Agility."),
+                            Mode::Remote => lang.tr("Control Device through your commlink or RCC, in AR: your skill + Reaction; Gunnery + Logic."),
+                            Mode::Cold => lang.tr("Jumped in, cold-sim: the control rig adds to every limit; biofeedback is Stun."),
+                            Mode::Hot => lang.tr("Jumped in, hot-sim: as cold-sim, +1 die to vehicle actions; biofeedback is Physical."),
+                        })
+                        .collect();
+                    let labels: Vec<String> = Mode::ALL.iter().map(|m| lang.tr(m.short())).collect();
+                    let items: Vec<(&str, &str)> = labels.iter().zip(&tips).map(|(l, t)| (l.as_str(), t.as_str())).collect();
+                    let at = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+                    if let Some(i) = ui.push_id(("rig_mode", &guid), |ui| widgets::segmented(ui, &items, at, 22.0)).inner {
+                        let m = Mode::ALL[i];
+                        if m.jumped_in() && rig.control_rig == 0 {
+                            *status = Some((lang.tr("Jumping in takes a control rig."), true));
+                        } else {
+                            // Jumping into one drone jumps you out of the others.
+                            if m.jumped_in() {
+                                for o in vehicles.iter().filter(|o| o.get("guid") != guid && rigging::mode_of(o).jumped_in()) {
+                                    changed |= self.doc.set(Command::SetItemText { guid: o.get("guid"), field: rigging::MODE_FIELD.into(), value: Mode::Remote.key().into() });
+                                }
+                            }
+                            changed |= self.doc.set(Command::SetItemText { guid: guid.clone(), field: rigging::MODE_FIELD.into(), value: m.key().into() });
+                        }
+                    }
+                    if rig.rcc.is_some() {
+                        let mut on = rigging::slaved(v);
+                        if widgets::check(ui, &mut on, &lang.tr("Slaved")).on_hover_text(lang.tr("Slaved to your RCC: it uses the RCC's autosofts when it runs none of its own, and the RCC's Firewall to defend (SR5 p. 267).")).changed() {
+                            changed |= self.doc.set(Command::SetItemText { guid: guid.clone(), field: rigging::SLAVED_FIELD.into(), value: if on { "True".into() } else { "False".into() } });
+                        }
+                    }
+                });
+                let dm = rigging::damage_modifier(v);
+                let mut line = format!(
+                    "{} {} · {} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
                     lang.tr("Handling"),
                     st.handling_text,
                     lang.tr("Speed"),
                     st.speed_text,
+                    lang.tr("Accel"),
+                    st.accel_text,
                     lang.tr("Body"),
                     st.body,
                     lang.tr("Armor"),
                     st.armor,
                     lang.tr("Pilot"),
-                    st.pilot
+                    st.pilot,
+                    lang.tr("Sensor"),
+                    st.sensor
                 );
+                if mode.rigger_rolls() {
+                    line = format!("{line} · {}", lang.data_name("skills.xml", "", rigging::skill_of(v)));
+                }
                 ui.label(RichText::new(line).size(11.5).color(ws.muted));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(widgets::overline(&lang.tr("Damage"), &ws));
+                    ui.label(widgets::overline(&lang.tr("Condition"), &ws));
                     let boxes = vehicle::condition_monitor(v, &Default::default());
                     let filled = vehicle::filled(v);
-                    let per_row = ((ui.available_width() - 50.0) / 16.0).floor().max(4.0) as i32;
-                    if let Some(f) = widgets::small_track(ui, ("ws_vcm", &guid), boxes, filled, per_row, 14.0, ws.physical, &lang.tr("Damage")) {
-                        changed |= self.doc.set(Command::SetVehicleDamage { vehicle: guid.clone(), filled: f });
+                    let per_row = ((ui.available_width() - 90.0) / 16.0).floor().max(4.0) as i32;
+                    if let Some(f) = widgets::small_track(ui, ("ws_vcm", &guid), boxes, filled, per_row, 14.0, ws.physical, &lang.tr("Condition Monitor")) {
+                        if self.doc.set(Command::SetVehicleDamage { vehicle: guid.clone(), filled: f }) {
+                            changed = true;
+                            // Jumped in: the rigger feels it (SR5 p. 266).
+                            if f >= boxes && jumped {
+                                self.play.biofeedback = Some((name.clone(), rigging::DUMPSHOCK_DV, mode == Mode::Hot));
+                                *status = Some((lang.tr_fmt("{0} is destroyed: dumpshock.", &[&name]), true));
+                            } else if let Some((dv, physical)) = rigging::biofeedback(mode, f - filled) {
+                                self.play.biofeedback = Some((name.clone(), dv, physical));
+                            }
+                        }
                     }
                     ui.label(widgets::mono(format!("{filled}/{boxes}"), 11.0, ws.muted));
+                    if dm != 0 {
+                        ui.label(RichText::new(lang.tr_fmt("Handling {0}", &[&dm])).size(11.0).color(ws.warning));
+                    }
                 });
+                // The tests, as tiles: click to roll; the breakdown on hover.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    let tile_w = ((ui.available_width() - 6.0) / 2.0).floor().max(120.0);
+                    for p in mine.iter().filter(|p| p.test != Test::Attack) {
+                        if let Some(r) = self.drone_tile(ui, lang, p, tile_w) {
+                            changed |= r;
+                        }
+                    }
+                });
+                // Its weapons: the attack with the drone's or your pool,
+                // and the ammunition.
+                for w in rigging::weapons_of(v) {
+                    let wg = w.get("guid");
+                    let attack = mine.iter().find(|p| p.test == Test::Attack && p.weapon.as_ref().is_some_and(|(g, _)| *g == wg)).copied().cloned();
+                    let w = w.clone();
+                    changed |= ui.push_id(("ws_drone_weapon", &wg), |ui| self.play_weapon_as(ui, lang, status, &w, attack.as_ref())).inner;
+                }
             });
         }
         if let Some(g) = open {
             self.ws_show_item(Section::Page(Tab::Vehicles), &g);
         }
         changed
+    }
+
+    /// A drone test as a tile: its pool and limit; click rolls it (or,
+    /// for initiative, rolls the dice and adds the score). The breakdown
+    /// and the rules notes are in its tooltip.
+    fn drone_tile(&mut self, ui: &mut egui::Ui, lang: &Language, p: &chummer_core::play::rigging::DronePool, width: f32) -> Option<bool> {
+        use chummer_core::play::rigging::Test;
+        let ws = theme::ws(ui);
+        let value = match (p.test, p.limit) {
+            (Test::Initiative, _) => format!("{} + {}d6", p.dice, p.init_dice),
+            (_, Some(l)) => format!("{} [{l}]", p.dice),
+            _ => p.dice.to_string(),
+        };
+        let mut tip: Vec<String> = p.parts.iter().map(|x| format!("{:+}  {}", x.value, lang.tr(&x.label))).collect();
+        if !p.limit_parts.is_empty() {
+            tip.push(format!("{}: {}", lang.tr("Limit"), p.limit_parts.iter().map(|x| format!("{} {}", lang.tr(&x.label), x.value)).collect::<Vec<_>>().join(" + ")));
+        }
+        for n in &p.notes {
+            tip.push(lang.tr(n));
+        }
+        if let Some(b) = &p.blocked {
+            tip.push(lang.tr(b));
+        }
+        let label = lang.tr(p.test.short());
+        let r = widgets::roll_tile(ui, &label, &value, width, 26.0).on_hover_text(tip.join("\n"));
+        if p.blocked.is_some() {
+            ui.painter().rect_stroke(r.rect, egui::CornerRadius::same(6), egui::Stroke::new(1.0_f32, ws.warning), egui::StrokeKind::Inside);
+        }
+        if r.clicked() {
+            if p.test == Test::Initiative {
+                self.play.roller.initiative(&p.label, p.dice, p.init_dice.max(0) as u32);
+            } else {
+                self.play.roller.roll_as(&p.label, p.dice.max(0) as u32, p.limit.map(|l| l.max(0) as u32));
+            }
+            return Some(false);
+        }
+        None
     }
 
     // ----- notes -----

@@ -149,3 +149,17 @@ fn shots_catalog() {
     h.frames(6);
     h.shot("dark-catalog-card-grade");
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_rigging() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1400.0);
+    let i = h.open(&fixture("Serpent.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    super::go_special(&mut h, Section::Play);
+    h.size = Vec2::new(1600.0, 1400.0);
+    h.frames(6);
+    h.shot("dark-play-rigging");
+}
