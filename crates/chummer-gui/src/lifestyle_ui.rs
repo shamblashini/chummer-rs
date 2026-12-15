@@ -15,6 +15,7 @@ use eframe::egui::{self, RichText};
 use crate::magic_ui::{Ctx, Pick, Picker};
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
+use crate::workspace::{icons, widgets};
 
 const STYLES: &[&str] = &["Standard", "Advanced", "BoltHole", "Safehouse"];
 
@@ -106,7 +107,8 @@ impl LifestyleEditor {
                         o.months -= 1;
                     }
                     let cost = lifestyle::monthly_cost(ch, l);
-                    if ui.add_enabled(ch.nuyen + 1e-9 >= cost, egui::Button::new(lang.tr_fmt("Pay one more ({0})", &[&format::nuyen(cost)]))).clicked() {
+                    let label = lang.tr_fmt("Pay one more ({0})", &[&format::nuyen(cost)]);
+                    if ui.add_enabled_ui(ch.nuyen + 1e-9 >= cost, |ui| widgets::button(ui, Some(icons::PLUS), &label, widgets::Look::Secondary, 22.0)).inner.clicked() {
                         pay_month = true;
                     }
                 } else {
@@ -118,7 +120,11 @@ impl LifestyleEditor {
             ui.add_enabled_ui(!o.trust_fund, |ui| count(ui, "roommates", &mut o.roommates, 0, 20, &lang.tr("Roommates"), lang));
             ui.end_row();
             label(ui, lang.tr("Percentage paid"));
-            ui.add(egui::DragValue::new(&mut o.percentage).range(0.0..=100.0).suffix(" %"));
+            ui.horizontal(|ui| {
+                let what = lang.tr("Percentage paid");
+                widgets::qty_stepper(ui, ("lifestyle", "percentage"), &mut o.percentage, 0.0, 100.0, 1.0, 2, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]));
+                ui.label("%");
+            });
             ui.end_row();
             ui.label("");
             ui.horizontal(|ui| {
@@ -170,10 +176,10 @@ impl LifestyleEditor {
         let quals: Vec<Element> = l.child("lifestylequalities").map(|q| q.children_named("lifestylequality").cloned().collect()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.strong(format!("{} ({})", lang.tr("Lifestyle qualities"), quals.len()));
-            if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add Quality…"))).clicked() {
+            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Quality…"), widgets::Look::Secondary, 24.0).clicked() {
                 self.picker = Some((guid.clone(), Picker::new(lang.tr("Add lifestyle quality"), "lifestyles.xml", "qualities", "quality", cx.books())));
             }
-            ui.checkbox(&mut self.free_quality, lang.tr("Free"));
+            widgets::check(ui, &mut self.free_quality, &lang.tr("Free"));
         });
         if !quals.is_empty() {
             egui::Grid::new(("lifestyle_quals", &guid)).striped(true).num_columns(5).spacing([14.0, 3.0]).show(ui, |ui| {
@@ -199,7 +205,7 @@ impl LifestyleEditor {
                     ui.label(cost);
                     if builtin {
                         ui.weak(lang.tr("built in"));
-                    } else if ui.small_button(crate::theme::glyph("🗑")).on_hover_text(lang.tr("Remove")).clicked() {
+                    } else if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove")).clicked() {
                         changed |= ch.set(Command::RemoveLifestyleQuality { lifestyle: guid.clone(), quality: q.get("guid") });
                     }
                     ui.end_row();

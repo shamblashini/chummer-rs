@@ -12,6 +12,7 @@ use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
+use crate::workspace::{dialog, icons, widgets};
 
 const FILE: &str = "drugcomponents.xml";
 const CATEGORIES: &[&str] = &["Foundation", "Block", "Enhancer"];
@@ -25,11 +26,13 @@ pub struct DrugBuilder {
     /// Component highlighted in the list and the level to add it at.
     pick: Option<(String, i32)>,
     message: Option<String>,
+    /// Filter of the component list.
+    search: String,
 }
 
 impl Default for DrugBuilder {
     fn default() -> Self {
-        DrugBuilder { open: false, name: String::new(), grade: "Standard".into(), chosen: Vec::new(), pick: None, message: None }
+        DrugBuilder { open: false, name: String::new(), grade: "Standard".into(), chosen: Vec::new(), pick: None, message: None, search: String::new() }
     }
 }
 
@@ -47,10 +50,10 @@ impl DrugBuilder {
         let mut changed = false;
         let mut open = true;
         let mut add = false;
-        crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Build custom drug")).id(egui::Id::new("drug_builder")).open(&mut open).collapsible(false), egui::vec2(860.0, 560.0), egui::vec2(520.0, 320.0), false).show(ctx, |ui| {
+        dialog::window(ctx, "drug_builder", &lang.tr("Build custom drug"), &mut open, egui::vec2(860.0, 560.0), true, |ui| {
             ui.horizontal(|ui| {
                 ui.label(lang.tr("Name"));
-                ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(lang.tr("Custom drug")).desired_width(220.0));
+                dialog::text_input(ui, &mut self.name, &lang.tr("Custom drug"), 220.0);
                 ui.label(lang.tr("Grade"));
                 let grades = data::records(&doc, "grades", "grade");
                 crate::combo::Combo::from_id_salt("drug_grade").selected_text(self.grade.clone()).show_ui(ui, |ui| {
@@ -59,7 +62,7 @@ impl DrugBuilder {
                     }
                 });
             });
-            ui.separator();
+            dialog::rule(ui);
             ui.columns(2, |cols| {
                 self.components_list(&mut cols[0], &doc, lang);
                 self.chosen_panel(&mut cols[1], &doc, store, lang, &mut add);
@@ -78,20 +81,29 @@ impl DrugBuilder {
     /// Available components by category, with a level picker.
     fn components_list(&mut self, ui: &mut egui::Ui, doc: &Element, lang: &Language) {
         let comps = data::records(doc, "drugcomponents", "drugcomponent");
-        egui::ScrollArea::vertical().id_salt("drug_components").max_height(330.0).show(ui, |ui| {
-            for cat in CATEGORIES {
-                egui::CollapsingHeader::new(RichText::new(lang.data_name(FILE, "", cat)).strong()).id_salt(("drug_cat", *cat)).default_open(true).show(ui, |ui| {
-                    for r in comps.iter().filter(|r| r.category() == *cat && !r.hidden()) {
+        dialog::search(ui, &mut self.search, &lang.tr("Search"), 240.0);
+        let needle = self.search.to_lowercase();
+        dialog::list_frame(ui).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("drug_components").auto_shrink([false; 2]).max_height(330.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for cat in CATEGORIES {
+                    let rows: Vec<&Record<'_>> = comps.iter().filter(|r| r.category() == *cat && !r.hidden() && (needle.is_empty() || r.name().to_lowercase().contains(&needle))).collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(4.0);
+                    dialog::caption(ui, &lang.data_name(FILE, "", cat));
+                    for r in rows {
                         let name = r.name();
                         let sel = self.pick.as_ref().is_some_and(|(n, _)| *n == name);
-                        if crate::combo::selectable_label(ui, sel, format!("{name}   {}¥", r.get("cost"))).clicked() && !sel {
+                        if dialog::list_row(ui, sel, &name, &format!("{}¥", r.get("cost")), false).clicked() && !sel {
                             let first = drug::component_levels(*r).first().copied().unwrap_or(0);
                             self.pick = Some((name, first));
                             self.message = None;
                         }
                     }
-                });
-            }
+                }
+            });
         });
         let Some((name, mut level)) = self.pick.clone() else {
             ui.weak(lang.tr("Select a component."));
@@ -99,7 +111,7 @@ impl DrugBuilder {
         };
         let Some(rec) = data::find(doc, "drugcomponents", "drugcomponent", &name) else { return };
         let levels = drug::component_levels(rec);
-        ui.separator();
+        dialog::rule(ui);
         ui.horizontal(|ui| {
             ui.strong(rec.name());
             if levels.len() > 1 {
@@ -110,7 +122,7 @@ impl DrugBuilder {
                     }
                 });
             }
-            if ui.button(lang.tr("Add component")).clicked() {
+            if dialog::button(ui, &lang.tr("Add component"), false).clicked() {
                 self.message = self.check_component(doc, rec, &name, level).err();
                 if self.message.is_none() {
                     self.chosen.push((name.clone(), level));
@@ -164,7 +176,7 @@ impl DrugBuilder {
                 ui.label(n);
                 ui.weak(lang.data_name(FILE, "", &category(doc, n)));
                 ui.label(if levels.len() > 1 { lang.tr_fmt("level {0}", &[&(index_of(&levels, *l) + 1)]) } else { String::new() });
-                if ui.small_button(crate::theme::glyph("🗑")).clicked() {
+                if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove")).clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();
@@ -231,7 +243,7 @@ pub(crate) fn existing_drugs(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language) -
                 ui.label(d.get("name"));
                 ui.weak(d.get("grade"));
                 ui.label(format!("×{}", d.get("quantity")));
-                if ui.small_button(crate::theme::glyph("🗑")).on_hover_text(lang.tr("Remove (no refund)")).clicked() {
+                if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove (no refund)")).clicked() {
                     changed |= ch.set(Command::RemoveItem { container: "drugs".into(), guid: d.get("guid") });
                 }
                 ui.end_row();

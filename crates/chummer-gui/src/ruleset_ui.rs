@@ -51,13 +51,13 @@ impl ImportFlow {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.colored_label(crate::theme::warn(ui), lang.tr_fmt("A different settings file named {0} is already installed.", &[&file_name]));
             ui.horizontal(|ui| {
-                if ui.button(lang.tr("Overwrite")).on_hover_text(lang.tr("Characters using the installed file will use the imported rules.")).clicked() {
+                if crate::workspace::widgets::button(ui, None, &lang.tr("Overwrite"), crate::workspace::widgets::Look::Danger, 26.0).on_hover_text(lang.tr("Characters using the installed file will use the imported rules.")).clicked() {
                     mode = Some(ImportMode::Overwrite);
                 }
-                if ui.button(lang.tr("Keep both")).on_hover_text(lang.tr("Save the imported file under a new name.")).clicked() {
+                if crate::workspace::dialog::button(ui, &lang.tr("Keep both"), false).on_hover_text(lang.tr("Save the imported file under a new name.")).clicked() {
                     mode = Some(ImportMode::KeepBoth);
                 }
-                cancel = ui.button(lang.tr("Cancel")).clicked();
+                cancel = crate::workspace::dialog::button(ui, &lang.tr("Cancel"), false).clicked();
             });
         });
         if cancel {
@@ -215,7 +215,7 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
             let same = current.is_some_and(|c| c.key() == p.key());
             let allowed = ch.created || p.build_method() == bm;
             let label = preset_label(p, lang);
-            let r = ui.add_enabled(allowed, egui::Button::selectable(same, label));
+            let r = ui.add_enabled_ui(allowed, |ui| crate::combo::selectable_label(ui, same, label)).inner;
             let r = if allowed {
                 r
             } else {
@@ -224,7 +224,8 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
                     &[&p.build_method(), &bm],
                 ))
             };
-            if r.clicked() && !same {
+            // (A disabled preset can still be the first match Enter picks.)
+            if allowed && r.clicked() && !same {
                 picked = Some(p.key());
             }
         }

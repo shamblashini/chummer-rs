@@ -105,7 +105,8 @@ impl KitForm {
                     self.count = count.clamp(1, 20) as u32;
                     ui.label(RichText::new(lang.tr("Count")).size(12.0).color(ws.muted));
                     let w = ui.available_width() - 16.0;
-                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(picked.clone().unwrap_or_else(|| lang.tr("Name of the NPCs"))).desired_width(w).margin(egui::Margin::symmetric(8, 5)));
+                    let hint = picked.clone().unwrap_or_else(|| lang.tr("Name of the NPCs"));
+                    widgets::text_field(ui, &mut self.name, &hint, w);
                 });
             });
             ui.add_space(controls::GAP);

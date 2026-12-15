@@ -24,6 +24,8 @@ use chummer_sync::joined::{Joined, JoinedList};
 use chummer_sync::{PlayerConfig, PlayerSession};
 use eframe::egui::{self, RichText};
 
+use crate::workspace::{dialog, icons, widgets};
+
 /// The Online Settings window's certificate dialog (`bg`).
 const PEM_DIALOG: &str = "dialog:pem";
 
@@ -296,9 +298,10 @@ impl Online {
         if let Some((mut link, mut name)) = self.join.take() {
             let mut open = true;
             let mut keep = true;
-            crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Join Campaign")).id(egui::Id::new("join_campaign")).open(&mut open).collapsible(false), egui::vec2(560.0, 300.0), egui::vec2(360.0, 180.0), true).show(ctx, |ui| {
+            dialog::window(ctx, "join_campaign", &lang.tr("Join Campaign"), &mut open, egui::vec2(560.0, 300.0), false, |ui| {
                 ui.label(lang.tr("Paste the invite link your GM sent you:"));
-                ui.add(egui::TextEdit::singleline(&mut link).hint_text("https://…/join/…").desired_width(f32::INFINITY));
+                let width = ui.available_width();
+                widgets::text_field(ui, &mut link, "https://…/join/…", width);
                 let parsed = link.trim().parse::<InviteLink>();
                 if let (Err(e), false) = (&parsed, link.trim().is_empty()) {
                     ui.colored_label(ui.visuals().error_fg_color, e.to_string());
@@ -308,7 +311,7 @@ impl Online {
                 }
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("Your name"));
-                    ui.add(egui::TextEdit::singleline(&mut name).hint_text(lang.tr("Shown to your GM")).desired_width(220.0));
+                    widgets::text_field(ui, &mut name, &lang.tr("Shown to your GM"), 220.0);
                 });
                 ui.weak(lang.tr("The GM sees this name. Your characters live on the campaign's server and save there by themselves; changes made offline are sent when you are back online."));
                 ui.weak(lang.tr("An invite link is for one player: the first device that joins with it keeps it."));
@@ -324,7 +327,7 @@ impl Online {
                             Err(e) => *status = Some((e, true)),
                         }
                     }
-                    if ui.button(lang.tr("Cancel")).clicked() {
+                    if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                         keep = false;
                     }
                 });
@@ -340,9 +343,7 @@ impl Online {
                 self.form.loaded = true;
             }
             let mut open = true;
-            crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("Online Settings")).id(egui::Id::new("online_settings")).open(&mut open), egui::vec2(640.0, 600.0), egui::vec2(380.0, 240.0), true).show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings_ui(ui, lang));
-            });
+            dialog::window(ctx, "online_settings", &lang.tr("Online Settings"), &mut open, egui::vec2(640.0, 600.0), false, |ui| self.settings_ui(ui, lang));
             if !open {
                 self.show_settings = false;
                 self.form = SettingsForm::default();
@@ -356,13 +357,13 @@ impl Online {
         }
         egui::Grid::new("online_settings_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(lang.tr("Your name"));
-            ui.add(egui::TextEdit::singleline(&mut self.form.name).hint_text(lang.tr("Shown to your GM")).desired_width(260.0));
+            widgets::text_field(ui, &mut self.form.name, &lang.tr("Shown to your GM"), 260.0);
             ui.end_row();
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(lang.tr("Your servers")).strong());
-            let info = ui.add(egui::Button::new(crate::theme::glyph("ℹ")).frame(false)).on_hover_text(lang.tr("What an authority server is and how to run one (opens the guide in your browser)"));
+            let info = widgets::icon_button(ui, icons::INFO, 22.0).on_hover_text(lang.tr("What an authority server is and how to run one (opens the guide in your browser)"));
             if info.clicked() {
                 if let Err(e) = crate::open::open(SERVER_GUIDE_URL) {
                     self.error = Some(format!("{SERVER_GUIDE_URL}: {e}"));
@@ -375,7 +376,7 @@ impl Online {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(s.title()).strong());
                 ui.monospace(s.url.as_str());
-                if ui.small_button("×").on_hover_text(lang.tr("Forget this server (its campaigns stay on it)")).clicked() {
+                if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Forget this server (its campaigns stay on it)")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -387,18 +388,18 @@ impl Online {
         let busy = crate::bg::busy(CLAIM_JOB);
         egui::Grid::new("online_add_server").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(lang.tr("Address"));
-            ui.add(egui::TextEdit::singleline(&mut self.form.add.0).hint_text("https://chummer.example.org").desired_width(300.0));
+            widgets::text_field(ui, &mut self.form.add.0, "https://chummer.example.org", 300.0);
             ui.end_row();
             ui.label(lang.tr("Setup key"));
-            ui.add(egui::TextEdit::singleline(&mut self.form.add.1).hint_text(lang.tr("Printed by the server on its first start")).desired_width(300.0));
+            widgets::text_field(ui, &mut self.form.add.1, &lang.tr("Printed by the server on its first start"), 300.0);
             ui.end_row();
             ui.label(lang.tr("Name"));
-            ui.add(egui::TextEdit::singleline(&mut self.form.add.2).hint_text(lang.tr("Optional")).desired_width(300.0));
+            widgets::text_field(ui, &mut self.form.add.2, &lang.tr("Optional"), 300.0);
             ui.end_row();
         });
         let ready = !busy && self.form.add.0.trim().parse::<ServerUrl>().is_ok() && !self.form.add.1.trim().is_empty();
         ui.horizontal(|ui| {
-            if ui.add_enabled(ready, egui::Button::new(lang.tr("Add server"))).clicked() {
+            if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add server"), widgets::Look::Secondary, 26.0)).inner.clicked() {
                 let (u, k, l) = self.form.add.clone();
                 self.form.message = None;
                 if let Err(e) = self.claim_server(&u, &k, &l) {
@@ -416,7 +417,7 @@ impl Online {
         for (i, f) in self.form.ca_files.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.monospace(f.display().to_string());
-                if ui.small_button("×").clicked() {
+                if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Remove")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -424,7 +425,7 @@ impl Online {
         if let Some(i) = remove {
             self.form.ca_files.remove(i);
         }
-        if ui.button(lang.tr("Add certificate…")).clicked() {
+        if widgets::button(ui, Some(icons::FILE_PLUS), &lang.tr("Add certificate…"), widgets::Look::Secondary, 26.0).clicked() {
             crate::bg::dialog(ui.ctx(), PEM_DIALOG, || rfd::FileDialog::new().add_filter("PEM", &["pem", "crt"]).add_filter("All files", &["*"]).pick_file());
         }
         ui.separator();

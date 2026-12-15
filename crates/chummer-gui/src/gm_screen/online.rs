@@ -611,7 +611,8 @@ impl GmScreen {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("gm_invite_form").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label(lang.tr("Player"));
-                    let r = ui.add(egui::TextEdit::singleline(&mut f.label).hint_text(lang.tr("Name, e.g. Anna")).desired_width(170.0));
+                    let hint = lang.tr("Name, e.g. Anna");
+                    let r = crate::workspace::widgets::text_field(ui, &mut f.label, &hint, 170.0);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !f.label.trim().is_empty() {
                         todo = Some(InviteDo::Create);
                     }

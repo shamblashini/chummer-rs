@@ -18,6 +18,7 @@ use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
+use crate::workspace::{dialog, widgets};
 
 // ---------------------------------------------------------------------------
 // New Critter
@@ -77,10 +78,10 @@ impl CritterWizard {
         let options = critter::critter_options(&store, &settings.books());
         let mut result = CritterResult::Open;
         let mut open = true;
-        crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr("New Critter")).id(egui::Id::new("new_critter")).open(&mut open).collapsible(false), egui::vec2(760.0, 600.0), egui::vec2(480.0, 320.0), false).show(ctx, |ui| {
+        dialog::window(ctx, "new_critter", &lang.tr("New Critter"), &mut open, egui::vec2(760.0, 600.0), true, |ui| {
             egui::Grid::new("critter_top").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label(lang.tr("Name"));
-                ui.text_edit_singleline(&mut self.name);
+                dialog::text_input(ui, &mut self.name, "", 260.0);
                 ui.end_row();
                 ui.label(lang.tr("Rules"));
                 crate::combo::Combo::from_id_salt("critter_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
@@ -101,21 +102,28 @@ impl CritterWizard {
                 });
                 ui.end_row();
                 ui.label(lang.tr("Search"));
-                ui.text_edit_singleline(&mut self.search);
+                dialog::search(ui, &mut self.search, &lang.tr("Search"), 260.0);
                 ui.end_row();
             });
-            ui.separator();
+            dialog::rule(ui);
             ui.columns(2, |cols| {
                 let needle = self.search.to_lowercase();
-                egui::ScrollArea::vertical().id_salt("critter_list").max_height(380.0).show(&mut cols[0], |ui| {
-                    for o in options.iter().filter(|o| (self.category.is_empty() || o.category == self.category) && (needle.is_empty() || o.name.to_lowercase().contains(&needle))) {
-                        if crate::combo::selectable_label(ui, self.selected.as_deref() == Some(o.id.as_str()), &o.name).clicked() {
-                            self.selected = Some(o.id.clone());
-                            self.metavariant.clear();
-                            self.picks.clear();
-                            self.force = self.force.clamp(1, o.force.max().max(1));
+                let mut rows: Vec<_> = options.iter().filter(|o| (self.category.is_empty() || o.category == self.category) && (needle.is_empty() || o.name.to_lowercase().contains(&needle))).collect();
+                rows.sort_by_cached_key(|o| o.name.to_lowercase());
+                let all = self.category.is_empty();
+                dialog::list_frame(&cols[0]).show(&mut cols[0], |ui| {
+                    egui::ScrollArea::vertical().id_salt("critter_list").auto_shrink([false; 2]).max_height(380.0).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for o in rows {
+                            let extra = if all { o.category.as_str() } else { "" };
+                            if dialog::list_row(ui, self.selected.as_deref() == Some(o.id.as_str()), &o.name, extra, false).clicked() {
+                                self.selected = Some(o.id.clone());
+                                self.metavariant.clear();
+                                self.picks.clear();
+                                self.force = self.force.clamp(1, o.force.max().max(1));
+                            }
                         }
-                    }
+                    });
                 });
                 let ui = &mut cols[1];
                 let Some(o) = self.selected.as_ref().and_then(|id| options.iter().find(|o| &o.id == id)) else {
@@ -137,20 +145,21 @@ impl CritterWizard {
                     ForceKind::None => {}
                     ForceKind::Force { levels } => {
                         ui.horizontal(|ui| {
-                            ui.label(if levels { lang.tr("Level") } else { lang.tr("Force") });
-                            ui.add(egui::DragValue::new(&mut self.force).range(1..=o.force.max()));
+                            let what = if levels { lang.tr("Level") } else { lang.tr("Force") };
+                            ui.label(&what);
+                            count(ui, "critter_force", &mut self.force, 1, o.force.max(), &what, lang);
                         });
                     }
                     ForceKind::Dice { dice } => {
                         ui.horizontal(|ui| {
                             ui.label(format!("{dice}D6"));
-                            ui.add(egui::DragValue::new(&mut self.force).range(1..=o.force.max()));
+                            count(ui, "critter_force", &mut self.force, 1, o.force.max(), &lang.tr("Dice"), lang);
                         });
                     }
                 }
                 if o.offers_possession() {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.possession, lang.tr("Summoned by Possession-based Tradition"));
+                        dialog::check(ui, &mut self.possession, &lang.tr("Summoned by Possession-based Tradition"));
                         ui.add_enabled_ui(self.possession, |ui| {
                             crate::combo::Combo::from_id_salt("critter_possession").selected_text(self.method.clone()).show_ui(ui, |ui| {
                                 for m in ["Inhabitation", "Possession"] {
@@ -178,7 +187,7 @@ impl CritterWizard {
                     }
                 }
             });
-            ui.separator();
+            dialog::rule(ui);
             if let Some(e) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -199,7 +208,7 @@ impl CritterWizard {
                         Err(e) => self.error = Some(e),
                     }
                 }
-                if ui.button(lang.tr("Cancel")).clicked() {
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                     result = CritterResult::Cancel;
                 }
             });
@@ -258,7 +267,7 @@ impl PacksWindow {
         let mut changed = false;
         let mut open = true;
         let title = if mode == PacksMode::Add { lang.tr("Select a PACKS Kit") } else { lang.tr("Create PACKS Kit") };
-        crate::workspace::dialog::fit(ctx, egui::Window::new(title).id(egui::Id::new("packs_kit")).open(&mut open).collapsible(false), egui::vec2(760.0, 520.0), egui::vec2(480.0, 300.0), false).show(ctx, |ui| {
+        dialog::window(ctx, "packs_kit", &title, &mut open, egui::vec2(760.0, 520.0), true, |ui| {
             if ch.created {
                 ui.colored_label(crate::theme::warn(ui), lang.tr("PACKS kits can only be used while the character is in Create Mode."));
                 return;
@@ -346,12 +355,12 @@ impl PacksWindow {
                 }
                 if cat == packs::CUSTOM {
                     if !self.confirm_delete {
-                        if ui.button(lang.tr("Delete")).clicked() {
+                        if widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), widgets::Look::Danger, 26.0).clicked() {
                             self.confirm_delete = true;
                         }
                     } else {
                         ui.colored_label(crate::theme::warn(ui), lang.tr_fmt("Are you sure you want to delete the custom PACKS Kit {0}?", &[&name]));
-                        if ui.button(lang.tr("Yes")).clicked() {
+                        if widgets::button(ui, None, &lang.tr("Yes"), widgets::Look::Danger, 26.0).clicked() {
                             self.confirm_delete = false;
                             match dir.map(|d| packs::delete(d, &name)) {
                                 Some(Ok(true)) => {
@@ -362,7 +371,7 @@ impl PacksWindow {
                                 _ => self.message = Some((lang.tr("The kit is not in a custom PACKS file."), true)),
                             }
                         }
-                        if ui.button(lang.tr("No")).clicked() {
+                        if dialog::button(ui, &lang.tr("No"), false).clicked() {
                             self.confirm_delete = false;
                         }
                     }
@@ -381,10 +390,10 @@ impl PacksWindow {
         let parts = self.parts.get_or_insert_with(KitParts::default);
         egui::Grid::new("packs_create").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(lang.tr("Kit Name:"));
-            ui.text_edit_singleline(&mut self.kit_name);
+            dialog::text_input(ui, &mut self.kit_name, "", 260.0);
             ui.end_row();
             ui.label(lang.tr("File Name:"));
-            ui.add(egui::TextEdit::singleline(&mut self.file_name).hint_text("custom_mykits_packs.xml"));
+            dialog::text_input(ui, &mut self.file_name, "custom_mykits_packs.xml", 260.0);
             ui.end_row();
         });
         ui.weak(dir.map_or_else(|| lang.tr("No PACKS folder."), |d| d.display().to_string()));
@@ -405,7 +414,7 @@ impl PacksWindow {
                 (&mut parts.vehicles, "Vehicles"),
             ];
             for (i, (b, label)) in boxes.into_iter().enumerate() {
-                ui.checkbox(b, lang.tr(label));
+                dialog::check(ui, b, &lang.tr(label));
                 if i % 3 == 2 {
                     ui.end_row();
                 }
@@ -455,7 +464,7 @@ impl SpellDesigner {
         crate::workspace::dialog::window(ctx, "create_spell", &lang.tr("Create Spell"), &mut open, egui::vec2(560.0, 0.0), false, |ui| {
             egui::Grid::new("spell_design").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label(lang.tr("Name"));
-                ui.text_edit_singleline(&mut d.name);
+                dialog::text_input(ui, &mut d.name, "", 260.0);
                 ui.end_row();
                 ui.label(lang.tr("Category"));
                 let mut cat = d.category.clone();
@@ -475,7 +484,7 @@ impl SpellDesigner {
                 ui.horizontal(|ui| {
                     combo(ui, "spell_range", &mut d.range, custom_spell::RANGES, lang);
                     let allowed = custom_spell::area_allowed(d);
-                    ui.add_enabled(allowed, egui::Checkbox::new(&mut d.area, lang.tr("Area")));
+                    ui.add_enabled_ui(allowed, |ui| dialog::check(ui, &mut d.area, &lang.tr("Area")));
                 });
                 ui.end_row();
                 ui.label(lang.tr("Duration"));
@@ -483,14 +492,14 @@ impl SpellDesigner {
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut d.restricted, lang.tr("Restricted Target"));
-                ui.checkbox(&mut d.very_restricted, lang.tr("Very Restricted Target"));
-                ui.checkbox(&mut d.limited, lang.tr("Limited"));
+                dialog::check(ui, &mut d.restricted, &lang.tr("Restricted Target"));
+                dialog::check(ui, &mut d.very_restricted, &lang.tr("Very Restricted Target"));
+                dialog::check(ui, &mut d.limited, &lang.tr("Limited"));
             });
             if d.restricted || d.very_restricted {
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("Restriction"));
-                    ui.text_edit_singleline(&mut d.restriction);
+                    dialog::text_input(ui, &mut d.restriction, "", 260.0);
                 });
             } else {
                 d.restriction.clear();
@@ -502,12 +511,12 @@ impl SpellDesigner {
                 ui.horizontal(|ui| {
                     let mut on = d.mods[i];
                     let text = format!("{} ({}{dv})", lang.tr(label), if *dv >= 0 { "+" } else { "" });
-                    if ui.add_enabled(!d.disabled[i], egui::Checkbox::new(&mut on, text)).changed() {
+                    if ui.add_enabled_ui(!d.disabled[i], |ui| dialog::check(ui, &mut on, &text)).inner.changed() {
                         custom_spell::set_modifier(d, i, on);
                     }
                     if Some(i) == multiplied {
                         let enabled = custom_spell::effects_enabled(d);
-                        ui.add_enabled(enabled, egui::DragValue::new(&mut d.effects).range(1..=20));
+                        ui.add_enabled_ui(enabled, |ui| count(ui, "spell_effects", &mut d.effects, 1, 20, &lang.tr(label), lang));
                     }
                 });
             }
@@ -531,7 +540,7 @@ impl SpellDesigner {
                 if crate::theme::primary_button_enabled(ui, custom_spell::problems(d).is_empty(), label).clicked() {
                     add = true;
                 }
-                if ui.button(lang.tr("Cancel")).clicked() {
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                     self.open = false;
                 }
             });
@@ -557,6 +566,14 @@ impl SpellDesigner {
             }
         }
     }
+}
+
+/// A whole-number stepper for a form value in `min..=max`.
+fn count(ui: &mut egui::Ui, id: &str, v: &mut i32, min: i32, max: i32, what: &str, lang: &Language) -> egui::Response {
+    // Form state, not saved data: keep it in range as the drag value did.
+    let max = max.max(min);
+    *v = (*v).clamp(min, max);
+    widgets::num_stepper(ui, ("gm_ui", id), v, min, max, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]))
 }
 
 fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str)], lang: &Language) {
