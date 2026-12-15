@@ -615,8 +615,6 @@ fn surfaces(pix: &mut Pixmap, fr: &Frame, f: &Features, seed: u64) {
     let k = fr.k as f32;
     let (w, h) = (pix.width(), pix.height());
     let loose = ["gravel", "compacted", "fine_gravel", "unpaved", "ground", "dirt", "earth", "sand", "pebblestone", "mud"];
-    let tiled = ["paving_stones", "sett", "cobblestone", "unhewn_cobblestone", "bricks", "concrete:plates", "grass_paver"];
-    let fine = (k / 30.0).clamp(0.5, 1.5);
     // A pattern drawn through a mask of its area.
     let masked = |pix: &mut Pixmap, rings: &[Vec<En>], draw: &mut dyn FnMut(&mut Pixmap, &Mask)| {
         let Some(shape) = fr.poly(rings) else { return };
@@ -655,22 +653,11 @@ fn surfaces(pix: &mut Pixmap, fr: &Frame, f: &Features, seed: u64) {
             if loose.contains(&surf) {
                 masked(pix, rings, &mut |pix, m| dots(pix, Some(m), rings, 1.2, &mut feature_rng(seed, s.fid)));
             } else if parking {
+                // Painted bays across the long axis, every 2.5 m. (Paved
+                // squares and tiled lots get no pattern: a second grid under
+                // the map's own only confuses it.)
                 let a = axis(rings);
-                let tight = tiled.contains(&surf);
-                masked(pix, rings, &mut |pix, m| {
-                    // Painted bays across the long axis, every 2.5 m.
-                    lines(pix, m, hatch_lines(rings, 2.5, a + std::f64::consts::FRAC_PI_2), 0.08 * k, col(DIM, 0.5));
-                    if tight {
-                        lines(pix, m, hatch_lines(rings, 1.0, a), fine, col(DIM, 0.25));
-                    }
-                });
-            } else if !matches!(surf, "asphalt" | "concrete") {
-                let a = axis(rings);
-                masked(pix, rings, &mut |pix, m| {
-                    for ang in [a, a + std::f64::consts::FRAC_PI_2] {
-                        lines(pix, m, hatch_lines(rings, 1.5, ang), fine, col(DIM, 0.3));
-                    }
-                });
+                masked(pix, rings, &mut |pix, m| lines(pix, m, hatch_lines(rings, 2.5, a + std::f64::consts::FRAC_PI_2), 0.08 * k, col(DIM, 0.5)));
             }
         }
     }
