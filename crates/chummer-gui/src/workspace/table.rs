@@ -273,11 +273,18 @@ pub struct Action {
     pub menu: Vec<(String, String)>,
     /// Filled with the primary colour on the selected row (the catalog's Add).
     pub primary: bool,
+    /// Only in the ⋯ menu, not among the row's hover buttons (rare
+    /// actions such as Sell).
+    pub menu_only: bool,
 }
 
 impl Action {
     pub fn new(id: &'static str, icon: &'static str, tip: impl Into<String>) -> Action {
-        Action { id, icon, tip: tip.into(), menu: Vec::new(), primary: false }
+        Action { id, icon, tip: tip.into(), menu: Vec::new(), primary: false, menu_only: false }
+    }
+    pub fn menu_only(mut self) -> Action {
+        self.menu_only = true;
+        self
     }
     pub fn menu(mut self, entries: Vec<(String, String)>) -> Action {
         self.menu = entries;
@@ -1384,7 +1391,7 @@ impl<'a> Table<'a> {
         let mut list: Vec<&Action> = Vec::new();
         if let Some((_, tip, can)) = just {
             // Remove stays; Undo in front of it.
-            if let Some(rm) = v.actions.iter().find(|a| matches!(a.id, "remove" | "sell")) {
+            if let Some(rm) = v.actions.iter().find(|a| a.id == "remove" && !a.menu_only) {
                 list.push(rm);
             }
             for a in list {
@@ -1401,7 +1408,7 @@ impl<'a> Table<'a> {
         let open = v.actions.iter().any(|a| !a.menu.is_empty() && egui::Popup::is_id_open(child.ctx(), action_menu_id(&child, a, key)));
         if show || open {
             // With the ⋯ menu, "More" lives only there.
-            for a in v.actions.iter().rev().filter(|a| !(menu && a.id == "more")) {
+            for a in v.actions.iter().rev().filter(|a| !(menu && (a.id == "more" || a.menu_only))) {
                 action_button(&mut child, ws, a, key, selected, events);
             }
         }

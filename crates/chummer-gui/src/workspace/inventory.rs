@@ -487,11 +487,9 @@ impl Ctx<'_> {
         }
         if !included && !guid.is_empty() {
             if self.career && tag != "lifestyle" && el.name != "drug" {
-                let menu = [100, 75, 50, 25]
-                    .into_iter()
-                    .map(|p| (p.to_string(), lang.tr_fmt("Sell at {0} % ({1})", &[&p, &format::nuyen(total * p as f64 / 100.0)])))
-                    .collect();
-                actions.push(Action::new("sell", icons::COINS, lang.tr("Sell…")).menu(menu));
+                // Sell: in the ⋯ menu only; the dialog picks how much.
+                let _ = total;
+                actions.push(Action::new("sell", icons::COINS, lang.tr("Sell…")).menu_only());
                 let mut more = moves;
                 more.push(("delete".into(), lang.tr("Remove without refund")));
                 more.push(("source".into(), lang.tr("Open the sourcebook at this page")));
@@ -676,12 +674,9 @@ impl CharacterView {
                         out.changed |= self.doc.run(Command::MoveItem { item: k, to }, status).is_some();
                     }
                     ("more", Some(c)) if c == "out" => out.changed |= self.doc.run(Command::MoveItem { item: k, to: place::Dest::Top }, status).is_some(),
-                    ("sell", Some(p)) => {
-                        let fraction = p.parse::<f64>().unwrap_or(50.0) / 100.0;
-                        if let Some(r) = self.doc.run(Command::SellItem { guid: k, fraction }, status) {
-                            *status = r.message.map(|m| (m, false));
-                            out.changed = true;
-                        }
+                    ("sell", _) => {
+                        let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();
+                        self.sell_ask = Some(super::SellAsk { guid: k, name, percent: 50.0 });
                     }
                     ("more", Some(c)) if c == "delete" => {
                         let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();

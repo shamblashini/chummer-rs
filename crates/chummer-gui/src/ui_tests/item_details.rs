@@ -25,6 +25,16 @@ fn item_details_under_the_row() {
     let field = h.find_text("Custom name").unwrap();
     assert!(field.top() > row.bottom(), "the details are under the row: {row:?} {field:?}");
     h.shot("dark-item-details-vehicle");
+    // The row's caret folds the details like the rest; it stays selected.
+    let caret = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && (r.center().y - row.center().y).abs() < 8.0 && r.right() < row.left()).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the row's caret: {:?}", h.on_screen()));
+    h.click_at(caret.center());
+    h.frames(3);
+    assert!(h.find_text("Mod Slots").is_none(), "folded: {:?}", h.on_screen());
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
+    let caret = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_RIGHT && (r.center().y - row.center().y).abs() < 8.0).map(|(_, r)| *r).next().expect("folded caret");
+    h.click_at(caret.center());
+    h.frames(3);
+    assert!(h.find_text("Mod Slots").is_some(), "open again");
     // A custom name, typed in the details.
     // The field: the right one of the label and the field's hint.
     let at = h.texts.iter().filter(|(t, _)| t == "Custom name").map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
@@ -59,8 +69,8 @@ fn item_details_under_the_row() {
     h.shot("light-item-details-ware");
 }
 
-/// Career mode: the details end with Sell (and its percentages) and
-/// Remove, on one line.
+/// Career mode: Sell is in the row's ⋯ menu only; it opens a dialog
+/// that picks the share (or another percentage) before selling.
 #[test]
 fn item_details_career_sell() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -69,8 +79,28 @@ fn item_details_career_sell() {
     h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
     h.frames(2);
     let v = h.app.views[i].ch().items("vehicles", "vehicle").first().map(|v| v.get("guid")).expect("a vehicle");
+    let name = h.app.views[i].ch().items("vehicles", "vehicle").first().map(|v| v.get("name")).unwrap();
     h.app.views[i].ws_select_item((Tab::Vehicles, 0), &v);
     h.frames(4);
-    assert!(h.find_where(|t| t.starts_with("Sell for")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Sell for") || t.ends_with("%")).is_none(), "no Sell in the details: {:?}", h.on_screen());
     h.shot("dark-item-details-career");
+    // Right-click the row: its menu; Sell… opens the dialog.
+    let row = inventory_row(&h, &name);
+    let pos = row.center();
+    h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }]);
+    h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }]);
+    h.frames(2);
+    assert_eq!(h.texts.iter().filter(|(t, _)| t.ends_with("Sell…")).count(), 1, "one Sell entry: {:?}", h.on_screen());
+    h.click_where("Sell…", |t| t.ends_with("Sell…"));
+    h.frames(2);
+    assert!(h.find_where(|t| t.starts_with("Sell for")).is_some(), "the dialog: {:?}", h.on_screen());
+    h.click_text("75 %");
+    h.frames(2);
+    h.shot("dark-sell-dialog");
+    let nuyen = |h: &Harness| h.app.views[i].ch().nuyen;
+    let before = nuyen(&h);
+    h.click_where("Sell for", |t| t.starts_with("Sell for"));
+    h.frames(3);
+    assert!(chummer_core::items::edit::find(h.app.views[i].ch(), &v).is_none(), "sold: {:?}", h.app.status);
+    assert!(nuyen(&h) > before, "the money came in");
 }

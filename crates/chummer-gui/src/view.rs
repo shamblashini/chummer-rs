@@ -107,6 +107,15 @@ const STREET_GEAR: [(&str, Option<Section>); 5] = [
     ("Lifestyles", Some(sections::LIFESTYLES)),
 ];
 
+/// The Sell dialog's item and the share of its value asked.
+#[derive(Debug, Clone)]
+pub(crate) struct SellAsk {
+    pub guid: String,
+    pub name: String,
+    /// Of its value, in percent.
+    pub percent: f64,
+}
+
 pub struct CharacterView {
     /// The character; changed only through commands (`Doc::apply`).
     doc: Doc,
@@ -123,6 +132,8 @@ pub struct CharacterView {
     only_rated: bool,
     /// (container, guid, name) of an item waiting for removal confirmation.
     confirm_remove: Option<(String, String, String)>,
+    /// Career: the Sell dialog, while open.
+    sell_ask: Option<SellAsk>,
     /// Creation-mode budget, recomputed with the sheet.
     budget: Option<chargen::Budget>,
     /// Creation issues (`chargen::issues`), recomputed with the budget.
@@ -330,6 +341,7 @@ impl CharacterView {
             skill_filter: String::new(),
             only_rated: false,
             confirm_remove: None,
+            sell_ask: None,
             budget: None,
             issues: Vec::new(),
             avail_limit: None,
@@ -561,6 +573,7 @@ impl CharacterView {
     /// character changed.
     fn frame_dialogs(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let mut changed = self.confirm_dialog(ctx, lang);
+        changed |= self.sell_dialog(ctx, lang, status);
         changed |= self.select_dialog(ctx, lang, pdfs, status);
         changed |= self.drug_builder.window(ctx, &mut self.doc, &self.store, lang, status);
         changed |= self.custom_improvements.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), lang);
@@ -633,6 +646,67 @@ impl CharacterView {
                 yes && self.doc.set(if container.is_empty() { Command::DeleteItem { guid } } else { Command::RemoveItem { container, guid } })
             }
             None => false,
+        }
+    }
+
+    /// Career: sell an item for a part of its value (the ⋯ menu's
+    /// Sell…). Returns true if it was sold.
+    fn sell_dialog(&mut self, ctx: &egui::Context, lang: &Language, status: &mut Status) -> bool {
+        let Some(mut ask) = self.sell_ask.clone() else { return false };
+        let full = chummer_core::items::edit::sale_value(&self.doc, &self.store, &ask.guid, 1.0);
+        let mut choice = None;
+        dialog::modal(ctx, "sell_item", 420.0, |ui| {
+            let ws = crate::theme::ws(ui);
+            dialog::heading(ui, &lang.tr_fmt("Sell {0}", &[&ask.name]));
+            dialog::note(ui, lang.tr("Used gear sells for part of its price. The money goes to the nuyen log."));
+            ui.add_space(6.0);
+            const PERCENTS: [f64; 4] = [100.0, 75.0, 50.0, 25.0];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let labels: Vec<String> = PERCENTS.iter().map(|p| format!("{p} %")).collect();
+                let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
+                let at = PERCENTS.iter().position(|p| (*p - ask.percent).abs() < 0.01).unwrap_or(usize::MAX);
+                if let Some(i) = widgets::segmented(ui, &items, at, 26.0) {
+                    ask.percent = PERCENTS[i];
+                }
+                ui.label(egui::RichText::new(lang.tr("Other")).size(12.0).color(ws.muted));
+                ui.add(egui::DragValue::new(&mut ask.percent).range(0.0..=100.0).speed(1.0).suffix(" %").max_decimals(1));
+            });
+            ui.add_space(6.0);
+            let get = full * ask.percent / 100.0;
+            widgets::stat_row(ui, &lang.tr("You get"), &chummer_core::format::nuyen(get), true);
+            widgets::stat_row(ui, &lang.tr("Its value"), &chummer_core::format::nuyen(full), false);
+            dialog::buttons(ui, |ui| {
+                if widgets::button(ui, Some(icons::COINS), &lang.tr_fmt("Sell for {0}", &[&chummer_core::format::nuyen(get)]), Look::Primary, 26.0).clicked() {
+                    choice = Some(true);
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                    choice = Some(false);
+                }
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                choice = Some(false);
+            }
+        });
+        match choice {
+            Some(true) => {
+                self.sell_ask = None;
+                match self.doc.run(Command::SellItem { guid: ask.guid, fraction: ask.percent / 100.0 }, status) {
+                    Some(r) => {
+                        *status = r.message.map(|m| (m, false));
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Some(false) => {
+                self.sell_ask = None;
+                false
+            }
+            None => {
+                self.sell_ask = Some(ask);
+                false
+            }
         }
     }
 

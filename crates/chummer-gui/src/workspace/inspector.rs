@@ -162,11 +162,10 @@ impl WsItemEditor {
             self.play_notes(ui, ch, store, lang, guid, &e, &mut res);
         }
         if inline {
-            // What it takes, and Sell / Remove, on one line.
+            // What it takes. (Sell and Remove are the row's: its ⋯ menu.)
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                 self.contents(ui, ch, store, lang, guid, &mut res, true);
-                self.remove(ui, ch, store, lang, guid, &tag, included, &mut res);
             });
         } else {
             self.contents(ui, ch, store, lang, guid, &mut res, false);

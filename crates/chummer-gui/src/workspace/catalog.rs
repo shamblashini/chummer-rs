@@ -235,11 +235,6 @@ impl Catalog {
             + self.categories.len()
     }
 
-    /// The item it adds into while it sells the kinds that item takes.
-    pub(super) fn anchor(&self) -> Option<&str> {
-        self.anchor.as_deref()
-    }
-
     /// The container it adds into.
     pub(super) fn target(&self) -> Option<&str> {
         self.purchase.parent.as_deref()
@@ -1226,11 +1221,11 @@ impl CharacterView {
         }
     }
 
-    /// "Adding into Hermes Ikon · in Carried" with Change and ×, while
-    /// the catalog has a target container (or a location), and under it
-    /// the switch between the kinds the target takes ("Mods | Weapon
-    /// mounts | Gear"); "Choose where to install it" when the kind needs
-    /// one.
+    /// While the catalog has a target container (or a location): the
+    /// switch between the kinds the target takes ("Mods | Weapon mounts |
+    /// Gear"), then "Adding into Hermes Ikon · in Carried" with its
+    /// capacity and ×; "Choose where to install it" when the kind needs
+    /// one (selecting the item in the inventory picks it).
     fn ws_catalog_target_bar(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         let Some(c) = self.ws_gear.catalog.as_ref() else { return };
@@ -1258,66 +1253,13 @@ impl CharacterView {
             let l = top.get("location");
             (!l.is_empty()).then(|| edit::locations(&self.doc, &top.get("guid")).into_iter().find(|(g, n)| g.eq_ignore_ascii_case(&l) || *n == l).map_or(l, |(_, n)| n))
         });
-        let mut pick: Option<Option<String>> = None;
         let mut clear = false;
         let mut switch: Option<&'static str> = None;
-        egui::Frame::new().fill(ws.selection).stroke(egui::Stroke::new(1.0_f32, ws.primary)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 10, right: 6, top: 4, bottom: 4 }).show(ui, |ui| {
+        egui::Frame::new().fill(ws.selection).stroke(egui::Stroke::new(1.0_f32, ws.primary)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 10, right: 6, top: 6, bottom: 4 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.set_min_height(24.0);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 14.0, ws.accent));
-                match (&target, &location) {
-                    (Some(t), _) => {
-                        ui.label(RichText::new(lang.tr("Adding into")).size(12.0).color(ws.muted));
-                        ui.label(icons::icon(kind_icon(&t.name), 14.0, ws.text));
-                        ui.add(egui::Label::new(RichText::new(super::display_name(&sec, t, lang)).font(widgets::bold(12.5)).color(ws.text)).truncate());
-                        if let Some(l) = &loc_name {
-                            ui.label(RichText::new(lang.tr_fmt("in {0}", &[l])).size(11.0).color(ws.muted));
-                        }
-                        if let Some((used, total)) = cap {
-                            let f = chummer_core::improvement::fmt_num;
-                            let full = used >= total - 1e-9;
-                            let text = lang.tr_fmt("{0}/{1} capacity", &[&f(used), &f(total)]);
-                            widgets::tag(ui, &text, if full { ws.warning } else { ws.muted }, if full { ws.warning } else { ws.divider });
-                        }
-                    }
-                    (None, Some((_, name))) => {
-                        ui.label(RichText::new(lang.tr("Adding into")).size(12.0).color(ws.muted));
-                        ui.label(icons::icon(icons::MAP_PIN, 14.0, ws.text));
-                        ui.label(RichText::new(name).font(widgets::bold(12.5)).color(ws.text));
-                    }
-                    (None, None) => match &note {
-                        Some(n) => {
-                            ui.label(RichText::new(lang.tr("Adding at the top level")).size(12.0).color(ws.text));
-                            ui.add(egui::Label::new(RichText::new(n).size(11.0).color(ws.warning)).truncate()).on_hover_text(n);
-                        }
-                        None => {
-                            ui.label(RichText::new(lang.tr("Choose where to install it")).size(12.0).color(ws.text));
-                        }
-                    },
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if (target.is_some() || location.is_some()) && widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Add at top level instead")).clicked() {
-                        clear = true;
-                    }
-                    let r = widgets::button(ui, Some(icons::CARET_DOWN), &lang.tr("Change"), Look::Ghost, 24.0);
-                    egui::Popup::menu(&r).show(|ui| {
-                        ui.set_min_width(220.0);
-                        if !needs && ui.button(lang.tr("Nothing (on its own)")).clicked() {
-                            pick = Some(None);
-                        }
-                        for (g, n) in self.ws_catalog_parents(&sec, tag, lang) {
-                            if ui.button(n).clicked() {
-                                pick = Some(Some(g));
-                            }
-                        }
-                    });
-                });
-            });
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // First the kinds it takes (the shown one selected)...
             if !into.is_empty() {
-                // The kinds it takes; the shown one selected.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let items: Vec<(&str, &str)> = into.iter().map(|(_, l)| (l.as_str(), "")).collect();
@@ -1327,47 +1269,61 @@ impl CharacterView {
                             switch = Some(into[i].0);
                         }
                     }
-                    if let Some(n) = &note {
-                        ui.add(egui::Label::new(RichText::new(n).size(11.0).color(ws.warning)).truncate()).on_hover_text(n);
-                    }
                 });
+            }
+            // ...then where it goes, on a line of its own: × and the
+            // capacity on the right, the name truncated in what is left.
+            ui.horizontal(|ui| {
+                ui.set_min_height(24.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if (target.is_some() || location.is_some()) && widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Add at top level instead")).clicked() {
+                        clear = true;
+                    }
+                    if let (Some(_), Some((used, total))) = (&target, cap) {
+                        let f = chummer_core::improvement::fmt_num;
+                        let full = used >= total - 1e-9;
+                        let text = lang.tr_fmt("{0}/{1} capacity", &[&f(used), &f(total)]);
+                        widgets::tag(ui, &text, if full { ws.warning } else { ws.muted }, if full { ws.warning } else { ws.divider });
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 14.0, ws.accent));
+                        match (&target, &location) {
+                            (Some(t), _) => {
+                                ui.label(RichText::new(lang.tr("Adding into")).size(12.0).color(ws.muted));
+                                ui.label(icons::icon(kind_icon(&t.name), 14.0, ws.text));
+                                let name = super::display_name(&sec, t, lang);
+                                let name = match &loc_name {
+                                    Some(l) => format!("{name}  ·  {}", lang.tr_fmt("in {0}", &[l])),
+                                    None => name,
+                                };
+                                ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(12.5)).color(ws.text)).truncate()).on_hover_text(&name);
+                            }
+                            (None, Some((_, name))) => {
+                                ui.label(RichText::new(lang.tr("Adding into")).size(12.0).color(ws.muted));
+                                ui.label(icons::icon(icons::MAP_PIN, 14.0, ws.text));
+                                ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(12.5)).color(ws.text)).truncate());
+                            }
+                            (None, None) => {
+                                let text = if note.is_some() { lang.tr("Adding at the top level") } else { lang.tr("Choose where to install it: select that item in your list") };
+                                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(ws.text)).truncate());
+                            }
+                        }
+                    });
+                });
+            });
+            if let Some(n) = &note {
+                ui.add(egui::Label::new(RichText::new(n).size(11.0).color(ws.warning)).truncate()).on_hover_text(n);
             }
         });
         if clear {
             self.ws_catalog_leave_into();
         }
-        if let Some(p) = pick {
-            match p {
-                Some(g) => {
-                    self.ws_catalog_into(page, &g, Some(tag));
-                }
-                None => self.ws_catalog_leave_into(),
-            }
-        }
         if let (Some(t), Some(a)) = (switch, self.ws_gear.catalog.as_ref().and_then(|c| c.anchor.clone())) {
             self.ws_remember_into_kind(&a, t);
             self.ws_catalog_into(page, &a, Some(t));
         }
-    }
-
-    /// Items of the page that can hold kind `tag`: (guid, name).
-    fn ws_catalog_parents(&self, sec: &chummer_core::sections::Section, tag: &str, lang: &Language) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        fn walk(nodes: &[chummer_core::tree::ItemNode], f: &mut dyn FnMut(&Element)) {
-            for n in nodes {
-                if let chummer_core::tree::Entry::Item { el, .. } = &n.value {
-                    f(el);
-                }
-                walk(&n.children, f);
-            }
-        }
-        walk(&chummer_core::tree::section_tree(&self.doc.doc, sec), &mut |el| {
-            let g = el.get("guid");
-            if !g.is_empty() && place::accepts(&self.doc, &self.store, &g).iter().any(|k| k.tag == tag) {
-                out.push((g, super::display_name(sec, el, lang)));
-            }
-        });
-        out
     }
 
     /// An inventory row was selected: when the item takes other items,

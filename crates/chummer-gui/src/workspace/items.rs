@@ -399,32 +399,8 @@ impl CharacterView {
                 ui.label(icons::icon(icons::CLOCK_COUNTER_CLOCKWISE, 13.0, ws.stun));
             }
         });
-        // The selected item takes other items: what the catalog does with
-        // it, or a way to add into it.
-        let mut add_into = None;
-        let hint = self.ws_into_hint(sec, page, compact, lang);
-        let hint_h = if hint.is_some() { 32.0 } else { 0.0 };
-        if let Some((text, button)) = hint {
-            let strip = Rect::from_min_size(egui::pos2(inner.left(), head.bottom()), egui::vec2(inner.width(), hint_h));
-            ui.painter().rect_filled(strip, CornerRadius::ZERO, ws.selection);
-            ui.painter().rect_filled(Rect::from_min_size(egui::pos2(strip.left(), strip.bottom() - 1.0), egui::vec2(strip.width(), 1.0)), CornerRadius::ZERO, ws.divider);
-            let mut su = ui.new_child(egui::UiBuilder::new().max_rect(strip.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            su.spacing_mut().item_spacing.x = 6.0;
-            su.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 13.0, ws.accent));
-            su.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if let Some((g, label)) = &button {
-                    if widgets::button(ui, Some(icons::PLUS), label, Look::Secondary, 24.0).clicked() {
-                        add_into = Some(g.clone());
-                    }
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&text).size(12.0).color(ws.text)).truncate()).on_hover_text(&text);
-                });
-            });
-        }
         // Table.
-        let table_rect = Rect::from_min_max(egui::pos2(inner.left(), head.bottom() + hint_h), egui::pos2(inner.right(), inner.bottom() - tray_h));
+        let table_rect = Rect::from_min_max(egui::pos2(inner.left(), head.bottom()), egui::pos2(inner.right(), inner.bottom() - tray_h));
         let mut tu = ui.new_child(egui::UiBuilder::new().max_rect(table_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let essence_left = (sec.container == "cyberwares").then(|| format::essence(self.sheet.essence, self.rules.essence_decimals));
         let footer = Footer {
@@ -449,8 +425,17 @@ impl CharacterView {
         let shown_rows: std::borrow::Cow<'_, [Row]> = match &selected {
             Some(g) => {
                 let mut v = (*rows).clone();
-                let closed = table::closed_of(ui.ctx(), id);
-                if insert_detail(&mut v, g, &closed) {
+                // A row just selected opens, showing its details; its caret
+                // folds them away again.
+                let shown_for = id.with("details_for");
+                if ui.ctx().data(|d| d.get_temp::<String>(shown_for)).as_deref() != Some(g.as_str()) {
+                    ui.ctx().data_mut(|d| d.insert_temp(shown_for, g.clone()));
+                    let mut closed = table::closed_of(ui.ctx(), id);
+                    if closed.remove(g) {
+                        table::set_closed(ui.ctx(), id, closed);
+                    }
+                }
+                if insert_detail(&mut v, g) {
                     std::borrow::Cow::Owned(v)
                 } else {
                     std::borrow::Cow::Borrowed(&rows[..])
@@ -475,12 +460,6 @@ impl CharacterView {
                 // Labels at their length (the table's cells truncate).
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.add_space(8.0);
-                let w = ui.available_width();
-                let r = ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::right_to_left(egui::Align::Min), |ui| widgets::icon_button(ui, icons::X, 20.0).on_hover_text(lang.tr("Close the details (Esc)")).clicked());
-                close_details |= r.inner;
-                // Back up over the close button's line: the details start beside it.
-                ui.add_space(-26.0);
-                ui.set_max_width(w - 28.0);
                 details_changed |= self.ws_item_details(ui, engine, lang, pdfs, status, true);
                 ui.add_space(10.0);
             });
@@ -513,9 +492,6 @@ impl CharacterView {
             table::set_closed(ui.ctx(), id, if close { table::parent_keys(&rows) } else { HashSet::new() });
         }
         let mut changed = false;
-        if let Some(g) = add_into {
-            self.ws_add_into(page, &g, None);
-        }
         let out = self.ws_inventory_events(events, page, sec, lang, pdfs, status);
         changed |= out.changed | details_changed;
         if let Some(g) = undo_one {
@@ -540,31 +516,6 @@ impl CharacterView {
             self.ws_gear.focus_catalog = true;
         }
         changed
-    }
-
-    /// The inventory's line about the selected item when it takes other
-    /// items: "Buying into X — pick what to add above" while the catalog
-    /// adds into it, else what it takes and a button to add into it.
-    /// `stacked`: the catalog is above the inventory (else on its left).
-    fn ws_into_hint(&self, sec: &Sec, page: Page, stacked: bool, lang: &Language) -> Option<(String, Option<(String, String)>)> {
-        let g = self.item_editor.as_ref().map(|(g, _)| g.as_str())?;
-        if place::root_container(&self.doc, g) != Some(sec.container) {
-            return None;
-        }
-        let el = edit::find(&self.doc, g)?;
-        let name = super::display_name(sec, el, lang);
-        let into = self.ws_gear.catalog.as_ref().is_some_and(|c| c.page == page && c.anchor().is_some_and(|a| a.eq_ignore_ascii_case(g)));
-        if into {
-            let t = if stacked { "Buying into {0} — pick what to add above" } else { "Buying into {0} — pick what to add on the left" };
-            return Some((lang.tr_fmt(t, &[&name]), None));
-        }
-        let accepted = place::accepts(&self.doc, &self.store, g);
-        if accepted.is_empty() {
-            return None;
-        }
-        let ptag = edit::tag_of(el);
-        let kinds: Vec<String> = accepted.iter().map(|a| super::ws_catalog::into_label(lang, ptag, a.tag, a.label)).collect();
-        Some((lang.tr_fmt("{0} takes {1}", &[&name, &kinds.join(", ")]), Some((g.to_owned(), lang.tr_fmt("Add into {0}", &[&name])))))
     }
 
     /// "Added since you opened this page": a line per item, newest first,
@@ -681,18 +632,12 @@ pub(super) fn section_of(page: Page) -> Sec {
 /// The key of the selected item's details row.
 const DETAIL: &str = "\u{1}details";
 
-/// Put the details row right under the row `key`: its first child when
-/// it is open with items inside, else the next row after it. False when
-/// no row has that key.
-fn insert_detail(rows: &mut Vec<Row>, key: &str, closed: &HashSet<String>) -> bool {
-    let detail = || Row::new(DETAIL, table::RowData { kind: table::Kind::Detail, ..Default::default() });
-    if let Some(i) = rows.iter().position(|r| r.key == key) {
-        if rows[i].children.is_empty() || closed.contains(key) {
-            rows.insert(i + 1, detail());
-        } else {
-            rows[i].children.insert(0, detail());
-        }
+/// Put the details row under the row `key`, as its first child: the
+/// row's caret folds it like the rest. False when no row has that key.
+fn insert_detail(rows: &mut [Row], key: &str) -> bool {
+    if let Some(r) = rows.iter_mut().find(|r| r.key == key) {
+        r.children.insert(0, Row::new(DETAIL, table::RowData { kind: table::Kind::Detail, ..Default::default() }));
         return true;
     }
-    rows.iter_mut().any(|r| insert_detail(&mut r.children, key, closed))
+    rows.iter_mut().any(|r| insert_detail(&mut r.children, key))
 }

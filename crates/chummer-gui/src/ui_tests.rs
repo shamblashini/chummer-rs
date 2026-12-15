@@ -1522,7 +1522,7 @@ fn workspace_inventory_adds_into_the_target() {
     h.click_at(row.center());
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(glasses.as_str()), "the selected container is the target");
-    assert!(h.find_where(|t| t.starts_with("Buying into Glasses")).is_some(), "the inventory's hint: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Buying into")).is_none(), "no second line about it in the inventory: {:?}", h.on_screen());
     assert!(h.find_where(|t| t.contains("only takes")).is_some(), "the bar says why: {:?}", h.on_screen());
     // Munin's glasses (rating 2) are full: a vision enhancement is
     // refused with the reason.
@@ -1545,13 +1545,10 @@ fn workspace_inventory_adds_into_the_target() {
     assert_eq!(kids(&h), before + 1, "Add puts it into the glasses ({:?})", h.app.status);
     assert!(h.find_text(&h.app.lang.tr("Install in")).is_none());
     // × (add at the top level instead).
-    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let change = h.find_text(&h.app.lang.tr("Change")).expect("Change");
-    h.click_at(Pos2::new(change.right() + 4.0 + 13.0 + 8.0, bar.center().y));
+    clear_target(&mut h);
     h.frames(2);
     assert!(h.app.views[i].ws_catalog_target_guid().is_none(), "× clears the target: {:?}", h.on_screen());
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["gear"], Some("gear")));
-    assert!(h.find_where(|t| t.starts_with("Glasses takes")).is_some(), "the hint offers to add into it again: {:?}", h.on_screen());
 }
 
 /// Buy an item of kind `tag` with a command (no catalog); returns the
@@ -1582,10 +1579,11 @@ fn parent_guid(h: &Harness, i: usize, g: &str) -> Option<String> {
     chummer_core::items::edit::parent(h.app.views[i].ch(), g).map(|p| p.get("guid"))
 }
 
-/// Click the "Adding into" bar's kind switch segment `label`.
+/// Click the "Adding into" card's kind switch segment `label` (on the
+/// line above "Adding into").
 fn click_into_kind(h: &mut Harness, label: &str) {
     let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let r = h.texts.iter().filter(|(t, r)| t == label && r.top() > bar.bottom() && r.top() < bar.bottom() + 40.0).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("{label} in the kind switch: {:?}", h.on_screen()));
+    let r = h.texts.iter().filter(|(t, r)| t == label && r.bottom() < bar.top() && r.bottom() > bar.top() - 40.0 && r.left() > bar.left() - 60.0).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("{label} in the kind switch: {:?}", h.on_screen()));
     h.click_at(r.center());
     h.frames(2);
 }
@@ -1609,13 +1607,14 @@ fn workspace_vehicle_selected_adds_into_it() {
     h.click_at(inventory_row(&h, "Ford Americar (Sedan)").center());
     h.frames(2);
     assert!(!catalog_shown(&h));
-    assert!(h.find_where(|t| t.starts_with("Ford Americar (Sedan) takes Mods, Weapon mounts, Gear")).is_some(), "the hint: {:?}", h.on_screen());
-    h.click_text("Add into Ford Americar (Sedan)");
+    // Its details under the row offer what it takes.
+    h.click_text("Vehicle mod…");
     h.frames(2);
     assert!(catalog_shown(&h));
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["mod", "weaponmount", "gear"], Some("mod")), "mods first");
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(car.as_str()));
-    assert!(h.find_where(|t| t.starts_with("Buying into Ford Americar (Sedan)")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text(&h.app.lang.tr("Adding into")).is_some(), "the catalog's card says where: {:?}", h.on_screen());
+    h.shot("dark-catalog-adding-into");
     // A weapon mount.
     click_into_kind(&mut h, "Weapon mounts");
     assert_eq!(h.app.views[i].ws_catalog_kinds().1, Some("weaponmount"));
@@ -1662,9 +1661,7 @@ fn workspace_vehicle_selected_adds_into_it() {
     // × returns to the page's kinds.
     h.app.views[i].ws_select_item((Tab::Vehicles, 0), &car);
     h.frames(2);
-    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let change = h.find_text(&h.app.lang.tr("Change")).expect("Change");
-    h.click_at(Pos2::new(change.right() + 4.0 + 13.0 + 8.0, bar.center().y));
+    clear_target(&mut h);
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["vehicle", "mod"], Some("vehicle")), "back to Vehicles");
     assert!(h.app.views[i].ws_catalog_target_guid().is_none());
@@ -1674,6 +1671,7 @@ fn workspace_vehicle_selected_adds_into_it() {
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds().1, Some("mod"));
     click_into_kind(&mut h, "Gear");
+    assert_eq!(h.app.views[i].ws_catalog_kinds().1, Some("gear"), "the switch: {:?}", h.on_screen());
     h.app.views[i].ws_select_item((Tab::Vehicles, 0), &gun);
     h.frames(1);
     h.app.views[i].ws_select_item((Tab::Vehicles, 0), &car);
@@ -1714,9 +1712,7 @@ fn workspace_cyberware_selected_adds_gear_into_it() {
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["gear"], Some("gear")));
     // ×: back to the page's kinds.
-    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let change = h.find_text(&h.app.lang.tr("Change")).expect("Change");
-    h.click_at(Pos2::new(change.right() + 4.0 + 13.0 + 8.0, bar.center().y));
+    clear_target(&mut h);
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["cyberware", "bioware"], Some("cyberware")));
     // The inspector's "+ Gear…" (the implant is still selected).
@@ -1748,11 +1744,16 @@ fn workspace_weapon_selected_adds_accessories() {
     h.frames(2);
     let vent = h.app.views[i].ws_last_added().map(str::to_owned).expect("bought");
     assert_eq!(parent_guid(&h, i, &vent).as_deref(), Some(rifle.as_str()), "on the rifle ({:?})", h.app.status);
-    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let change = h.find_text(&h.app.lang.tr("Change")).expect("Change");
-    h.click_at(Pos2::new(change.right() + 4.0 + 13.0 + 8.0, bar.center().y));
+    clear_target(&mut h);
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["weapon", "accessory"], Some("weapon")));
+}
+
+/// The × on the catalog's "Adding into" line: add at the top level.
+fn clear_target(h: &mut Harness) {
+    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
+    let x = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::X && (r.center().y - bar.center().y).abs() < 8.0 && r.left() > bar.right()).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the × of the target bar: {:?}", h.on_screen()));
+    h.click_at(x.center());
 }
 
 /// The inventory's row of `name`: the rightmost text (the catalog's
