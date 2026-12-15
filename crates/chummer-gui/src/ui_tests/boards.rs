@@ -656,6 +656,10 @@ fn gm_battle_map_from_the_city() {
     h.click_text("None");
     h.frames(2);
     assert_eq!(h.app.gm.as_ref().unwrap().city.as_ref().unwrap().overlay, crate::citymap::Overlay::None);
+    // No trees this time.
+    h.click_text("Trees");
+    h.frames(2);
+    assert!(!h.app.gm.as_ref().unwrap().city.as_ref().unwrap().bring.trees);
     h.click_text("Mark an area…");
     h.frames(2);
     assert!(h.app.gm.as_ref().unwrap().city.as_ref().unwrap().picking);
@@ -682,6 +686,7 @@ fn gm_battle_map_from_the_city() {
     assert!(s.credit.contains("OpenStreetMap"), "the credit, drawn in every view");
     let buildings: Vec<_> = s.objects.iter().filter(|o| matches!(o.kind, Kind::Building { .. })).collect();
     assert!(s.objects.iter().any(|o| matches!(o.kind, Kind::Building { .. } | Kind::Tree { .. } | Kind::Barrier { .. })), "buildings, walls and trees as shapes: {:?}", s.objects.len());
+    assert!(!s.objects.iter().any(|o| matches!(o.kind, Kind::Tree { bush: false })), "trees left out");
     assert!(buildings.iter().all(|o| o.locked), "buildings locked: they do not get in the way");
     // A line through the middle of a building is blocked by it.
     if let Some(b) = buildings.first() {

@@ -513,8 +513,42 @@ pub struct CityMap {
     overlay_tex: Option<(Overlay, egui::TextureHandle)>,
     /// Marking the area of a battle map (a drag on the map).
     pub picking: bool,
+    /// What a battle map brings over from the city.
+    pub bring: Bring,
     /// A battle map being made.
     making: Option<mpsc::Receiver<Result<MadeBattle, String>>>,
+}
+
+/// What a battle map brings over from the city (the ground always comes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bring {
+    pub buildings: bool,
+    pub walls: bool,
+    pub fences: bool,
+    pub hedges: bool,
+    pub trees: bool,
+    pub bushes: bool,
+}
+
+impl Default for Bring {
+    fn default() -> Self {
+        Bring { buildings: true, walls: true, fences: true, hedges: true, trees: true, bushes: true }
+    }
+}
+
+impl Bring {
+    /// Whether `s` comes.
+    pub fn keeps(&self, s: &chummer_map::battle::MapShape) -> bool {
+        use chummer_map::battle::MapShape;
+        match s {
+            MapShape::Building { .. } => self.buildings,
+            MapShape::Barrier { kind: "fence", .. } => self.fences,
+            MapShape::Barrier { kind: "hedge", .. } => self.hedges,
+            MapShape::Barrier { .. } => self.walls,
+            MapShape::Tree { bush: true, .. } => self.bushes,
+            MapShape::Tree { .. } => self.trees,
+        }
+    }
 }
 
 /// A battle map made from a square of the city: the ground's picture
@@ -549,7 +583,7 @@ impl CityMap {
             let _ = tx.send(chummer_map::overlays::Overlays::open(&odir).ok());
             octx.request_repaint();
         });
-        Ok(CityMap { city, tiles, canvas, overrides, dirty: false, selected: None, search: String::new(), hits: Vec::new(), show_districts: true, show_labels: true, reader, fly_to: None, overlay: Overlay::None, overlays: None, overlays_rx: Some(rx), overlay_tex: None, picking: false, making: None })
+        Ok(CityMap { city, tiles, canvas, overrides, dirty: false, selected: None, search: String::new(), hits: Vec::new(), show_districts: true, show_labels: true, reader, fly_to: None, overlay: Overlay::None, overlays: None, overlays_rx: Some(rx), overlay_tex: None, picking: false, bring: Bring::default(), making: None })
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -636,12 +670,13 @@ impl CityMap {
         let (tx, rx) = mpsc::channel();
         let seed = (center[0] as u64).wrapping_mul(31).wrapping_add(center[1] as u64);
         let sq = Square { seed, ..sq };
+        let bring = self.bring;
         std::thread::spawn(move || {
             let made = (|| {
                 let r = city.reader().map_err(|e| e.to_string())?;
                 let m = chummer_map::battle::generate(&r, &sq).map_err(|e| e.to_string())?;
                 let image = crate::canvas::images::import_rgba(m.width, m.height, &m.rgba)?;
-                Ok(MadeBattle { name, size: [w, h], image, shapes: m.shapes })
+                Ok(MadeBattle { name, size: [w, h], image, shapes: m.shapes.into_iter().filter(|s| bring.keeps(s)).collect() })
             })();
             let _ = tx.send(made);
             ctx.request_repaint();

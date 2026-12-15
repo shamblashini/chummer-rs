@@ -107,6 +107,14 @@ impl GmScreen {
                 ui.add_space(8.0);
                 // A battle map from a square of the city.
                 ui.label(widgets::overline(&lang.tr("Battle map"), &ws));
+                // What it brings over from the city (the ground always comes).
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+                    let b = &mut map.bring;
+                    for (on, label) in [(&mut b.buildings, "Buildings"), (&mut b.walls, "Walls"), (&mut b.fences, "Fences"), (&mut b.hedges, "Hedges"), (&mut b.trees, "Trees"), (&mut b.bushes, "Bushes")] {
+                        widgets::check(ui, on, &lang.tr(label));
+                    }
+                });
                 if map.making() {
                     ui.label(RichText::new(lang.tr("Drawing the battle map…")).size(12.0).color(ws.muted));
                 } else if map.picking {
