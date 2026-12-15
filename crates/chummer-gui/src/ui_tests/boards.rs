@@ -457,3 +457,57 @@ fn gm_battle_hides_and_shows_tokens() {
     h.frames(2);
     assert!(hidden(&h), "undo");
 }
+
+/// A board's name is renamed where it is shown; its tab's right-click
+/// menu duplicates and deletes it. A board has no side panel.
+#[test]
+fn gm_board_rename_in_place_duplicate_delete_from_tab() {
+    let mut h = boards_page(ThemeKind::Dark);
+    new_scene(&mut h, SceneKind::Board);
+    // Made with its name selected: typing replaces it.
+    h.type_text("Leads");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(board(&h).name, "Leads");
+    assert!(h.find_text("TOOLS").is_none() && h.find_text("NAME").is_none(), "no side panel on a board: {:?}", h.on_screen());
+    // Click the name in the header; Esc keeps the old one, Enter the new.
+    let header = |h: &Harness| h.texts.iter().filter(|(t, _)| t == "Leads").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the header's name");
+    let at = header(&h).center();
+    h.click_at(at);
+    h.frames(2);
+    h.type_text("Nope");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(board(&h).name, "Leads");
+    h.click_at(at);
+    h.frames(2);
+    h.type_text("Runners' leads");
+    h.shot("dark-board-rename");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(board(&h).name, "Runners' leads");
+    // The tab's menu: Duplicate opens the copy in a tab of its own.
+    let right_click = |h: &mut Harness, label: &str| {
+        // The tab: the highest of the texts so named.
+        let r = h.texts.iter().filter(|(t, _)| t == label).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("no tab {label:?}: {:?}", h.on_screen()));
+        let pos = r.center();
+        h.frame(vec![Event::PointerMoved(pos)]);
+        h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }]);
+        h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }]);
+        h.frames(2);
+    };
+    right_click(&mut h, "Runners' leads");
+    h.click_where("Duplicate", |t| t.ends_with("Duplicate"));
+    h.frames(3);
+    assert!(h.find_text("Runners' leads (copy)").is_some(), "the copy's tab: {:?}", h.on_screen());
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.scenes.len(), 2);
+    // Delete, confirmed in its submenu; its tab goes.
+    right_click(&mut h, "Runners' leads (copy)");
+    h.click_where("Delete", |t| t.ends_with("Delete…"));
+    h.frames(2);
+    h.click_where("the confirmation", |t| t.ends_with("Delete for everyone (no undo)"));
+    h.frames(3);
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.scenes.len(), 1);
+    assert!(h.find_text("Runners' leads (copy)").is_none(), "{:?}", h.on_screen());
+    h.shot("dark-board-header");
+}

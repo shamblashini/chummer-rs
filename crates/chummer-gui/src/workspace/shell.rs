@@ -456,6 +456,8 @@ impl App {
         let mut pick = None;
         let mut close = None;
         let mut pop_page = None;
+        // A board's or battle map's tab menu: rename, duplicate, delete.
+        let mut scene_do: Option<(&str, crate::gm_screen::drawer::GmPage)> = None;
         let mut run = None;
         let mut space_do = None;
         egui::TopBottomPanel::top("ws_top").exact_height(40.0).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::symmetric(10, 0))).show(ctx, |ui| {
@@ -514,6 +516,25 @@ impl App {
                                     pop_page = Some(p);
                                     ui.close();
                                 }
+                            }
+                            if let Some(Section::GmPage(sp @ crate::gm_screen::drawer::GmPage::Scene(..))) = t.section {
+                                if ui.button(format!("{}  {}", icons::PENCIL_SIMPLE, self.lang.tr("Rename"))).clicked() {
+                                    scene_do = Some(("rename", sp));
+                                    ui.close();
+                                }
+                                if ui.button(format!("{}  {}", icons::COPY, self.lang.tr("Duplicate"))).clicked() {
+                                    scene_do = Some(("duplicate", sp));
+                                    ui.close();
+                                }
+                                // Delete: confirmed in its own submenu.
+                                let red = crate::theme::ws(ui).error;
+                                ui.menu_button(RichText::new(format!("{}  {}", icons::TRASH, self.lang.tr("Delete…"))).color(red), |ui| {
+                                    if ui.add(egui::Button::new(RichText::new(self.lang.tr("Delete for everyone (no undo)")).color(red))).clicked() {
+                                        scene_do = Some(("delete", sp));
+                                        ui.close();
+                                    }
+                                });
+                                ui.separator();
                             }
                             if t.closable && ui.button(format!("{}  {}", icons::X, self.lang.tr("Close"))).clicked() {
                                 close = Some(k);
@@ -650,6 +671,28 @@ impl App {
                 });
             });
         });
+        if let (Some((what, page)), Some(gm)) = (scene_do, self.gm.as_mut()) {
+            if let crate::gm_screen::drawer::GmPage::Scene(kind, id) = page {
+                match what {
+                    "rename" => {
+                        gm.board_rename_start(kind, id);
+                        self.ws_go(DocKey::Campaign, Section::GmPage(page));
+                    }
+                    "duplicate" => {
+                        if let Some(copy) = gm.board_duplicate(id, &self.lang) {
+                            self.ws_go(DocKey::Campaign, Section::GmPage(crate::gm_screen::drawer::GmPage::Scene(kind, copy)));
+                        }
+                    }
+                    _ => {
+                        gm.board_delete(id);
+                        self.ws.gm_tabs.close(page);
+                        if self.gm.as_ref().is_some_and(|g| g.page == page) {
+                            self.ws_go(DocKey::Campaign, Section::Campaign);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(p) = pop_page {
             self.ws.gm_tabs.open(p);
             self.ws.pops.pop_out_near(PopKey::new(DocKey::Campaign, PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p))), ctx);
