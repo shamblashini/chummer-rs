@@ -691,9 +691,9 @@ pub fn set_text(ch: &mut Character, guid: &str, field: &str, value: &str) -> boo
 // ---------------------------------------------------------------------------
 
 /// Total nuyen cost of an item with what it holds, by the kind's cost
-/// function (`TotalCost`). Vehicle mods and weapon mounts use
-/// `chargen::item_cost`: their `Veh`-based cost is private to
-/// `items::vehicle`.
+/// function (`TotalCost`). Vehicle mods and weapon mounts are priced on
+/// their vehicle ([`vehicle::part_cost`]): their costs may read its Body,
+/// cost or slots.
 pub fn total_cost(ch: &Character, store: &DataStore, guid: &str) -> f64 {
     let Some(e) = find(ch, guid) else { return 0.0 };
     let parent = parent(ch, guid);
@@ -709,6 +709,7 @@ pub fn total_cost(ch: &Character, store: &DataStore, guid: &str) -> f64 {
         "vehicle" => vehicle::cost(e),
         "lifestyle" => lifestyle::total_cost(ch, e),
         "drug" => drug::cost_with(Some(store), e),
+        "mod" | "weaponmount" => vehicle::part_cost(ch, guid).unwrap_or_else(|| crate::chargen::item_cost(e)),
         _ => crate::chargen::item_cost(e),
     }
 }
@@ -964,7 +965,7 @@ pub fn add_weapon_mount(ch: &mut Character, store: &DataStore, vehicle_guid: &st
     let guid = vehicle::add_weapon_mount(ch, store, vehicle_guid, size, &[], &p)?;
     if ch.created {
         ch.nuyen = nuyen;
-        let cost = find(ch, &guid).map_or(0.0, crate::chargen::item_cost);
+        let cost = total_cost(ch, store, &guid);
         if cost > 0.0 {
             if let Err(e) = career::pay_for_item(ch, "weaponmount", Some("vehicle"), &guid, cost) {
                 ch.remove_item_anywhere(&guid);

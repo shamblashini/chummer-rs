@@ -671,19 +671,32 @@ fn vehicle_of<'a>(ch: &'a Character, guid: &str) -> Option<&'a Element> {
 
 /// Cost of a mod or weapon mount on `vehicle`, by guid.
 fn cost_of_item(vehicle: &Element, guid: &str) -> f64 {
+    part_cost_on(vehicle, guid).unwrap_or(0.0)
+}
+
+fn part_cost_on(vehicle: &Element, guid: &str) -> Option<f64> {
     let v = Veh::new(vehicle, &VehicleRules::default());
-    if let Some(i) = v.mods.iter().position(|m| m.e.get("guid") == guid) {
-        return v.mod_total_cost(stats::ModAt::Vehicle(i));
+    if let Some(i) = v.mods.iter().position(|m| m.e.get_eq_ignore_case("guid", guid)) {
+        return Some(v.mod_total_cost(stats::ModAt::Vehicle(i)));
     }
     for (w, m) in v.mounts.iter().enumerate() {
-        if m.get("guid") == guid {
-            return v.mount_total_cost(w);
+        if m.get_eq_ignore_case("guid", guid) {
+            return Some(v.mount_total_cost(w));
         }
-        if let Some(i) = stats::mount_mods(m).position(|x| x.get("guid") == guid) {
-            return v.mod_total_cost(stats::ModAt::Mount(w, i));
+        if let Some(i) = stats::mount_mods(m).position(|x| x.get_eq_ignore_case("guid", guid)) {
+            return Some(v.mod_total_cost(stats::ModAt::Mount(w, i)));
         }
     }
-    0.0
+    None
+}
+
+/// The total cost of the vehicle mod, weapon mount or weapon mount mod
+/// `guid`, worked out on the vehicle it is on (`VehicleMod.TotalCost`,
+/// `WeaponMount.TotalCost`: costs such as `Body * 500` or `Vehicle Cost`
+/// read the vehicle). This is what the vehicle's own total counts for
+/// it. `None` when `guid` is not a mod or mount on a vehicle.
+pub fn part_cost(ch: &Character, guid: &str) -> Option<f64> {
+    part_cost_on(vehicle_of(ch, guid)?, guid)
 }
 
 // -------------------------------------------------------------------
