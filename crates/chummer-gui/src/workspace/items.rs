@@ -216,6 +216,12 @@ impl CharacterView {
                 let id = egui::Id::new(("ws_items_split", page.0 as u8, page.1));
                 let mut inv_h: f32 = ui.ctx().data_mut(|d| d.get_persisted(id)).unwrap_or(318.0);
                 inv_h = inv_h.clamp(120.0, (rect.height() - 180.0).max(120.0));
+                // A record picked: the inventory gives up room for its card
+                // (back to the dragged height when nothing is picked).
+                let wants = self.ws_catalog_wants_height();
+                if wants > 0.0 {
+                    inv_h = inv_h.min((rect.height() - HANDLE_H - wants).max(120.0));
+                }
                 let top = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - inv_h - HANDLE_H));
                 let handle = Rect::from_min_max(egui::pos2(rect.left(), top.bottom()), egui::pos2(rect.right(), top.bottom() + HANDLE_H));
                 let bottom = Rect::from_min_max(egui::pos2(rect.left(), handle.bottom()), rect.max);

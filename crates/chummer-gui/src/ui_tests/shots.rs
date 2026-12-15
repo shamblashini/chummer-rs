@@ -148,6 +148,14 @@ fn shots_catalog() {
     super::catalog_search(&mut h, i, "Wired Reflexes");
     h.frames(6);
     h.shot("dark-catalog-card-grade");
+    // Stacked, in a small window: Add must still be in view.
+    h.size = Vec2::new(1000.0, 800.0);
+    h.app.views[i].ws_go(Section::Gear(0));
+    h.app.views[i].ws_open_catalog((Tab::StreetGear, 0), "gear");
+    h.frames(4);
+    super::catalog_search(&mut h, i, "Stealth Autosoft");
+    h.frames(6);
+    h.shot("dark-catalog-card-narrow");
 }
 
 #[test]

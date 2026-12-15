@@ -335,6 +335,9 @@ pub struct States<'a> {
     pub just_added: Option<(&'a str, String, bool)>,
     /// Scroll this row into view.
     pub scroll_to: Option<&'a str>,
+    /// Where the row lands when scrolled to (`None`: the least scrolling
+    /// that shows it).
+    pub scroll_align: Option<egui::Align>,
     /// While a row is dragged: the rows it may be dropped on (what the
     /// drop does) or not (why), by row key.
     pub drops: Option<&'a Drops>,
@@ -933,7 +936,7 @@ impl<'a> Table<'a> {
                 .max_scroll_height(body_h)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
             if let Some(i) = scroll_to {
-                tb = tb.scroll_to_row(i, None);
+                tb = tb.scroll_to_row(i, states.scroll_align);
             }
             for w in &lay.widths {
                 tb = tb.column(Column::exact(*w).clip(false));

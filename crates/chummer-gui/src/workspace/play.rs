@@ -166,6 +166,9 @@ pub struct PlayState {
     /// Biofeedback to resist after a jumped-in vehicle took damage:
     /// (vehicle name, DV, Physical).
     biofeedback: Option<(String, i32, bool)>,
+    /// Which initiative the block rolls: 0 physical, 1 astral, 2 Matrix
+    /// cold-sim, 3 Matrix hot-sim.
+    init_kind: usize,
     /// The chat lines as last copied: (chat revision, lines, pending).
     chat_lines: (u64, Vec<chummer_sync::msg::ChatLine>, usize),
 }
@@ -363,8 +366,18 @@ impl CharacterView {
                         }
                     }
                     Panel::Log if has_log => {
-                        if widgets::button(ui, Some(icons::TRASH), &lang.tr("Clear"), Look::Ghost, 22.0).clicked() {
-                            asked = Some(Ask::ClearLog);
+                        // The log has no undo: a second click clears it.
+                        let cid = egui::Id::new("ws_play_clear_log");
+                        let armed: bool = ui.data(|d| d.get_temp(cid)).unwrap_or(false);
+                        let (label, look) = if armed { (lang.tr("Click again to clear"), Look::Danger) } else { (lang.tr("Clear"), Look::Ghost) };
+                        let r = widgets::button(ui, Some(icons::TRASH), &label, look, 22.0);
+                        if r.clicked() {
+                            if armed {
+                                asked = Some(Ask::ClearLog);
+                            }
+                            ui.data_mut(|d| d.insert_temp(cid, !armed));
+                        } else if armed && !r.hovered() && ui.input(|i| i.pointer.any_click()) {
+                            ui.data_mut(|d| d.insert_temp(cid, false));
                         }
                     }
                     Panel::Matrix if active => {
@@ -543,7 +556,29 @@ impl CharacterView {
 
     fn play_initiative(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
-        let (base, dice) = (self.sheet.initiative, self.sheet.initiative_dice.max(1) as u32);
+        // Which initiative: physical, astral (awakened), Matrix (with a device).
+        let s = &self.sheet;
+        let mut kinds: Vec<(usize, String, i32, i32)> = vec![(0, lang.tr("Physical"), s.initiative, s.initiative_dice)];
+        if s.attr("MAG") > 0 {
+            kinds.push((1, lang.tr("Astral"), s.astral_initiative, s.astral_initiative_dice));
+        }
+        if matrix::shown_device(&self.doc).is_some() || self.doc.is_ai() {
+            kinds.push((2, lang.tr("Cold-sim"), s.matrix_cold_initiative, s.matrix_cold_dice));
+            kinds.push((3, lang.tr("Hot-sim"), s.matrix_hot_initiative, s.matrix_hot_dice));
+        }
+        if !kinds.iter().any(|k| k.0 == self.play.init_kind) {
+            self.play.init_kind = 0;
+        }
+        if kinds.len() > 1 {
+            let tips: Vec<String> = kinds.iter().map(|k| format!("{} + {}d6", k.2, k.3)).collect();
+            let items: Vec<(&str, &str)> = kinds.iter().zip(&tips).map(|(k, t)| (k.1.as_str(), t.as_str())).collect();
+            let at = kinds.iter().position(|k| k.0 == self.play.init_kind).unwrap_or(0);
+            if let Some(i) = ui.push_id("init_kind", |ui| widgets::segmented(ui, &items, at, 22.0)).inner {
+                self.play.init_kind = kinds[i].0;
+            }
+        }
+        let kind = kinds.iter().find(|k| k.0 == self.play.init_kind).cloned().unwrap_or_else(|| kinds[0].clone());
+        let (base, dice) = (kind.2, kind.3.max(1) as u32);
         let mut roll = false;
         let mut next = false;
         let mut reset = false;
@@ -595,7 +630,8 @@ impl CharacterView {
         if roll {
             let i = &mut self.play.init;
             let (bonus, n) = i.start_turn(base, dice);
-            let label = if i.c.adjust.is_empty() { lang.tr("Initiative") } else { format!("{} ({})", lang.tr("Initiative"), i.c.adjust.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(", ")) };
+            let what = if kind.0 == 0 { lang.tr("Initiative") } else { format!("{} · {}", lang.tr("Initiative"), kind.1) };
+            let label = if i.c.adjust.is_empty() { what } else { format!("{what} ({})", i.c.adjust.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(", ")) };
             // One roll for the log (and the GM): every die, every bonus.
             let (_, rolled) = self.play.roller.initiative(&label, base.saturating_add(bonus), n);
             self.play.init.c.take_roll(rolled);

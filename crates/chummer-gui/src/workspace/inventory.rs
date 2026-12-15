@@ -786,7 +786,7 @@ impl CharacterView {
             (g, tip, can)
         });
         let drops = self.ws_gear.drops.as_ref().map(|(_, d)| d);
-        States { selected, target, added: Some(added), just_added: just, scroll_to: self.ws_gear.scroll_to.as_deref(), drops }
+        States { selected, target, added: Some(added), just_added: just, scroll_to: self.ws_gear.scroll_to.as_deref(), scroll_align: None, drops }
     }
 }
 

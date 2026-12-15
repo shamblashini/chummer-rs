@@ -162,6 +162,8 @@ pub struct Catalog {
     focus_search: bool,
     /// Scroll the selected row into view (moved with the arrow keys).
     scroll: bool,
+    /// Scroll the purchase card into view (a row was clicked).
+    scroll_card: bool,
     /// The location a group's "+" adds into: (guid, name).
     location: Option<(String, String)>,
     /// The results as table rows, for the rows' key and the sort.
@@ -212,6 +214,7 @@ impl Catalog {
             rows: None,
             focus_search: true,
             scroll: false,
+            scroll_card: false,
             location: None,
             table: None,
             anchor: None,
@@ -548,6 +551,13 @@ impl CharacterView {
             c.scroll = true;
         }
         true
+    }
+
+    /// The height the catalog needs to show its selected row's purchase
+    /// card whole (head, search, chips, a row, the card, the key hints);
+    /// 0 without a selection.
+    pub(crate) fn ws_catalog_wants_height(&self) -> f32 {
+        self.ws_gear.catalog.as_ref().filter(|c| c.selected.is_some()).map_or(0.0, |c| 190.0 + 36.0 + c.card_h)
     }
 
     /// The catalog has a record selected and is on the page shown.
@@ -1636,12 +1646,22 @@ impl CharacterView {
         let (key, mut rows) = c.table.take()?;
         let selected = c.selected.map(|(s, i)| format!("{s}:{i}"));
         let scroll = std::mem::take(&mut c.scroll);
+        let scroll_card = std::mem::take(&mut c.scroll_card);
         // The purchase card under the selected row.
         let detail_at = selected.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k));
         if let Some(i) = detail_at {
             rows[i].children.push(table::Row::new("detail", RowData { kind: RowKind::Detail, ..Default::default() }));
         }
-        let states = States { selected: selected.as_deref(), scroll_to: if scroll { selected.as_deref() } else { None }, ..Default::default() };
+        // Moved to with the keys: the row at the top, its card under it.
+        // Clicked: the card scrolled into view.
+        let (scroll_to, scroll_align) = if scroll {
+            (selected.as_deref(), Some(egui::Align::TOP))
+        } else if scroll_card && detail_at.is_some() {
+            (Some("detail"), None)
+        } else {
+            (None, None)
+        };
+        let states = States { selected: selected.as_deref(), scroll_to, scroll_align, ..Default::default() };
         let empty = table::EmptyCard { title: lang.tr("Nothing matches."), sub: lang.tr("Clear a filter or change the search."), button: lang.tr("Clear filters") };
         let row_h = if stacked { 30.0 } else { 36.0 };
         let mut strip_add = false;
@@ -1678,6 +1698,7 @@ impl CharacterView {
                 Event::Select(k) => {
                     if let Some((s, i, r)) = rating_of(c, &k) {
                         c.select(s, i, r);
+                        c.scroll_card = true;
                     }
                 }
                 Event::Open(k) | Event::Action(k, "add", _) => {
@@ -2315,75 +2336,41 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         }
     });
 
-    // What else it changes on the sheet.
-    if let Some(a) = after {
-        let mut lines: Vec<(String, String, String)> = Vec::new();
-        let init = |s: &Sheet| format!("{} + {}d6", s.initiative, s.initiative_dice);
-        if init(&a.sheet) != init(sheet) {
-            lines.push((lang.tr("Initiative"), init(sheet), init(&a.sheet)));
-        }
-        for at in ATTRIBUTES {
-            let (b, x) = (sheet.attr(at), a.sheet.attr(at));
-            if b != x {
-                lines.push((lang.tr(at), b.to_string(), x.to_string()));
-            }
-        }
-        if a.sheet.armor != sheet.armor {
-            lines.push((lang.tr("Armor"), sheet.armor.to_string(), a.sheet.armor.to_string()));
-        }
-        let limits = |s: &Sheet| format!("{} / {} / {}", s.limit_physical, s.limit_mental, s.limit_social);
-        if limits(&a.sheet) != limits(sheet) {
-            lines.push((lang.tr("Limits"), limits(sheet), limits(&a.sheet)));
-        }
-        if (a.sheet.physical_cm, a.sheet.stun_cm) != (sheet.physical_cm, sheet.stun_cm) {
-            let cm = |s: &Sheet| format!("{} / {}", s.physical_cm, s.stun_cm);
-            lines.push((lang.tr("Condition Monitor"), cm(sheet), cm(&a.sheet)));
-        }
-        if !lines.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
-                for (k, b, x) in &lines {
-                    diff_chip(ui, k, b, x);
-                }
-            });
-        }
-        pool_lines(ui, &a.pools, lang);
-    }
-
     // What stands in the way (nothing shown when all is well).
     let mut blocked = false;
+    let mut problems: Vec<(&str, String, Color32)> = Vec::new();
     for w in &cx.check_failures {
-        widgets::icon_line(ui, icons::WARNING, w, ws.warning, ws.text);
+        problems.push((icons::WARNING, (w).to_string(), ws.warning));
         blocked = true;
     }
     if let (Some(m), Some(a)) = (cx.max_avail, &avail) {
         if !a.add_to_parent && a.value > m {
             if c.purchase.free || c.ignore_avail {
-                widgets::icon_line(ui, icons::INFO, &lang.tr_fmt("Availability {0} is above the limit of {1}: allowed.", &[&a.to_string(), &m]), ws.accent, ws.text);
+                problems.push((icons::INFO, lang.tr_fmt("Availability {0} is above the limit of {1}: allowed.", &[&a.to_string(), &m]), ws.accent));
             } else {
-                widgets::icon_line(ui, icons::WARNING, &lang.tr_fmt("Availability {0} is above the limit of {1}. Tick Ignore availability to add it anyway.", &[&a.to_string(), &m]), ws.warning, ws.text);
+                problems.push((icons::WARNING, lang.tr_fmt("Availability {0} is above the limit of {1}. Tick Ignore availability to add it anyway.", &[&a.to_string(), &m]), ws.warning));
                 blocked = true;
             }
         }
     }
     if let Some(a) = after {
         if let Some(r) = &a.refused {
-            widgets::icon_line(ui, icons::X_CIRCLE, r, ws.error, ws.text);
+            problems.push((icons::X_CIRCLE, (r).to_string(), ws.error));
             blocked = true;
         } else if a.nuyen < 0.0 {
-            widgets::icon_line(ui, icons::WARNING, &lang.tr("Not enough nuyen."), ws.warning, ws.text);
+            problems.push((icons::WARNING, lang.tr("Not enough nuyen."), ws.warning));
         }
         if a.sheet.essence < 0.0 {
-            widgets::icon_line(ui, icons::X_CIRCLE, &lang.tr("Essence would drop below zero."), ws.error, ws.text);
+            problems.push((icons::X_CIRCLE, lang.tr("Essence would drop below zero."), ws.error));
         }
     }
     if let Some((_, Err(e))) = &c.preview {
         // Not blocking: the preview may lack an answer Add has.
-        widgets::icon_line(ui, icons::X_CIRCLE, e, ws.error, ws.text);
+        problems.push((icons::X_CIRCLE, (e).to_string(), ws.error));
     }
     let needs_parent = select::parent_of(tag).is_some() && c.purchase.parent.is_none();
     if needs_parent {
-        widgets::icon_line(ui, icons::INFO, &lang.tr("Choose where to install it: select an item in your list."), ws.muted, ws.text);
+        problems.push((icons::INFO, lang.tr("Choose where to install it: select an item in your list."), ws.muted));
     }
 
     // How it is paid, then Add.
@@ -2423,6 +2410,45 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
         }
     });
+
+    for (g, t, col) in &problems {
+        widgets::icon_line(ui, g, t, *col, ws.text);
+    }
+
+    // What else it changes on the sheet.
+    if let Some(a) = after {
+        let mut lines: Vec<(String, String, String)> = Vec::new();
+        let init = |s: &Sheet| format!("{} + {}d6", s.initiative, s.initiative_dice);
+        if init(&a.sheet) != init(sheet) {
+            lines.push((lang.tr("Initiative"), init(sheet), init(&a.sheet)));
+        }
+        for at in ATTRIBUTES {
+            let (b, x) = (sheet.attr(at), a.sheet.attr(at));
+            if b != x {
+                lines.push((lang.tr(at), b.to_string(), x.to_string()));
+            }
+        }
+        if a.sheet.armor != sheet.armor {
+            lines.push((lang.tr("Armor"), sheet.armor.to_string(), a.sheet.armor.to_string()));
+        }
+        let limits = |s: &Sheet| format!("{} / {} / {}", s.limit_physical, s.limit_mental, s.limit_social);
+        if limits(&a.sheet) != limits(sheet) {
+            lines.push((lang.tr("Limits"), limits(sheet), limits(&a.sheet)));
+        }
+        if (a.sheet.physical_cm, a.sheet.stun_cm) != (sheet.physical_cm, sheet.stun_cm) {
+            let cm = |s: &Sheet| format!("{} / {}", s.physical_cm, s.stun_cm);
+            lines.push((lang.tr("Condition Monitor"), cm(sheet), cm(&a.sheet)));
+        }
+        if !lines.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
+                for (k, b, x) in &lines {
+                    diff_chip(ui, k, b, x);
+                }
+            });
+        }
+        pool_lines(ui, &a.pools, lang);
+    }
 
     if to_compare {
         let short = match (c.purchase.rating, &grade) {
