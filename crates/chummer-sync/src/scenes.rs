@@ -141,11 +141,11 @@ pub fn view_for(scene: &Scene, role: Role) -> Option<Scene> {
     }
 }
 
-fn author(role: Role) -> Author {
+fn author(role: Role, peer: EndpointId) -> Author {
     if role == Role::Gm {
         Author::Gm
     } else {
-        Author::Player
+        Author::Player(chummer_core::campaign::scene::PlayerKey(*peer.as_bytes()))
     }
 }
 
@@ -208,7 +208,7 @@ impl SceneStore {
                 acked.push(op.op);
                 continue;
             }
-            match self.apply_one(role, &op.change) {
+            match self.apply_one(peer, role, &op.change) {
                 Ok(id) => {
                     if let Err(e) = self.save(&id) {
                         tracing::warn!("could not save scene {id}: {e}");
@@ -229,7 +229,7 @@ impl SceneStore {
         (acked, refused, changed)
     }
 
-    fn apply_one(&mut self, role: Role, change: &SceneChange) -> Result<SceneId, String> {
+    fn apply_one(&mut self, peer: EndpointId, role: Role, change: &SceneChange) -> Result<SceneId, String> {
         match change {
             SceneChange::Cmd { scene, cmd } => {
                 let s = self.scenes.get_mut(scene).ok_or("the board is no longer there")?;
@@ -237,7 +237,7 @@ impl SceneStore {
                 if role != Role::Gm && s.for_players().is_none() {
                     return Err("the board is no longer there".into());
                 }
-                s.apply(cmd, author(role)).map_err(|e| e.to_string())?;
+                s.apply(cmd, author(role, peer)).map_err(|e| e.to_string())?;
                 Ok(*scene)
             }
             SceneChange::Put(scene) => {
@@ -539,6 +539,25 @@ mod tests {
         assert_eq!(st.outgoing(anna, Role::Player), vec![SceneUpdate::Gone(id)]);
         // Saved, and read back.
         assert_eq!(SceneStore::open(&dir).scenes.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn players_move_their_own_tokens_on_a_shared_battle_map() {
+        let (mut st, dir) = store();
+        let (gm, anna, ben) = (peer(1), peer(2), peer(3));
+        let mut s = Scene::new("Fight", SceneKind::Battle);
+        s.visibility = Visibility::Players;
+        let mut hers = note("Anna's sam");
+        hers.owner = Some(chummer_core::campaign::scene::PlayerKey(*anna.as_bytes()).hex());
+        s.objects = vec![hers.clone()];
+        let id = s.id;
+        st.apply(gm, Role::Gm, vec![op(1, SceneChange::Put(Box::new(s)))]);
+        let mv = |n| op(n, SceneChange::Cmd { scene: id, cmd: SceneCmd::Translate { ids: vec![hers.id], dx: 1.0, dy: 0.0 } });
+        let (acked, refused, _) = st.apply(anna, Role::Player, vec![mv(1)]);
+        assert_eq!((acked, refused.len()), (vec![1], 0), "hers to move");
+        let (_, refused, _) = st.apply(ben, Role::Player, vec![mv(1)]);
+        assert_eq!(refused.len(), 1, "not Ben's");
         let _ = std::fs::remove_dir_all(dir);
     }
 

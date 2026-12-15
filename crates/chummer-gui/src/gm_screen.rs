@@ -233,6 +233,8 @@ pub struct GmScreen {
     /// The side panel of the boards, maps and city is shown (else folded
     /// to a strip on the right).
     pub(crate) side_open: bool,
+    /// Boards and battle maps shown as the players see them (to look only).
+    pub(crate) view_players: bool,
     /// A page to go to (and open as a tab): a board just duplicated.
     pub(crate) go_page: Option<crate::gm_screen::drawer::GmPage>,
     /// The City map tab: the city, once its folder is known.
@@ -324,6 +326,7 @@ impl GmScreen {
             boards: Default::default(),
             battle: Default::default(),
             side_open: true,
+            view_players: false,
             go_page: None,
             city: None,
             city_error: None,

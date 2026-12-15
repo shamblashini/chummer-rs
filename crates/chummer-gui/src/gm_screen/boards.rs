@@ -5,7 +5,7 @@
 //! them: changes go to it through the session (shown at once), and the
 //! campaign file keeps a copy, so the boards are there offline too.
 
-use chummer_core::campaign::scene::{Author, Meta, Scene, SceneCmd, SceneKind, Visibility};
+use chummer_core::campaign::scene::{Author, Kind, Meta, Object, Scene, SceneCmd, SceneKind, Visibility};
 use chummer_core::campaign::SceneId;
 use eframe::egui::{self, RichText};
 
@@ -328,11 +328,41 @@ impl GmScreen {
                     crate::canvas::place::Member { id: m.id.to_string(), name: m.name.clone(), side, domain, icon }
                 }).collect();
             }
+            // Characters' tokens are their players' (online): kept in step
+            // with who plays each.
+            if self.online.is_some() && !self.view_players {
+                let fixes: Vec<SceneCmd> = scene.objects.iter().filter_map(|o| {
+                    let Kind::Token { member: Some(mid), .. } = &o.kind else { return None };
+                    let owner = self.campaign.members.iter().find(|m| m.id.to_string() == *mid)?.owner.clone();
+                    (owner != o.owner).then(|| SceneCmd::Replace { object: Object { owner, ..o.clone() } })
+                }).collect();
+                if !fixes.is_empty() {
+                    for c in &fixes {
+                        let _ = scene.apply(c, Author::Gm);
+                    }
+                    self.board_cmds(open, fixes, Some(&scene));
+                }
+            }
             let now = chummer_core::campaign::now_ms();
             let session = self.online.as_ref().map(|o| o.session.clone());
+            let view_players = self.view_players;
             let st = self.state(kind);
             st.pings.retain(|(_, t)| now - t < 3000);
             st.canvas.pings = crate::canvas::remote::pings(session.as_ref(), open, &st.pings, now);
+            if view_players {
+                // As the players get it: what is hidden left out, the fog
+                // dark; only to look at.
+                let mut seen = Scene { visibility: Visibility::Players, ..scene.clone() }.for_players().unwrap_or_default();
+                seen.visibility = scene.visibility;
+                st.canvas.read_only = true;
+                st.canvas.selection.retain(|id| seen.get(*id).is_some());
+                let out = st.canvas.ui(ui, &mut seen, Author::Player(chummer_core::campaign::scene::PlayerKey::NONE), lang);
+                st.canvas.read_only = false;
+                if let Some(s) = out.status {
+                    *env.status = Some(s);
+                }
+                return;
+            }
             let out = st.canvas.ui(ui, &mut scene, Author::Gm, lang);
             if let Some(at) = out.ping {
                 st.pings.push((at, now));
@@ -436,7 +466,7 @@ impl GmScreen {
                             }
                         }
                         let mut e = edit;
-                        if widgets::check(ui, &mut e, &lang.tr("Players can edit")).on_hover_text(lang.tr("Players may add text and move what is not locked or hidden")).changed() {
+                        if widgets::check(ui, &mut e, &lang.tr("Players can edit")).on_hover_text(lang.tr("Players may change anything that is not locked or hidden; without this, only their own things (what they placed, their characters' tokens)")).changed() {
                             self.board_meta(id, Meta { players_edit: Some(e), ..Default::default() });
                         }
                     }
@@ -447,6 +477,13 @@ impl GmScreen {
                         self.board_meta(id, Meta { visibility: Some(if n == 1 { Visibility::Players } else { Visibility::Gm }), ..Default::default() });
                     }
                     ui.label(RichText::new(lang.tr("Seen by")).size(11.5).color(ws.muted));
+                    ui.add_space(8.0);
+                    let items = [(lang.tr("GM"), lang.tr("Everything, as you edit it")), (lang.tr("Player"), lang.tr("As the players see it: hidden things and the dark left out (to look only)"))];
+                    let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                    if let Some(n) = widgets::segmented(ui, &refs, usize::from(self.view_players), 24.0) {
+                        self.view_players = n == 1;
+                    }
+                    ui.label(RichText::new(lang.tr("View as")).size(11.5).color(ws.muted));
                 });
             });
         });

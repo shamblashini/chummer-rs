@@ -77,8 +77,8 @@ impl App {
         let mut open = !b.folded;
         crate::gm_screen::boards::side_panel(ctx, "joined_boards", &mut open, &lang.tr("Boards"), &lang, |ui| {
             for s in &scenes {
-                let glyph = if s.players_edit { icons::PENCIL_SIMPLE } else { icons::CHALKBOARD_SIMPLE };
-                let tip = lang.tr(if s.players_edit { "You can add to this board" } else { "The GM's board (to read)" });
+                let glyph = if s.players_edit || s.kind == chummer_core::campaign::scene::SceneKind::Battle { icons::PENCIL_SIMPLE } else { icons::CHALKBOARD_SIMPLE };
+                let tip = lang.tr(if s.players_edit { "You can add to this board" } else if s.kind == chummer_core::campaign::scene::SceneKind::Battle { "You can place and move your own tokens" } else { "The GM's board (to read)" });
                 if widgets::nav_item(ui, b.open == Some(s.id), glyph, &s.name, None).on_hover_text(tip).clicked() {
                     b.open = Some(s.id);
                 }
@@ -92,7 +92,10 @@ impl App {
             let now = chummer_core::campaign::now_ms();
             b.pings.retain(|(_, t)| now - t < 3000);
             b.canvas.pings = crate::canvas::remote::pings(Some(&session), id, &b.pings, now);
-            let out = b.canvas.ui(ui, &mut scene, Author::Player, &lang);
+            let me = session.try_replica().and_then(|r| r.me()).map_or(chummer_core::campaign::scene::PlayerKey::NONE, |k| chummer_core::campaign::scene::PlayerKey(*k.as_bytes()));
+            // Their own characters, for the place menu.
+            b.canvas.members = session.try_replica().map(|r| r.characters().map(|c| crate::canvas::place::Member { id: c.0.clone(), name: r.name(c).unwrap_or_default().to_owned(), side: chummer_core::campaign::scene::Side::Friend, domain: Default::default(), icon: Default::default() }).collect()).unwrap_or_default();
+            let out = b.canvas.ui(ui, &mut scene, Author::Player(me), &lang);
             if let Some(at) = out.ping {
                 b.pings.push((at, now));
                 session.ping(chummer_sync::scenes::Ping { scene: id, at, pull: None, who: String::new() });

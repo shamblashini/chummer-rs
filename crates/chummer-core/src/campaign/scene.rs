@@ -159,6 +159,10 @@ pub struct Object {
     /// The step of a plan it belongs to (0: not part of one, always shown).
     #[serde(default)]
     pub step: u32,
+    /// The player it belongs to (their device id, hex): one they placed, or
+    /// their character's token. They may move and change it.
+    #[serde(default)]
+    pub owner: Option<String>,
     pub kind: Kind,
 }
 
@@ -590,7 +594,7 @@ impl Kind {
 
 impl Object {
     pub fn new(layer: Layer, x: f64, y: f64, w: f64, h: f64, kind: Kind) -> Object {
-        Object { id: ObjectId::random(), layer, x, y, w, h, rot: 0.0, locked: false, hidden: false, step: 0, kind }
+        Object { id: ObjectId::random(), layer, x, y, w, h, rot: 0.0, locked: false, hidden: false, step: 0, owner: None, kind }
     }
 
     /// The axis-aligned bounds (min x, min y, max x, max y), rotation included.
@@ -674,7 +678,49 @@ pub enum SceneCmd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Author {
     Gm,
-    Player,
+    /// A player, by their device id (all zeros: someone who owns nothing,
+    /// like the GM looking as the players do).
+    Player(PlayerKey),
+}
+
+/// A player's device id (the 32 bytes of their public key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlayerKey(pub [u8; 32]);
+
+impl PlayerKey {
+    /// No one: owns nothing.
+    pub const NONE: PlayerKey = PlayerKey([0; 32]);
+
+    /// As objects and members name owners: 64 lower-case hex characters.
+    pub fn hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// From that hex (`None` if it is not).
+    pub fn from_hex(s: &str) -> Option<PlayerKey> {
+        if s.len() != 64 {
+            return None;
+        }
+        let mut b = [0u8; 32];
+        for (i, v) in b.iter_mut().enumerate() {
+            *v = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
+        }
+        Some(PlayerKey(b))
+    }
+
+    /// Does `o` belong to this player?
+    pub fn owns(&self, o: &Object) -> bool {
+        *self != PlayerKey::NONE && o.owner.as_deref().is_some_and(|h| PlayerKey::from_hex(h) == Some(*self))
+    }
+}
+
+impl Author {
+    pub fn is_gm(&self) -> bool {
+        *self == Author::Gm
+    }
+    pub fn is_player(&self) -> bool {
+        !self.is_gm()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -816,14 +862,43 @@ impl Scene {
         self.objects.iter().flat_map(|o| o.kind.blobs()).collect()
     }
 
-    /// May `who` change this object (as it is now)?
+    /// May `who` change this object (as it is now)? The GM: anything. A
+    /// player, on a scene shared with them: their own things (unless
+    /// locked), and on a scene they may edit, anything else they see and
+    /// is not locked.
     fn may_touch(&self, who: Author, o: &Object) -> Result<(), SceneError> {
+        let Author::Player(me) = who else { return Ok(()) };
+        if self.visibility != Visibility::Players || !Scene::player_sees(o) {
+            return Err(SceneError::GmOnly);
+        }
+        if !self.players_edit && !me.owns(o) {
+            return Err(SceneError::ReadOnly);
+        }
+        if o.locked {
+            return Err(SceneError::Locked);
+        }
+        Ok(())
+    }
+
+    /// May `who` move and change `o` now (the canvas asks before it tries)?
+    pub fn may_edit(&self, who: Author, o: &Object) -> bool {
+        self.may_touch(who, o).is_ok()
+    }
+
+    /// May `who` put new things here (a player's are theirs)?
+    pub fn may_add(&self, who: Author) -> bool {
         match who {
-            Author::Gm => Ok(()),
-            Author::Player if self.visibility != Visibility::Players || !Scene::player_sees(o) => Err(SceneError::GmOnly),
-            Author::Player if !self.players_edit => Err(SceneError::ReadOnly),
-            Author::Player if o.locked => Err(SceneError::Locked),
-            Author::Player => Ok(()),
+            Author::Gm => true,
+            Author::Player(me) => self.visibility == Visibility::Players && (self.players_edit || (self.kind == SceneKind::Battle && me != PlayerKey::NONE)),
+        }
+    }
+
+    /// Whose an object is may only be set by the GM, or by a player to
+    /// themselves.
+    fn may_own(who: Author, o: &Object) -> Result<(), SceneError> {
+        match (who, &o.owner) {
+            (Author::Player(me), Some(_)) if !me.owns(o) => Err(SceneError::GmOnly),
+            _ => Ok(()),
         }
     }
 
@@ -839,6 +914,10 @@ impl Scene {
         match cmd {
             SceneCmd::Add { object, index } => {
                 object.check()?;
+                Scene::may_own(who, object)?;
+                if !self.may_add(who) {
+                    return Err(if self.visibility == Visibility::Players { SceneError::ReadOnly } else { SceneError::GmOnly });
+                }
                 self.may_touch(who, object)?;
                 if self.objects.len() >= MAX_OBJECTS {
                     return Err(SceneError::TooBig);
@@ -873,7 +952,7 @@ impl Scene {
                 let old = &self.objects[i];
                 // Locking and unlocking is the GM's; a player's copy must
                 // stay one players see.
-                if who == Author::Player && (old.locked != object.locked) {
+                if who.is_player() && (old.locked != object.locked || old.owner != object.owner) {
                     return Err(SceneError::GmOnly);
                 }
                 self.may_touch(who, old)?;
@@ -1033,25 +1112,25 @@ mod tests {
             s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
         }
         assert!(s.for_players().is_none(), "a GM board is sent to nobody");
-        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
         s.apply(&SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Players), ..Default::default() }), Author::Gm).unwrap();
         let seen = s.for_players().unwrap();
         assert_eq!(seen.objects.iter().map(|o| o.id).collect::<Vec<_>>(), vec![open.id]);
         // Shared but read-only.
-        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player), Err(SceneError::ReadOnly));
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)), Err(SceneError::ReadOnly));
         s.apply(&SceneCmd::SetMeta(Meta { players_edit: Some(true), ..Default::default() }), Author::Gm).unwrap();
-        s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player).unwrap();
+        s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)).unwrap();
         // Never the hidden or GM ones, never making one hidden, never the settings.
-        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![secret.id] }, Author::Player), Err(SceneError::GmOnly));
-        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![gm.id] }, Author::Player), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![secret.id] }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![gm.id] }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
         let mut hide = s.get(open.id).unwrap().clone();
         hide.hidden = true;
-        assert_eq!(s.apply(&SceneCmd::Replace { object: hide }, Author::Player), Err(SceneError::GmOnly));
-        assert_eq!(s.apply(&SceneCmd::SetMeta(Meta { name: Some("x".into()), ..Default::default() }), Author::Player), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Replace { object: hide }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::SetMeta(Meta { name: Some("x".into()), ..Default::default() }), Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
         let mut lock = s.get(open.id).unwrap().clone();
         lock.locked = true;
         s.apply(&SceneCmd::Replace { object: lock }, Author::Gm).unwrap();
-        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player), Err(SceneError::Locked));
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)), Err(SceneError::Locked));
     }
 
     #[test]
@@ -1068,7 +1147,7 @@ mod tests {
         let undo = s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[0, 0], [1, 0]] }, Author::Gm).unwrap();
         let seen: Vec<ObjectId> = s.for_players().unwrap().objects.iter().map(|o| o.id).collect();
         assert_eq!(seen, vec![map.id, near.id], "the far ganger stays in the dark");
-        assert_eq!(s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[20, 0]] }, Author::Player), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[20, 0]] }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
         for u in undo {
             s.apply(&u, Author::Gm).unwrap();
         }
@@ -1109,5 +1188,50 @@ mod tests {
         s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact }), index: None }, Author::Gm).unwrap();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn players_edit_their_own_things() {
+        let (anna, ben) = (PlayerKey([1; 32]), PlayerKey([2; 32]));
+        let mut s = Scene::new("Fight", SceneKind::Battle);
+        let mut gm_tok = note("guard");
+        gm_tok.layer = Layer::Tokens;
+        let mut annas = note("Anna's sam");
+        annas.owner = Some(anna.hex());
+        s.apply(&SceneCmd::Add { object: gm_tok.clone(), index: None }, Author::Gm).unwrap();
+        s.apply(&SceneCmd::Add { object: annas.clone(), index: None }, Author::Gm).unwrap();
+        // Not shared: nothing.
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![annas.id], dx: 1.0, dy: 0.0 }, Author::Player(anna)), Err(SceneError::GmOnly));
+        s.apply(&SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Players), ..Default::default() }), Author::Gm).unwrap();
+        // Shared, players may not edit: their own token only.
+        s.apply(&SceneCmd::Translate { ids: vec![annas.id], dx: 1.0, dy: 0.0 }, Author::Player(anna)).unwrap();
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![annas.id], dx: 1.0, dy: 0.0 }, Author::Player(ben)), Err(SceneError::ReadOnly));
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![gm_tok.id], dx: 1.0, dy: 0.0 }, Author::Player(anna)), Err(SceneError::ReadOnly));
+        assert!(s.may_edit(Author::Player(anna), s.get(annas.id).unwrap()) && !s.may_edit(Author::Player(ben), s.get(annas.id).unwrap()));
+        // Placing: theirs, not someone else's; on a battle map only.
+        let mut bens = note("Ben's drone");
+        bens.owner = Some(ben.hex());
+        s.apply(&SceneCmd::Add { object: bens.clone(), index: None }, Author::Player(ben)).unwrap();
+        let mut forged = note("forged");
+        forged.owner = Some(ben.hex());
+        assert_eq!(s.apply(&SceneCmd::Add { object: forged, index: None }, Author::Player(anna)), Err(SceneError::GmOnly));
+        s.apply(&SceneCmd::Remove { ids: vec![bens.id] }, Author::Player(ben)).unwrap();
+        // Giving it away is the GM's.
+        let mut given = s.get(annas.id).unwrap().clone();
+        given.owner = Some(ben.hex());
+        assert_eq!(s.apply(&SceneCmd::Replace { object: given.clone() }, Author::Player(anna)), Err(SceneError::GmOnly));
+        s.apply(&SceneCmd::Replace { object: given }, Author::Gm).unwrap();
+        // Locked by the GM: not even the owner's.
+        let mut locked = s.get(annas.id).unwrap().clone();
+        locked.locked = true;
+        s.apply(&SceneCmd::Replace { object: locked }, Author::Gm).unwrap();
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![annas.id], dx: 1.0, dy: 0.0 }, Author::Player(ben)), Err(SceneError::Locked));
+        // A board: players add only when they may edit it.
+        let mut b = Scene::new("Leads", SceneKind::Board);
+        b.visibility = Visibility::Players;
+        let mut mine = note("mine");
+        mine.owner = Some(anna.hex());
+        assert_eq!(b.apply(&SceneCmd::Add { object: mine, index: None }, Author::Player(anna)), Err(SceneError::ReadOnly));
+        assert_eq!(PlayerKey::from_hex(&anna.hex()), Some(anna));
     }
 }

@@ -1011,3 +1011,47 @@ fn battle_place_menu() {
     h.frames(1);
     assert!(!h.app.gm.as_ref().unwrap().battle.canvas.place.open);
 }
+
+/// View as the players: what is hidden drops out, nothing can be moved;
+/// back as the GM, all of it again.
+#[test]
+fn battle_view_as_players() {
+    use chummer_core::campaign::scene::{Author, Kind, Layer, Object, Rgba, SceneCmd};
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    let center = h.app.gm.as_ref().unwrap().battle.canvas.cam.center;
+    let open = Object::new(Layer::Objects, center[0], center[1], 3.0, 3.0, Kind::Note { text: "open".into(), color: Rgba::NOTES[0] });
+    let mut secret = Object::new(Layer::Objects, center[0] + 6.0, center[1], 3.0, 3.0, Kind::Note { text: "secret".into(), color: Rgba::NOTES[0] });
+    secret.hidden = true;
+    {
+        let gm = h.app.gm.as_mut().unwrap();
+        let id = gm.battle.open.unwrap();
+        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
+        for o in [&open, &secret] {
+            s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
+        }
+    }
+    h.frames(2);
+    assert!(h.find_text("View as").is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("secret").is_some(), "the GM sees it");
+    h.app.gm.as_mut().unwrap().battle.canvas.selection = vec![secret.id];
+    h.app.gm.as_mut().unwrap().view_players = true;
+    h.frames(2);
+    assert!(h.find_text("secret").is_none() && h.find_text("open").is_some(), "as the players: {:?}", h.on_screen());
+    assert!(h.app.gm.as_ref().unwrap().battle.canvas.selection.is_empty(), "the hidden one is not selected");
+    h.shot("dark-battle-view-as-players");
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    drag(&mut h, view.center(), view.center() + Vec2::new(80.0, 0.0));
+    let o = battle(&h).objects.iter().find(|o| o.id == open.id).cloned().unwrap();
+    assert_eq!((o.x, o.y), (open.x, open.y), "nothing moves while looking");
+    h.app.gm.as_mut().unwrap().view_players = false;
+    h.frames(2);
+    assert!(h.find_text("secret").is_some(), "back as the GM");
+}

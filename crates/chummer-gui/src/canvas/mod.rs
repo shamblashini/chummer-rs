@@ -303,6 +303,8 @@ pub struct Canvas {
     pending_kind: Option<chummer_core::campaign::scene::TemplateKind>,
     /// The token the Token tool places.
     pending_token: Option<place::TokenSpec>,
+    /// Looking only (the GM viewing as the players): nothing can be changed.
+    pub read_only: bool,
     /// The place menu's "Search the app…": the text typed (the caller opens
     /// the app's search).
     pub want_search: Option<String>,
@@ -328,7 +330,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false }
     }
 }
 
@@ -370,7 +372,10 @@ impl Canvas {
     }
 
     /// Apply `cmd`, remembering how to undo it.
-    fn exec(&mut self, scene: &mut Scene, cmd: SceneCmd, who: Author, out: &mut Out) -> bool {
+    fn exec(&mut self, scene: &mut Scene, mut cmd: SceneCmd, who: Author, out: &mut Out) -> bool {
+        if let SceneCmd::Add { object, .. } = &mut cmd {
+            stamp(object, who);
+        }
         match scene.apply(&cmd, who) {
             Ok(undo) => {
                 self.undo.push(undo);
@@ -512,7 +517,8 @@ impl Canvas {
             }
             self.route_tool = self.tool;
         }
-        let editable = who == Author::Gm || (scene.players_edit && scene.visibility == Visibility::Players);
+        // A player: where they may add things, or own something here.
+        let editable = !self.read_only && (who.is_gm() || scene.may_add(who) || scene.objects.iter().any(|o| scene.may_edit(who, o)));
 
         // ----- input -----
         if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
@@ -555,7 +561,7 @@ impl Canvas {
             if let Some(p) = resp.interact_pointer_pos() {
                 let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
                 let w = world_at(&self.cam, press);
-                self.drag = self.start_drag(scene, view, press, w, editable, ui.input(|i| i.modifiers.shift));
+                self.drag = self.start_drag(scene, view, press, w, editable, ui.input(|i| i.modifiers.shift), who);
             }
         }
         if let (Some(p), true) = (pointer, resp.dragged_by(egui::PointerButton::Primary)) {
@@ -691,7 +697,7 @@ impl Canvas {
                 match self.hit_any(scene, w, 4.0 / self.cam.zoom, true).and_then(|h| scene.get(h)) {
                     // A locked one: selected (a plain click passes it by).
                     Some(o) if o.locked => self.selection = vec![o.id],
-                    Some(o) if o.kind.text().is_some() && !matches!(o.kind, Kind::Token { .. }) && (who == Author::Gm || !o.locked) => {
+                    Some(o) if o.kind.text().is_some() && !matches!(o.kind, Kind::Token { .. }) && editable && who_may(scene, who, o) => {
                         self.editing = Some(Edit { id: o.id, text: o.kind.text().unwrap_or_default().to_owned(), new: false, focused: false });
                         self.selection = vec![o.id];
                     }
@@ -796,7 +802,7 @@ impl Canvas {
             if o.locked {
                 icons::paint(&painter, Rect::from_center_size(r.left_top() + Vec2::new(8.0, -10.0), Vec2::splat(14.0)), icons::LOCK_SIMPLE, 12.0, ws.primary);
             }
-            if single && editable && !o.locked && who_may(who, o) {
+            if single && editable && !o.locked && who_may(scene, who, o) {
                 // Battle maps: corners only (things keep their shape).
                 for (n, h) in handles(r).into_iter().enumerate() {
                     if scene.kind == SceneKind::Battle && n % 2 == 1 {
@@ -1006,7 +1012,8 @@ impl Canvas {
         out
     }
 
-    fn start_drag(&mut self, scene: &Scene, view: Rect, press: Pos2, w: World, editable: bool, shift: bool) -> Option<Drag> {
+    #[allow(clippy::too_many_arguments)]
+    fn start_drag(&mut self, scene: &Scene, view: Rect, press: Pos2, w: World, editable: bool, shift: bool, who: Author) -> Option<Drag> {
         match self.tool {
             Tool::Select => {
                 // A handle of the one selected object.
@@ -1030,7 +1037,7 @@ impl Canvas {
                                 self.selection = vec![h];
                             }
                         }
-                        let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| !o.locked)).collect();
+                        let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| !o.locked && who_may(scene, who, o))).collect();
                         (editable && !ids.is_empty()).then_some(Drag::Move { ids, start: w, now: w })
                     }
                     None => {
@@ -1308,7 +1315,8 @@ impl Canvas {
                         o.id = ObjectId::random();
                         o.x += dx;
                         o.y += dy;
-                        if who == Author::Player {
+                        stamp(o, who);
+                        if who.is_player() {
                             o.hidden = false;
                             o.locked = false;
                             if o.layer == Layer::Gm {
@@ -1359,7 +1367,7 @@ impl Canvas {
     }
 
     fn remove_selection(&mut self, scene: &mut Scene, who: Author, out: &mut Out) {
-        let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| who_may(who, o) && (who == Author::Gm || !o.locked))).collect();
+        let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| who_may(scene, who, o) && (who.is_gm() || !o.locked))).collect();
         if !ids.is_empty() && self.exec(scene, SceneCmd::Remove { ids }, who, out) {
             self.selection.clear();
         }
@@ -1373,6 +1381,7 @@ impl Canvas {
             o.id = ObjectId::random();
             o.x += 24.0 * u;
             o.y += 24.0 * u;
+            stamp(&mut o, who);
             let cmd = SceneCmd::Add { object: o.clone(), index: None };
             if let Ok(undo) = scene.apply(&cmd, who) {
                 step.extend(undo);
@@ -1465,8 +1474,10 @@ impl Canvas {
                                 Key::ArrowUp => (0.0, -step),
                                 _ => (0.0, step),
                             };
-                            let ids = self.selection.clone();
-                            self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
+                            let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| !o.locked && who_may(scene, who, o))).collect();
+                            if !ids.is_empty() {
+                                self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
+                            }
                         }
                         Key::Num1 if modifiers.shift => self.fit(scene, view),
                         Key::Plus | Key::Equals if !cmd => self.cam.zoom_at(view, view.center(), 1.25),
@@ -2244,8 +2255,16 @@ fn grid_color(c: Rgba, ws: &theme::WsPalette) -> Color32 {
 }
 
 /// May `who` change `o` at all (ignoring locks)?
-fn who_may(who: Author, o: &Object) -> bool {
-    who == Author::Gm || Scene::player_sees(o)
+/// May `who` change `o`: the GM anything; a player what the scene lets them.
+fn who_may(scene: &Scene, who: Author, o: &Object) -> bool {
+    who.is_gm() || scene.may_edit(who, o)
+}
+
+/// What a player adds is theirs.
+fn stamp(o: &mut Object, who: Author) {
+    if let Author::Player(me) = who {
+        o.owner = (me != chummer_core::campaign::scene::PlayerKey::NONE).then(|| me.hex());
+    }
 }
 
 /// The bounds of some objects.
