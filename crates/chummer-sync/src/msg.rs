@@ -410,6 +410,8 @@ pub enum ClientMessage {
     Scenes(Vec<crate::scenes::SceneOp>),
     /// A token for the server's picture routes (`/blob/<campaign>/<hash>`).
     BlobToken,
+    /// A ping on a scene (sent on to who sees it; answered with `Admin(Done)`).
+    Ping(crate::scenes::Ping),
 }
 
 /// What a member posts to the chat.
@@ -622,6 +624,8 @@ pub enum ServerMessage {
     /// A token for `Authorization: Bearer` on the picture routes, valid
     /// until `expires` (Unix seconds).
     BlobToken { token: String, expires: u64 },
+    /// Someone pinged a scene this member sees.
+    Ping(crate::scenes::Ping),
 }
 
 #[derive(Debug, thiserror::Error)]

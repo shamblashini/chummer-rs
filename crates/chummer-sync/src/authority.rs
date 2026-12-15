@@ -699,7 +699,7 @@ impl Authority {
         self.owner_changes.contains(id)
     }
 
-    fn member_infos(&self) -> Vec<MemberInfo> {
+    pub(crate) fn member_infos(&self) -> Vec<MemberInfo> {
         self.members.iter().map(|(id, m)| MemberInfo { id: *id, role: m.role, name: if m.name.is_empty() { feed::short_name(id) } else { m.name.clone() } }).collect()
     }
 
@@ -1602,7 +1602,7 @@ impl Authority {
             ServerMessage::GmState(_) => {
                 self.gm_sent.insert(peer, (self.gm_rev, self.membership_rev));
             }
-            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) | ServerMessage::Scenes(_) | ServerMessage::BlobToken { .. } => {}
+            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) | ServerMessage::Scenes(_) | ServerMessage::BlobToken { .. } | ServerMessage::Ping(_) => {}
         }
     }
 

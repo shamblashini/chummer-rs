@@ -123,6 +123,8 @@ pub enum Event {
     History(HistoryPage),
     /// Boards changed ([`Replica::scenes`]).
     Scenes,
+    /// Someone pinged a scene ([`Replica::pings`]).
+    Ping,
 }
 
 struct Copy {
@@ -177,6 +179,8 @@ pub struct Replica {
     history: BTreeMap<CharacterId, HistoryPage>,
     /// The boards and battle scenes we see, and our changes to them.
     scenes: crate::scenes::SceneCopies,
+    /// Pings received, newest last, with when (Unix ms; not saved).
+    pings: VecDeque<(crate::scenes::Ping, i64)>,
 }
 
 impl std::fmt::Debug for Replica {
@@ -214,6 +218,7 @@ impl Replica {
             gm_state: None,
             history: BTreeMap::new(),
             scenes: Default::default(),
+            pings: VecDeque::new(),
         }
     }
 
@@ -333,6 +338,11 @@ impl Replica {
     /// The boards and battle scenes we see.
     pub fn scenes(&self) -> &crate::scenes::SceneCopies {
         &self.scenes
+    }
+
+    /// Pings received (newest last), with when they came (Unix ms).
+    pub fn pings(&self) -> &VecDeque<(crate::scenes::Ping, i64)> {
+        &self.pings
     }
 
     /// Change our copies (and queue the changes for the server).
@@ -682,6 +692,13 @@ impl Replica {
                 ev
             }
             ServerMessage::BlobToken { .. } => Vec::new(),
+            ServerMessage::Ping(p) => {
+                self.pings.push_back((p, (self.clock)()));
+                while self.pings.len() > 32 {
+                    self.pings.pop_front();
+                }
+                vec![Event::Ping]
+            }
             ServerMessage::History(h) => {
                 // A further page goes after what we have.
                 let id = h.character.clone();
@@ -946,6 +963,7 @@ impl Replica {
             gm_state: None,
             history: BTreeMap::new(),
             scenes: f.scenes,
+            pings: VecDeque::new(),
         })
     }
 

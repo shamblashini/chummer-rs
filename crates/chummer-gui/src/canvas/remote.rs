@@ -144,3 +144,14 @@ impl BlobSync {
         Ok(failed)
     }
 }
+
+/// The pings to show on `scene`: those received (from the session) and
+/// this user's own (`mine`: where, when in Unix ms), as (where, seconds
+/// ago, who).
+pub fn pings(session: Option<&PlayerSession>, scene: chummer_core::campaign::SceneId, mine: &[([f64; 2], i64)], now: i64) -> Vec<([f64; 2], f64, String)> {
+    let mut out: Vec<([f64; 2], f64, String)> = mine.iter().map(|(w, t)| (*w, (now - t) as f64 / 1000.0, String::new())).filter(|p| p.1 < 3.0).collect();
+    if let Some(r) = session.and_then(|s| s.try_replica()) {
+        out.extend(r.pings().iter().filter(|(p, t)| p.scene == scene && p.pull.is_none() && now - t < 3000).map(|(p, t)| (p.at, (now - t) as f64 / 1000.0, p.who.clone())));
+    }
+    out
+}

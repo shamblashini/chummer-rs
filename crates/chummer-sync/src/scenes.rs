@@ -76,6 +76,18 @@ impl ScenesReply {
     }
 }
 
+/// A ping on a scene: "look here" (Alt+click), or the GM pulling every
+/// player's view to `at` (`pull`: the zoom). Sent to who sees the scene,
+/// never kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ping {
+    pub scene: SceneId,
+    pub at: [f64; 2],
+    pub pull: Option<f64>,
+    /// Who pinged (the server fills it in).
+    pub who: String,
+}
+
 /// The commands that turn `old` into `new` (two copies of one scene), or
 /// `None` when the order of the objects both have changed (then a
 /// snapshot is simpler).
@@ -282,6 +294,17 @@ impl SceneStore {
             out.push(SceneUpdate::Gone(id));
         }
         out
+    }
+
+    /// Whether `role` may ping `scene` (and pull views: the GM only).
+    pub fn may_ping(&self, role: Role, p: &Ping) -> bool {
+        let Some(s) = self.scenes.get(&p.scene) else { return false };
+        p.at.iter().all(|v| v.is_finite()) && p.pull.is_none_or(|z| z.is_finite() && z > 0.0) && (role == Role::Gm || (p.pull.is_none() && s.for_players().is_some()))
+    }
+
+    /// Whether `role` sees `scene`.
+    pub fn sees(&self, role: Role, scene: &SceneId) -> bool {
+        self.scenes.get(scene).is_some_and(|s| view_for(s, role).is_some())
     }
 
     /// Whether `peer` may fetch `blob`: it is shown in a scene they see.

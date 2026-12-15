@@ -495,6 +495,28 @@ impl CampaignHub {
                 let notify = if changed { self.online() } else { Vec::new() };
                 (Some(ServerMessage::Scenes(ScenesReply { updates, acked, refused })), notify)
             }
+            ClientMessage::Ping(mut p) => {
+                let a = self.authority();
+                let Some(role) = a.role(&peer) else { return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new()) };
+                let roles: BTreeMap<EndpointId, Role> = a.members().iter().map(|(id, m)| (*id, m.role)).collect();
+                p.who = crate::feed::member_label(&a.member_infos(), &peer).0;
+                drop(a);
+                if !self.scenes().may_ping(role, &p) {
+                    return (Some(ServerMessage::Error("you cannot ping that".into())), Vec::new());
+                }
+                // Straight to the others who see the scene: not kept.
+                let payload = msg::encode(&ServerMessage::Ping(p.clone()));
+                let sessions: Vec<(EndpointId, Vec<Outbox>)> = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(d, _)| **d != peer).map(|(d, l)| (*d, l.iter().map(|(_, o)| o.clone()).collect())).collect();
+                let st = self.scenes();
+                for (d, outs) in sessions {
+                    if roles.get(&d).is_some_and(|r| st.sees(*r, &p.scene)) {
+                        for o in outs {
+                            let _ = o.send(Frame::Push { campaign: self.id, payload: payload.clone() });
+                        }
+                    }
+                }
+                (Some(ServerMessage::Admin(AdminReply::Done)), Vec::new())
+            }
             ClientMessage::BlobToken => {
                 let token: String = chummer_net::keys::random32().iter().map(|b| format!("{b:02x}")).collect();
                 let expires = now_secs() + BLOB_TOKEN_SECS;

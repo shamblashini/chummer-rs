@@ -123,10 +123,25 @@ async fn boards_reach_players_as_the_gm_shares_them() -> Result<()> {
     anna.sync().await;
     until("the GM to see Anna's note", || gm.replica().scenes().shown().get(&id).is_some_and(|s| s.get(hers.id).is_some())).await?;
 
+    // Pings: Anna's reaches the GM; her pull is not taken; the GM's pull
+    // reaches her.
+    use chummer_sync::scenes::Ping;
+    anna.ping(Ping { scene: id, at: [3.0, 4.0], pull: None, who: String::new() });
+    until("the GM to see Anna's ping", || gm.replica().pings().iter().any(|(p, _)| p.at == [3.0, 4.0] && p.who == "Anna")).await?;
+    anna.ping(Ping { scene: id, at: [9.0, 9.0], pull: Some(2.0), who: String::new() });
+    gm.ping(Ping { scene: id, at: [7.0, 1.0], pull: Some(3.0), who: String::new() });
+    until("Anna to be pulled", || anna.replica().pings().iter().any(|(p, _)| p.pull == Some(3.0))).await?;
+    assert!(!gm.replica().pings().iter().any(|(p, _)| p.pull == Some(2.0)), "a player does not pull views");
+
     // Back to GM only: gone from Anna's app, and its picture too.
     gm.edit_scenes(|s| s.local(id, vec![SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Gm), ..Default::default() })]));
     gm.sync().await;
     until("the board to leave Anna's app", || !anna.replica().scenes().shown().contains_key(&id)).await?;
+    // A ping on a board she no longer sees is not sent on.
+    let before = gm.replica().pings().len();
+    anna.ping(Ping { scene: id, at: [1.0, 1.0], pull: None, who: String::new() });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(gm.replica().pings().len(), before);
     assert_eq!(hub.blob_get(&anna_token, &blob), Err(BlobRefusal::NotFound));
 
     gm.close();

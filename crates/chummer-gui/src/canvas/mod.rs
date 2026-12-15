@@ -160,6 +160,8 @@ pub struct Out {
     pub applied: Vec<SceneCmd>,
     /// A message for the status bar.
     pub status: Option<(String, bool)>,
+    /// The user pinged here (Alt+click).
+    pub ping: Option<World>,
 }
 
 /// One canvas's view and editing state (the scene itself is the caller's).
@@ -189,11 +191,13 @@ pub struct Canvas {
     fog_tex: Option<draw::FogTexture>,
     /// Where the canvas was drawn last frame.
     pub view: Rect,
+    /// Pings to show: where, how many seconds ago, who. Set by the caller.
+    pub pings: Vec<(World, f64, String)>,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new() }
     }
 }
 
@@ -216,6 +220,16 @@ fn ink(c: Rgba, ws: &theme::WsPalette) -> Rgba {
 }
 
 impl Canvas {
+    /// Look at `at` with `zoom` on `scene` (the GM pulled the view).
+    pub fn show(&mut self, scene: chummer_core::campaign::SceneId, at: World, zoom: f64) {
+        if self.scene != Some(scene) {
+            *self = Canvas { tool: self.tool, note_color: self.note_color, ink: self.ink, ..Canvas::default() };
+            self.scene = Some(scene);
+        }
+        self.fitted = true;
+        self.cam = Camera { center: at, zoom: zoom.clamp(camera::MIN_ZOOM, camera::MAX_ZOOM) };
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -402,7 +416,13 @@ impl Canvas {
                 self.last_click = if double { None } else { Some((now, p)) };
             }
         }
-        if resp.clicked() && self.editing.is_none() && !double {
+        let alt = ui.input(|i| i.modifiers.alt);
+        if resp.clicked() && alt {
+            if let Some(p) = resp.interact_pointer_pos() {
+                out.ping = Some(world_at(&self.cam, p));
+            }
+        }
+        if resp.clicked() && self.editing.is_none() && !double && !alt {
             if let Some(p) = resp.interact_pointer_pos() {
                 let w = world_at(&self.cam, p);
                 let shift = ui.input(|i| i.modifiers.shift);
@@ -576,6 +596,32 @@ impl Canvas {
             if let Some((a, b)) = self.ruler {
                 ruler(&painter, &self.cam, view, scene, a, b);
             }
+        }
+        // Pings: rings that grow and fade, and who.
+        let mut live = false;
+        for (w, age, who) in &self.pings {
+            if *age > 2.5 {
+                continue;
+            }
+            live = true;
+            let at = self.cam.to_screen(view, *w);
+            let col = Color32::from_rgb(255, 200, 60);
+            for k in 0..3 {
+                let t = ((*age as f32) * 1.2 - k as f32 * 0.25).clamp(0.0, 1.0);
+                if t > 0.0 {
+                    painter.circle_stroke(at, 6.0 + t * 44.0, Stroke::new(3.0 * (1.0 - t), col.gamma_multiply(1.0 - t)));
+                }
+            }
+            painter.circle_filled(at, 5.0, col);
+            if !who.is_empty() {
+                let g = draw::galley(&painter, who, 12.0, Color32::WHITE, 200.0);
+                let p = draw::keep_in(view, at + Vec2::new(10.0, 8.0), g.size(), 4.0);
+                painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
+                painter.galley(p, g, Color32::WHITE);
+            }
+        }
+        if live {
+            ui.ctx().request_repaint();
         }
         drop(images);
 

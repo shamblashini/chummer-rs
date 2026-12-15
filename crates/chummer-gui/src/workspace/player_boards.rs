@@ -22,6 +22,10 @@ pub(crate) struct PlayerBoards {
     pictures: BlobSync,
     /// Pictures this player added (theirs to upload).
     mine: Vec<chummer_core::blob::BlobId>,
+    /// This player's pings: where, when (Unix ms).
+    pings: Vec<([f64; 2], i64)>,
+    /// The newest GM pull taken (Unix ms).
+    pulled: i64,
 }
 
 impl App {
@@ -59,6 +63,15 @@ impl App {
         if b.open.is_none_or(|id| !scenes.iter().any(|s| s.id == id)) {
             b.open = scenes.first().map(|s| s.id);
         }
+        // The GM pulled everyone's view: that board, there.
+        let pull = session.try_replica().and_then(|r| r.pings().iter().rev().find(|(p, t)| p.pull.is_some() && *t > b.pulled).cloned());
+        if let Some((p, t)) = pull {
+            b.pulled = t;
+            if scenes.iter().any(|s| s.id == p.scene) {
+                b.open = Some(p.scene);
+                b.canvas.show(p.scene, p.at, p.pull.unwrap_or(1.0));
+            }
+        }
         egui::SidePanel::left("ws_joined_boards_list").exact_width(220.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 8 })).show(ctx, |ui| {
             ui.label(RichText::new(lang.tr("Boards")).font(widgets::bold(15.0)).color(ws.text));
             ui.add_space(8.0);
@@ -74,7 +87,14 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |ui| {
             let Some(mut scene) = b.open.and_then(|id| scenes.iter().find(|s| s.id == id)).cloned() else { return };
             let id = scene.id;
+            let now = chummer_core::campaign::now_ms();
+            b.pings.retain(|(_, t)| now - t < 3000);
+            b.canvas.pings = crate::canvas::remote::pings(Some(&session), id, &b.pings, now);
             let out = b.canvas.ui(ui, &mut scene, Author::Player, &lang);
+            if let Some(at) = out.ping {
+                b.pings.push((at, now));
+                session.ping(chummer_sync::scenes::Ping { scene: id, at, pull: None, who: String::new() });
+            }
             if !out.applied.is_empty() {
                 // Pictures this player brought in are theirs to send.
                 for c in &out.applied {

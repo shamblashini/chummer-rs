@@ -374,6 +374,17 @@ impl PlayerSession {
         r
     }
 
+    /// Ping a scene (or, the GM, pull the players' views): sent at once,
+    /// never kept.
+    pub fn ping(&self, p: crate::scenes::Ping) {
+        let me = self.clone();
+        self.spawn(async move {
+            if let Some(c) = me.conn() {
+                let _ = me.request(&c, &ClientMessage::Ping(p)).await;
+            }
+        });
+    }
+
     /// The campaign's server.
     pub fn server(&self) -> &chummer_net::invite::ServerUrl {
         &self.inner.cfg.link.server

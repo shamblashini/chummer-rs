@@ -31,6 +31,8 @@ pub struct BoardsState {
     uploaded: bool,
     /// Online: the session's board revision last copied into the file.
     mirrored: u64,
+    /// This GM's own pings: where, when (Unix ms).
+    pings: Vec<([f64; 2], i64)>,
     pictures: BlobSync,
 }
 
@@ -195,7 +197,18 @@ impl GmScreen {
             if kind == SceneKind::Battle {
                 self.battle.canvas.token_info = self.token_infos(env);
             }
-            let out = self.state(kind).canvas.ui(ui, &mut scene, Author::Gm, lang);
+            let now = chummer_core::campaign::now_ms();
+            let session = self.online.as_ref().map(|o| o.session.clone());
+            let st = self.state(kind);
+            st.pings.retain(|(_, t)| now - t < 3000);
+            st.canvas.pings = crate::canvas::remote::pings(session.as_ref(), open, &st.pings, now);
+            let out = st.canvas.ui(ui, &mut scene, Author::Gm, lang);
+            if let Some(at) = out.ping {
+                st.pings.push((at, now));
+                if let Some(s) = &session {
+                    s.ping(chummer_sync::scenes::Ping { scene: open, at, pull: None, who: String::new() });
+                }
+            }
             if !out.applied.is_empty() {
                 self.board_cmds(open, out.applied, Some(&scene));
             }
@@ -301,6 +314,13 @@ impl GmScreen {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if vis == Visibility::Players {
+                        let cam = self.state(s.kind).canvas.cam;
+                        if let Some(o) = &self.online {
+                            if widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Pull players here"), Look::Ghost, 24.0).on_hover_text(lang.tr("Every player's view jumps to what you see now (Alt+click pings a spot)")).clicked() {
+                                o.session.ping(chummer_sync::scenes::Ping { scene: id, at: cam.center, pull: Some(cam.zoom), who: String::new() });
+                                *env.status = Some((lang.tr("Pulled the players' view here"), false));
+                            }
+                        }
                         let mut e = edit;
                         if widgets::check(ui, &mut e, &lang.tr("Players can edit")).on_hover_text(lang.tr("Players may add notes and move what is not locked or hidden")).changed() {
                             self.board_meta(id, Meta { players_edit: Some(e), ..Default::default() });
