@@ -196,7 +196,7 @@ impl CharacterView {
             } else if crate::workspace::controls::strip(ui, left, ("ws_catalog_strip", page.0 as u8, page.1), icons::STOREFRONT, &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
                 self.ws_open_catalog(page, kinds[0]);
             }
-            changed |= self.ws_inventory_panel(ui, right, page, &sec, false, lang, pdfs, status);
+            changed |= self.ws_inventory_panel(ui, right, page, &sec, false, engine, lang, pdfs, status);
         } else if open {
             // Tab switches between the catalog and the inventory.
             let keys_free = !ui.ctx().wants_keyboard_input() || ui.ctx().memory(|m| m.has_focus(egui::Id::new("ws_catalog_search")));
@@ -210,7 +210,7 @@ impl CharacterView {
                 let left = Rect::from_min_size(rect.min, egui::vec2(cat_w, rect.height()));
                 let right = Rect::from_min_max(egui::pos2(left.right() + 12.0, rect.top()), rect.max);
                 changed |= self.ws_catalog_panel(ui, left, false, fold, engine, lang, pdfs, status);
-                changed |= self.ws_inventory_panel(ui, right, page, &sec, false, lang, pdfs, status);
+                changed |= self.ws_inventory_panel(ui, right, page, &sec, false, engine, lang, pdfs, status);
             } else {
                 // Stacked: the catalog above, the inventory below a handle.
                 let id = egui::Id::new(("ws_items_split", page.0 as u8, page.1));
@@ -234,10 +234,10 @@ impl CharacterView {
                     inv_h -= r.drag_delta().y;
                     ui.ctx().data_mut(|d| d.insert_persisted(id, inv_h.clamp(120.0, (rect.height() - 180.0).max(120.0))));
                 }
-                changed |= self.ws_inventory_panel(ui, bottom, page, &sec, true, lang, pdfs, status);
+                changed |= self.ws_inventory_panel(ui, bottom, page, &sec, true, engine, lang, pdfs, status);
             }
         } else {
-            changed |= self.ws_inventory_panel(ui, rect, page, &sec, false, lang, pdfs, status);
+            changed |= self.ws_inventory_panel(ui, rect, page, &sec, false, engine, lang, pdfs, status);
         }
         ui.allocate_rect(rect, Sense::hover());
         Some(changed)
@@ -338,7 +338,8 @@ impl CharacterView {
     /// since you opened this page" tray. `compact`: the stacked layout
     /// (the tray folds into the head).
     #[allow(clippy::too_many_arguments)]
-    fn ws_inventory_panel(&mut self, ui: &mut egui::Ui, rect: Rect, page: Page, sec: &Sec, compact: bool, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn ws_inventory_panel(&mut self, ui: &mut egui::Ui, rect: Rect, page: Page, sec: &Sec, compact: bool, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let ws = theme::ws(ui);
         let catalog_open = self.ws_gear.catalog.as_ref().is_some_and(|c| c.page == page);
         let cols = ws_inventory::columns(sec.container, self.doc.created, lang);
@@ -442,11 +443,56 @@ impl CharacterView {
             button: if kinds.is_empty() { lang.tr("Build custom drug…") } else { lang.tr("Buy…") },
         };
         let focused = !catalog_open || !self.ws_gear.focus_catalog;
+        // The selected item's details, in a row under it (the side panel
+        // is not needed on these pages).
+        let selected = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::root_container(&self.doc, g) == Some(sec.container));
+        let shown_rows: std::borrow::Cow<'_, [Row]> = match &selected {
+            Some(g) => {
+                let mut v = (*rows).clone();
+                let closed = table::closed_of(ui.ctx(), id);
+                if insert_detail(&mut v, g, &closed) {
+                    std::borrow::Cow::Owned(v)
+                } else {
+                    std::borrow::Cow::Borrowed(&rows[..])
+                }
+            }
+            None => std::borrow::Cow::Borrowed(&rows[..]),
+        };
+        let mut details_changed = false;
+        let mut close_details = false;
         {
-            let states = self.ws_inventory_states(lang, &added);
-            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu();
+            // The states as copies: the details below change the character.
+            let st = self.ws_inventory_states(lang, &added);
+            let (sel, target, just, scroll) = (st.selected.map(str::to_owned), st.target.map(str::to_owned), st.just_added.map(|(g, t, c)| (g.to_owned(), t, c)), st.scroll_to.map(str::to_owned));
+            let drops = self.ws_gear.drops.take();
+            let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d) };
+            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().detail_fit().detail_height(180.0);
             let t = t.empty(empty);
-            events = t.show(&mut tu, &rows, &states, lang, |_, _| {});
+            events = t.show(&mut tu, &shown_rows, &states, lang, |ui, key| {
+                if key != DETAIL {
+                    return;
+                }
+                // Labels at their length (the table's cells truncate).
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.add_space(8.0);
+                let w = ui.available_width();
+                let r = ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::right_to_left(egui::Align::Min), |ui| widgets::icon_button(ui, icons::X, 20.0).on_hover_text(lang.tr("Close the details (Esc)")).clicked());
+                close_details |= r.inner;
+                // Back up over the close button's line: the details start beside it.
+                ui.add_space(-26.0);
+                ui.set_max_width(w - 28.0);
+                details_changed |= self.ws_item_details(ui, engine, lang, pdfs, status, true);
+                ui.add_space(10.0);
+            });
+            drop(states);
+            self.ws_gear.drops = drops;
+        }
+        // Esc closes the details (when no text box has the keys).
+        if selected.is_some() && focused && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close_details = true;
+        }
+        if close_details {
+            self.item_editor = None;
         }
         self.ws_gear.scroll_to = None;
         if tu.ui_contains_pointer() && tu.input(|i| i.pointer.any_pressed()) {
@@ -471,7 +517,7 @@ impl CharacterView {
             self.ws_add_into(page, &g, None);
         }
         let out = self.ws_inventory_events(events, page, sec, lang, pdfs, status);
-        changed |= out.changed;
+        changed |= out.changed | details_changed;
         if let Some(g) = undo_one {
             changed |= self.ws_undo_added(sec, &g, status);
         }
@@ -630,4 +676,23 @@ pub(super) fn section_guids(ch: &chummer_core::character::Character, sec: &Sec) 
 /// The section of the page a catalog was opened on.
 pub(super) fn section_of(page: Page) -> Sec {
     page_section(page).unwrap_or(DRUGS)
+}
+
+/// The key of the selected item's details row.
+const DETAIL: &str = "\u{1}details";
+
+/// Put the details row right under the row `key`: its first child when
+/// it is open with items inside, else the next row after it. False when
+/// no row has that key.
+fn insert_detail(rows: &mut Vec<Row>, key: &str, closed: &HashSet<String>) -> bool {
+    let detail = || Row::new(DETAIL, table::RowData { kind: table::Kind::Detail, ..Default::default() });
+    if let Some(i) = rows.iter().position(|r| r.key == key) {
+        if rows[i].children.is_empty() || closed.contains(key) {
+            rows.insert(i + 1, detail());
+        } else {
+            rows[i].children.insert(0, detail());
+        }
+        return true;
+    }
+    rows.iter_mut().any(|r| insert_detail(&mut r.children, key, closed))
 }

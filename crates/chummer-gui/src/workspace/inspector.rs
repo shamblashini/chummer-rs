@@ -59,13 +59,20 @@ impl CharacterView {
 
     /// The Item panel's contents. Returns true if the character changed.
     pub(crate) fn ws_inspector(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
+        self.ws_item_details(ui, engine, lang, pdfs, status, false)
+    }
+
+    /// The selected item's details: the side panel's (`inline` false) or
+    /// under its row in the inventory. Returns true if the character
+    /// changed.
+    pub(crate) fn ws_item_details(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, inline: bool) -> bool {
         let Some(guid) = self.item_editor.as_ref().map(|(g, _)| g.clone()) else { return false };
         let store = self.store.clone();
         let mut ed = std::mem::take(&mut self.ws_gear.editor);
         if ed.guid != guid {
             ed = WsItemEditor { guid: guid.clone(), ..Default::default() };
         }
-        let mut res = ed.ui(ui, &mut self.doc, &store, engine, lang, pdfs, status, &guid);
+        let mut res = ed.ui(ui, &mut self.doc, &store, engine, lang, pdfs, status, &guid, inline);
         self.ws_gear.editor = ed;
         if let Some(s) = res.status.take() {
             *status = Some(s);
@@ -90,8 +97,11 @@ impl CharacterView {
 }
 
 impl WsItemEditor {
+    /// The item's details: in the side panel (`inline` false: one column
+    /// with its name on top), or under its row in the inventory (`inline`:
+    /// in columns when there is room, without the name the row shows).
     #[allow(clippy::too_many_arguments)]
-    fn ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, guid: &str) -> EditorResult {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, guid: &str, inline: bool) -> EditorResult {
         let ws = theme::ws(ui);
         let mut res = EditorResult::default();
         let Some(e) = edit::find(ch, guid).cloned() else {
@@ -99,10 +109,10 @@ impl WsItemEditor {
             return res;
         };
         let tag = edit::tag_of(&e).to_owned();
-        let career = ch.created;
         let label = items::kind(&tag).map_or_else(|| tag.clone(), |k| lang.tr(k.label));
+        let included = edit::is_included(ch, guid);
         ui.spacing_mut().item_spacing.y = 6.0;
-
+        if !inline {
         // Header: name, kind and category, the parent, the source.
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(e.get("name")).font(widgets::bold(14.0)).color(ws.text)).wrap());
@@ -114,9 +124,66 @@ impl WsItemEditor {
                 });
             }
         });
+        }
+        let _ = &ws;
+        self.facts(ui, ch, lang, pdfs, status, guid, &e, &label, &tag, included, inline, &mut res);
+        if inline && ui.available_width() >= 640.0 {
+            // Columns: what can be changed, the values, then the table
+            // panels and notes.
+            let w = ui.available_width();
+            // No first column when there is nothing to choose.
+            let choosing = edit::rating_range(ch, store, guid).is_some() || (matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category"))) || edit::can_equip(&e) || e.child("wirelesson").is_some() || edit::custom_name_field(&tag).is_some() || edit::has_location(ch, guid);
+            let (c1, c2) = (if choosing { 300.0_f32 } else { 0.0 }, 210.0_f32);
+            let c3 = (w - c1 - c2 - 48.0).max(180.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                if choosing {
+                    ui.allocate_ui_with_layout(egui::vec2(c1, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(c1);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        self.choices(ui, ch, store, lang, guid, &e, &tag, included, &mut res);
+                    });
+                }
+                ui.allocate_ui_with_layout(egui::vec2(c2, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(c2);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    self.values(ui, ch, store, engine, lang, guid, &e, &tag);
+                });
+                ui.allocate_ui_with_layout(egui::vec2(c3, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(c3);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    self.play_notes(ui, ch, store, lang, guid, &e, &mut res);
+                });
+            });
+        } else {
+            self.choices(ui, ch, store, lang, guid, &e, &tag, included, &mut res);
+            widgets::rule(ui);
+            self.values(ui, ch, store, engine, lang, guid, &e, &tag);
+            self.play_notes(ui, ch, store, lang, guid, &e, &mut res);
+        }
+        if inline {
+            // What it takes, and Sell / Remove, on one line.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                self.contents(ui, ch, store, lang, guid, &mut res, true);
+                self.remove(ui, ch, store, lang, guid, &tag, included, &mut res);
+            });
+        } else {
+            self.contents(ui, ch, store, lang, guid, &mut res, false);
+            widgets::rule(ui);
+            self.remove(ui, ch, store, lang, guid, &tag, included, &mut res);
+        }
+        res
+    }
+
+    /// Kind, category and grade; the item it is in; included with it; and,
+    /// inline, its book.
+    #[allow(clippy::too_many_arguments)]
+    fn facts(&mut self, ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, guid: &str, e: &chummer_core::xml::Element, label: &str, tag: &str, included: bool, inline: bool, res: &mut EditorResult) {
+        let ws = theme::ws(ui);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            widgets::tag(ui, &label, ws.muted, ws.divider);
+            widgets::tag(ui, label, ws.muted, ws.divider);
             let cat = e.get("category");
             if !cat.is_empty() {
                 widgets::tag(ui, &cat, ws.muted, ws.divider);
@@ -124,19 +191,43 @@ impl WsItemEditor {
             if tag.ends_with("ware") && !e.get("grade").is_empty() {
                 widgets::tag(ui, &e.get("grade"), ws.accent, ws.primary);
             }
+            if inline {
+                if let Some(p) = edit::parent(ch, guid) {
+                    let pg = p.get("guid");
+                    if widgets::button(ui, Some(icons::ARROW_BEND_LEFT_UP), &lang.tr_fmt("in {0}", &[&p.get("name")]), Look::Ghost, 22.0).on_hover_text(lang.tr("Show the item this is in")).clicked() {
+                        res.select = Some(pg);
+                    }
+                }
+                if included {
+                    ui.label(RichText::new(lang.tr("Included with its parent item.")).size(11.5).color(ws.muted));
+                }
+                if let Some(r) = SourceRef::of(e) {
+                    if let Some(r) = crate::knowledge_ui::book_button(ui, pdfs, lang, &r, &crate::knowledge_ui::Find::item(e), 22.0) {
+                        pdf_ui::open(pdfs, &r, status);
+                    }
+                }
+            }
         });
-        if let Some(p) = edit::parent(ch, guid) {
-            let pg = p.get("guid");
-            if widgets::button(ui, Some(icons::ARROW_BEND_LEFT_UP), &lang.tr_fmt("in {0}", &[&p.get("name")]), Look::Ghost, 22.0).on_hover_text(lang.tr("Show the item this is in")).clicked() {
-                res.select = Some(pg);
+        if !inline {
+            if let Some(p) = edit::parent(ch, guid) {
+                let pg = p.get("guid");
+                if widgets::button(ui, Some(icons::ARROW_BEND_LEFT_UP), &lang.tr_fmt("in {0}", &[&p.get("name")]), Look::Ghost, 22.0).on_hover_text(lang.tr("Show the item this is in")).clicked() {
+                    res.select = Some(pg);
+                }
+            }
+            if included {
+                ui.label(RichText::new(lang.tr("Included with its parent item.")).size(11.5).color(ws.muted));
             }
         }
-        let included = edit::is_included(ch, guid);
-        if included {
-            ui.label(RichText::new(lang.tr("Included with its parent item.")).size(11.5).color(ws.muted));
-        }
+    }
 
-        // Choices: rating, quantity, equipped, wireless, name, location.
+    /// Rating, quantity, equipped, wireless, custom name, location.
+    #[allow(clippy::too_many_arguments)]
+    fn choices(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, guid: &str, e: &chummer_core::xml::Element, tag: &str, included: bool, res: &mut EditorResult) {
+        let ws = theme::ws(ui);
+        let career = ch.created;
+        let tag = tag.to_owned();
+        let e = e.clone();
         let rating_tip = |up: bool| lang.tr(if up { "Raise Rating" } else { "Lower Rating" });
         egui::Grid::new(("ws_item_edit", guid)).num_columns(2).spacing([12.0, 6.0]).min_row_height(24.0).show(ui, |ui| {
             let caption = |ui: &mut egui::Ui, t: &str| {
@@ -229,8 +320,14 @@ impl WsItemEditor {
             }
         });
 
-        // Values.
-        widgets::rule(ui);
+    }
+
+    /// Cost, availability, essence, capacity and the like.
+    #[allow(clippy::too_many_arguments)]
+    fn values(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, engine: &Engine, lang: &Language, guid: &str, e: &chummer_core::xml::Element, tag: &str) {
+        let ws = theme::ws(ui);
+        let tag = tag.to_owned();
+        let e = e.clone();
         let rules = engine.rules_for(ch);
         widgets::value_row(ui, &lang.tr("Cost"), &format::nuyen(edit::total_cost(ch, store, guid)), ws.text, "");
         let avail = edit::availability(ch, store, guid);
@@ -255,6 +352,12 @@ impl WsItemEditor {
             widgets::value_row(ui, &lang.tr("Free mounts"), &if free.is_empty() { lang.tr("none") } else { free.join(", ") }, ws.text, "");
         }
 
+    }
+
+    /// The table panels (ammunition, matrix, damage) and the notes.
+    #[allow(clippy::too_many_arguments)]
+    fn play_notes(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, guid: &str, e: &chummer_core::xml::Element, res: &mut EditorResult) {
+        let ws = theme::ws(ui);
         // At the table: ammunition, matrix, vehicle damage.
         // In a horizontal scroll area: its tables would widen the inspector.
         let play = &mut self.play;
@@ -269,20 +372,25 @@ impl WsItemEditor {
             res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: "notes".into(), value: notes });
         }
 
-        self.contents(ui, ch, store, lang, guid, &mut res);
-        widgets::rule(ui);
-        self.remove(ui, ch, store, lang, guid, &tag, included, &mut res);
-        res
     }
 
     /// Nested items and the "Add …" commands.
-    fn contents(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, guid: &str, res: &mut EditorResult) {
+    #[allow(clippy::too_many_arguments)]
+    fn contents(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, guid: &str, res: &mut EditorResult, inline: bool) {
         let ws = theme::ws(ui);
         let kids = edit::children(ch, guid);
         // What it takes: each opens the catalog on that kind, adding into
         // it (as selecting it in the inventory does).
         let kinds = items::place::accepts(ch, store, guid);
         if kids.is_empty() && kinds.is_empty() {
+            return;
+        }
+        if inline {
+            for k in &kinds {
+                if widgets::button(ui, Some(icons::PLUS), &format!("{}…", lang.tr(k.label)), Look::Secondary, 24.0).clicked() {
+                    res.add_child = Some((k.tag.to_owned(), guid.to_owned()));
+                }
+            }
             return;
         }
         ui.add_space(2.0);
@@ -325,7 +433,7 @@ impl WsItemEditor {
                 // The same choices as the inventory's Sell… menu.
                 const PERCENTS: [f64; 4] = [100.0, 75.0, 50.0, 25.0];
                 let labels: Vec<String> = PERCENTS.iter().map(|p| format!("{p} %")).collect();
-                let items: Vec<(&str, &str)> = labels.iter().map(|l| ("", l.as_str())).collect();
+                let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
                 let at = PERCENTS.iter().position(|p| (*p - self.sell_percent).abs() < 0.5).unwrap_or(2);
                 if let Some(i) = ui.push_id("sell_percent", |ui| widgets::segmented(ui, &items, at, 24.0)).inner {
                     self.sell_percent = PERCENTS[i];

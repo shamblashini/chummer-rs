@@ -1149,7 +1149,10 @@ impl App {
         let v = &self.views[i];
         let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
         let picked = v.ws_has_item() || v.ws_selected().is_some() || at_table || (v.ws_creating() && !v.guided());
-        let shown = self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked);
+        // The item pages show the selected item under its row: the side
+        // panel waits to be asked for.
+        let item_page = v.ws_item_page(v.ws_tab()).is_some() && !at_table;
+        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else { self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked) };
         if !folded && shown {
         egui::SidePanel::right("ws_inspector").default_width(320.0).min_width(240.0).max_width(560.0).resizable(true).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
             super::controls::contain(ui, |ui| {
@@ -1171,10 +1174,14 @@ impl App {
                     let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, self.lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, self.lang.tr("Pop out into its own window")) };
                     toggle = widgets::icon_button(ui, glyph, 24.0).on_hover_text(tip).clicked();
                     if !folded {
-                        let tip = if shown { self.lang.tr("Hide the side panel") } else { self.lang.tr("Show the side panel (karma, issues, the selected item)") };
+                        let tip = if shown { self.lang.tr("Hide the side panel") } else if item_page { self.lang.tr("Show the side panel (karma, issues, history)") } else { self.lang.tr("Show the side panel (karma, issues, the selected item)") };
                         let r = widgets::icon_button(ui, icons::SIDEBAR_SIMPLE, 24.0).on_hover_text(tip);
                         if r.clicked() {
-                            self.ws.inspector = Some(!shown);
+                            if item_page {
+                                self.ws.inspector_items = Some(!shown);
+                            } else {
+                                self.ws.inspector = Some(!shown);
+                            }
                         }
                     }
                 });
@@ -1240,7 +1247,8 @@ impl App {
                 |ui| v.ws_issues(ui, lang),
             );
         }
-        if v.ws_has_item() {
+        // The item pages show it under its row instead.
+        if v.ws_has_item() && v.ws_item_page(v.ws_tab()).is_none() {
             let mut close = false;
             Panel::inspector(key(PanelId::Item), &lang.tr("Item")).show(
                 ui,

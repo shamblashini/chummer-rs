@@ -752,6 +752,9 @@ pub struct Table<'a> {
     focused: bool,
     tree: bool,
     detail_h: f32,
+    /// Details rows take the height their content needs (measured each
+    /// frame), else `detail_h`.
+    detail_fit: bool,
     drag: bool,
     row_menu: bool,
 }
@@ -767,7 +770,7 @@ struct Line<'n> {
 
 impl<'a> Table<'a> {
     pub fn new(salt: impl std::hash::Hash, cols: &'a [Col]) -> Table<'a> {
-        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, drag: false, row_menu: false }
+        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, detail_fit: false, drag: false, row_menu: false }
     }
 
     /// The whole table's height (header, rows and footer).
@@ -809,6 +812,20 @@ impl<'a> Table<'a> {
     pub fn detail_height(mut self, h: f32) -> Self {
         self.detail_h = h;
         self
+    }
+
+    /// Details rows as tall as what they show (an item's details).
+    pub fn detail_fit(mut self) -> Self {
+        self.detail_fit = true;
+        self
+    }
+
+    /// The height a details row needs (measured last frame).
+    fn detail_height_of(&self, ctx: &egui::Context, key: &str) -> f32 {
+        if !self.detail_fit {
+            return self.detail_h;
+        }
+        ctx.data(|d| d.get_temp::<f32>(self.id.with(("detail_h", key)))).unwrap_or(self.detail_h)
     }
 
     /// Item rows can be dragged ([`DragRow`]).
@@ -1004,7 +1021,7 @@ impl<'a> Table<'a> {
                         Kind::Item => self.row_h,
                         Kind::Group => ROW_H,
                         Kind::Empty => EMPTY_H,
-                        Kind::Detail => self.detail_h,
+                        Kind::Detail => self.detail_height_of(&ctx, &l.node.key),
                     });
                     body.heterogeneous_rows(heights, |mut row| {
                         let index = row.index();
@@ -1019,7 +1036,7 @@ impl<'a> Table<'a> {
                         let drop = payload.as_ref().filter(|p| !(p.table == id && p.key == key)).and_then(|_| states.drops.and_then(|d| d.get(key)));
                         let mut hovered = false;
                         let mut toggle_hit = false;
-                        let h = row_height_of(v.kind, self.row_h, self.detail_h);
+                        let h = row_height_of(v.kind, self.row_h, if v.kind == Kind::Detail { self.detail_height_of(&ctx, key) } else { self.detail_h });
                         for (k, &ci) in lay.shown.iter().enumerate() {
                             let c = &cols[ci];
                             row.col(|ui| {
@@ -1039,6 +1056,15 @@ impl<'a> Table<'a> {
                                             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(egui::vec2(EDGE + 10.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
                                             child.set_clip_rect(full.intersect(ui.clip_rect()));
                                             detail(&mut child, key);
+                                            if self.detail_fit {
+                                                // Next frame: as tall as it needed.
+                                                let need = (child.min_rect().bottom() - full.top()).ceil().max(ROW_H);
+                                                let hid = id.with(("detail_h", key));
+                                                if ctx.data(|d| d.get_temp::<f32>(hid)).is_none_or(|old| (old - need).abs() > 0.5) {
+                                                    ctx.data_mut(|d| d.insert_temp(hid, need));
+                                                    ctx.request_repaint();
+                                                }
+                                            }
                                         }
                                     }
                                     Kind::Empty => {

@@ -297,6 +297,9 @@ pub struct Workspace {
     /// user; None: shown when the window is wide enough
     /// ([`INSPECTOR_AUTO_WIDTH`]).
     pub inspector: Option<bool>,
+    /// The same on the item pages (Cyberware, Street Gear, Vehicles),
+    /// where the selected item's details are under its row: None, hidden.
+    pub inspector_items: Option<bool>,
     /// Where the user has been, for Back and Forward.
     pub nav: NavHistory,
     /// The document last shown in each space (switching back shows it).
