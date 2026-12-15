@@ -102,6 +102,33 @@ fn attribute_mut<'a>(ch: &'a mut Character, name: &str) -> Result<&'a mut crate:
     ch.attribute_mut(name).ok_or_else(|| Rejected::new(format!("no attribute {name}")))
 }
 
+/// An item's rating or quantity (`what`) is set only while creating and
+/// only on items bought on their own: in career mode a different rating
+/// or quantity is bought (Chummer's career screen has no such spinners),
+/// and an item that comes with its parent keeps what the data gives it.
+fn editable_amount(ch: &Character, guid: &str, what: &str) -> Result<(), Rejected> {
+    let name = edit::find(ch, guid).map(|e| e.get("name")).ok_or_else(|| Rejected::new(format!("no item with guid {guid}")))?;
+    if ch.created {
+        return Err(Rejected::new(format!("In career mode the {what} of {name} cannot be changed: sell it and buy it again")));
+    }
+    if edit::is_included(ch, guid) {
+        return Err(Rejected::new(format!("{name} comes with its parent item: its {what} cannot be changed")));
+    }
+    Ok(())
+}
+
+/// A quantity is a whole number of at least 1, except for currency
+/// (`SelectGear` gives the Currency category two decimals).
+fn valid_quantity(ch: &Character, guid: &str, qty: f64) -> Result<(), Rejected> {
+    let e = edit::find(ch, guid).ok_or_else(|| Rejected::new(format!("no item with guid {guid}")))?;
+    let fractional = e.name == "gear" && e.get("category") == "Currency";
+    if qty <= 0.0 || (!fractional && (qty < 1.0 || qty.fract() != 0.0)) {
+        let n = crate::improvement::fmt_num(qty);
+        return Err(Rejected::new(if fractional { format!("{n} is not a quantity: it must be more than 0") } else { format!("{n} is not a quantity: it must be a whole number of at least 1") }));
+    }
+    Ok(())
+}
+
 pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
     use Command::*;
     let store = engine.store_for_character(ch);
@@ -283,11 +310,16 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             said(format!("Sold for {}", format::nuyen(v)))
         }
         SetItemRating { guid, rating } => {
+            editable_amount(ch, guid, "rating")?;
             edit::apply_rating_change(ch, store, guid, *rating).map_err(Rejected::new)?;
             changed()
         }
         SetQualityLevel { guid, level } => set_quality_level(ch, engine, store, guid, *level),
-        SetItemQuantity { guid, qty } => flag(edit::set_quantity(ch, guid, *qty)),
+        SetItemQuantity { guid, qty } => {
+            editable_amount(ch, guid, "quantity")?;
+            valid_quantity(ch, guid, *qty)?;
+            flag(edit::set_quantity(ch, guid, *qty))
+        }
         SetItemEquipped { guid, on } => flag(edit::set_equipped(ch, store, guid, *on)),
         SetItemWireless { guid, on } => flag(edit::set_wireless(ch, store, guid, *on)),
         SetItemText { guid, field, value } => {

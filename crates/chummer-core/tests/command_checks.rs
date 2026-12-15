@@ -249,3 +249,88 @@ fn removing_a_paid_quality_that_refunds_gives_its_karma_back() {
     run(&mut ch, &e, Command::RemoveItem { container: "qualities".into(), guid: q }).unwrap();
     assert_eq!(ch.karma, karma);
 }
+
+// ---------------------------------------------------------------------------
+// Rating, quantity and selling
+// ---------------------------------------------------------------------------
+
+/// The first data-included item of a character that has a rating range.
+fn included_with_rating(ch: &Character, e: &Engine) -> String {
+    all_guids(ch).into_iter().find(|g| edit::is_included(ch, g) && edit::rating_range(ch, &e.store, g).is_some_and(|(lo, hi)| hi > lo)).expect("an included item with a rating")
+}
+
+#[test]
+fn rating_and_quantity_cannot_be_set_in_career_mode() {
+    let e = engine();
+    let mut ch = career(&e);
+    let medkit = add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 1, ..one() }).unwrap();
+    let jazz = add(&mut ch, &e, "gear", "Jazz", one()).unwrap();
+    let nuyen = ch.nuyen;
+    assert!(run(&mut ch, &e, Command::SetItemRating { guid: medkit.clone(), rating: 6 }).is_err());
+    assert!(run(&mut ch, &e, Command::SetItemQuantity { guid: jazz.clone(), qty: 1000.0 }).is_err());
+    assert_eq!(edit::find(&ch, &medkit).unwrap().get("rating"), "1");
+    assert_eq!(edit::find(&ch, &jazz).unwrap().get_f64("qty"), Some(1.0));
+    assert!(close(ch.nuyen, nuyen));
+}
+
+#[test]
+fn an_included_item_keeps_its_rating() {
+    let e = engine();
+    let mut ch = load("Munin");
+    assert!(!ch.created);
+    let g = included_with_rating(&ch, &e);
+    let before = edit::find(&ch, &g).unwrap().get("rating");
+    let (_, max) = edit::rating_range(&ch, &e.store, &g).unwrap();
+    let to = if before == max.to_string() { max - 1 } else { max };
+    assert!(run(&mut ch, &e, Command::SetItemRating { guid: g.clone(), rating: to }).is_err());
+    assert_eq!(edit::find(&ch, &g).unwrap().get("rating"), before);
+}
+
+#[test]
+fn a_quantity_is_a_whole_number_of_at_least_one() {
+    let e = engine();
+    let mut ch = load("Barrett");
+    assert!(!ch.created);
+    let jazz = add(&mut ch, &e, "gear", "Jazz", one()).unwrap();
+    for bad in [-5.0, 0.0, 0.5, 2.5] {
+        assert!(run(&mut ch, &e, Command::SetItemQuantity { guid: jazz.clone(), qty: bad }).is_err(), "{bad} was taken");
+    }
+    run(&mut ch, &e, Command::SetItemQuantity { guid: jazz.clone(), qty: 3.0 }).unwrap();
+    assert_eq!(edit::find(&ch, &jazz).unwrap().get_f64("qty"), Some(3.0));
+}
+
+#[test]
+fn a_currency_quantity_may_have_decimals() {
+    let e = engine();
+    let mut ch = load("Barrett");
+    let cash = add(&mut ch, &e, "gear", "Nuyen (¥)", one()).unwrap();
+    run(&mut ch, &e, Command::SetItemQuantity { guid: cash.clone(), qty: 2.5 }).unwrap();
+    assert_eq!(edit::find(&ch, &cash).unwrap().get_f64("qty"), Some(2.5));
+    assert!(run(&mut ch, &e, Command::SetItemQuantity { guid: cash, qty: -1.0 }).is_err());
+}
+
+#[test]
+fn an_item_sells_for_no_more_than_its_value_and_never_below_nothing() {
+    let e = engine();
+    let mut ch = career(&e);
+    let jazz = add(&mut ch, &e, "gear", "Jazz", one()).unwrap();
+    let nuyen = ch.nuyen;
+    for bad in [1000.0, 1.01, -10.0] {
+        assert!(run(&mut ch, &e, Command::SellItem { guid: jazz.clone(), fraction: bad }).is_err(), "sold at {bad}");
+    }
+    assert!(close(ch.nuyen, nuyen));
+    run(&mut ch, &e, Command::SellItem { guid: jazz, fraction: 0.5 }).unwrap();
+    assert!(ch.nuyen > nuyen);
+}
+
+#[test]
+fn an_included_item_cannot_be_sold_on_its_own() {
+    let e = engine();
+    let mut ch = load("Serpent");
+    assert!(ch.created);
+    let mount = all_guids(&ch).into_iter().find(|g| edit::is_included(&ch, g) && edit::find(&ch, g).unwrap().name == "weaponmount").unwrap();
+    let nuyen = ch.nuyen;
+    assert!(run(&mut ch, &e, Command::SellItem { guid: mount.clone(), fraction: 1.0 }).is_err());
+    assert!(edit::find(&ch, &mount).is_some());
+    assert!(close(ch.nuyen, nuyen));
+}
