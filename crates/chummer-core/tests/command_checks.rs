@@ -419,3 +419,32 @@ fn an_included_item_cannot_be_sold_on_its_own() {
     assert!(edit::find(&ch, &mount).is_some());
     assert!(close(ch.nuyen, nuyen));
 }
+
+// ---------------------------------------------------------------------------
+// Cost multiplier
+// ---------------------------------------------------------------------------
+
+#[test]
+fn only_the_black_market_discount_changes_the_price() {
+    let e = engine();
+    let mut ch = career(&e);
+    for m in [0.001, -1.0, 0.5, 1000.0, 0.9] {
+        let r = add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, cost_multiplier: m, ..one() });
+        assert!(r.is_err(), "bought at {m}");
+    }
+    let nuyen = ch.nuyen;
+    add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, ..one() }).unwrap();
+    let full = nuyen - ch.nuyen;
+    add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, cost_multiplier: 0.0, ..one() }).unwrap();
+    assert!(close(nuyen - ch.nuyen, 2.0 * full), "0 means no multiplier");
+}
+
+#[test]
+fn a_black_market_pipeline_gives_the_discount() {
+    let e = engine();
+    let mut ch = career(&e);
+    run(&mut ch, &e, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: "Black Market Pipeline".into() }, purchase: Purchase { answer: Some("Electronics".into()), ..one() } }).unwrap();
+    let nuyen = ch.nuyen;
+    add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, cost_multiplier: 0.9, ..one() }).unwrap();
+    assert!(nuyen - ch.nuyen > 0.0);
+}

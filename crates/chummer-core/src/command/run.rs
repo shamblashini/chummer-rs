@@ -646,6 +646,17 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
 const NUYEN_KINDS: [&str; 12] = ["gear", "cyberware", "bioware", "armor", "armormod", "weapon", "accessory", "vehicle", "mod", "weaponmount", "lifestyle", "drug"];
 
 fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, record: &RecordRef, purchase: &items::Purchase) -> R {
+    // The cost multiplier is the selection dialog's black-market box:
+    // none (1, or 0 = not given) or the 10% discount, which needs a Black
+    // Market Pipeline (`BlackMarketDiscount` improvement).
+    let m = purchase.cost_multiplier;
+    let black_market = (m - 0.9).abs() < 1e-9;
+    if !(m == 0.0 || m == 1.0 || black_market) {
+        return Err(Rejected::new(format!("{} is not a cost multiplier: only the 10% black-market discount (0.9) is", crate::improvement::fmt_num(m))));
+    }
+    if black_market && !ch.improvements.list.iter().any(|i| i.enabled && i.kind == "BlackMarketDiscount") {
+        return Err(Rejected::new("Only a character with a black-market pipeline buys at the black-market discount"));
+    }
     // Free karma purchases (a quality, a martial art, a critter power, a
     // complex form...): added as usual, then nothing is paid: the karma
     // spent comes back and the ledger says "(free)"; at creation the new
