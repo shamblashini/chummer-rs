@@ -14,11 +14,50 @@ pub fn rgb(c: Rgb) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-pub fn rgba(c: Rgb, a: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
+/// The map in the app's theme: its ground, text and accent; the style's
+/// meaningful colours (sides, explosives, trams...) made readable on it.
+#[derive(Debug, Clone, Copy)]
+pub struct MapTheme {
+    pub ground: Color32,
+    pub text: Color32,
+    pub accent: Color32,
+    pub light: bool,
 }
 
-/// A side's colour.
+/// Mix `a` towards `b` by `t` (sRGB, keeping `b`'s alpha when `t` is 1).
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+impl MapTheme {
+    pub fn of(ctx: &egui::Context) -> MapTheme {
+        MapTheme::from_ws(&crate::theme::current(ctx).ws)
+    }
+
+    pub fn from_ws(ws: &crate::theme::WsPalette) -> MapTheme {
+        let g = ws.ground;
+        let light = (g.r() as u32 + g.g() as u32 + g.b() as u32) > 3 * 128;
+        MapTheme { ground: ws.ground, text: ws.text, accent: ws.accent, light }
+    }
+
+    /// A meaningful colour, readable on the ground (darker on light themes).
+    pub fn sem(&self, c: Color32) -> Color32 {
+        if self.light {
+            let d = mix(c, Color32::from_rgba_unmultiplied(0, 0, 0, c.a()), 0.38);
+            Color32::from_rgba_unmultiplied(d.r(), d.g(), d.b(), c.a())
+        } else {
+            c
+        }
+    }
+
+    /// A faint fill of `hue` over the ground.
+    pub fn tint(&self, hue: Color32, t: f32) -> Color32 {
+        mix(self.ground, hue, t)
+    }
+}
+
+/// A side's colour (the style's; drawn through [`MapTheme::sem`]).
 pub fn side_color(s: Side) -> Color32 {
     rgb(match s {
         Side::Friend => st::CYAN,
@@ -31,7 +70,8 @@ pub fn side_color(s: Side) -> Color32 {
 /// Text with a halo of the map's background, so it reads on any fill.
 pub fn label(p: &Painter, at: Pos2, align: egui::Align2, text: &str, size: f32, color: Color32, bold: bool) -> Rect {
     let font = FontId::monospace(size);
-    let bg = rgba(st::BG, color.a() as f32 / 255.0);
+    let g = MapTheme::of(p.ctx()).ground;
+    let bg = Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), color.a());
     let r = p.text(at, align, text, font.clone(), Color32::TRANSPARENT);
     for d in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
         p.text(at + d, align, text, font.clone(), bg);
@@ -67,15 +107,16 @@ fn frame(domain: Domain) -> (Vec<[f32; 2]>, bool) {
 /// Returns the frame's screen rectangle.
 #[allow(clippy::too_many_arguments)]
 pub fn symbol(p: &Painter, c: Pos2, cell: f32, side: Side, domain: Domain, icon: Icon, label_text: &str, faint: bool) -> Rect {
+    let th = MapTheme::of(p.ctx());
     let k = if faint { 0.45 } else { 1.0 };
-    let col = side_color(side).gamma_multiply(k);
+    let col = th.sem(side_color(side)).gamma_multiply(k);
     let at = |q: [f32; 2]| c + Vec2::new(q[0], q[1]) * cell;
     let sw = (0.06 * cell).max(1.3);
     let (pts, closed) = frame(domain);
     let screen: Vec<Pos2> = pts.iter().map(|q| at(*q)).collect();
     // The fill: the side's colour, faint.
     let fill = col.gamma_multiply(if closed { 0.16 } else { 0.12 });
-    p.add(Shape::convex_polygon(screen.clone(), rgba(st::INK, k), Stroke::NONE));
+    p.add(Shape::convex_polygon(screen.clone(), th.ground.gamma_multiply(k), Stroke::NONE));
     p.add(Shape::convex_polygon(screen.clone(), fill, Stroke::NONE));
     let mut outline = screen.clone();
     if closed {
@@ -211,7 +252,7 @@ pub fn ruler(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], grid: Opti
         return;
     }
     let k = if faint { 0.45 } else { 1.0 };
-    let col = rgb(st::TEXT).gamma_multiply(k);
+    let col = MapTheme::of(p.ctx()).text.gamma_multiply(k);
     let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
     p.add(Shape::line(scr.clone(), Stroke::new(width(cam, 0.08, 1.5), col)));
     let px_per_m = cam.len(1.0);
@@ -257,6 +298,8 @@ pub fn ruler(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], grid: Opti
 
 /// Waypoints: a dashed path, numbered discs after the start, the total.
 pub fn waypoints(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], col: Color32) {
+    let th = MapTheme::of(p.ctx());
+    let col = th.sem(col);
     let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
     if scr.len() < 2 {
         return;
@@ -266,7 +309,7 @@ pub fn waypoints(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], col: C
     p.circle_filled(scr[0], sw * 1.5, col);
     let r = cam.len(0.5).clamp(7.0, 14.0);
     for (i, q) in scr.iter().enumerate().skip(1) {
-        p.circle_filled(*q, r, rgb(st::INK));
+        p.circle_filled(*q, r, th.ground);
         p.circle_stroke(*q, r, Stroke::new(sw, col));
         p.text(*q, egui::Align2::CENTER_CENTER, i.to_string(), FontId::monospace(r * 1.1), col);
     }
@@ -365,7 +408,7 @@ pub struct TemplateDraw<'a> {
 pub fn template(p: &Painter, cam: &Camera, view: Rect, t: &TemplateDraw<'_>) {
     use TemplateKind::*;
     let k = if t.faint { 0.5 } else { 1.0 };
-    let col = t.color.gamma_multiply(k);
+    let col = MapTheme::of(p.ctx()).sem(t.color).gamma_multiply(k);
     let (a, b) = (t.a, t.b);
     let len = (b[0] - a[0]).hypot(b[1] - a[1]);
     let dir = if len > 0.0 { [(b[0] - a[0]) / len, (b[1] - a[1]) / len] } else { [1.0, 0.0] };

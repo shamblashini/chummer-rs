@@ -598,9 +598,7 @@ impl Canvas {
         // ----- paint -----
         let painter = ui.painter_at(view);
         if !self.plain {
-            // Battle maps: the map style's dark ground, whatever the theme.
-            let ground = if scene.kind == SceneKind::Battle { tactical::rgb(chummer_map::style::INK) } else { ws.ground };
-            painter.rect_filled(view, 0.0, ground);
+            painter.rect_filled(view, 0.0, ws.ground);
         }
         underlay(&painter, &self.cam, view);
         match scene.kind {
@@ -1505,7 +1503,7 @@ impl Canvas {
                         let first = |f: &dyn Fn(&Kind) -> Option<String>| objs.iter().filter_map(|o| f(&o.kind)).next().unwrap_or_default();
                         for sd in Side::ALL {
                             let on = objs.iter().all(|o| matches!(o.kind, Kind::Token { side, .. } if side == sd));
-                            if swatch(ui, tactical::side_color(sd), on).on_hover_text(lang.tr(sd.noun())).clicked() {
+                            if swatch(ui, tactical::MapTheme::of(ui.ctx()).sem(tactical::side_color(sd)), on).on_hover_text(lang.tr(sd.noun())).clicked() {
                                 let c = tactical::side_color(sd);
                                 changes = objs.iter().cloned().map(|mut o| {
                                     if let Kind::Token { side, color, .. } = &mut o.kind {
@@ -1553,7 +1551,7 @@ impl Canvas {
                             let cur = *kind;
                             ui.menu_button(lang.tr(cur.noun()), |ui| {
                                 for k in kinds {
-                                    if ui.add(egui::Button::new(egui::RichText::new(lang.tr(k.noun())).color(tactical::template_color(*k, None))).selected(*k == cur)).clicked() {
+                                    if ui.add(egui::Button::new(egui::RichText::new(lang.tr(k.noun())).color(tactical::MapTheme::of(ui.ctx()).sem(tactical::template_color(*k, None)))).selected(*k == cur)).clicked() {
                                         ui.close();
                                         let mut n = o.clone();
                                         if let Kind::Template { kind, .. } = &mut n.kind {
@@ -1766,11 +1764,11 @@ fn default_kind(shape: chummer_core::campaign::scene::TemplateShape) -> chummer_
     }
 }
 
-/// The grid's colour: the map style's cyan (half strength: every fifth
-/// line is full), unless the scene sets its own.
-fn grid_color(c: Rgba, _ws: &theme::WsPalette) -> Color32 {
+/// The grid's colour: the theme's accent (half strength: every fifth line
+/// is stronger), unless the scene sets its own.
+fn grid_color(c: Rgba, ws: &theme::WsPalette) -> Color32 {
     if c.0[3] == 0 || c == chummer_core::campaign::scene::Grid::default().color {
-        tactical::rgba(chummer_map::style::CYAN, 0.5)
+        ws.accent.gamma_multiply(0.5)
     } else {
         draw::color(c)
     }

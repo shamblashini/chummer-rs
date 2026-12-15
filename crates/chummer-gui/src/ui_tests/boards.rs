@@ -329,6 +329,14 @@ fn gm_city_map_levels_districts_and_search() {
     assert_eq!(picked.as_deref(), Some(district.0.as_str()), "the district under its label point");
     assert!(h.find_text("2080 NAME").is_some(), "{:?}", h.on_screen());
     h.shot("dark-city-streets");
+    // The map takes the app's theme.
+    h.set_kind(ThemeKind::Light);
+    for _ in 0..3 {
+        h.frames(2);
+        frames_until(&mut h, "the light tiles", |h| !h.app.gm.as_ref().unwrap().city.as_ref().unwrap().busy());
+    }
+    h.shot("light-city-streets");
+    h.set_kind(ThemeKind::Dark);
     // Search.
     h.click_text("Find a place or district");
     h.type_text(&district.1);

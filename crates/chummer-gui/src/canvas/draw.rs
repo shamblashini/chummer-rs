@@ -178,7 +178,7 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             if let Some(i) = info {
                 if i.acting {
                     // Its turn: a light outline (not a side's colour).
-                    cx.painter.rect_stroke(frame.expand(cell * 0.08), 3.0, Stroke::new(2.0_f32, super::tactical::rgb(chummer_map::style::TEXT)), StrokeKind::Outside);
+                    cx.painter.rect_stroke(frame.expand(cell * 0.08), 3.0, Stroke::new(2.0_f32, cx.ws.text), StrokeKind::Outside);
                 }
                 token_bars(cx, frame, i);
             }
@@ -213,7 +213,7 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
 /// it): a dashed outline and a badge with a crossed-out eye.
 fn hidden_mark(cx: &Cx<'_>, o: &Object, r: Rect, center: Pos2) {
     // Light, not a side's colour.
-    let col = super::tactical::rgb(chummer_map::style::TEXT);
+    let col = cx.ws.text;
     let dash = |a: Pos2, b: Pos2| cx.painter.add(Shape::dashed_line(&[a, b], Stroke::new(1.5_f32, col), 5.0, 4.0));
     let badge_at = match &o.kind {
         Kind::Token { .. } => {
@@ -332,15 +332,15 @@ fn token_bars(cx: &Cx<'_>, frame: Rect, i: &TokenInfo) {
             continue;
         }
         let r = Rect::from_min_size(Pos2::new(frame.left(), y), Vec2::new(w, h));
-        cx.painter.rect_filled(r.expand(1.0), 1.0, super::tactical::rgb(chummer_map::style::BG));
+        cx.painter.rect_filled(r.expand(1.0), 1.0, cx.ws.ground);
         let left = 1.0 - (filled.clamp(0, boxes) as f32 / boxes as f32);
         cx.painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(w * left, h)), 0.0, col);
         y += h + 2.0;
     }
     if let Some(n) = i.initiative {
         let at = frame.right_bottom() + Vec2::new(-2.0, 2.0);
-        let text = super::tactical::rgb(chummer_map::style::TEXT);
-        cx.painter.circle_filled(at, 9.0, super::tactical::rgb(chummer_map::style::INK));
+        let text = cx.ws.text;
+        cx.painter.circle_filled(at, 9.0, cx.ws.ground);
         cx.painter.circle_stroke(at, 9.0, Stroke::new(if i.acting { 2.0_f32 } else { 1.0 }, text));
         cx.painter.text(at, egui::Align2::CENTER_CENTER, n.to_string(), FontId::monospace(10.0), text);
     }
@@ -464,7 +464,8 @@ pub fn range_rings(cx: &Cx<'_>, c: [f64; 2], name: &str, bands: &[f64; 4]) {
     let at = cx.cam.to_screen(cx.view, c);
     let names = [("Short", "0"), ("Medium", "-1"), ("Long", "-3"), ("Extreme", "-6")];
     use chummer_map::style as st;
-    let cols = [st::GREEN, st::GOLD, st::AMBER, st::RED].map(super::tactical::rgb);
+    let th = super::tactical::MapTheme::from_ws(cx.ws);
+    let cols = [st::GREEN, st::GOLD, st::AMBER, st::RED].map(|c| th.sem(super::tactical::rgb(c)));
     for (i, m) in bands.iter().enumerate().rev() {
         if *m <= 0.0 {
             continue;

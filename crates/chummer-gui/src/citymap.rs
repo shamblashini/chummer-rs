@@ -64,6 +64,71 @@ fn ca(rgb: chummer_map::style::Rgb, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (a * 255.0) as u8)
 }
 
+/// The city map's colours in the app's theme: the theme's ground and
+/// text, faint tints of the style's hues for the land, the style's
+/// meaningful colours (amber roads, magenta trams, water) made readable.
+#[derive(Debug, Clone, PartialEq)]
+struct Palette {
+    ground: Color32,
+    text: Color32,
+    accent: Color32,
+    light: bool,
+    areas: Vec<(&'static str, Color32)>,
+    water: Color32,
+    water_edge: Color32,
+    casing: Color32,
+    core: Color32,
+    minor: Color32,
+    region: Color32,
+    major: Color32,
+    tram: Color32,
+    rail: Color32,
+    edge: Color32,
+}
+
+impl Palette {
+    fn of(th: &crate::canvas::tactical::MapTheme) -> Palette {
+        use chummer_map::style as st;
+        let hue = |rgb: st::Rgb| c(rgb);
+        let k = if th.light { 1.6 } else { 1.0 };
+        let tint = |rgb: st::Rgb, t: f32| th.tint(hue(rgb), t * k);
+        Palette {
+            ground: th.ground,
+            text: th.text,
+            accent: th.accent,
+            light: th.light,
+            areas: vec![
+                ("farmland", tint([150, 160, 80], 0.06)),
+                ("forest", tint(st::CANOPY_EDGE, 0.1)),
+                ("green", tint(st::CANOPY_EDGE, 0.08)),
+                ("industrial", tint([190, 120, 50], 0.08)),
+                ("commercial", tint(st::VIOLET, 0.08)),
+                ("paved", th.tint(th.text, 0.05)),
+            ],
+            water: tint(st::WATER_EDGE, 0.14),
+            water_edge: th.sem(ca(st::WATER_EDGE, 0.8)),
+            casing: th.tint(th.text, 0.06),
+            core: th.tint(th.text, 0.28),
+            minor: th.tint(th.text, 0.1),
+            region: th.tint(th.text, 0.16),
+            major: th.sem(c(st::AMBER)),
+            tram: th.sem(c(st::TRAM)),
+            rail: th.tint(th.text, 0.45),
+            edge: th.accent.gamma_multiply(0.75),
+        }
+    }
+
+    fn area(&self, class: &str) -> Option<Color32> {
+        self.areas.iter().find(|(k, _)| *k == class).map(|(_, c)| *c)
+    }
+
+    /// A roof by 2080 floors: the style's ramp, over the ground (softer on
+    /// a light theme).
+    fn roof(&self, floors: f64) -> Color32 {
+        crate::canvas::tactical::mix(self.ground, c(chummer_map::style::city_roof(floors)), if self.light { 0.55 } else { 0.9 })
+    }
+}
+
 /// What a level shows: the road classes (empty: all).
 fn roads_at(level: u8) -> &'static [&'static str] {
     match level {
@@ -76,8 +141,9 @@ fn roads_at(level: u8) -> &'static [&'static str] {
 /// Build one tile (on a worker). The style: dark flat fills, the colour on
 /// edges and on what matters (major roads amber, trams magenta, roofs by
 /// height); widths in metres, wider on the coarser levels.
-fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
+fn build(r: &chummer_map::Reader, key: TileKey, pal: &Palette) -> Tile {
     use chummer_map::style::{self as st, RoadClass};
+    let _ = &pal.accent;
     let size = LEVELS[key.level as usize].0;
     let (e0, n1) = (key.x as f64 * size, -(key.y as f64) * size);
     let bbox = [e0, n1 - size, e0 + size, n1];
@@ -142,11 +208,13 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
         // Water over the land.
         fs.sort_by_key(|f| f.class == "water");
         for f in fs {
-            if let Some((fc, edge)) = st::city_area(&f.class) {
+            let water = f.class == "water";
+            let fc = if water { Some(pal.water) } else { pal.area(&f.class) };
+            if let Some(fc) = fc {
                 for rings in f.geom.polygons() {
-                    fill(&mut mesh, rings, c(fc));
-                    if let (Some(e), Some(outer)) = (edge, rings.first()) {
-                        ring_line(&mut tess, &mut mesh, outer, 0.8 * k, ca(e, 0.8));
+                    fill(&mut mesh, rings, fc);
+                    if let (true, Some(outer)) = (water, rings.first()) {
+                        ring_line(&mut tess, &mut mesh, outer, 0.8 * k, pal.water_edge);
                     }
                 }
             }
@@ -155,7 +223,7 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
     if let Ok(fs) = r.features(Layer::Waterways, bbox, &["river", "canal"]) {
         for f in fs {
             for l in f.geom.lines() {
-                line(&mut tess, &mut mesh, l, 1.2 * k, ca(st::WATER_EDGE, 0.6));
+                line(&mut tess, &mut mesh, l, 1.2 * k, pal.water_edge.gamma_multiply(0.75));
             }
         }
     }
@@ -166,26 +234,26 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
         if key.level >= 2 {
             for f in fs.iter().filter(|f| class(f) == RoadClass::Minor) {
                 for l in f.geom.lines() {
-                    line(&mut tess, &mut mesh, l, 2.0, c(st::ROAD_MINOR));
+                    line(&mut tess, &mut mesh, l, 2.0, pal.minor);
                 }
             }
         }
         if key.level == 0 {
             for f in fs.iter().filter(|f| class(f) == RoadClass::Mid) {
                 for l in f.geom.lines() {
-                    line(&mut tess, &mut mesh, l, 2.5 * k, c(st::ROAD_REGION));
+                    line(&mut tess, &mut mesh, l, 2.5 * k, pal.region);
                 }
             }
             for f in fs.iter().filter(|f| class(f) == RoadClass::Major) {
                 for l in f.geom.lines() {
-                    line(&mut tess, &mut mesh, l, 4.5 * k, ca(st::AMBER, 0.75));
+                    line(&mut tess, &mut mesh, l, 4.5 * k, pal.major.gamma_multiply(0.8));
                 }
             }
         } else {
-            for (cls, casing, core, core_col) in [(RoadClass::Mid, 9.0, 2.4, c(st::ROAD_CORE)), (RoadClass::Major, 14.0, 3.6, c(st::AMBER))] {
+            for (cls, casing, core, core_col) in [(RoadClass::Mid, 9.0, 2.4, pal.core), (RoadClass::Major, 14.0, 3.6, pal.major)] {
                 for f in fs.iter().filter(|f| class(f) == cls) {
                     for l in f.geom.lines() {
-                        line(&mut tess, &mut mesh, l, casing * k, c(st::ROAD_CASING));
+                        line(&mut tess, &mut mesh, l, casing * k, pal.casing);
                     }
                 }
                 for f in fs.iter().filter(|f| class(f) == cls) {
@@ -198,7 +266,7 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
         if key.level >= 2 {
             for f in fs.iter().filter(|f| !f.name.is_empty() && class(f) != RoadClass::Minor) {
                 if let Some(l) = f.geom.lines().first() {
-                    labels.push(Label { at: l[l.len() / 2], text: f.name.to_uppercase(), prio: if class(f) == RoadClass::Major { 12 } else { 8 }, color: ca(st::TEXT, 0.85) });
+                    labels.push(Label { at: l[l.len() / 2], text: f.name.to_uppercase(), prio: if class(f) == RoadClass::Major { 12 } else { 8 }, color: pal.text.gamma_multiply(0.85) });
                 }
             }
         }
@@ -208,9 +276,9 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
             for f in fs.iter().filter(|f| !matches!(f.tag.as_str(), "yes" | "building_passage")) {
                 for l in f.geom.lines() {
                     if f.class == "tram" {
-                        line(&mut tess, &mut mesh, l, 1.2 * k, c(st::TRAM));
+                        line(&mut tess, &mut mesh, l, 1.2 * k, pal.tram);
                     } else {
-                        dashed(&mut tess, &mut mesh, l, 1.0 * k, c(st::RAIL), 8.0 * k, 4.0 * k);
+                        dashed(&mut tess, &mut mesh, l, 1.0 * k, pal.rail, 8.0 * k, 4.0 * k);
                     }
                 }
             }
@@ -220,12 +288,12 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
     if key.level >= 1 {
         if let Ok(fs) = r.features(Layer::Buildings, bbox, &[]) {
             for f in fs {
-                let roof = if key.level == 1 { ca(st::city_roof(3.0), 0.9) } else { c(st::city_roof(f.num)) };
+                let roof = if key.level == 1 { pal.roof(3.0) } else { pal.roof(f.num) };
                 for rings in f.geom.polygons() {
                     fill(&mut mesh, rings, roof);
                     if key.level >= 2 {
                         if let Some(outer) = rings.first() {
-                            ring_line(&mut tess, &mut mesh, outer, 0.35, ca(st::BUILDING_EDGE, 0.85));
+                            ring_line(&mut tess, &mut mesh, outer, 0.35, pal.edge);
                         }
                     }
                 }
@@ -239,7 +307,7 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
                     continue;
                 }
                 if let Some(p) = f.geom.points().first() {
-                    labels.push(Label { at: *p, text: f.name.clone(), prio: 20 + f.num as i32, color: c(st::owner(&f.tag)) });
+                    labels.push(Label { at: *p, text: f.name.clone(), prio: 20 + f.num as i32, color: if pal.light { crate::canvas::tactical::mix(c(st::owner(&f.tag)), pal.text, 0.45) } else { c(st::owner(&f.tag)) } });
                 }
             }
         }
@@ -247,20 +315,23 @@ fn build(r: &chummer_map::Reader, key: TileKey) -> Tile {
     Tile { mesh: Arc::new(mesh), labels }
 }
 
-/// Tiles: built on workers, cached.
+/// Tiles: built on workers, cached; built again when the theme changes.
 struct Tiles {
     ready: HashMap<TileKey, Tile>,
     asked: HashSet<TileKey>,
-    to_workers: Option<mpsc::Sender<TileKey>>,
-    from_workers: Option<mpsc::Receiver<(TileKey, Tile)>>,
+    to_workers: Option<mpsc::Sender<(TileKey, Arc<Palette>, u64)>>,
+    from_workers: Option<mpsc::Receiver<(TileKey, Tile, u64)>>,
     /// Use order, for dropping the least used.
     used: BTreeMap<TileKey, u64>,
     clock: u64,
+    /// The colours tiles are built with, and their generation.
+    palette: Arc<Palette>,
+    gen: u64,
 }
 
 impl Tiles {
     fn new(city: &City, ctx: &egui::Context) -> Tiles {
-        let (tx, rx) = mpsc::channel::<TileKey>();
+        let (tx, rx) = mpsc::channel::<(TileKey, Arc<Palette>, u64)>();
         let (done_tx, done_rx) = mpsc::channel();
         let rx = Arc::new(std::sync::Mutex::new(rx));
         for _ in 0..3 {
@@ -271,23 +342,39 @@ impl Tiles {
             std::thread::spawn(move || {
                 let Ok(reader) = city.reader() else { return };
                 loop {
-                    let key = match rx.lock().expect("tiles").recv() {
+                    let (key, pal, gen) = match rx.lock().expect("tiles").recv() {
                         Ok(k) => k,
                         Err(_) => return,
                     };
-                    if done.send((key, build(&reader, key))).is_err() {
+                    if done.send((key, build(&reader, key, &pal), gen)).is_err() {
                         return;
                     }
                     ctx.request_repaint();
                 }
             });
         }
-        Tiles { ready: HashMap::new(), asked: HashSet::new(), to_workers: Some(tx), from_workers: Some(done_rx), used: BTreeMap::new(), clock: 0 }
+        let palette = Arc::new(Palette::of(&crate::canvas::tactical::MapTheme::of(ctx)));
+        Tiles { ready: HashMap::new(), asked: HashSet::new(), to_workers: Some(tx), from_workers: Some(done_rx), used: BTreeMap::new(), clock: 0, palette, gen: 0 }
+    }
+
+    /// Use these colours: tiles are built again.
+    fn set_palette(&mut self, p: Palette) {
+        if *self.palette != p {
+            self.palette = Arc::new(p);
+            self.gen += 1;
+            self.ready.clear();
+            self.asked.clear();
+            self.used.clear();
+        }
     }
 
     fn poll(&mut self) {
         if let Some(rx) = &self.from_workers {
-            while let Ok((k, t)) = rx.try_recv() {
+            while let Ok((k, t, gen)) = rx.try_recv() {
+                // Built with old colours: dropped (asked again).
+                if gen != self.gen {
+                    continue;
+                }
                 self.asked.remove(&k);
                 self.ready.insert(k, t);
             }
@@ -309,7 +396,7 @@ impl Tiles {
         self.used.insert(k, self.clock);
         if !self.ready.contains_key(&k) && !self.asked.contains(&k) {
             if let Some(tx) = &self.to_workers {
-                let _ = tx.send(k);
+                let _ = tx.send((k, self.palette.clone(), self.gen));
                 self.asked.insert(k);
             }
         }
@@ -510,8 +597,10 @@ impl CityMap {
 
     /// Draw the map under the canvas.
     fn underlay(&mut self, painter: &egui::Painter, cam: &Camera, view: Rect) {
+        let th = crate::canvas::tactical::MapTheme::of(painter.ctx());
+        self.tiles.set_palette(Palette::of(&th));
         self.tiles.poll();
-        painter.rect_filled(view, 0.0, c(chummer_map::style::BG));
+        painter.rect_filled(view, 0.0, th.ground);
         let level = level_for(cam.zoom);
         let size = LEVELS[level as usize].0;
         let v = cam.visible(view);
@@ -568,7 +657,7 @@ impl CityMap {
             for rings in g.polygons() {
                 for ring in rings {
                     let pts: Vec<Pos2> = ring.iter().map(|p| cam.to_screen(view, [p[0], -p[1]])).collect();
-                    painter.add(egui::Shape::line(pts, Stroke::new(2.0_f32, c(chummer_map::style::CYAN))));
+                    painter.add(egui::Shape::line(pts, Stroke::new(2.0_f32, th.accent)));
                 }
             }
         }
@@ -586,7 +675,7 @@ impl CityMap {
             if !view.contains_rect(r) || taken.iter().any(|t| t.intersects(r)) {
                 return;
             }
-            let bg = c(chummer_map::style::BG);
+            let bg = th.ground;
             for d in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
                 painter.text(at + d, egui::Align2::CENTER_CENTER, text, font.clone(), bg);
             }
@@ -598,7 +687,7 @@ impl CityMap {
             for (id, p) in ids {
                 let at = cam.to_screen(view, [p[0], -p[1]]);
                 if view.contains(at) {
-                    put(&self.district_name(&id).to_uppercase(), at, 12.0, c(chummer_map::style::CYAN), &mut taken);
+                    put(&self.district_name(&id).to_uppercase(), at, 12.0, th.accent, &mut taken);
                 }
             }
         }
