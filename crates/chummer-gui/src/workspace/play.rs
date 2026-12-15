@@ -1391,7 +1391,7 @@ impl CharacterView {
     /// The session notes: the character's Game Notes.
     fn play_notes(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
         let mut v = self.doc.field("gamenotes");
-        let r = ui.add(egui::TextEdit::multiline(&mut v).id_salt("ws_play_notes").hint_text(lang.tr("Game Notes")).desired_width(f32::INFINITY).desired_rows(3));
+        let r = super::dialog::notes_area(ui, "ws_play_notes", &mut v, 3, &lang.tr("Game Notes"));
         r.changed() && self.doc.set(Command::SetField { key: "gamenotes".into(), value: v })
     }
 

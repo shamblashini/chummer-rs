@@ -263,7 +263,7 @@ impl WsItemEditor {
         ui.add_space(2.0);
         ui.label(widgets::overline(&lang.tr("Notes"), &ws));
         let mut notes = e.get("notes");
-        if ui.add(egui::TextEdit::multiline(&mut notes).desired_width(f32::INFINITY).desired_rows(3)).changed() {
+        if super::dialog::notes_area(ui, ("item_notes", guid), &mut notes, 3, &lang.tr("Notes")).changed() {
             res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: "notes".into(), value: notes });
         }
 

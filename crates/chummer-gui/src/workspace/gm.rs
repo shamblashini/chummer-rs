@@ -642,7 +642,7 @@ impl GmScreen {
                 self.ws_award(ui, env);
                 ui.add_space(14.0);
                 ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
-                let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(20));
+                let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 20, &lang.tr("Notes for this campaign"));
                 self.dirty |= r.changed();
             }
         }
@@ -949,7 +949,7 @@ impl GmScreen {
             Panel::Rolls => self.ws_rolls(ui, env.lang),
             Panel::Award => self.ws_award(ui, env),
             Panel::Notes => {
-                let r = ui.add(egui::TextEdit::multiline(&mut self.campaign.gm_notes).id_salt("ws_gm_notes").desired_width(f32::INFINITY).desired_rows(10));
+                let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 10, &env.lang.tr("Notes for this campaign"));
                 self.dirty |= r.changed();
             }
             Panel::Chat => {
@@ -1172,6 +1172,33 @@ impl GmScreen {
                     }
                 });
                 ui.data_mut(|d| d.insert_temp(sid, if add.is_some() { String::new() } else { needle }));
+                // The players' drones on autopilot act on their own
+                // initiative (Pilot × 2 + 4D6); jumped-in ones act on their rigger's.
+                let drones: Vec<(String, i32, i32, i32)> = self
+                    .campaign
+                    .members
+                    .iter()
+                    .filter_map(|m| self.live.get(&m.id).map(|l| (m, l)))
+                    .flat_map(|(m, l)| {
+                        l.sheet
+                            .drones
+                            .iter()
+                            .filter(|p| p.test == chummer_core::play::rigging::Test::Initiative && p.mode == chummer_core::play::rigging::Mode::Autopilot)
+                            .map(|p| (format!("{} ({})", p.vehicle_name, m.name), p.dice, p.init_dice, 0))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|(n, ..)| !self.campaign.encounters.get(self.encounter).is_some_and(|e| e.combatants.iter().any(|c| c.name == *n)))
+                    .collect();
+                if !drones.is_empty() {
+                    ui.label(widgets::overline(&lang.tr("Drones on autopilot"), &ws));
+                    for (n, score, dice, _) in drones {
+                        if crate::combo::selectable_label(ui, false, format!("{n}  ·  {score} + {dice}d6")).clicked() {
+                            self.adhoc = (n, score, dice.max(1) as u32);
+                            adhoc = true;
+                            ui.close();
+                        }
+                    }
+                }
                 widgets::rule(ui);
                 ui.label(RichText::new(lang.tr("A combatant without a character sheet")).size(11.5).color(ws.muted));
                 widgets::text_field(ui, &mut self.adhoc.0, &lang.tr("Name"), 300.0);
@@ -1290,7 +1317,7 @@ impl GmScreen {
         ui.add_space(8.0);
         ui.label(widgets::title(&lang.tr("Notes"), &ws));
         let c = &mut self.campaign.encounters[self.encounter].combatants[i];
-        dirty |= ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(3).desired_width(f32::INFINITY)).changed();
+        dirty |= super::dialog::notes_area(ui, ("ws_gm_cnotes", &c.id), &mut c.notes, 3, &lang.tr("Notes")).changed();
         self.dirty |= dirty;
     }
 

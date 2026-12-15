@@ -179,6 +179,17 @@ pub fn text_area(ui: &mut Ui, text: &mut String, rows: usize, color: Color32) ->
     r.expect("drawn")
 }
 
+/// A notes field: [`text_area`]'s frame, with its own id (the text keeps
+/// its cursor when the page is redrawn) and a hint.
+pub fn notes_area(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, rows: usize, hint: &str) -> egui::Response {
+    let pal = theme::ws(ui);
+    let mut r = None;
+    egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        r = Some(ui.add(egui::TextEdit::multiline(text).id_salt(id).frame(false).hint_text(hint).desired_rows(rows).desired_width(f32::INFINITY)));
+    });
+    r.expect("drawn")
+}
+
 /// A colour swatch button (opens a colour picker).
 pub fn swatch(ui: &mut Ui, color: Color32) -> egui::Response {
     let pal = theme::ws(ui);
