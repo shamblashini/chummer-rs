@@ -487,7 +487,7 @@ fn field_names_must_be_element_names() {
     }
     // Real field names still work, and the save loads.
     let mut ch = base.clone();
-    for (key, value) in [("alias", "Ghost"), ("gamenotes", "x"), ("nuyenbp", "5"), ("élan_1.x-y", "ok")] {
+    for (key, value) in [("alias", "Ghost"), ("gamenotes", "x"), ("nuyenbp", "5"), ("riggerrules", "simple")] {
         command::apply(&mut ch, engine(), &Envelope::new(Command::SetField { key: key.into(), value: value.into() }, 1, T0, "")).unwrap();
     }
     Character::from_str(&ch.to_xml_string()).unwrap();

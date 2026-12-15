@@ -49,6 +49,34 @@ fn field_name(key: &str) -> Result<(), Rejected> {
     }
 }
 
+/// The character fields `SetField` may set, the ones the GUI edits: the
+/// personal details and long texts (`INFO_FIELDS`, `TEXT_FIELDS`; not the
+/// metatype, which `ChangeMetatype` changes), the reputation values, the
+/// rigging rules choice and, while creating, the karma spent on nuyen.
+/// Other fields (initiative dice, rule flags such as `ignorerules`, the
+/// MAG split) change through their own commands or not at all.
+fn settable_field(ch: &Character, engine: &Engine, key: &str, value: &str) -> Result<(), Rejected> {
+    use crate::character::{INFO_FIELDS, TEXT_FIELDS};
+    let whole = |max: i32| -> Result<(), Rejected> {
+        match value.trim().parse::<i32>() {
+            Ok(v) if (0..=max).contains(&v) => Ok(()),
+            _ => Err(Rejected::new(format!("{value:?} is not a value for {key} (0 to {max})"))),
+        }
+    };
+    match key {
+        "metatype" | "metavariant" => Err(Rejected::new("The metatype changes through Change Metatype")),
+        k if INFO_FIELDS.iter().chain(TEXT_FIELDS).any(|(f, _)| *f == k) => Ok(()),
+        "streetcred" | "notoriety" | "publicawareness" => whole(i32::MAX),
+        crate::play::rigging::RULES_FIELD if matches!(value, "" | "simple") => Ok(()),
+        "nuyenbp" => {
+            creating(ch).map_err(|_| Rejected::new("In career mode karma is no longer spent on nuyen"))?;
+            let max = engine.settings().resolve_for(ch).map_or(10, |s| s.int("nuyenmaxbp", 10));
+            whole(max)
+        }
+        _ => Err(Rejected::new(format!("{key} cannot be set directly"))),
+    }
+}
+
 /// A record of kind `tag` (`items::KINDS`).
 fn with_record<T>(store: &DataStore, file: &str, container: &str, item: &str, r: &RecordRef, f: impl FnOnce(Record<'_>) -> Result<T, Rejected>) -> Result<T, Rejected> {
     let doc = store.doc(file).map_err(reject)?;
@@ -212,6 +240,7 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         // ----- fields and settings -----
         SetField { key, value } => {
             field_name(key)?;
+            settable_field(ch, engine, key, value)?;
             ch.set_field(key, value.clone());
             changed()
         }

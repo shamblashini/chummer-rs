@@ -268,7 +268,7 @@ fn undo_steps_share_unchanged_sections() {
     let mut session = Session::with_seed(base.clone(), 9);
     let mut hashes = vec![session.state_hash()];
     for i in 0..12 {
-        let cmd = if i % 2 == 0 { Command::AddContact { kind: ContactType::Contact } } else { Command::SetField { key: format!("notes{i}"), value: s("x") } };
+        let cmd = if i % 2 == 0 { Command::AddContact { kind: ContactType::Contact } } else { Command::SetField { key: s(["notes", "background", "concept", "description", "gamenotes", "alias"][i / 2]), value: s("x") } };
         session.apply(&engine, cmd).unwrap();
         hashes.push(session.state_hash());
     }

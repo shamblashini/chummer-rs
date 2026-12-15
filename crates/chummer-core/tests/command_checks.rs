@@ -587,3 +587,59 @@ fn a_black_market_pipeline_gives_the_discount() {
     add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, cost_multiplier: 0.9, ..one() }).unwrap();
     assert!(nuyen - ch.nuyen > 0.0);
 }
+
+// ---------------------------------------------------------------------------
+// Fields
+// ---------------------------------------------------------------------------
+
+fn set_field(ch: &mut Character, e: &Engine, key: &str, value: &str) -> Result<String, String> {
+    run(ch, e, Command::SetField { key: key.into(), value: value.into() })
+}
+
+/// A new priority character (human, creation mode) with the talent given.
+fn creating(e: &Engine, talent: &str, priorities: [char; 5]) -> Character {
+    use chummer_core::chargen::{self, NewCharacter, Priorities};
+    let n = NewCharacter {
+        settings_id: "223a11ff-80e0-428b-89a9-6ef1c243b8b6".into(),
+        metatype: "Human".into(),
+        metavariant: None,
+        priorities: Priorities(priorities),
+        talent: talent.into(),
+        talent_skills: vec![],
+        name: "Test".into(),
+    };
+    chargen::create(e, &n).unwrap()
+}
+
+fn mundane(e: &Engine) -> Character {
+    creating(e, "Mundane", ['D', 'E', 'A', 'B', 'C'])
+}
+
+#[test]
+fn set_field_only_sets_the_fields_the_character_page_edits() {
+    let e = engine();
+    let mut ch = career(&e);
+    let before = command::state_hash(&ch);
+    // Rule values and flags are not free text, in career or creation.
+    for (k, v) in [("initiativedice", "5"), ("magsplitadept", "6"), ("ignorerules", "True"), ("created", "False"), ("karma", "999"), ("metatype", "Troll"), ("nuyenbp", "5")] {
+        assert!(set_field(&mut ch, &e, k, v).is_err(), "{k} was set in career mode");
+    }
+    // Reputation is a whole number; the rigging rules one of two choices.
+    assert!(set_field(&mut ch, &e, "streetcred", "-3").is_err());
+    assert!(set_field(&mut ch, &e, "notoriety", "lots").is_err());
+    assert!(set_field(&mut ch, &e, "riggerrules", "anything").is_err());
+    assert_eq!(command::state_hash(&ch), before);
+    // What the character page edits still works.
+    for (k, v) in [("alias", "Ghost"), ("name", "Jane"), ("background", "Barrens"), ("gamenotes", "x"), ("streetcred", "3"), ("publicawareness", "1"), ("riggerrules", "simple"), ("riggerrules", "")] {
+        set_field(&mut ch, &e, k, v).unwrap();
+    }
+    assert_eq!(ch.field("alias"), "Ghost");
+
+    // While creating: still no rule flags; the karma for nuyen up to the
+    // settings' maximum.
+    let mut ch = mundane(&e);
+    assert!(set_field(&mut ch, &e, "ignorerules", "True").is_err());
+    assert!(!ch.flag("ignorerules"));
+    set_field(&mut ch, &e, "nuyenbp", "5").unwrap();
+    assert!(set_field(&mut ch, &e, "nuyenbp", "500").is_err(), "more karma for nuyen than the settings allow");
+}
