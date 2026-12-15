@@ -421,6 +421,50 @@ fn an_included_item_cannot_be_sold_on_its_own() {
 }
 
 // ---------------------------------------------------------------------------
+// Ammunition
+// ---------------------------------------------------------------------------
+
+/// Rounds of regular ammunition the character carries, loaded or not.
+fn rounds(ch: &Character) -> f64 {
+    let mut gear = Vec::new();
+    ch.doc.descendants("gear", &mut gear);
+    gear.iter().filter(|g| g.get("name") == "Ammo: Regular Ammo").map(|g| g.get_f64("qty").unwrap_or(0.0)).sum()
+}
+
+#[test]
+fn setting_the_rounds_left_does_not_make_rounds() {
+    use chummer_core::play::ammo;
+    let e = engine();
+    let mut ch = career(&e);
+    let w = add(&mut ch, &e, "weapon", "Ares Predator V", one()).unwrap();
+    let a = add(&mut ch, &e, "gear", "Ammo: Regular Ammo", Purchase { qty: 15.0, answer: Some("Heavy Pistols".into()), ..one() }).unwrap();
+    let carried = rounds(&ch);
+    run(&mut ch, &e, Command::Reload { weapon: w.clone(), ammo: Some(a), count: 15 }).unwrap();
+    let _ = run(&mut ch, &e, Command::SetAmmoRemaining { weapon: w.clone(), count: 5000 });
+    assert_eq!(rounds(&ch), carried);
+    assert_eq!(ammo::remaining(edit::find(&ch, &w).unwrap()), 15);
+    run(&mut ch, &e, Command::SetAmmoRemaining { weapon: w.clone(), count: 10 }).unwrap();
+    assert_eq!(ammo::remaining(edit::find(&ch, &w).unwrap()), 10);
+    assert_eq!(rounds(&ch), carried - 5.0);
+}
+
+#[test]
+fn only_a_weapon_with_an_external_source_loads_from_it() {
+    use chummer_core::play::ammo;
+    let e = engine();
+    let mut ch = career(&e);
+    let pistol = add(&mut ch, &e, "weapon", "Ares Predator V", one()).unwrap();
+    assert!(run(&mut ch, &e, Command::Reload { weapon: pistol.clone(), ammo: None, count: 15 }).is_err());
+    assert_eq!(ammo::remaining(edit::find(&ch, &pistol).unwrap()), 0);
+    let laser = add(&mut ch, &e, "weapon", "Ares Lancer MP Laser", one()).unwrap();
+    run(&mut ch, &e, Command::Reload { weapon: laser.clone(), ammo: None, count: 9999 }).unwrap();
+    let w = edit::find(&ch, &laser).unwrap();
+    let most = ammo::reload_counts(&ch, w).iter().filter_map(|c| c.trim().parse::<i32>().ok()).max().unwrap();
+    let left = ammo::remaining(w);
+    assert!(left > 0 && left <= most, "{left} rounds from a source that holds {most}");
+}
+
+// ---------------------------------------------------------------------------
 // Cost multiplier
 // ---------------------------------------------------------------------------
 

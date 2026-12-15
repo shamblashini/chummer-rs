@@ -503,7 +503,8 @@ pub fn set_active_slot(ch: &mut Character, guid: &str, slot: usize) -> bool {
 pub fn set_remaining(ch: &mut Character, guid: &str, value: i32) -> bool {
     let Some(w) = weapon(ch, guid) else { return false };
     let Some(clip) = clips(w).get(active_slot(w) - 1).cloned() else { return false };
-    let value = value.max(0);
+    // Rounds are used, never made: more are loaded with `reload`.
+    let value = value.clamp(0, clip.count.max(0));
     if clip.count == value {
         return false;
     }
@@ -634,9 +635,18 @@ pub fn reload(ch: &mut Character, weapon_guid: &str, ammo: Option<&str>, count: 
         set_charges(ch, weapon_guid, count);
         return Ok(());
     }
-    let count = count.max(0);
+    // No more than the largest load the weapon takes (`lstCount`).
+    let counts = reload_counts(ch, w);
+    let most = counts.iter().filter_map(|c| crate::xml::parse_int(c)).max().unwrap_or(0);
+    let count = if most > 0 { count.clamp(0, most) } else { count.max(0) };
     let current = loaded(ch, w).map(|g| g.get("guid"));
     let Some(sel_guid) = ammo else {
+        // Only a weapon fed from outside (a belt, a hopper: `External
+        // Source` in its ammo) loads without ammunition from the
+        // inventory.
+        if !counts.iter().any(|c| c == "External Source") {
+            return Err("this weapon has no external source: load ammunition".into());
+        }
         // `String_ExternalSource`: not inventory gear, so no id is kept.
         update_clips(ch, weapon_guid, |cs, i| {
             cs[i].ammo = None;
