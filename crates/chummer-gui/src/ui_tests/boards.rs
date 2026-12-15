@@ -27,6 +27,25 @@ fn boards_page(kind: ThemeKind) -> Harness {
     h
 }
 
+/// The battle map's place menu (Ctrl+K): type `query`, Enter.
+fn place(h: &mut Harness, query: &str) {
+    h.key(Key::K, Modifiers::COMMAND);
+    h.frames(1);
+    assert!(h.app.gm.as_ref().unwrap().battle.canvas.place.open, "Ctrl+K opens the place menu on a battle map");
+    h.type_text(query);
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+}
+
+/// A campaign member's token from the place menu, in the middle of the view.
+fn place_member(h: &mut Harness, name: &str) {
+    place(h, name);
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    h.click_at(view.center());
+    h.frames(3);
+}
+
 /// A new board or battle map from the tab bar's + menu: its own tab
 /// opens, the name field ready to type in.
 fn new_scene(h: &mut Harness, kind: SceneKind) {
@@ -203,12 +222,9 @@ fn gm_battle_map_tokens_measure_blast_fog() {
         gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap().apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap();
         frames_until(&mut h, "the map picture", |h| matches!(crate::canvas::images::Images::of(&h.ctx).lock().unwrap().get(&h.ctx, &blob), crate::canvas::images::Shown::Ready(_)));
     }
-    // A token for the first member, from the Token menu.
+    // A token for the first member, from the place menu.
     let (_, name) = members[0].clone();
-    h.click_where("Token", |t| t.ends_with("Token"));
-    h.frames(2);
-    h.click_text(&name);
-    h.frames(3);
+    place_member(&mut h, &name);
     let token = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().expect("a token");
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
     let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
@@ -249,7 +265,7 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     h.key(Key::Delete, Modifiers::NONE);
     h.frames(2);
     assert_eq!(measures(&h).len(), 1, "the second measurement removed");
-    h.key(Key::B, Modifiers::NONE);
+    place(&mut h, "blast");
     drag(&mut h, cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]), cam.to_screen(view, [moved.x - 1.5, moved.y + 3.0]));
     assert!(battle(&h).objects.iter().any(|o| matches!(o.kind, Kind::Template { shape: TemplateShape::Circle, .. })));
     // Fog on, then the squares around the token revealed.
@@ -362,10 +378,7 @@ fn gm_battle_planning_ranges_route_steps_blast() {
         gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
     };
     let (_, name) = members[0].clone();
-    h.click_where("Token", |t| t.ends_with("Token"));
-    h.frames(2);
-    h.click_text(&name);
-    h.frames(3);
+    place_member(&mut h, &name);
     let token = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
     let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
@@ -383,7 +396,7 @@ fn gm_battle_planning_ranges_route_steps_blast() {
     h.frames(3);
     assert!(h.find_where(|t| t.starts_with("Short 0 · ")).is_some(), "the short band: {:?}", h.on_screen());
     // A route: three waypoints and Enter.
-    h.key(Key::W, Modifiers::NONE);
+    place(&mut h, "route");
     for (dx, dy) in [(3.0, 0.0), (6.0, 6.0), (12.0, 6.0)] {
         h.click_at(cam8.to_screen(view, [token.x + dx, token.y + dy]));
         h.frames(1);
@@ -433,10 +446,7 @@ fn gm_battle_hides_and_shows_tokens() {
         gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
     };
     for (_, name) in members.iter().take(2) {
-        h.click_where("Token", |t| t.ends_with("Token"));
-        h.frames(2);
-        h.click_text(name);
-        h.frames(3);
+        place_member(&mut h, name);
     }
     // The second token a square to the right of the first.
     let tokens: Vec<_> = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })).cloned().collect();
@@ -729,14 +739,19 @@ fn gm_battle_drawing_tools() {
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
     let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
     let at = |x: f64, y: f64| cam.to_screen(view, [x, y]);
+    // Each from the place menu, by name.
     let tool = |h: &mut Harness, t: Tool| {
-        let label = h.app.lang.tr(t.label());
-        // The side panel's button for it.
-        let icon = t.icon();
-        let r = h.texts.iter().filter(|(s, r)| s == icon && r.left() > view.right()).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("{label}: {:?}", h.on_screen()));
-        h.click_at(r.center());
-        h.frames(2);
-        assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, t);
+        let q = match t {
+            Tool::Room => "building",
+            Tool::Wall => "wall",
+            Tool::Door => "door",
+            Tool::Tree => "tree",
+            Tool::Surface => "surface paved",
+            Tool::Link => "matrix link",
+            _ => unreachable!(),
+        };
+        place(h, q);
+        assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, t, "{q}");
     };
     tool(&mut h, Tool::Room);
     drag(&mut h, at(9.0, 6.0), at(15.0, 12.0));
@@ -803,10 +818,7 @@ fn gm_battle_drawing_tools() {
     // A character's token: its movement rings.
     let (_, name) = members[0].clone();
     h.key(Key::V, Modifiers::NONE);
-    h.click_where("Token", |t| t.ends_with("Token"));
-    h.frames(2);
-    h.click_text(&name);
-    h.frames(3);
+    place_member(&mut h, &name);
     let tok = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
     h.click_at(cam.to_screen(view, [tok.x, tok.y]));
     h.frames(2);
@@ -920,4 +932,82 @@ fn battle_map_handling() {
     h.frames(1);
     assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Bush, "Shift keeps the tool");
     assert_eq!(battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Tree { bush: true })).count(), 2);
+}
+
+
+/// The place menu: words in any order with a typo fill a token's options;
+/// what is missing is asked for; a template's kind; the toolbar keeps
+/// only the tools that place nothing.
+#[test]
+fn battle_place_menu() {
+    use crate::canvas::Tool;
+    use chummer_core::campaign::scene::{Domain, Icon, Kind, Side, TemplateKind};
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(Tool::BATTLE.to_vec(), vec![Tool::Select, Tool::Pen, Tool::Ruler, Tool::Sight, Tool::Reveal, Tool::Darken]);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    // All options at once, in any order, one misspelt.
+    h.key(Key::K, Modifiers::COMMAND);
+    h.frames(1);
+    h.type_text("token ground decker hostlie");
+    h.frames(1);
+    assert!(h.find_where(|t| t.contains("Hostile · Ground · Decker")).is_some(), "the row shows what it filled: {:?}", h.on_screen());
+    h.shot("dark-place-menu");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Token);
+    h.click_at(view.center());
+    h.frames(2);
+    let tok = |h: &Harness| battle(h).objects.iter().filter_map(|o| if let Kind::Token { side, domain, icon, .. } = &o.kind { Some((*side, *domain, *icon)) } else { None }).collect::<Vec<_>>();
+    assert_eq!(tok(&h), vec![(Side::Hostile, Domain::Ground, Icon::Decker)]);
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Select, "back to Select");
+    // "token armed": the icon is set; side and domain are asked for.
+    h.key(Key::K, Modifiers::COMMAND);
+    h.frames(1);
+    h.type_text("token armed");
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.find_text("Friend").is_some() && h.find_text("Hostile").is_some(), "asks the side: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("Token › Armed")).is_some(), "where we are: {:?}", h.on_screen());
+    h.type_text("neu");
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.find_text("Astral").is_some(), "then the domain: {:?}", h.on_screen());
+    // Backspace steps back to the side; pick it again, then the domain.
+    h.key(Key::Backspace, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.find_text("Friend").is_some(), "back at the side");
+    h.type_text("unk");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(1);
+    h.type_text("air");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Token);
+    h.click_at(view.center() + Vec2::new(120.0, 0.0));
+    h.frames(2);
+    assert!(tok(&h).contains(&(Side::Unknown, Domain::Air, Icon::Armed)), "{:?}", tok(&h));
+    // A spell's area: the Blast tool, making a spell.
+    place(&mut h, "spell");
+    assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Blast);
+    drag(&mut h, view.center() - Vec2::new(0.0, 150.0), view.center() - Vec2::new(-80.0, 150.0));
+    assert!(battle(&h).objects.iter().any(|o| matches!(o.kind, Kind::Template { kind: TemplateKind::Spell, .. })), "a spell's area");
+    // Esc closes the menu; nothing typed that matches: nothing but the app search.
+    h.key(Key::K, Modifiers::COMMAND);
+    h.frames(1);
+    h.type_text("qqqq");
+    h.frames(1);
+    assert!(h.find_where(|t| t.starts_with("Search the app")).is_some());
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    assert!(!h.app.gm.as_ref().unwrap().battle.canvas.place.open);
 }

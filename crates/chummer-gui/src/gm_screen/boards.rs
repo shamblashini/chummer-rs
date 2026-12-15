@@ -40,6 +40,21 @@ pub struct BoardsState {
     pictures: BlobSync,
 }
 
+/// A member's usual symbol: side by colour, domain by frame, what it is.
+fn member_symbol(k: &chummer_core::campaign::MemberKind) -> (chummer_core::campaign::scene::Side, chummer_core::campaign::scene::Domain, chummer_core::campaign::scene::Icon) {
+    use chummer_core::campaign::scene::{Domain, Icon, Side};
+    use chummer_core::campaign::MemberKind;
+    match k {
+        MemberKind::Player => (Side::Friend, Domain::Ground, Icon::Contact),
+        MemberKind::Npc => (Side::Neutral, Domain::Ground, Icon::Contact),
+        MemberKind::Enemy => (Side::Hostile, Domain::Ground, Icon::Armed),
+        MemberKind::Critter => (Side::Hostile, Domain::Ground, Icon::Critter),
+        MemberKind::Spirit => (Side::Friend, Domain::Astral, Icon::Spirit),
+        MemberKind::Drone => (Side::Friend, Domain::Ground, Icon::Drone),
+        MemberKind::Other(_) => (Side::Unknown, Domain::Ground, Icon::Contact),
+    }
+}
+
 /// A new board's or battle map's name ("{0}": its number).
 fn new_name(kind: SceneKind) -> &'static str {
     match kind {
@@ -308,6 +323,10 @@ impl GmScreen {
             if kind == SceneKind::Battle {
                 self.battle.canvas.token_info = self.token_infos(env);
                 self.battle.canvas.token_weapons = self.token_weapons(env);
+                self.battle.canvas.members = self.campaign.members.iter().map(|m| {
+                    let (side, domain, icon) = member_symbol(&m.kind);
+                    crate::canvas::place::Member { id: m.id.to_string(), name: m.name.clone(), side, domain, icon }
+                }).collect();
             }
             let now = chummer_core::campaign::now_ms();
             let session = self.online.as_ref().map(|o| o.session.clone());
@@ -338,30 +357,8 @@ impl GmScreen {
         ui.label(widgets::overline(&lang.tr("Map"), &ws));
         self.battle_controls(ui, s, env);
         ui.add_space(12.0);
-        // Drawing the map: buildings, walls, doors, trees, surfaces.
-        ui.label(widgets::overline(&lang.tr("Draw"), &ws));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            for t in crate::canvas::Tool::DRAW {
-                let on = self.battle.canvas.tool == t;
-                if crate::canvas::tool_button(ui, t.icon(), on).on_hover_text(lang.tr(t.label())).clicked() {
-                    self.battle.canvas.tool = if on { crate::canvas::Tool::Select } else { t };
-                }
-            }
-        });
-        if self.battle.canvas.tool == crate::canvas::Tool::Surface {
-            use chummer_core::campaign::scene::Surface;
-            let names: Vec<String> = Surface::ALL.iter().map(|s| lang.tr(s.noun())).collect();
-            let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
-            let at = Surface::ALL.iter().position(|s| *s == self.battle.canvas.surface).unwrap_or(0);
-            if let Some(i) = widgets::segmented(ui, &items, at, 24.0) {
-                self.battle.canvas.surface = Surface::ALL[i];
-            }
-        }
-        ui.label(widgets::text(lang.tr("Points snap to half a square; hold Ctrl to place freely. Enter or a double-click finishes an outline or a wall."), widgets::Role::Caption, ws.muted));
-        ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Tools"), &ws));
-        ui.label(widgets::text(lang.tr("Measure (M): drag for a quick look, or click, then click again to leave the measurement on the map. Line of sight (K): drag; buildings, walls and hedges block it. Blasts (B), cones (C), lines (L), routes (W); reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players."), widgets::Role::Caption, ws.muted));
+        ui.label(widgets::text(lang.tr("Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
     }
 
     /// The board's name in its header: click it to rename it there
@@ -498,48 +495,12 @@ impl GmScreen {
 
     /// A battle map's own controls: tokens, the map picture, the grid, fog.
     fn battle_controls(&mut self, ui: &mut egui::Ui, s: &Scene, env: &mut Env) {
-        use chummer_core::campaign::scene::{GridKind, Kind, Layer, Object, Rgba};
-        use chummer_core::campaign::MemberKind;
+        use chummer_core::campaign::scene::{GridKind, Kind, Layer, Object};
         let lang = env.lang;
         let id = s.id;
         let mut add: Option<Object> = None;
-        let cam_center = self.battle.canvas.cam.center;
         let size = s.grid.size;
-        let snap = |p: [f64; 2]| [((p[0] - s.grid.origin[0]) / size).floor() * size + s.grid.origin[0] + size / 2.0, ((p[1] - s.grid.origin[1]) / size).floor() * size + s.grid.origin[1] + size / 2.0];
         ui.horizontal(|ui| {
-        ui.menu_button(format!("{} {}", icons::USER_CIRCLE_PLUS, lang.tr("Token")), |ui| {
-            for m in &self.campaign.members {
-                use chummer_core::campaign::scene::{Domain, Icon, Side};
-                // Side by colour, domain by frame, the icon what it is.
-                let (side, domain, icon) = match m.kind {
-                    MemberKind::Player => (Side::Friend, Domain::Ground, Icon::Contact),
-                    MemberKind::Npc => (Side::Neutral, Domain::Ground, Icon::Contact),
-                    MemberKind::Enemy => (Side::Hostile, Domain::Ground, Icon::Armed),
-                    MemberKind::Critter => (Side::Hostile, Domain::Ground, Icon::Critter),
-                    MemberKind::Spirit => (Side::Friend, Domain::Astral, Icon::Spirit),
-                    MemberKind::Drone => (Side::Friend, Domain::Ground, Icon::Drone),
-                    MemberKind::Other(_) => (Side::Unknown, Domain::Ground, Icon::Contact),
-                };
-                let sc = crate::canvas::tactical::side_color(side);
-                let color = Rgba::rgb(sc.r(), sc.g(), sc.b());
-                let on_map = s.objects.iter().any(|o| matches!(&o.kind, Kind::Token { member: Some(x), .. } if *x == m.id.to_string()));
-                let label = if on_map { format!("{}  ·  {}", m.name, lang.tr("on the map")) } else { m.name.clone() };
-                if ui.button(label).clicked() {
-                    ui.close();
-                    let c = snap(cam_center);
-                    let mut o = Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: m.name.clone(), color, image: None, member: Some(m.id.to_string()), side, domain, icon });
-                    // The GM's own until shown: enemies start hidden.
-                    o.hidden = matches!(m.kind, MemberKind::Enemy);
-                    add = Some(o);
-                }
-            }
-            ui.separator();
-            if ui.button(lang.tr("A plain token")).clicked() {
-                ui.close();
-                let c = snap(cam_center);
-                add = Some(Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: lang.tr("Token"), color: Rgba::rgb(255, 210, 63), image: None, member: None, side: Default::default(), domain: Default::default(), icon: Default::default() }));
-            }
-        });
         if widgets::button(ui, Some(icons::IMAGE), &lang.tr("Map picture…"), Look::Ghost, 24.0).on_hover_text(lang.tr("A picture under everything, at 50 px a square; locked, so tokens move over it")).clicked() {
             crate::bg::dialog(ui.ctx(), "battle:map", || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file());
         }

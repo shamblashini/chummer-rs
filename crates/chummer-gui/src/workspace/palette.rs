@@ -409,6 +409,12 @@ impl Palette {
         self.cache = None;
     }
 
+    /// The palette with `q` typed.
+    pub fn show_with(&mut self, q: &str) {
+        self.show();
+        self.query = q.to_owned();
+    }
+
     /// The Open dialog: the same window, over what can be opened.
     pub fn show_open(&mut self) {
         self.show();

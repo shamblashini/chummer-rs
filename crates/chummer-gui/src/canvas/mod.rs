@@ -10,6 +10,7 @@ pub mod camera;
 pub mod draw;
 pub mod images;
 pub mod remote;
+pub mod place;
 pub mod tactical;
 
 use chummer_core::campaign::scene::{Author, Kind, Layer, Meta, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind, Visibility};
@@ -68,14 +69,16 @@ pub enum Tool {
     Bush,
     Surface,
     Link,
+    /// A token from the place menu (click where).
+    Token,
 }
 
 impl Tool {
     pub const BOARD: [Tool; 7] = [Tool::Select, Tool::Pen, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow];
     pub const CITY: [Tool; 8] = [Tool::Select, Tool::Pen, Tool::Pin, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Ruler];
-    pub const BATTLE: [Tool; 12] = [Tool::Select, Tool::Pen, Tool::Ruler, Tool::Sight, Tool::Route, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Text, Tool::Reveal, Tool::Darken];
-    /// The battle map's drawing tools (in its side panel).
-    pub const DRAW: [Tool; 11] = [Tool::Room, Tool::Building, Tool::Wall, Tool::Fence, Tool::Hedge, Tool::Door, Tool::Window, Tool::Tree, Tool::Bush, Tool::Surface, Tool::Link];
+    /// Battle maps: the tools that place nothing; what is placed comes from
+    /// the place menu (Ctrl+K, or the toolbar's +).
+    pub const BATTLE: [Tool; 6] = [Tool::Select, Tool::Pen, Tool::Ruler, Tool::Sight, Tool::Reveal, Tool::Darken];
 
     /// Tools that click out points (Enter or a double-click finishes).
     pub fn clicks_points(self) -> bool {
@@ -130,6 +133,7 @@ impl Tool {
             Tool::Bush => "Bush (click, or drag its size)",
             Tool::Surface => "Surface (click its corners, Enter to finish)",
             Tool::Link => "Matrix link (drag)",
+            Tool::Token => "Token (click where)",
         }
     }
 
@@ -162,6 +166,7 @@ impl Tool {
             Tool::Bush => Key::Num2,
             Tool::Surface => Key::Num3,
             Tool::Link => Key::Num4,
+            Tool::Token => Key::Num5,
         }
     }
 
@@ -194,6 +199,7 @@ impl Tool {
             Tool::Bush => icons::TREE_EVERGREEN,
             Tool::Surface => icons::BOUNDING_BOX,
             Tool::Link => icons::LINK_SIMPLE,
+            Tool::Token => icons::USER_CIRCLE_PLUS,
         }
     }
 }
@@ -289,6 +295,17 @@ pub struct Canvas {
     route_tool: Tool,
     /// Shift is held (tools stay after placing).
     shift: bool,
+    /// The place menu (battle maps).
+    pub place: place::PlaceMenu,
+    /// The campaign's characters the place menu offers: set by the caller.
+    pub members: Vec<place::Member>,
+    /// What the template tools make next (from the place menu).
+    pending_kind: Option<chummer_core::campaign::scene::TemplateKind>,
+    /// The token the Token tool places.
+    pending_token: Option<place::TokenSpec>,
+    /// The place menu's "Search the app…": the text typed (the caller opens
+    /// the app's search).
+    pub want_search: Option<String>,
 }
 
 /// A weapon a token's character has, for range rings and blasts.
@@ -311,7 +328,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None }
     }
 }
 
@@ -483,9 +500,16 @@ impl Canvas {
             self.measuring = None;
         }
         self.shift = ui.input(|i| i.modifiers.shift);
-        // Points clicked out with another tool are dropped.
+        // Points clicked out with another tool are dropped, and what the
+        // place menu chose for it.
         if self.tool != self.route_tool {
             self.route.clear();
+            if !matches!(self.tool, Tool::Blast | Tool::Cone | Tool::Strip) {
+                self.pending_kind = None;
+            }
+            if self.tool != Tool::Token {
+                self.pending_token = None;
+            }
             self.route_tool = self.tool;
         }
         let editable = who == Author::Gm || (scene.players_edit && scene.visibility == Visibility::Players);
@@ -587,6 +611,16 @@ impl Canvas {
                     t if editable && t.clicks_points() => {
                         let q = snap(scene, w, ui.input(|i| i.modifiers.command));
                         self.route.push(q);
+                    }
+                    Tool::Token if editable => {
+                        if let Some(spec) = self.pending_token.clone() {
+                            let obj = token_object(scene, &spec, w);
+                            let id = obj.id;
+                            if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
+                                self.selection = vec![id];
+                                self.placed();
+                            }
+                        }
                     }
                     Tool::Tree | Tool::Bush | Tool::Door | Tool::Window if editable => {
                         let q = snap(scene, w, ui.input(|i| i.modifiers.command));
@@ -796,7 +830,7 @@ impl Canvas {
                     Tool::Cone => chummer_core::campaign::scene::TemplateShape::Cone { angle: 45.0 },
                     _ => chummer_core::campaign::scene::TemplateShape::Line { width: scene.grid.size.max(0.5) },
                 };
-                let kind = default_kind(shape);
+                let kind = self.pending_kind.filter(|k| chummer_core::campaign::scene::TemplateKind::for_shape(shape).contains(k)).unwrap_or_else(|| default_kind(shape));
                 let t = tactical::TemplateDraw { kind, shape, a: *start, b: *now, color: tactical::template_color(kind, None), label: &lang.tr(kind.noun()).to_uppercase(), faint: false };
                 tactical::template(&painter, &self.cam, view, &t);
             }
@@ -876,6 +910,12 @@ impl Canvas {
             let at = view.right_bottom() - Vec2::new(8.0, 6.0);
             tactical::label(&painter, at, egui::Align2::RIGHT_BOTTOM, &scene.credit, 10.5, ws.muted, false);
         }
+        // The token about to be placed, under the pointer.
+        if let (Tool::Token, Some(spec), Some(hp)) = (self.tool, &self.pending_token, hover) {
+            let o = token_object(scene, spec, self.cam.to_world(view, hp));
+            let cell = self.cam.len(o.w) / 0.92;
+            tactical::symbol(&painter, self.cam.to_screen(view, [o.x, o.y]), cell, spec.side, spec.domain, spec.icon, spec.member.as_ref().map_or("", |m| m.1.as_str()), true);
+        }
         // Line of sight while dragging.
         if let Some(Drag::Sight { start, now }) = &self.drag {
             tactical::sight(&painter, &self.cam, view, *start, *now, tactical::sight_blocked(scene, *start, *now));
@@ -926,6 +966,12 @@ impl Canvas {
 
         // ----- the floating bars -----
         self.toolbar(ui, view, scene, who, editable, u, lang, &mut out);
+        if editable {
+            let members = self.members.clone();
+            if let Some(c) = self.place.ui(ui.ctx(), &members, lang) {
+                self.chosen(c);
+            }
+        }
         self.zoom_bar(ui, view, scene, lang);
         if !self.selection.is_empty() && editable && self.editing.is_none() {
             self.property_bar(ui, view, scene, who, lang, &mut out);
@@ -1096,7 +1142,7 @@ impl Canvas {
                             chummer_core::campaign::scene::TemplateShape::Circle => (start, 2.0 * r, 2.0 * r),
                             _ => ([(start[0] + e[0]) / 2.0, (start[1] + e[1]) / 2.0], (e[0] - start[0]).abs().max(r * 0.8), (e[1] - start[1]).abs().max(r * 0.8)),
                         };
-                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT, blast: None, kind: default_kind(shape), label: String::new() });
+                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT, blast: None, kind: self.pending_kind.filter(|k| chummer_core::campaign::scene::TemplateKind::for_shape(shape).contains(k)).unwrap_or_else(|| default_kind(shape)), label: String::new() });
                         if who == Author::Gm {
                             o.layer = Layer::Objects;
                         }
@@ -1145,7 +1191,34 @@ impl Canvas {
     fn placed(&mut self) {
         if !self.shift {
             self.tool = Tool::Select;
+            self.pending_kind = None;
+            self.pending_token = None;
         }
+    }
+
+    /// Act on what the place menu chose.
+    fn chosen(&mut self, c: place::Chosen) {
+        use place::Chosen;
+        self.measuring = None;
+        self.route.clear();
+        match c {
+            Chosen::Tool(t) => self.tool = t,
+            Chosen::Template(t, k) => {
+                self.tool = t;
+                self.pending_kind = Some(k);
+            }
+            Chosen::Token(spec) => {
+                self.tool = Tool::Token;
+                self.pending_token = Some(spec);
+            }
+            Chosen::Surface(sf) => {
+                self.surface = sf;
+                self.tool = Tool::Surface;
+            }
+            Chosen::SearchApp(q) => self.want_search = Some(q),
+        }
+        // The tool's own change does not drop what was just chosen.
+        self.route_tool = self.tool;
     }
 
     /// The next Blast click places `b` (a grenade picked elsewhere).
@@ -1543,6 +1616,16 @@ impl Canvas {
                         let tip = format!("{} ({})", lang.tr(t.label()), t.key().name());
                         if tool_button(ui, t.icon(), on).on_hover_text(tip).clicked() {
                             self.tool = t;
+                        }
+                    }
+                    if editable && scene.kind == SceneKind::Battle {
+                        ui.add_space(4.0);
+                        if tool_button(ui, icons::PLUS, self.place.open).on_hover_text(lang.tr("Place a token, a tree, a building, a blast… (Ctrl+K)")).clicked() {
+                            if self.place.open {
+                                self.place.open = false;
+                            } else {
+                                self.place.show();
+                            }
                         }
                     }
                     if editable {
@@ -2045,6 +2128,19 @@ impl Canvas {
             }
         }
     }
+}
+
+/// A token from the place menu at `w`: in the middle of its square on a
+/// battle map, a square wide.
+fn token_object(scene: &Scene, spec: &place::TokenSpec, w: World) -> Object {
+    let (s, o) = (scene.grid.size.max(0.5), scene.grid.origin);
+    let c = if scene.kind == SceneKind::Battle { [((w[0] - o[0]) / s).floor() * s + o[0] + s / 2.0, ((w[1] - o[1]) / s).floor() * s + o[1] + s / 2.0] } else { w };
+    let sc = tactical::side_color(spec.side);
+    let (member, label) = match &spec.member {
+        Some((id, name)) => (Some(id.clone()), name.clone()),
+        None => (None, String::new()),
+    };
+    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon })
 }
 
 /// A point snapped to half a grid square on a battle map (Ctrl: free).
