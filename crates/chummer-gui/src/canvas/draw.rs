@@ -213,9 +213,41 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
         route(cx, [o.x + offset[0], o.y + offset[1]], points, if c.0[3] == 0 { cx.ws.accent } else { color(*c) });
     }
     if o.hidden {
-        let at = Rect::from_min_size(r.right_top() + Vec2::new(-16.0, 2.0), Vec2::splat(14.0));
-        icons::paint(cx.painter, at, icons::EYE_SLASH, 12.0, cx.ws.muted);
+        hidden_mark(cx, o, r, center);
     }
+}
+
+/// What marks an object the players do not see (only the GM is sent
+/// it): a dashed outline and a badge with a crossed-out eye.
+fn hidden_mark(cx: &Cx<'_>, o: &Object, r: Rect, center: Pos2) {
+    let col = cx.ws.warning;
+    let dash = |a: Pos2, b: Pos2| cx.painter.add(Shape::dashed_line(&[a, b], Stroke::new(1.5_f32, col), 5.0, 4.0));
+    let badge_at = match &o.kind {
+        Kind::Token { .. } => {
+            // A dashed ring round the token; the badge on its upper right.
+            let rad = r.width().min(r.height()) / 2.0 + 3.0;
+            let n = ((rad * std::f32::consts::TAU) / 9.0).clamp(12.0, 120.0) as usize;
+            let pts: Vec<Pos2> = (0..=n).map(|i| {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                center + Vec2::angled(a) * rad
+            }).collect();
+            cx.painter.add(Shape::dashed_line(&pts, Stroke::new(1.5_f32, col), 5.0, 4.0));
+            center + Vec2::angled(-std::f32::consts::FRAC_PI_4) * rad
+        }
+        // A pin: beside its marker's head.
+        Kind::Pin { .. } => center + Vec2::new(12.0, -26.0),
+        Kind::Measure { points } => cx.cam.to_screen(cx.view, [o.x + points[1][0], o.y + points[1][1]]) + Vec2::new(-12.0, 12.0),
+        _ => {
+            let b = r.expand(3.0);
+            for (a, c) in [(b.left_top(), b.right_top()), (b.right_top(), b.right_bottom()), (b.right_bottom(), b.left_bottom()), (b.left_bottom(), b.left_top())] {
+                dash(a, c);
+            }
+            b.right_top()
+        }
+    };
+    cx.painter.circle_filled(badge_at, 10.0, Color32::from_black_alpha(210));
+    cx.painter.circle_stroke(badge_at, 10.0, Stroke::new(1.5_f32, col));
+    icons::paint(cx.painter, Rect::from_center_size(badge_at, Vec2::splat(20.0)), icons::EYE_SLASH, 12.0, Color32::WHITE);
 }
 
 /// Wrapped text inside `r` (clipped to it), at `size` world units.

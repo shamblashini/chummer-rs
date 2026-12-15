@@ -408,3 +408,52 @@ fn gm_battle_planning_ranges_route_steps_blast() {
     assert!(h.find_where(|t| t.starts_with("Grenade: Fragmentation · 18P(f)")).is_some(), "{:?}", h.on_screen());
     h.shot("dark-battle-plan");
 }
+
+/// Hiding a token from the players: Ctrl+H, the property bar's Hidden /
+/// Visible switch, undo; the hidden one is marked on the GM's map.
+#[test]
+fn gm_battle_hides_and_shows_tokens() {
+    let (mut h, members) = gm_with_campaign(ThemeKind::Light);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    for (_, name) in members.iter().take(2) {
+        h.click_where("Token", |t| t.ends_with("Token"));
+        h.frames(2);
+        h.click_text(name);
+        h.frames(3);
+    }
+    // The second token a square to the right of the first.
+    let tokens: Vec<_> = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })).cloned().collect();
+    assert_eq!(tokens.len(), 2);
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    drag(&mut h, cam.to_screen(view, [tokens[1].x, tokens[1].y]), cam.to_screen(view, [tokens[1].x + 3.0, tokens[1].y]));
+    let id = tokens[0].id;
+    let hidden = |h: &Harness| battle(h).get(id).unwrap().hidden;
+    assert!(!hidden(&h));
+    // Select the first; Ctrl+H hides it.
+    h.click_at(cam.to_screen(view, [tokens[0].x, tokens[0].y]));
+    h.key(Key::H, Modifiers::COMMAND);
+    h.frames(2);
+    assert!(hidden(&h), "Ctrl+H hides it");
+    assert!(h.find_where(|t| t.ends_with("Hidden")).is_some(), "the switch says so: {:?}", h.on_screen());
+    let mut shared = battle(&h);
+    shared.visibility = Visibility::Players;
+    let seen = shared.for_players().expect("shared");
+    assert!(seen.get(id).is_none() && seen.get(tokens[1].id).is_some(), "the hidden one is not sent to the players");
+    h.shot("light-battle-hidden-token");
+    // The switch shows it again; undo hides it again.
+    h.click_where("Hidden", |t| t.ends_with("Hidden"));
+    h.frames(2);
+    assert!(!hidden(&h));
+    h.frame(vec![Event::PointerMoved(view.center() + Vec2::new(0.0, 150.0))]);
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(2);
+    assert!(hidden(&h), "undo");
+}

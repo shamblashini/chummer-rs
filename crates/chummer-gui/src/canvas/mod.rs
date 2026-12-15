@@ -1104,6 +1104,28 @@ impl Canvas {
         }
     }
 
+    /// Hide the selection from the players, or show it to them (one undo
+    /// step).
+    fn set_hidden(&mut self, scene: &mut Scene, hidden: bool, who: Author, out: &mut Out) {
+        let mut step = Vec::new();
+        for id in self.selection.clone() {
+            let Some(mut o) = scene.get(id).cloned() else { continue };
+            if o.hidden == hidden {
+                continue;
+            }
+            o.hidden = hidden;
+            let cmd = SceneCmd::Replace { object: o };
+            if let Ok(undo) = scene.apply(&cmd, who) {
+                step.extend(undo);
+                out.applied.push(cmd);
+            }
+        }
+        if !step.is_empty() {
+            self.undo.push(step);
+            self.redo.clear();
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn keys(&mut self, ui: &egui::Ui, scene: &mut Scene, view: Rect, who: Author, u: f64, editable: bool, hover: Option<Pos2>, out: &mut Out) {
         let (events, mods, now) = ui.input(|i| (i.events.clone(), i.modifiers, i.time));
@@ -1126,6 +1148,10 @@ impl Canvas {
                         Key::Y if cmd => self.redo(scene, who, out),
                         Key::A if cmd => self.selection = scene.objects.iter().map(|o| o.id).collect(),
                         Key::D if cmd && editable => self.duplicate(scene, who, u, out),
+                        Key::H if cmd && who == Author::Gm && !self.selection.is_empty() => {
+                            let hidden = self.selection.iter().filter_map(|id| scene.get(*id)).all(|o| o.hidden);
+                            self.set_hidden(scene, !hidden, who, out);
+                        }
                         Key::Delete | Key::Backspace if editable => self.remove_selection(scene, who, out),
                         Key::Escape if !self.route.is_empty() || self.armed.is_some() || self.measuring.is_some() => {
                             self.route.clear();
@@ -1504,8 +1530,12 @@ impl Canvas {
                                 o
                             }).collect();
                         }
+                        // Seen by the players or not, said in words.
                         let hidden = objs.iter().all(|o| o.hidden);
-                        if tool_button(ui, icons::EYE_SLASH, hidden).on_hover_text(lang.tr(if hidden { "Show to players" } else { "Hide from players" })).clicked() {
+                        let (glyph, label, color) = if hidden { (icons::EYE_SLASH, lang.tr("Hidden"), ws.warning) } else { (icons::EYE, lang.tr("Visible"), ws.text) };
+                        let b = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).size(12.5).color(color)).selected(hidden).min_size(egui::vec2(0.0, 26.0));
+                        let tip = format!("{} (Ctrl+H)", lang.tr(if hidden { "Hidden from the players: click to show it to them" } else { "The players see it: click to hide it from them" }));
+                        if ui.add(b).on_hover_text(tip).clicked() {
                             changes = objs.iter().cloned().map(|mut o| {
                                 o.hidden = !hidden;
                                 o
@@ -1571,7 +1601,7 @@ impl Canvas {
                 ui.close();
                 self.paste(scene, None, w, who, u, out, now);
             }
-            if ui.button(lang.tr("Add a note here")).clicked() {
+            if ui.button(lang.tr("Add a text box here")).clicked() {
                 ui.close();
                 self.create_note(scene, w, who, u, out);
             }
@@ -1594,6 +1624,12 @@ impl Canvas {
             }
             if who == Author::Gm {
                 ui.separator();
+                let hidden = self.selection.iter().filter_map(|id| scene.get(*id)).all(|o| o.hidden);
+                let label = if hidden { "Show to players" } else { "Hide from players" };
+                if ui.add(egui::Button::new(lang.tr(label)).shortcut_text("Ctrl+H")).clicked() {
+                    ui.close();
+                    self.set_hidden(scene, !hidden, who, out);
+                }
                 ui.menu_button(lang.tr("Layer"), |ui| {
                     for l in Layer::ALL {
                         if ui.button(lang.tr(l.label())).clicked() {
