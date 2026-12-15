@@ -13,3 +13,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 zip.workspace = true
 flate2.workspace = true
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

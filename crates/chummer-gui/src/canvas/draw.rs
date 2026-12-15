@@ -165,10 +165,8 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             cx.painter.circle_filled(head, 8.0, col);
             cx.painter.circle_filled(head, 3.0, Color32::from_black_alpha(150));
             if !label.is_empty() {
-                let g = galley(cx.painter, label, 12.0, Color32::WHITE, 220.0);
-                let at = Pos2::new(tip.x + 10.0, head.y - g.size().y / 2.0);
-                cx.painter.rect_filled(Rect::from_min_size(at, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
-                cx.painter.galley(at, g, Color32::WHITE);
+                // The theme's text with a halo of its ground (no box).
+                super::tactical::label(cx.painter, Pos2::new(tip.x + 10.0, head.y), egui::Align2::LEFT_CENTER, label, 12.0, fade(cx.ws.text), false);
             }
         }
         Kind::Token { label, side, domain, icon, .. } => {

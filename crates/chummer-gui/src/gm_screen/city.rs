@@ -105,6 +105,21 @@ impl GmScreen {
                     }
                 }
                 ui.add_space(8.0);
+                // A battle map from a square of the city.
+                ui.label(widgets::overline(&lang.tr("Battle map"), &ws));
+                let sizes: Vec<String> = crate::citymap::BATTLE_SIZES.iter().map(|(s, c)| format!("{s} m · {c} m")).collect();
+                let items: Vec<(&str, &str)> = sizes.iter().map(|s| (s.as_str(), "")).collect();
+                if let Some(i) = widgets::segmented(ui, &items, self.city_battle_size, 24.0) {
+                    self.city_battle_size = i;
+                }
+                if map.making() {
+                    ui.label(RichText::new(lang.tr("Drawing the battle map…")).size(12.0).color(ws.muted));
+                } else if map.picking.is_some() {
+                    ui.label(widgets::text(lang.tr("Click the middle of the square on the map (Esc: cancel)."), widgets::Role::Caption, ws.accent));
+                } else if widgets::button(ui, Some(icons::GRID_FOUR), &lang.tr("Pick a square…"), Look::Secondary, 26.0).on_hover_text(lang.tr("A battle map of a square of the city: roads, buildings, trees and walls, with street and place names for you only")).clicked() {
+                    map.picking = Some(crate::citymap::BATTLE_SIZES[self.city_battle_size.min(1)]);
+                }
+                ui.add_space(8.0);
                 // The selected district: its numbers and the GM's 2080 profile.
                 if let Some((id, _)) = map.selected.clone() {
                     let d = map.city.district(&id).cloned().unwrap_or_default();
@@ -169,6 +184,16 @@ impl GmScreen {
                 *env.status = Some(s);
             }
         });
+        if let Some(made) = map.take_made() {
+            match made {
+                Ok(m) => {
+                    let id = self.battle_from_city(m, lang);
+                    self.go_page = Some(super::drawer::GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, id));
+                }
+                Err(e) => *env.status = Some((lang.tr_fmt("The battle map could not be made: {0}", &[&e]), true)),
+            }
+        }
+        let Some(map) = self.city.as_mut() else { return };
         if let Err(e) = map.save() {
             *env.status = Some((format!("city-overrides.json: {e}"), true));
         }

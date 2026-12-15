@@ -216,6 +216,53 @@ impl GmScreen {
         id
     }
 
+    /// A battle map from a square of the city: the picture under
+    /// everything (locked), the grid on its squares, street and place
+    /// names and floors on the GM's own layer, and the map data's credit
+    /// for everyone. Its id.
+    pub(crate) fn battle_from_city(&mut self, m: crate::citymap::MadeBattle, lang: &chummer_core::lang::Language) -> SceneId {
+        use chummer_core::campaign::scene::{GridKind, Kind, Layer, Object, Rgba};
+        use chummer_map::battle::LabelKind;
+        let name = if m.name.is_empty() { lang.tr("City battle map") } else { lang.tr_fmt("Battle map: {0}", &[&m.name]) };
+        let mut s = Scene::new(name, SceneKind::Battle);
+        s.grid.kind = GridKind::Square;
+        s.grid.size = m.cell;
+        s.grid.origin = [0.0, 0.0];
+        let mut add = |o: Object| s.objects.push(o);
+        let mut map = Object::new(Layer::Map, m.size / 2.0, m.size / 2.0, m.size, m.size, Kind::Image { image: m.image });
+        map.locked = true;
+        add(map);
+        let text = |at: [f64; 2], t: &str, size: f64, layer: Layer| {
+            // Wide enough for one line (the box wraps what does not fit).
+            let w = (t.chars().count() as f64 * size * 0.8).max(size) + size;
+            let mut o = Object::new(layer, at[0], at[1], w, size * 1.6, Kind::Text { text: t.to_owned(), size, color: Rgba::TRANSPARENT });
+            o.locked = true;
+            o
+        };
+        let k = m.cell / 5.0;
+        for l in &m.labels {
+            match &l.kind {
+                LabelKind::Street => add(text(l.at, &l.text, 1.8 * k, Layer::Gm)),
+                LabelKind::Floors => add(text(l.at, &l.text, 1.3 * k, Layer::Gm)),
+                LabelKind::Place { owner, what } => {
+                    let c = chummer_map::style::owner(owner);
+                    let label = if what.is_empty() { l.text.clone() } else { format!("{} · {what}", l.text) };
+                    let mut o = Object::new(Layer::Gm, l.at[0], l.at[1], 0.0, 0.0, Kind::Pin { label, color: Rgba::rgb(c[0], c[1], c[2]) });
+                    o.locked = true;
+                    add(o);
+                }
+            }
+        }
+        // The map data's credit, in the corner, for everyone.
+        let credit = chummer_map::style::CREDIT;
+        let size = 1.2 * k;
+        let w = credit.chars().count() as f64 * size * 0.8 + size;
+        add(text([m.size - w / 2.0 - size, m.size - size], credit, size, Layer::Objects));
+        let id = s.id;
+        self.board_new(s);
+        id
+    }
+
     /// A board's or battle map's tab: the canvas, and the side panel with
     /// its settings on the right.
     pub(crate) fn ws_boards(&mut self, ctx: &egui::Context, env: &mut Env, kind: SceneKind, open: SceneId) {

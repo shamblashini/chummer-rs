@@ -511,6 +511,24 @@ pub struct CityMap {
     overlays: Option<Arc<chummer_map::overlays::Overlays>>,
     overlays_rx: Option<mpsc::Receiver<Option<chummer_map::overlays::Overlays>>>,
     overlay_tex: Option<(Overlay, egui::TextureHandle)>,
+    /// Picking a square for a battle map: its side and grid (metres).
+    pub picking: Option<(f64, f64)>,
+    /// A battle map being made.
+    making: Option<mpsc::Receiver<Result<MadeBattle, String>>>,
+}
+
+/// The battle map sizes offered: (side, grid square), metres. About 40
+/// squares across either way.
+pub const BATTLE_SIZES: [(f64, f64); 2] = [(200.0, 5.0), (80.0, 2.0)];
+
+/// A battle map made from a square of the city: the picture (stored),
+/// its labels for the GM, its size and grid, and a name.
+pub struct MadeBattle {
+    pub name: String,
+    pub size: f64,
+    pub cell: f64,
+    pub image: chummer_core::blob::BlobRef,
+    pub labels: Vec<chummer_map::battle::MapLabel>,
 }
 
 impl CityMap {
@@ -534,7 +552,7 @@ impl CityMap {
             let _ = tx.send(chummer_map::overlays::Overlays::open(&odir).ok());
             octx.request_repaint();
         });
-        Ok(CityMap { city, tiles, canvas, overrides, dirty: false, selected: None, search: String::new(), hits: Vec::new(), show_districts: true, show_labels: true, reader, fly_to: None, overlay: Overlay::None, overlays: None, overlays_rx: Some(rx), overlay_tex: None })
+        Ok(CityMap { city, tiles, canvas, overrides, dirty: false, selected: None, search: String::new(), hits: Vec::new(), show_districts: true, show_labels: true, reader, fly_to: None, overlay: Overlay::None, overlays: None, overlays_rx: Some(rx), overlay_tex: None, picking: None, making: None })
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -586,6 +604,41 @@ impl CityMap {
             }
             _ => Vec::new(),
         };
+    }
+
+    /// A battle map is being made.
+    pub fn making(&self) -> bool {
+        self.making.is_some()
+    }
+
+    /// The battle map made, once it is (or why not).
+    pub fn take_made(&mut self) -> Option<Result<MadeBattle, String>> {
+        let r = self.making.as_ref()?.try_recv().ok()?;
+        self.making = None;
+        Some(r)
+    }
+
+    /// Make the battle map of the square centred on world point `w` (on a
+    /// worker: drawing and storing the picture takes a moment).
+    pub fn make_battle(&mut self, w: [f64; 2], size: f64, cell: f64, ctx: &egui::Context) {
+        let center = [w[0], -w[1]];
+        let name = self.reader.as_ref().and_then(|r| r.district_at(center).ok().flatten()).map(|id| self.district_name(&id)).unwrap_or_default();
+        let city = self.city.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        let seed = (center[0] as u64).wrapping_mul(31).wrapping_add(center[1] as u64);
+        std::thread::spawn(move || {
+            let made = (|| {
+                let r = city.reader().map_err(|e| e.to_string())?;
+                let sq = chummer_map::battle::Square { center, size, cell, seed };
+                let m = chummer_map::battle::generate(&r, &sq).map_err(|e| e.to_string())?;
+                let image = crate::canvas::images::import_rgba(m.width, m.height, &m.rgba)?;
+                Ok(MadeBattle { name, size, cell, image, labels: m.labels })
+            })();
+            let _ = tx.send(made);
+            ctx.request_repaint();
+        });
+        self.making = Some(rx);
     }
 
     /// Select the district at a world point.
@@ -652,6 +705,17 @@ impl CityMap {
                 }
             }
         }
+        // The square a battle map would cover, under the pointer.
+        if let (Some((size, cell)), Some(h)) = (self.picking, painter.ctx().pointer_hover_pos().filter(|h| view.contains(*h))) {
+            let c = cam.to_world(view, h);
+            let half = size / 2.0;
+            let r = cam.rect_to_screen(view, [c[0] - half, c[1] - half, c[0] + half, c[1] + half]);
+            painter.rect_filled(r, 0.0, th.accent.gamma_multiply(0.1));
+            painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, th.accent), egui::StrokeKind::Middle);
+            let n = (size / cell).round();
+            crate::canvas::tactical::label(painter, r.center_top() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, &format!("{size} m · {n} × {n} · {cell} m"), 12.0, th.accent, true);
+            painter.ctx().request_repaint();
+        }
         // The selected district's outline.
         if let Some((_, g)) = &self.selected {
             for rings in g.polygons() {
@@ -714,8 +778,19 @@ impl CityMap {
         if !out.applied.is_empty() {
             self.dirty = true;
         }
-        if let Some(w) = out.clicked_empty {
-            self.select_at(w);
+        match (self.picking, out.clicked_empty) {
+            // A click places the battle map's square.
+            (Some((size, cell)), Some(w)) => {
+                self.picking = None;
+                self.make_battle(w, size, cell, ui.ctx());
+            }
+            (Some(_), None) if ui.input(|i| i.key_pressed(egui::Key::Escape)) => self.picking = None,
+            (None, Some(w)) => self.select_at(w),
+            _ => {}
+        }
+        if self.picking.is_some() {
+            self.canvas.tool = Tool::Select;
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         out
     }

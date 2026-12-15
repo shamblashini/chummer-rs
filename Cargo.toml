@@ -57,3 +57,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
+# Battle maps are drawn with tiny-skia (millions of pixels a layer).
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.chummer-map]
+opt-level = 2

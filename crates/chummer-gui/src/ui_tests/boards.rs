@@ -618,3 +618,57 @@ fn battle_tactical_style_sheet() {
     h.frames(3);
     h.shot("light-battle-tactical");
 }
+
+/// A battle map from the city (when `CHUMMER_CITY` is set): pick the
+/// square, click; the map opens in a tab of its own with the picture, the
+/// grid on its squares, names on the GM's layer and the credit for all.
+#[test]
+fn gm_battle_map_from_the_city() {
+    use chummer_core::campaign::scene::{Kind, Layer};
+    let Some(dir) = std::env::var_os("CHUMMER_CITY").map(PathBuf::from) else { return };
+    if !dir.join("districts.json").is_file() {
+        return;
+    }
+    let work = scratch().join(format!("citybm-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    let _ = std::fs::create_dir_all(&work);
+    std::fs::copy(dir.join("districts.json"), work.join("districts.json")).unwrap();
+    let gpkg = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gpkg")).unwrap();
+    let link = work.join(gpkg.file_name().unwrap());
+    if !link.exists() {
+        std::os::unix::fs::symlink(&gpkg, &link).unwrap();
+    }
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::City;
+    h.app.gm.as_mut().unwrap().city = Some(crate::citymap::CityMap::open(&work, &h.ctx).unwrap());
+    h.frames(3);
+    // Into the first district, then pick a square there.
+    let at = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().city.districts[0].label_point_2180;
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([at[0], -at[1]], 1.5));
+    h.frames(3);
+    h.click_text("Pick a square…");
+    h.frames(2);
+    assert!(h.app.gm.as_ref().unwrap().city.as_ref().unwrap().picking.is_some());
+    let view = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().canvas.view;
+    h.click_at(view.center());
+    frames_until(&mut h, "the battle map", |h| matches!(h.app.gm.as_ref().unwrap().page, crate::gm_screen::drawer::GmPage::Scene(SceneKind::Battle, _)));
+    h.frames(3);
+    let gm = h.app.gm.as_ref().unwrap();
+    let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).expect("a battle map");
+    assert_eq!((s.grid.size, s.objects.iter().filter(|o| matches!(o.kind, Kind::Image { .. }) && o.layer == Layer::Map && o.locked).count()), (5.0, 1));
+    assert!(s.objects.iter().filter(|o| o.layer == Layer::Gm).count() > 3, "labels for the GM");
+    assert!(s.objects.iter().any(|o| o.layer == Layer::Objects && o.kind.text().is_some_and(|t| t.contains("OpenStreetMap"))), "the credit");
+    let players = { let mut p = s.clone(); p.visibility = chummer_core::campaign::scene::Visibility::Players; p.for_players().unwrap() };
+    assert!(players.objects.iter().all(|o| o.layer != Layer::Gm), "no names for the players");
+    frames_until(&mut h, "the picture", |h| {
+        let gm = h.app.gm.as_ref().unwrap();
+        let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).unwrap();
+        s.objects.iter().find_map(|o| if let Kind::Image { image } = &o.kind { Some(image.clone()) } else { None }).is_some_and(|b| matches!(crate::canvas::images::Images::of(&h.ctx).lock().unwrap().get(&h.ctx, &b), crate::canvas::images::Shown::Ready(_)))
+    });
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 6.0;
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [100.0, 100.0];
+    h.frames(3);
+    h.shot("dark-battle-from-city");
+    h.set_kind(ThemeKind::Light);
+    h.frames(3);
+    h.shot("light-battle-from-city");
+}

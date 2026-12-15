@@ -2,6 +2,7 @@
 //! features and `districts.json`), read as it is, projected to metres
 //! (EPSG:2180), with the GM's own changes kept beside it.
 
+pub mod battle;
 pub mod city;
 pub mod geom;
 pub mod overlays;
