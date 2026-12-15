@@ -57,7 +57,8 @@ pub fn targets(store: &DataStore) -> Vec<Target> {
 /// What became of one target.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Got {
-    Found(Entry),
+    /// The entry, and where its text jumps to another column or page.
+    Found(Entry, Vec<(String, String)>),
     NotFound,
     Ambiguous,
     /// The book's PDF is not linked or cannot be read.
@@ -162,8 +163,8 @@ pub fn run(lib: &SourcebookLibrary, targets: &[Target], mut progress: impl FnMut
                 out.push((t.clone(), Got::NoBook));
                 continue;
             };
-            let r = match pdf::extract_with(&pages, page, &t.name, &body) {
-                Outcome::Found(f) => Got::Found(Entry::item(&t.file, &t.record, &t.name, &t.source, f.text)),
+            let r = match pdf::extract_kind(&pages, page, &t.name, pdf::kind_words(&t.file), &body) {
+                Outcome::Found(f) => Got::Found(Entry::item(&t.file, &t.record, &t.name, &t.source, f.text), f.jumps),
                 Outcome::NotFound if pages.is_empty() => Got::NoBook,
                 Outcome::NotFound => Got::NotFound,
                 Outcome::Ambiguous => Got::Ambiguous,
@@ -196,7 +197,7 @@ fn finish(out: &mut [(Target, Got)], vocabs: &BTreeMap<&str, pdf::Vocab>) {
         }
     }
     for (t, got) in out.iter_mut() {
-        let Got::Found(e) = got else { continue };
+        let Got::Found(e, _) = got else { continue };
         let Some(text) = e.original.take() else { continue };
         let mut text = pdf::finish(&text, &all);
         if let (Some(rest), Some(own)) = (others.get(t.source.book.as_str()), vocabs.get(t.source.book.as_str())) {

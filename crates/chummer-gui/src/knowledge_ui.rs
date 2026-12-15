@@ -792,7 +792,7 @@ impl KnowledgeWindow {
             let targets: Vec<import::Target> = import::targets(&engine.store).into_iter().filter(|t| pdfs.is_linked(&t.source.book)).collect();
             total.store(targets.len(), Ordering::Relaxed);
             let results = import::run(&pdfs, &targets, |d, _| done.store(d, Ordering::Relaxed), &cancel);
-            let entries: Vec<Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e) = r { Some(e.clone()) } else { None }).collect();
+            let entries: Vec<Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e, _) = r { Some(e.clone()) } else { None }).collect();
             let missing = results.iter().filter(|(_, r)| matches!(r, import::Got::NotFound | import::Got::Ambiguous)).count();
             let added = Store::open(&path).and_then(|mut s| s.add_all(&entries));
             match added {

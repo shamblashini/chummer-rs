@@ -228,6 +228,8 @@ struct Row {
     /// The left edge of the row's column (body text) on its page.
     col_left: f32,
     page_h: f32,
+    /// Spans the columns of a page that has more than one.
+    wide: bool,
 }
 
 impl Row {
@@ -309,10 +311,17 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
     if edges.is_empty() {
         edges.push(0.0);
     }
-    let col_of = |l: &Line| {
+    let edge_of = |l: &Line| {
         let x = l.left + 4.0;
         edges.iter().rposition(|&e| x >= e - w * 0.03).unwrap_or(0)
     };
+    // Edges close together are one column (a narrow part beside a
+    // picture, then the full width below): read it top to bottom.
+    let mut group = vec![0usize; edges.len()];
+    for i in 1..edges.len() {
+        group[i] = group[i - 1] + usize::from(edges[i] - edges[i - 1] >= w * 0.2);
+    }
+    let col_of = |l: &Line| group[edge_of(l)];
     let full = |l: &Line| edges.len() > 1 && l.width > w * 0.55;
     // Bands: full-width lines split the page top to bottom.
     let mut splits: Vec<f32> = lines.iter().filter(|l| full(l)).map(|l| l.top).collect();
@@ -332,7 +341,7 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
     // Join lines on the same row of the same column.
     let mut out: Vec<Row> = Vec::new();
     for ((band, col, ..), l) in keyed {
-        let col_left = if full(l) { edges[0] } else { edges[col] };
+        let col_left = if full(l) { edges[0] } else { edges[edge_of(l)] };
         let col = band * 16 + col;
         if let Some(r) = out.last_mut() {
             // (Not body text and a box beside it.)
@@ -348,7 +357,7 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
                 continue;
             }
         }
-        out.push(Row { page: page.number, col, top: l.top, left: l.left, right: l.right(), height: l.height, font: l.font.clone(), spans: l.spans.clone(), body: is_body(l), col_left, page_h: h });
+        out.push(Row { page: page.number, col, top: l.top, left: l.left, right: l.right(), height: l.height, font: l.font.clone(), spans: l.spans.clone(), body: is_body(l), col_left, page_h: h, wide: full(l) });
     }
     out
 }
@@ -480,6 +489,9 @@ pub struct Found {
     pub text: String,
     /// The PDF page the entry starts on.
     pub page: u32,
+    /// Where the text goes on in another column or page: the end of the
+    /// text before and the start of the text after (for checking).
+    pub jumps: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -506,6 +518,24 @@ pub fn extract(pages: &[Page], page: u32, name: &str) -> Outcome {
 /// [`extract`] with the book's body font (see [`FontCount`]), and the
 /// text not yet [`finish`]ed.
 pub fn extract_with(pages: &[Page], page: u32, name: &str, body: &(String, f32)) -> Outcome {
+    extract_kind(pages, page, name, &[], body)
+}
+
+/// The words a record's kind adds to its name in a heading ("mentor"
+/// for a mentor spirit), by data file.
+pub fn kind_words(file: &str) -> &'static [&'static str] {
+    match file {
+        // (A tradition's boxed rules are the tradition's own.)
+        "mentors.xml" => &["mentor"],
+        _ => &[],
+    }
+}
+
+/// [`extract_with`] for a record of a kind (see [`kind_words`]): when
+/// the page also has the name with its kind's word ("X MENTOR SPIRIT",
+/// in a box) and the heading found has not, the heading is another
+/// thing of that name, and nothing is returned.
+pub fn extract_kind(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(String, f32)) -> Outcome {
     let body = body.clone();
     let mut all: Vec<Row> = Vec::new();
     let mut ordered: Vec<&Page> = pages.iter().collect();
@@ -514,10 +544,19 @@ pub fn extract_with(pages: &[Page], page: u32, name: &str, body: &(String, f32))
         all.extend(rows(p, &body));
     }
     let variants = name_variants(name);
-    // The record's page first, then the page after and before.
+    let heads = heading_family(&all, &body);
+    // The record's page first, then the page after and before. A
+    // heading with no text after it (a stat box's title) is no entry.
     for p in [page, page + 1, page.saturating_sub(1)] {
         match anchor(&all, p, &variants, &body) {
-            Some(Ok((i, a))) => return Outcome::Found(Found { text: collect(&all, i, a, &body), page: p }),
+            Some(Ok((i, a))) => {
+                if !kind.is_empty() && other_kind(&all, i, a, &variants, kind) {
+                    return Outcome::Ambiguous;
+                }
+                if let Some((text, jumps)) = collect(&all, i, a, &body, heads.as_deref()) {
+                    return Outcome::Found(Found { text, page: p, jumps });
+                }
+            }
             Some(Err(())) => return Outcome::Ambiguous,
             None => {}
         }
@@ -535,6 +574,7 @@ pub fn explain(pages: &[Page], name: &str, body: Option<&(String, f32)>) -> Stri
     for p in pages {
         all.extend(rows(p, &body));
     }
+    out.push_str(&format!("heading font: {:?}\n", heading_family(&all, &body)));
     for (i, r) in all.iter().enumerate() {
         let kind = if r.font.white() { "white" } else if is_run_in(r) { "RUNIN" } else if is_heading(r, &body) { "HEAD" } else if r.body { "body" } else { "other" };
         let sc = if is_run_in(r) { score(&r.lead_bold(), &variants, true) } else if !r.body { score(&r.text(), &variants, false) } else { None };
@@ -621,11 +661,36 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) 
     }
 }
 
+/// Whether the page of anchor `i` names the record with its kind's word
+/// elsewhere (any font, boxes too) while the anchor does not.
+fn other_kind(rows: &[Row], i: usize, a: Anchor, variants: &[Vec<String>], kind: &[&str]) -> bool {
+    let has_kind = |t: &str| words(t).iter().any(|w| kind.contains(&w.as_str()));
+    let lines = match a {
+        Anchor::Heading { lines } => lines,
+        Anchor::RunIn => 1,
+    };
+    let own: String = rows[i..i + lines].iter().map(Row::text).collect::<Vec<_>>().join(" ");
+    if has_kind(&own) {
+        return false;
+    }
+    let page = rows[i].page;
+    // Titles only (not running text that names it).
+    rows.iter().filter(|r| r.page == page && !r.body).any(|r| {
+        let t = r.text();
+        let w = words(&t);
+        has_kind(&t) && variants.iter().any(|v| w.starts_with(v) && w.len() <= v.len() + 3)
+    })
+}
+
 /// The font family most headings are set in.
 fn heading_family(rows: &[Row], body: &(String, f32)) -> Option<String> {
     let mut n: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for r in rows.iter().filter(|r| is_heading(r, body) && caps(&r.text())) {
-        *n.entry(r.font.base()).or_default() += 1;
+    // Headings with text right after them (table headers have rows of
+    // cells after them, captions a picture).
+    for (i, r) in rows.iter().enumerate().filter(|(_, r)| is_heading(r, body) && caps(&r.text())) {
+        if rows[i + 1..].iter().take(3).any(|q| q.body && q.page == r.page) {
+            *n.entry(r.font.base()).or_default() += 1;
+        }
     }
     n.into_iter().max_by_key(|(_, c)| *c).map(|(f, _)| f.to_owned())
 }
@@ -684,18 +749,33 @@ const TITLE: f32 = 1.4;
 const SECTION: f32 = 1.2;
 
 /// The text from the anchor to the next heading of its level or higher.
-fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32)) -> String {
+fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), heads: Option<&str>) -> Option<(String, Vec<(String, String)>)> {
     let first = &rows[start];
     let last_page = first.page + PAGES_AFTER;
     let mut out: Vec<(String, Brk)> = Vec::new();
     let mut prev: Option<&Row> = None;
     let mut prose = false;
+    let mut has_body = false;
+    let mut jumps: Vec<(String, String)> = Vec::new();
+    // The rows up to the last body text (headings after it, with nothing
+    // of theirs, are left out).
+    let mut through = 0;
     // A big title (a box, a new section) passed since the last text.
     let mut titled = false;
-    let skip = match anchor {
+    let mut skip = match anchor {
         Anchor::Heading { lines } => lines,
         Anchor::RunIn => 0,
     };
+    // The heading goes on in the rows right under it, in its style.
+    if skip > 0 {
+        while let (Some(last), Some(next)) = (rows.get(start + skip - 1), rows.get(start + skip)) {
+            if next.style() == first.style() && next.page == last.page && next.col == last.col && next.top > last.top && next.top - last.top < last.height * 1.8 && skip < 4 {
+                skip += 1;
+            } else {
+                break;
+            }
+        }
+    }
     // The heading's own rows.
     if let Anchor::Heading { .. } = anchor {
         let title: Vec<String> = rows[start..start + skip].iter().map(|r| r.text().trim().to_owned()).collect();
@@ -709,16 +789,28 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32)) -> 
         // A smaller heading in the entry's heading font: a part of it
         // ("ADVANTAGES", a keyword line, a cost line).
         let part = matches!(anchor, Anchor::Heading { .. }) && !r.body && !r.font.white() && r.font.base() == first.font.base() && r.font.size < first.font.size - 0.6 && at_column_edge(r) && caps(&r.text());
+        // A chapter's title (huge, often light on a dark banner) ends
+        // every entry.
+        if i > start && r.font.size >= body.1 * 2.0 && caps(&r.text()) {
+            break;
+        }
+        // Body text across the columns of a page that has columns is not
+        // the entry's (credits, a dedication).
+        if i > start && r.body && r.wide && !first.wide {
+            break;
+        }
         if i > start {
             match anchor {
                 Anchor::RunIn => {
-                    if is_run_in(r) || is_heading(r, body) {
+                    // Headings in the book's heading font (a box's title in
+                    // another font does not end the entry).
+                    if is_run_in(r) || (is_heading(r, body) && heads.is_none_or(|h| h == r.font.base())) {
                         break;
                     }
                 }
                 Anchor::Heading { .. } => {
                     let same = r.style() == first.style() && at_column_edge(r);
-                    let higher = is_heading(r, body) && r.font.size > first.font.size + 0.6;
+                    let higher = is_heading(r, body) && r.font.size > first.font.size + 0.6 && (r.font.base() == first.font.base() || heads.is_none_or(|h| h == r.font.base()));
                     if same && !prose {
                         // Entries that share one description: the next
                         // heading before any text joins this entry.
@@ -744,6 +836,21 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32)) -> 
             continue;
         }
         let text = r.text();
+        // At a jump to another column or page: after a finished sentence,
+        // a fragment that starts in lower case (or with a digit) is the
+        // rest of something else.
+        if let Some(p) = prev.filter(|p| p.body && (p.col != r.col || p.page != r.page)) {
+            let last = p.text();
+            let last = last.trim_end();
+            // ("see p." goes on with the page number.)
+            let ended = last.ends_with(['.', '!', '?', '”']) && !last.ends_with("p.") && !last.ends_with("pp.");
+            let fragment = text.trim_start().starts_with(|c: char| c.is_lowercase() || c.is_ascii_digit() || c == ')');
+            if ended && fragment {
+                break;
+            }
+            let tail: String = last.chars().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect();
+            jumps.push((tail, text.trim().chars().take(40).collect()));
+        }
         let brk = match prev {
             _ if is_bullet(&text.chars().take(1).collect::<String>()) => Brk::Line,
             None => Brk::Para,
@@ -754,10 +861,14 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32)) -> 
             prose = true;
         }
         titled = false;
+        has_body = true;
         out.push((text.trim_end().to_owned(), brk));
+        through = out.len();
         prev = Some(r);
     }
-    join(&out)
+    // Body text, not just headings.
+    out.truncate(through);
+    has_body.then(|| (join(&out), jumps))
 }
 
 /// Whether row `r` starts a new paragraph after row `p` (an indent, a
@@ -902,7 +1013,7 @@ pub fn lost_ligatures(own: &Vocab, others: &Vocab) -> bool {
     for (w, n) in &own.0 {
         if w.contains("fi") || w.contains("fl") {
             fine += n;
-        } else if others.count(w) == 0 && mend(w, others).is_some() {
+        } else if mend(w, others).is_some() {
             broken += n;
         }
     }
@@ -910,9 +1021,11 @@ pub fn lost_ligatures(own: &Vocab, others: &Vocab) -> bool {
 }
 
 /// The word `w` with an `f` put back before an `i` or `l`, when other
-/// books know it so and not without.
+/// books know it so, and far more often than without (some may have
+/// lost a few ligatures too).
 fn mend(w: &str, others: &Vocab) -> Option<String> {
     let chars: Vec<char> = w.chars().collect();
+    let without = others.count(w);
     let mut best: Option<(u32, String)> = None;
     for (i, c) in chars.iter().enumerate() {
         if *c != 'i' && *c != 'l' || (i > 0 && chars[i - 1] == 'f') {
@@ -920,7 +1033,7 @@ fn mend(w: &str, others: &Vocab) -> Option<String> {
         }
         let cand: String = chars[..i].iter().chain(std::iter::once(&'f')).chain(chars[i..].iter()).collect();
         let n = others.count(&cand);
-        if n >= 2 && best.as_ref().is_none_or(|(m, _)| n > *m) {
+        if n >= 2 && n > without.saturating_mul(10) && best.as_ref().is_none_or(|(m, _)| n > *m) {
             best = Some((n, cand));
         }
     }
@@ -933,7 +1046,7 @@ pub fn mend_ligatures(text: &str, own: &Vocab, others: &Vocab) -> String {
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
         let lower = word.to_lowercase();
-        let fixed = (word.chars().count() >= 2 && others.count(&lower) == 0 && own.count(&lower) > 0).then(|| mend(&lower, others)).flatten();
+        let fixed = (word.chars().count() >= 2 && own.count(&lower) > 0).then(|| mend(&lower, others)).flatten();
         match fixed {
             Some(f) => {
                 // Keep the case: capital first letter, or all capitals.
@@ -983,7 +1096,7 @@ mod tests {
         for (i, body) in pages.iter().enumerate() {
             s.push_str(&format!("<page number=\"{}\" position=\"absolute\" top=\"0\" left=\"0\" height=\"1100\" width=\"900\">\n", 10 + i));
             if i == 0 {
-                s.push_str("<fontspec id=\"0\" size=\"13\" family=\"AB+BodySerif\" color=\"#000000\"/>\n<fontspec id=\"1\" size=\"18\" family=\"AB+Display\" color=\"#7e0f12\"/>\n<fontspec id=\"2\" size=\"15\" family=\"AB+Display\" color=\"#000000\"/>\n<fontspec id=\"3\" size=\"12\" family=\"AB+Display\" color=\"#000000\"/>\n<fontspec id=\"4\" size=\"12\" family=\"AB+Narrow\" color=\"#ffffff\"/>\n<fontspec id=\"5\" size=\"14\" family=\"AB+Narrow\" color=\"#000000\"/>\n");
+                s.push_str("<fontspec id=\"0\" size=\"13\" family=\"AB+BodySerif\" color=\"#000000\"/>\n<fontspec id=\"1\" size=\"18\" family=\"AB+Display\" color=\"#7e0f12\"/>\n<fontspec id=\"2\" size=\"15\" family=\"AB+Display\" color=\"#000000\"/>\n<fontspec id=\"3\" size=\"12\" family=\"AB+Display\" color=\"#000000\"/>\n<fontspec id=\"4\" size=\"12\" family=\"AB+Narrow\" color=\"#ffffff\"/>\n<fontspec id=\"5\" size=\"14\" family=\"AB+Narrow\" color=\"#000000\"/>\n<fontspec id=\"6\" size=\"20\" family=\"AB+Narrow\" color=\"#000000\"/>\n");
             }
             s.push_str(body);
             s.push_str("</page>\n");
@@ -1076,6 +1189,50 @@ mod tests {
         assert!(shield.starts_with("SPARK SHIELD\n\nA shield of sparks.\n\nlorem"), "{shield}");
     }
 
+    /// A box with a title in another font inside an entry does not end
+    /// it; a heading with nothing but a stat table after it is no entry.
+    #[test]
+    fn boxes_and_stat_titles() {
+        let mut p = String::new();
+        p += &t(100, 100, 200, 2, "SECTION ONE");
+        p += &t(130, 100, 150, 2, "BEAM LAMP");
+        p += &t(160, 100, 330, 0, "A lamp that throws a narrow beam of");
+        p += &t(176, 100, 330, 0, "light across a room.");
+        p += &t(210, 104, 200, 6, "BEAM RULES");
+        p += &t(240, 104, 300, 4, "Boxed text on a dark ground.");
+        p += &t(280, 100, 330, 0, "It runs for an hour.");
+        p += &t(320, 100, 150, 3, "STAT LAMP");
+        p += &t(338, 110, 300, 4, "4 2 1 500");
+        p += &t(360, 100, 150, 2, "PLAIN LAMP");
+        p += &t(380, 100, 330, 0, "A lamp.");
+        p += &filler(420, 100, 30);
+        p += &filler(100, 460, 30);
+        let pages = parse_xml(&xml(&[&p]));
+        assert_eq!(found(extract(&pages, 10, "Beam Lamp")), "BEAM LAMP\n\nA lamp that throws a narrow beam of light across a room.\n\nIt runs for an hour.");
+        assert_eq!(extract(&pages, 10, "Stat Lamp"), Outcome::NotFound);
+        // The next column goes on with the rest of another entry.
+        let mut p = String::new();
+        p += &t(900, 100, 150, 2, "CAT LAMP");
+        p += &t(930, 100, 330, 0, "A lamp shaped like a cat.");
+        p += &t(100, 460, 330, 0, "and the rest of a sentence from elsewhere.");
+        p += &filler(300, 100, 30);
+        p += &filler(300, 460, 30);
+        let pages = parse_xml(&xml(&[&p]));
+        assert_eq!(found(extract(&pages, 10, "Cat Lamp")), "CAT LAMP\n\nA lamp shaped like a cat.");
+        // A mentor of the same name as a section, in a box of its own.
+        let mut p = String::new();
+        p += &t(100, 100, 150, 2, "OWLBEAR");
+        p += &t(130, 100, 330, 0, "Owlbears are invented beasts.");
+        p += &t(200, 460, 250, 4, "OWLBEAR MENTOR SPIRIT");
+        p += &t(220, 460, 250, 4, "The invented mentor text.");
+        p += &filler(300, 100, 30);
+        p += &filler(300, 460, 30);
+        let pages = parse_xml(&xml(&[&p]));
+        let body = body_font(&pages).unwrap();
+        assert_eq!(extract_kind(&pages, 10, "Owlbear", kind_words("mentors.xml"), &body), Outcome::Ambiguous);
+        assert!(matches!(extract_kind(&pages, 10, "Owlbear", kind_words("critters.xml"), &body), Outcome::Found(_)));
+    }
+
     #[test]
     fn hyphens_and_ligatures() {
         let page = |lines: &[&str]| Page { number: 1, width: 900.0, height: 1100.0, lines: lines.iter().map(|t| Line { top: 0.0, left: 0.0, width: 10.0, height: 10.0, font: Arc::new(Font { size: 13.0, family: "X".into(), color: "#000000".into() }), spans: vec![Span { text: (*t).into(), bold: false, italic: false }] }).collect() };
@@ -1089,6 +1246,10 @@ mod tests {
         assert!(lost_ligatures(&own, &v));
         assert!(!lost_ligatures(&v, &own));
         assert_eq!(mend_ligatures("The lonk, an Izzle; LONK.", &own, &v), "The flonk, an Fizzle; FLONK.");
+        // Another book with the broken word once does not stop it.
+        let mut v2 = v.clone();
+        v2.add_page(&page(&["lonk", "flonk flonk flonk flonk flonk flonk flonk flonk flonk flonk flonk"]));
+        assert_eq!(mend_ligatures("a lonk", &own, &v2), "a flonk");
     }
 
     #[test]

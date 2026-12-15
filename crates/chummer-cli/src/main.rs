@@ -782,7 +782,7 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let targets: Vec<import::Target> = import::targets(&engine.store).into_iter().filter(|t| books.is_empty() || books.contains(&t.source.book)).filter(|t| lib.is_linked(&t.source.book)).collect();
             let results = import::run(&lib, &targets, |d, n| eprint!("\r{d}/{n}"), &cancel);
             eprintln!();
-            let entries: Vec<knowledge::Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e) = r { Some(e.clone()) } else { None }).collect();
+            let entries: Vec<knowledge::Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e, _) = r { Some(e.clone()) } else { None }).collect();
             let added = db()?.add_all(&entries)?;
             let missing = results.iter().filter(|(_, r)| *r == import::Got::NotFound).count();
             let unsure = results.iter().filter(|(_, r)| *r == import::Got::Ambiguous).count();
@@ -799,20 +799,29 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let (Some(list), Some(out)) = (rest.get(1), rest.get(2)) else { bail!("usage: knowledge extract <list.tsv> <out-dir>") };
             let engine = Engine::load()?;
             let all = import::targets(&engine.store);
-            let wanted: Vec<import::Target> = std::fs::read_to_string(list)?
-                .lines()
-                .filter_map(|l| {
-                    let mut it = l.split('\t');
-                    let (file, id) = (it.next()?.trim(), it.next()?.trim());
-                    all.iter().find(|t| t.file == file && t.record.eq_ignore_ascii_case(id)).cloned()
-                })
-                .collect();
+            // "all": every record with a linked book.
+            let wanted: Vec<import::Target> = if list == "all" {
+                all.into_iter().filter(|t| lib.is_linked(&t.source.book)).collect()
+            } else {
+                std::fs::read_to_string(list)?
+                    .lines()
+                    .filter_map(|l| {
+                        let mut it = l.split('\t');
+                        let (file, id) = (it.next()?.trim(), it.next()?.trim());
+                        all.iter().find(|t| t.file == file && t.record.eq_ignore_ascii_case(id)).cloned()
+                    })
+                    .collect()
+            };
             std::fs::create_dir_all(out)?;
             let results = import::run(&lib, &wanted, |_, _| {}, &cancel);
             let mut summary = String::new();
+            let mut jumps = String::new();
             for (t, r) in &results {
                 let verdict = match r {
-                    import::Got::Found(e) => {
+                    import::Got::Found(e, j) => {
+                        for (a, b) in j {
+                            jumps.push_str(&format!("{}\t{}\t{a}\t{b}\n", t.source, t.name));
+                        }
                         let name: String = t.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
                         std::fs::write(Path::new(out).join(format!("{}-{}-{name}.txt", t.source.book, t.source.page)), e.original.clone().unwrap_or_default())?;
                         "found"
@@ -824,6 +833,7 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
                 summary.push_str(&format!("{verdict}\t{}\t{}\t{}\t{}\n", t.file, t.record, t.source, t.name));
             }
             std::fs::write(Path::new(out).join("summary.tsv"), &summary)?;
+            std::fs::write(Path::new(out).join("jumps.tsv"), &jumps)?;
             print!("{summary}");
         }
         Some("explain") => {
