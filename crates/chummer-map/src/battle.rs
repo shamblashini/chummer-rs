@@ -709,7 +709,7 @@ fn surfaces(pix: &mut Pixmap, fr: &Frame, f: &Features, seed: u64) {
         };
         let mut rng = feature_rng(seed, s.fid);
         for l in s.geom.lines() {
-            let bb = ring_bounds(&[l.clone()]);
+            let bb = ring_bounds(std::slice::from_ref(l));
             if !fr.touches([bb[0] - 2.0, bb[1] - 2.0, bb[2] + 2.0, bb[3] + 2.0], w, h) {
                 continue;
             }
@@ -822,16 +822,16 @@ fn clip_ring(r: &[En], b: [f64; 4]) -> Vec<En> {
     if pts.first() == pts.last() {
         pts.pop();
     }
-    let edges: [(Box<dyn Fn(En) -> bool>, Box<dyn Fn(En, En) -> En>); 4] = [
-        (Box::new(move |p: En| p[0] >= b[0]), Box::new(move |a: En, c: En| [b[0], a[1] + (c[1] - a[1]) * (b[0] - a[0]) / (c[0] - a[0])])),
-        (Box::new(move |p: En| p[0] <= b[2]), Box::new(move |a: En, c: En| [b[2], a[1] + (c[1] - a[1]) * (b[2] - a[0]) / (c[0] - a[0])])),
-        (Box::new(move |p: En| p[1] >= b[1]), Box::new(move |a: En, c: En| [a[0] + (c[0] - a[0]) * (b[1] - a[1]) / (c[1] - a[1]), b[1]])),
-        (Box::new(move |p: En| p[1] <= b[3]), Box::new(move |a: En, c: En| [a[0] + (c[0] - a[0]) * (b[3] - a[1]) / (c[1] - a[1]), b[3]])),
-    ];
-    for (keep, cut) in &edges {
+    // Each side of the box: (axis, limit, keep the side above it).
+    for (axis, limit, above) in [(0, b[0], true), (0, b[2], false), (1, b[1], true), (1, b[3], false)] {
         if pts.is_empty() {
             break;
         }
+        let keep = |p: En| if above { p[axis] >= limit } else { p[axis] <= limit };
+        let cut = |a: En, c: En| {
+            let t = (limit - a[axis]) / (c[axis] - a[axis]);
+            [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t]
+        };
         let input = std::mem::take(&mut pts);
         for i in 0..input.len() {
             let (cur, prev) = (input[i], input[(i + input.len() - 1) % input.len()]);
