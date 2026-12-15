@@ -175,6 +175,9 @@ pub enum Kind {
     Line { points: Vec<[f64; 2]>, color: Rgba, width: f64, arrow: bool },
     /// A token: a character, NPC, critter or drone.
     Token { label: String, color: Rgba, image: Option<BlobRef>, member: Option<String> },
+    /// A point of interest: a marker and its label, the same size on
+    /// screen at every zoom.
+    Pin { label: String, color: Rgba },
     /// An area of effect: `points` are its origin and where it reaches,
     /// relative to the centre (a blast's centre and edge; a cone's tip and
     /// the middle of its far side; a line's ends).
@@ -228,6 +231,7 @@ impl Kind {
             Kind::Line { .. } => "Drawing",
             Kind::Token { .. } => "Token",
             Kind::Template { shape, .. } => shape.noun(),
+            Kind::Pin { .. } => "Pin",
         }
     }
 
@@ -235,7 +239,7 @@ impl Kind {
     pub fn text(&self) -> Option<&str> {
         match self {
             Kind::Text { text, .. } | Kind::Note { text, .. } => Some(text),
-            Kind::Token { label, .. } => Some(label),
+            Kind::Token { label, .. } | Kind::Pin { label, .. } => Some(label),
             _ => None,
         }
     }
@@ -273,7 +277,7 @@ impl Object {
         let ok = match &self.kind {
             Kind::Text { text, size, .. } => text.chars().count() <= MAX_TEXT && size.is_finite() && *size > 0.0,
             Kind::Note { text, .. } => text.chars().count() <= MAX_TEXT,
-            Kind::Token { label, .. } => label.chars().count() <= 200,
+            Kind::Token { label, .. } | Kind::Pin { label, .. } => label.chars().count() <= 200,
             Kind::Image { image } => image.id.is_valid(),
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,

@@ -1,0 +1,15 @@
+[package]
+name = "chummer-map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "chummer-rs city maps: reads a GeoPackage city (the Wrocław 2080 pipeline's format), projects it to metres and answers what is where"
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+flate2.workspace = true

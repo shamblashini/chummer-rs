@@ -47,10 +47,13 @@ pub enum Tool {
     /// Fog of war: show squares to the players, or darken them.
     Reveal,
     Darken,
+    /// A point of interest.
+    Pin,
 }
 
 impl Tool {
     pub const BOARD: [Tool; 8] = [Tool::Select, Tool::Hand, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen];
+    pub const CITY: [Tool; 9] = [Tool::Select, Tool::Hand, Tool::Pin, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Pen, Tool::Ruler];
     pub const BATTLE: [Tool; 11] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
 
     /// The tools of a scene of `kind`.
@@ -88,6 +91,7 @@ impl Tool {
             Tool::Strip => "Line area",
             Tool::Reveal => "Reveal to the players",
             Tool::Darken => "Hide from the players (fog)",
+            Tool::Pin => "Pin a place",
         }
     }
 
@@ -107,6 +111,7 @@ impl Tool {
             Tool::Strip => Key::L,
             Tool::Reveal => Key::F,
             Tool::Darken => Key::D,
+            Tool::Pin => Key::I,
         }
     }
 
@@ -126,6 +131,7 @@ impl Tool {
             Tool::Strip => icons::LINE_SEGMENT,
             Tool::Reveal => icons::EYE,
             Tool::Darken => icons::CLOUD_FOG,
+            Tool::Pin => icons::MAP_PIN,
         }
     }
 }
@@ -162,6 +168,8 @@ pub struct Out {
     pub status: Option<(String, bool)>,
     /// The user pinged here (Alt+click).
     pub ping: Option<World>,
+    /// A click (Select tool) that hit nothing: here.
+    pub clicked_empty: Option<World>,
 }
 
 /// One canvas's view and editing state (the scene itself is the caller's).
@@ -193,11 +201,15 @@ pub struct Canvas {
     pub view: Rect,
     /// Pings to show: where, how many seconds ago, who. Set by the caller.
     pub pings: Vec<(World, f64, String)>,
+    /// The tools offered (else those of the scene's kind).
+    pub tools: Option<&'static [Tool]>,
+    /// No background of its own (the caller's underlay draws one).
+    pub plain: bool,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new() }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false }
     }
 }
 
@@ -314,10 +326,21 @@ impl Canvas {
     /// `who` decides what may be changed; a player is given the players'
     /// copy of the scene.
     pub fn ui(&mut self, ui: &mut egui::Ui, scene: &mut Scene, who: Author, lang: &Language) -> Out {
+        self.ui_with(ui, scene, who, lang, &mut |_, _, _| {})
+    }
+
+    /// The tools offered here.
+    fn tool_list(&self, scene: &Scene) -> &'static [Tool] {
+        self.tools.unwrap_or_else(|| Tool::of(scene.kind))
+    }
+
+    /// [`Canvas::ui`], with `underlay` drawing under the objects (a city
+    /// map): given the painter, the camera and the view.
+    pub fn ui_with(&mut self, ui: &mut egui::Ui, scene: &mut Scene, who: Author, lang: &Language, underlay: &mut dyn FnMut(&egui::Painter, &Camera, Rect)) -> Out {
         let mut out = Out::default();
         if self.scene != Some(scene.id) {
             // Another scene: its own history and view.
-            *self = Canvas { tool: self.tool, note_color: self.note_color, ink: self.ink, ..Canvas::default() };
+            *self = Canvas { tool: self.tool, note_color: self.note_color, ink: self.ink, tools: self.tools, plain: self.plain, ..Canvas::default() };
             self.scene = Some(scene.id);
         }
         let ws = theme::ws(ui);
@@ -428,6 +451,15 @@ impl Canvas {
                 let shift = ui.input(|i| i.modifiers.shift);
                 match self.tool {
                     Tool::Note | Tool::Text if editable => self.create_text(scene, w, who, u, &mut out),
+                    Tool::Pin if editable => {
+                        let obj = Object::new(Layer::Objects, w[0], w[1], 0.0, 0.0, Kind::Pin { label: String::new(), color: Rgba::TRANSPARENT });
+                        let id = obj.id;
+                        if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
+                            self.selection = vec![id];
+                            self.editing = Some(Edit { id, text: String::new(), new: true, focused: false });
+                            self.tool = Tool::Select;
+                        }
+                    }
                     _ => {
                         let tol = 4.0 / self.cam.zoom;
                         match Canvas::hit(scene, w, tol) {
@@ -439,7 +471,10 @@ impl Canvas {
                                 }
                             }
                             Some(h) => self.selection = vec![h],
-                            None if !shift => self.selection.clear(),
+                            None if !shift => {
+                                self.selection.clear();
+                                out.clicked_empty = Some(w);
+                            }
                             None => {}
                         }
                     }
@@ -487,8 +522,12 @@ impl Canvas {
 
         // ----- paint -----
         let painter = ui.painter_at(view);
-        painter.rect_filled(view, 0.0, ws.ground);
+        if !self.plain {
+            painter.rect_filled(view, 0.0, ws.ground);
+        }
+        underlay(&painter, &self.cam, view);
         match scene.kind {
+            SceneKind::Board if self.plain => {}
             SceneKind::Board => draw::dots(&painter, &self.cam, view, 40.0, ws.divider),
             SceneKind::Battle if scene.grid.kind != chummer_core::campaign::scene::GridKind::None => draw::grid_lines(&painter, &self.cam, view, scene.grid.size, scene.grid.origin, draw::color(scene.grid.color)),
             SceneKind::Battle => {}
@@ -986,7 +1025,7 @@ impl Canvas {
                         Key::Plus | Key::Equals if !cmd => self.cam.zoom_at(view, view.center(), 1.25),
                         Key::Minus if !cmd => self.cam.zoom_at(view, view.center(), 0.8),
                         k if !cmd && !mods.alt && !modifiers.shift => {
-                            if let Some(&t) = Tool::of(scene.kind).iter().find(|t| t.key() == k) {
+                            if let Some(&t) = self.tool_list(scene).iter().find(|t| t.key() == k) {
                                 if (editable || t.reads_only()) && (!t.gm_only() || who == Author::Gm) {
                                     self.tool = t;
                                 }
@@ -1008,6 +1047,37 @@ impl Canvas {
             return true;
         };
         let ws = theme::ws(ui);
+        if matches!(o.kind, Kind::Pin { .. }) {
+            // A pin's label: one line beside its marker.
+            let at = self.cam.to_screen(view, [o.x, o.y]) + Vec2::new(10.0, -26.0);
+            let tid = egui::Id::new(("canvas_edit", o.id.0));
+            let mut done = false;
+            egui::Area::new(egui::Id::new(("canvas_edit_area", o.id.0))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+                let resp = ui.add(egui::TextEdit::singleline(&mut ed.text).id(tid).desired_width(200.0).hint_text("Name the place"));
+                if !ed.focused {
+                    resp.request_focus();
+                    ed.focused = true;
+                } else if resp.lost_focus() {
+                    done = true;
+                }
+            });
+            if !done {
+                return false;
+            }
+            let ed = self.editing.take().expect("editing");
+            let mut changed = o.clone();
+            if let Kind::Pin { label, .. } = &mut changed.kind {
+                *label = ed.text.trim().to_owned();
+            }
+            if ed.new {
+                if scene.apply(&SceneCmd::Replace { object: changed.clone() }, who).is_ok() {
+                    out.applied.push(SceneCmd::Replace { object: changed });
+                }
+            } else if changed != o {
+                self.exec(scene, SceneCmd::Replace { object: changed }, who, out);
+            }
+            return true;
+        }
         let (size, pad, color) = match &o.kind {
             Kind::Note { .. } => (draw::NOTE_TEXT * u, draw::NOTE_PAD * u, Color32::from_gray(30)),
             Kind::Text { size, color, .. } => (*size, 0.0, draw::color(ink(*color, &ws))),
@@ -1091,7 +1161,7 @@ impl Canvas {
             widgets::card(&ws, None).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                 ui.vertical(|ui| {
-                    for &t in Tool::of(scene.kind) {
+                    for &t in self.tool_list(scene) {
                         if (!editable && !t.reads_only()) || (t.gm_only() && who != Author::Gm) {
                             continue;
                         }
@@ -1406,6 +1476,10 @@ fn note_height(text: &str, w: f64, u: f64) -> f64 {
 
 /// Does `w` touch `o`?
 fn hits(o: &Object, w: World, tol: f64) -> bool {
+    // A pin: its marker stands 16 points above its point (tol is 4 points).
+    if matches!(o.kind, Kind::Pin { .. }) {
+        return (w[0] - o.x).hypot(w[1] + tol * 4.0 - o.y) <= tol * 3.5;
+    }
     let b = o.bounds();
     if w[0] < b[0] - tol || w[0] > b[2] + tol || w[1] < b[1] - tol || w[1] > b[3] + tol {
         return false;

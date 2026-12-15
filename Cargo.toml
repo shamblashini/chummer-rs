@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/chummer-brand", "crates/chummer-core", "crates/chummer-gui", "crates/chummer-cli", "crates/chummer-net", "crates/chummer-sync", "crates/chummer-authority", "crates/chummer-bench"]
+members = ["crates/chummer-brand", "crates/chummer-core", "crates/chummer-gui", "crates/chummer-cli", "crates/chummer-net", "crates/chummer-sync", "crates/chummer-authority", "crates/chummer-bench", "crates/chummer-map"]
 
 [workspace.package]
 version = "0.8.0-delta.5"
@@ -18,6 +18,8 @@ lzma-rust2 = { version = "0.21", default-features = false, features = ["std", "e
 # Online campaigns (chummer-net, chummer-sync, chummer-authority)
 chummer-net = { path = "crates/chummer-net" }
 chummer-sync = { path = "crates/chummer-sync" }
+chummer-map = { path = "crates/chummer-map" }
+rusqlite = { version = "0.44", features = ["bundled"] }
 ed25519-dalek = "3"
 getrandom = "0.3"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }

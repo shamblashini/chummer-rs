@@ -7,6 +7,7 @@ mod backups;
 mod bg;
 mod browser;
 mod canvas;
+mod citymap;
 mod clipboard_keys;
 mod campaign_ui;
 mod career_ui;

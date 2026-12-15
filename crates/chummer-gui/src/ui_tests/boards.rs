@@ -234,3 +234,54 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     assert!(b.fog.revealed.contains(&t) && !b.fog.revealed.contains(&[t[0] + 6, t[1]]));
     h.shot("dark-battle-map");
 }
+
+/// The city map, on the Wrocław 2080 city when this machine has it: the
+/// whole city, a district, the streets around the Rynek; a district
+/// picked by clicking it; a search.
+#[test]
+fn gm_city_map_levels_districts_and_search() {
+    let dir = std::env::var_os("CHUMMER_CITY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home/shambla/Work/wroclaw-2080-maps/city"));
+    if !dir.join("districts.json").is_file() {
+        return;
+    }
+    // A copy of the folder's small files, the GeoPackage linked: the test
+    // writes its overrides there, not into the real city.
+    let work = scratch().join(format!("city-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    let _ = std::fs::create_dir_all(&work);
+    std::fs::copy(dir.join("districts.json"), work.join("districts.json")).unwrap();
+    let gpkg = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gpkg")).unwrap();
+    let link = work.join(gpkg.file_name().unwrap());
+    if !link.exists() {
+        std::os::unix::fs::symlink(&gpkg, &link).unwrap();
+    }
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::City;
+    h.app.gm.as_mut().unwrap().city = Some(crate::citymap::CityMap::open(&work, &h.ctx).unwrap());
+    let settle = |h: &mut Harness| {
+        h.frames(2);
+        frames_until(h, "the tiles", |h| !h.app.gm.as_ref().unwrap().city.as_ref().unwrap().busy());
+        h.frames(2);
+    };
+    settle(&mut h);
+    h.shot("dark-city-whole");
+    // Into the old town (the Rynek).
+    let rynek = chummer_map::proj::forward([17.0327, 51.1101]);
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([rynek[0], -rynek[1]], 0.3));
+    settle(&mut h);
+    h.shot("dark-city-district");
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([rynek[0], -rynek[1]], 2.5));
+    settle(&mut h);
+    // Click the middle: the district there is selected and shown.
+    let view = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().canvas.view;
+    h.click_at(view.center());
+    h.frames(3);
+    let picked = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().selected.as_ref().map(|s| s.0.clone());
+    assert_eq!(picked.as_deref(), Some("wro-stare-miasto"), "the Rynek is in the old town");
+    assert!(h.find_text("2080 NAME").is_some(), "{:?}", h.on_screen());
+    h.shot("dark-city-streets");
+    // Search.
+    h.click_text("Find a place or district");
+    h.type_text("Nadodrze");
+    h.frames(3);
+    assert!(h.find_where(|t| t.contains("Nadodrze")).is_some(), "{:?}", h.on_screen());
+}

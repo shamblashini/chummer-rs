@@ -78,7 +78,9 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
     let b = o.bounds();
     let b = [b[0] + offset[0], b[1] + offset[1], b[2] + offset[0], b[3] + offset[1]];
     let r = cx.cam.rect_to_screen(cx.view, b);
-    if !r.intersects(cx.view) {
+    // A pin is drawn at a size of its own around its point.
+    let culled = if matches!(o.kind, Kind::Pin { .. }) { r.expand(220.0) } else { r };
+    if !culled.intersects(cx.view) {
         return;
     }
     let fade = |c: Color32| if o.hidden { c.gamma_multiply(0.45) } else { c };
@@ -148,6 +150,21 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             }
         }
         Kind::Template { .. } => {}
+        Kind::Pin { label, color: c } => {
+            // A marker standing on the point, and its label.
+            let col = fade(if c.0[3] == 0 { cx.ws.accent } else { color(*c) });
+            let tip = center;
+            let head = tip - Vec2::new(0.0, 16.0);
+            cx.painter.add(Shape::convex_polygon(vec![tip, head + Vec2::new(-6.0, 3.0), head + Vec2::new(6.0, 3.0)], col, Stroke::NONE));
+            cx.painter.circle_filled(head, 8.0, col);
+            cx.painter.circle_filled(head, 3.0, Color32::from_black_alpha(150));
+            if !label.is_empty() {
+                let g = galley(cx.painter, label, 12.0, Color32::WHITE, 220.0);
+                let at = Pos2::new(tip.x + 10.0, head.y - g.size().y / 2.0);
+                cx.painter.rect_filled(Rect::from_min_size(at, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
+                cx.painter.galley(at, g, Color32::WHITE);
+            }
+        }
         Kind::Token { label, color: c, image, .. } => {
             let rad = r.width().min(r.height()) / 2.0;
             let ring = (rad * 0.12).clamp(1.5, 4.0);

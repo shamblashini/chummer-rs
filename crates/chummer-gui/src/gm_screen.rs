@@ -20,6 +20,7 @@
 
 pub(crate) mod boards;
 pub(crate) mod chat;
+pub(crate) mod city;
 pub(crate) mod drawer;
 pub(crate) mod online;
 pub(crate) mod rolls;
@@ -229,6 +230,9 @@ pub struct GmScreen {
     pub(crate) boards: boards::BoardsState,
     /// The Battle maps tab.
     pub(crate) battle: boards::BoardsState,
+    /// The City map tab: the city, once its folder is known.
+    pub(crate) city: Option<crate::citymap::CityMap>,
+    pub(crate) city_error: Option<String>,
 }
 
 /// The member's document, wherever it is.
@@ -314,6 +318,8 @@ impl GmScreen {
             adjust_form: Default::default(),
             boards: Default::default(),
             battle: Default::default(),
+            city: None,
+            city_error: None,
         }
     }
 

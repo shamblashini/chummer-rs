@@ -630,7 +630,7 @@ impl GmScreen {
         let ws = theme::ws(ui);
         let lang = env.lang;
         match page {
-            GmPage::Table | GmPage::Encounter | GmPage::Boards | GmPage::Battle => {}
+            GmPage::Table | GmPage::Encounter | GmPage::Boards | GmPage::Battle | GmPage::City => {}
             GmPage::Players => {
                 self.ws_rules(ui, env);
                 ui.add_space(14.0);
@@ -750,6 +750,13 @@ impl GmScreen {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));
         }
         self.encounter = self.encounter.min(self.campaign.encounters.len() - 1);
+        if self.page == super::drawer::GmPage::City {
+            self.ws_city(ctx, env);
+            if self.ws_dialogs.here(ctx) {
+                self.windows(ctx, env.engine, env.lang, env.views, env.status);
+            }
+            return action;
+        }
         if matches!(self.page, super::drawer::GmPage::Boards | super::drawer::GmPage::Battle) {
             let kind = if self.page == super::drawer::GmPage::Battle { chummer_core::campaign::scene::SceneKind::Battle } else { chummer_core::campaign::scene::SceneKind::Board };
             self.ws_boards(ctx, env, kind);
