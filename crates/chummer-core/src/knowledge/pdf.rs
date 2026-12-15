@@ -550,6 +550,8 @@ pub fn explain(pages: &[Page], name: &str, body: Option<&(String, f32)>) -> Stri
 
 /// The row the entry starts at, on page `p`. `Err` when ambiguous.
 fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) -> Option<Result<(usize, Anchor), ()>> {
+    let heads = heading_family(rows, body);
+    let heads = heads.as_deref();
     // (score, run-in first, index, anchor)
     let mut found: Vec<((u8, usize), bool, usize, Anchor)> = Vec::new();
     for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.page == p) {
@@ -569,9 +571,9 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) 
         if !at_column_edge(r) || r.text().chars().filter(|c| c.is_alphabetic()).count() < 2 {
             continue;
         }
-        // Item headings are not smaller than the body text (stat box
-        // titles and keyword lines are).
-        if r.font.size < body.1 - 0.6 {
+        // Item headings smaller than the body text are only in the
+        // book's heading font (stat box titles are in others).
+        if r.font.size < body.1 - 0.6 && (Some(r.font.base()) != heads || !caps(&r.text())) {
             continue;
         }
         // Not the second row of a longer heading.
@@ -619,6 +621,15 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) 
         [one] => Some(Ok((one.2, one.3))),
         _ => Some(Err(())),
     }
+}
+
+/// The font family most headings are set in.
+fn heading_family(rows: &[Row], body: &(String, f32)) -> Option<String> {
+    let mut n: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for r in rows.iter().filter(|r| is_heading(r, body) && caps(&r.text())) {
+        *n.entry(r.font.base()).or_default() += 1;
+    }
+    n.into_iter().max_by_key(|(_, c)| *c).map(|(f, _)| f.to_owned())
 }
 
 /// The height of page `p` (from its rows: the lowest row's bottom).

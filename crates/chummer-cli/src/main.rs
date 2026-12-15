@@ -832,7 +832,7 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let b = lib.books.get(book.as_str()).and_then(|b| b.path.clone().map(|p| (p, b.offset))).context("book not linked")?;
             let p = (page + b.1) as u32;
             let pages = import::read_pages(&b.0, p.saturating_sub(1), p + 1 + chummer_core::knowledge::pdf::PAGES_AFTER).unwrap_or_default();
-            let body = import::sample_fonts(&b.0, p).body();
+            let body = import::sample_fonts(&b.0, &import::spread(&[p])).body();
             print!("{}", chummer_core::knowledge::pdf::explain(&pages, name, body.as_ref()));
         }
         _ => bail!("usage: knowledge import | search <text> | extract <list.tsv> <out-dir>"),

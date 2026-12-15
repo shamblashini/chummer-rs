@@ -81,13 +81,26 @@ pub fn read_pages(pdf: &Path, first: u32, last: u32) -> Option<Vec<Page>> {
     Some(pdf::parse_xml(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// The body font of a book, from a sample of its pages.
-pub fn sample_fonts(pdf: &Path, around: u32) -> pdf::FontCount {
+/// The fonts of a book, from a few pages at each of `at`: its body font
+/// is a property of the whole book, and some stretches of pages are
+/// mostly sidebars or stat blocks.
+pub fn sample_fonts(pdf: &Path, at: &[u32]) -> pdf::FontCount {
     let mut c = pdf::FontCount::default();
-    for p in read_pages(pdf, around.saturating_sub(CHUNK / 2).max(1), around + CHUNK / 2).unwrap_or_default() {
-        c.add(&p);
+    for &p in at {
+        for page in read_pages(pdf, p.max(1), p.max(1) + 4).unwrap_or_default() {
+            c.add(&page);
+        }
     }
     c
+}
+
+/// Five pages spread over `pages` (sorted), to sample a book at.
+pub fn spread(pages: &[u32]) -> Vec<u32> {
+    let (Some(&lo), Some(&hi)) = (pages.first(), pages.last()) else { return Vec::new() };
+    let (lo, hi) = (lo.saturating_sub(40).max(1), hi + 40);
+    let mut v: Vec<u32> = (0..5).map(|i| lo + (hi - lo) * i / 4).collect();
+    v.dedup();
+    v
 }
 
 /// Pages of one PDF, read in chunks as they are needed.
@@ -136,7 +149,9 @@ pub fn run(lib: &SourcebookLibrary, targets: &[Target], mut progress: impl FnMut
             continue;
         };
         ts.sort_by_key(|t| t.source.page);
-        let mut b = Book { pdf: &path, pages: HashMap::new(), read_from: Vec::new(), fonts: pdf::FontCount::default(), vocab: pdf::Vocab::default() };
+        let at: Vec<u32> = ts.iter().map(|t| (t.source.page + offset).max(1) as u32).collect();
+        let fonts = sample_fonts(&path, &spread(&at));
+        let mut b = Book { pdf: &path, pages: HashMap::new(), read_from: Vec::new(), fonts, vocab: pdf::Vocab::default() };
         for t in ts {
             if cancel.load(Ordering::Relaxed) {
                 return Vec::new();
