@@ -8,11 +8,14 @@
 services:
   chummer-authority:
     # :stable for chummer-rs, :delta for chummer-rs (delta). The server
-    # and the apps must be the same version: `docker compose pull` and
-    # `up -d` after the apps update. The release's copy of this file
-    # already names its channel.
+    # and the apps must be the same version; the watchtower below keeps
+    # the server on its channel's newest release. The release's copy of
+    # this file already names its channel.
     image: ghcr.io/shamblashini/chummer-authority:stable
     restart: unless-stopped
+    labels:
+      # Updated by the watchtower (it touches nothing without this).
+      com.centurylinklabs.watchtower.enable: "true"
     ports:
       - "7470:7470"
     environment:
@@ -22,5 +25,20 @@ services:
       RUST_LOG: info
     volumes:
       - chummer-data:/data
+  # Updates the server when its channel has a new release (checks hourly;
+  # pulls the image, restarts the server, removes the old image). Only
+  # containers labelled as above. The maintained fork of Watchtower (the
+  # original, containrrr/watchtower, was archived in 2025). To update by
+  # hand instead, remove this service: `docker compose pull && docker
+  # compose up -d` after the apps update.
+  watchtower:
+    image: nickfedor/watchtower:latest
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_POLL_INTERVAL: "3600"
 volumes:
   chummer-data:

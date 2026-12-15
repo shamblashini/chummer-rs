@@ -48,9 +48,24 @@ the one in the repository says `:stable`. Prefer the channel tag over
 stays on stable.
 
 The server's version must match the apps' (before 1.0, versions do not
-mix); when they differ, the app says whose is older. When the apps
-update, update the server too: `docker compose pull && docker compose
-up -d`. To stay on one version, use its tag (`:0.8.0-delta.1`).
+mix): an app and a server of different protocol versions refuse each
+other at the first message, so neither can write what the other would
+misread; the app says whose is older. The compose file's `watchtower`
+service keeps the server on its channel's newest release: it checks
+hourly, pulls the new image and restarts the server (only containers
+labelled `com.centurylinklabs.watchtower.enable`). It needs the Docker
+socket; to update by hand instead, remove it and run `docker compose
+pull && docker compose up -d` when the apps update. To stay on one
+version, use its tag (`:0.8.0-delta.1`) and leave the watchtower out.
+
+Data the server keeps (the campaigns, their boards and battle maps) is
+written with named fields: a newer server reads an older one's files.
+Going back to an older server is not supported: things only the newer
+one knows are skipped.
+
+Releases check that the types the apps and servers send each other
+change only with a new protocol version (`crates/chummer-sync/tests/wire_format.rs`,
+run by the release workflow).
 
 ### Put it behind TLS
 

@@ -25,10 +25,22 @@ permissions:
   packages: write
 
 jobs:
+  wire-format:
+    # The types that go between apps and servers may change only with a
+    # new protocol version (an old app and a new server must refuse each
+    # other, not misread each other): crates/chummer-sync/tests/wire_format.rs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p chummer-sync --test wire_format
+
   version:
     # The in-app updater compares the running version with the release
     # tag: a tag that does not match Cargo.toml would offer the update
     # forever. Also gives the other jobs the version.
+    needs: wire-format
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
