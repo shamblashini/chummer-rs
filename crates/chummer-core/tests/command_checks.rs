@@ -691,3 +691,21 @@ fn a_weapon_goes_under_a_weapon_or_into_a_mount_but_not_into_a_vehicle() {
     assert!(m.child("weapons").is_some_and(|w| w.elements().any(|x| x.get("guid") == gun)));
     assert!(m.child("underbarrel").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Adept powers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_adept_power_is_not_set_above_its_maximum_level() {
+    let e = engine();
+    let mut ch = career(&e);
+    // Soma's Improved Reflexes: at most 3 levels (and MAG).
+    let ir = "570d9892-9b2a-4ea4-b945-9d4caff2cd29";
+    let level = |ch: &Character| ch.items("powers", "power").into_iter().find(|p| p.get("guid") == ir).unwrap().get_i32("rating").unwrap();
+    let was = level(&ch);
+    let dice = e.sheet(&ch).initiative_dice;
+    assert!(run(&mut ch, &e, Command::SetPowerRating { power: ir.into(), rating: 9 }).is_err());
+    assert_eq!(level(&ch), was);
+    assert_eq!(e.sheet(&ch).initiative_dice, dice);
+}

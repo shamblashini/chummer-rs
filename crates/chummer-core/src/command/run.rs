@@ -968,6 +968,13 @@ fn set_power_rating(ch: &mut Character, engine: &Engine, store: &DataStore, guid
         None => account::power_points(ch, &sheet),
     };
     let ignore = ch.flag("ignorerules");
+    // Up to the power's maximum (its own, and MAG unless the rules are
+    // ignored), as the level box; a saved level above it may stay or go down.
+    let max = power::total_maximum_levels(&p, mag, ignore).max(1);
+    let now = p.get_i32("rating").unwrap_or(1);
+    if r > max && r > now {
+        return Err(Rejected::new(format!("{} goes up to level {max}", p.get("name"))));
+    }
     let cost_now = power::power_point_cost(ch, &p, mag);
     let mut probe = p.clone();
     probe.set_child_text("rating", r.to_string());
