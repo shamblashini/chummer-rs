@@ -4,9 +4,10 @@ on:
     branches: [master, delta]
   pull_request:
 
-# Builds and lints only; tests are run by hand when one is worth it.
+# Builds and lints only (Linux and Windows; nobody runs the app on macOS
+# yet); tests are run by hand when one is worth it.
 jobs:
-  lint:
+  linux-build-and-lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,10 +29,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p chummer-gui -p chummer-cli -p chummer-net -p chummer-sync -p chummer-authority
 
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p chummer-gui -p chummer-cli -p chummer-net -p chummer-sync -p chummer-authority
