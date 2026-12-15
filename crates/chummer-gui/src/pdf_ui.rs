@@ -22,19 +22,6 @@ pub fn source_link(ui: &mut egui::Ui, lib: &SourcebookLibrary, lang: &Language, 
     }
 }
 
-/// Compact icon-only variant for table rows.
-pub fn source_icon(ui: &mut egui::Ui, lib: &SourcebookLibrary, r: Option<SourceRef>, status: &mut Status) {
-    let Some(r) = r else {
-        ui.label("");
-        return;
-    };
-    let linked = lib.is_linked(&r.book);
-    let icon = if linked { RichText::new(crate::theme::glyph("📖")) } else { RichText::new(crate::theme::glyph("📖")).weak() };
-    if ui.add(egui::Button::new(icon).frame(false)).on_hover_text(format!("{r}")).clicked() {
-        open(lib, &r, status);
-    }
-}
-
 pub fn open(lib: &SourcebookLibrary, r: &SourceRef, status: &mut Status) {
     *status = Some(match lib.open(r) {
         Ok(()) => (format!("Opening {r}"), false),

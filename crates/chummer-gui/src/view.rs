@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use chummer_core::attributes;
 use chummer_core::calc::{self, Rules, Sheet};
-use chummer_core::character::{Character, INFO_FIELDS, TEXT_FIELDS};
+use chummer_core::character::Character;
 use chummer_core::engine::Engine;
 use chummer_core::format;
 use chummer_core::lang::Language;
 use chummer_core::sections::{self, Section};
 use chummer_core::tree::Entry;
-use chummer_core::sources::{SourceRef, SourcebookLibrary};
+use chummer_core::sources::SourcebookLibrary;
 
 use chummer_core::career;
 use chummer_core::chargen;
@@ -20,11 +20,12 @@ use chummer_core::data;
 use chummer_core::settings::CharacterSettings;
 
 use crate::doc::Doc;
-use crate::pdf_ui::{self, Status};
+use crate::pdf_ui::Status;
 use crate::select::{self, SelectDialog};
+use crate::workspace::widgets::{self, Look};
+use crate::workspace::{dialog, icons};
 use chummer_core::xml::Element;
 use eframe::egui::{self, RichText};
-use egui_extras::{Column, TableBuilder};
 
 // Creation issues and guided creation; child modules so they can use the
 // view's state.
@@ -547,30 +548,13 @@ impl CharacterView {
         changed
     }
 
-    /// One tab's page. Returns true if the character changed.
+    /// Formerly the Classic layout's tab pages. The Workspace draws every
+    /// tab itself (`ws_tab_page`, `ws_items_page`); its call here for the
+    /// item tabs is never reached, since `ws_items_page` takes those.
+    /// Draws nothing.
     #[allow(clippy::too_many_arguments)]
-    fn tab_page(&mut self, ui: &mut egui::Ui, tab: Tab, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, roll: &mut Option<u32>) -> bool {
-        let salt = tab as u8;
-        let page = |ui: &mut egui::Ui, f: &mut dyn FnMut(&mut egui::Ui) -> bool| egui::ScrollArea::both().id_salt(("tab_page", salt)).auto_shrink(false).show(ui, |ui| f(ui)).inner;
-        match tab {
-            Tab::Common => self.common_tab(ui, engine, lang, pdfs, status),
-            Tab::Skills => self.skills_tab(ui, engine, lang, pdfs, status, roll),
-            Tab::Limits => page(ui, &mut |ui| self.limits_tab(ui, lang)),
-            Tab::MartialArts | Tab::Magician | Tab::Adept | Tab::Technomancer | Tab::Critter | Tab::Initiation => page(ui, &mut |ui| self.magic_page(ui, engine, lang, pdfs, status, tab)),
-            Tab::AdvancedPrograms => page(ui, &mut |ui| {
-                self.add_buttons(ui, engine, lang, "aiprograms");
-                crate::ai_ui::tab(ui, &mut self.doc, engine, lang, status)
-            }),
-            Tab::Cyberware => page(ui, &mut |ui| self.gear_page(ui, engine, lang, pdfs, status, sections::CYBERWARE)),
-            Tab::StreetGear => self.street_gear_tab(ui, engine, lang, pdfs, status),
-            Tab::Vehicles => page(ui, &mut |ui| self.gear_page(ui, engine, lang, pdfs, status, sections::VEHICLES)),
-            Tab::CharacterInfo => self.info_tab(ui, lang),
-            Tab::Karma => self.log_tab(ui, engine, lang),
-            Tab::Calendar => page(ui, &mut |ui| self.calendar_ui(ui, lang)),
-            Tab::Notes => self.notes_tab(ui, lang),
-            Tab::Improvements => self.improvements_tab(ui, lang),
-            Tab::Relationships => self.relationships.ui(ui, &mut self.doc, &self.store, lang, status),
-        }
+    fn tab_page(&mut self, _ui: &mut egui::Ui, _tab: Tab, _engine: &Arc<Engine>, _lang: &Language, _pdfs: &SourcebookLibrary, _status: &mut Status, _roll: &mut Option<u32>) -> bool {
+        false
     }
 
     /// End of a frame: the dialogs, a career purchase picked while
@@ -630,754 +614,18 @@ impl CharacterView {
 
     // ----- tabs -----
 
-    /// Character Info: personal details and reputation on top, the long
-    /// texts below as Chummer's sub-tabs.
-    fn info_tab(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let mut changed = false;
-        egui::ScrollArea::vertical().id_salt("info_scroll").auto_shrink(false).show(ui, |ui| {
-            egui::Grid::new("info").num_columns(6).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (i, (key, label)) in INFO_FIELDS.iter().enumerate() {
-                    ui.label(lang.tr(label));
-                    let mut v = self.doc.field(key);
-                    let editable = !matches!(*key, "metatype" | "metavariant");
-                    let r = ui.add_enabled_ui(editable, |ui| ui.add_sized([170.0, 20.0], egui::TextEdit::singleline(&mut v))).inner;
-                    if r.changed() {
-                        changed |= self.doc.set(Command::SetField { key: (*key).to_owned(), value: v });
-                    }
-                    if i % 3 == 2 {
-                        ui.end_row();
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            egui::Grid::new("reputation").num_columns(6).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (key, label) in [("streetcred", lang.tr("Street Cred")), ("notoriety", lang.tr("Notoriety")), ("publicawareness", lang.tr("Public Awareness"))] {
-                    ui.label(label);
-                    let mut v = self.doc.doc.get_i32(key).unwrap_or(0);
-                    if ui.add(egui::DragValue::new(&mut v).range(0..=100)).changed() {
-                        changed |= self.doc.set(Command::SetField { key: key.to_owned(), value: v.to_string() });
-                    }
-                }
-            });
-            ui.add_space(10.0);
-            let mut subs: Vec<(&'static str, String)> = vec![
-                ("description", lang.tr("Description")),
-                ("background", lang.tr("Background")),
-                ("concept", lang.tr("Concept")),
-                ("notes", lang.tr("Character Notes")),
-            ];
-            if !self.doc.created {
-                // Career mode has its own Game Notes tab.
-                subs.push(("gamenotes", lang.tr("Game Notes")));
-            }
-            if !subs.iter().any(|(k, _)| *k == self.info_text) {
-                self.info_text = "description";
-            }
-            crate::theme::tab_strip(ui, &mut self.info_text, &subs);
-            let key = self.info_text;
-            let mut v = self.doc.field(key);
-            if ui.add(egui::TextEdit::multiline(&mut v).id_salt(key).desired_width(f32::INFINITY).desired_rows(18)).changed() {
-                changed |= self.doc.set(Command::SetField { key: key.to_owned(), value: v });
-            }
-        });
-        changed
-    }
-
-    /// Chummer's Common tab: qualities on the left; alias, metatype and
-    /// starting nuyen above the attributes on the right.
-    fn common_tab(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        let mut changed = false;
-        egui::SidePanel::left("common_qualities").resizable(true).default_width(280.0).min_width(200.0).show_inside(ui, |ui| {
-            if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add Quality…"))).clicked() {
-                self.open_select("quality", engine);
-            }
-            egui::ScrollArea::both().id_salt("qualities_scroll").auto_shrink(false).show(ui, |ui| {
-                changed |= self.section(ui, &sections::QUALITIES, lang, pdfs, status);
-            });
-        });
-        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, ..Default::default() })).show_inside(ui, |ui| {
-            changed |= self.common_header(ui, lang);
-            if !self.doc.created && self.doc.field("buildmethod") == "LifeModule" {
-                changed |= self.life_module_picker(ui, engine, lang, status);
-            }
-            ui.add_space(6.0);
-            changed |= self.attributes_tab(ui, engine, lang);
-        });
-        changed
-    }
-
-    /// Alias, metatype, build and Chummer's karma-for-nuyen spinner.
-    fn common_header(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr("Alias:"));
-            let mut alias = self.doc.field("alias");
-            if ui.add(egui::TextEdit::singleline(&mut alias).desired_width(200.0)).changed() {
-                changed |= self.doc.set(Command::SetField { key: "alias".into(), value: alias });
-            }
-            ui.separator();
-            ui.label(lang.tr("Metatype:"));
-            let meta: Vec<String> = ["metatype", "metavariant"].iter().map(|k| self.doc.field(k)).filter(|v| !v.is_empty()).collect();
-            ui.strong(meta.join(" · "));
-            if !self.doc.created && ui.small_button(crate::metatype_ui::change_label(lang, &self.doc.field("buildmethod"))).clicked() {
-                self.open_change_metatype(None, None);
-            }
-            ui.separator();
-            ui.weak(format!(
-                "{} · {}",
-                if self.doc.created { lang.tr("Career") } else { lang.tr("Creation") },
-                match self.doc.field("buildmethod").as_str() {
-                    "SumtoTen" => lang.tr("Sum-to-Ten"),
-                    "" => lang.tr("Priority"),
-                    b => lang.tr(b),
-                }
-            ));
-            if let Some(b) = &self.budget {
-                ui.separator();
-                ui.label(lang.tr("Nuyen:"));
-                let mut bp = self.doc.doc.get_i32("nuyenbp").unwrap_or(0);
-                let max = self.settings.as_ref().map_or(10, |s| s.int("nuyenmaxbp", 10));
-                if ui.add(egui::DragValue::new(&mut bp).range(0..=max).suffix(format!(" {}", lang.tr("karma")))).on_hover_text(lang.tr("2,000¥ per karma")).changed() {
-                    changed |= self.doc.set(Command::SetField { key: "nuyenbp".into(), value: bp.to_string() });
-                }
-                ui.label(format!("= {}", format::nuyen(b.nuyen.0)));
-            }
-        });
-        changed
-    }
-
-    /// Limits and the improvements that modify them.
-    fn limits_tab(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let s = &self.sheet;
-        egui::Grid::new("limits").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-            let mut row = |label: &str, v: i32| {
-                ui.label(label);
-                ui.strong(v.to_string());
-                ui.end_row();
-            };
-            row(&lang.tr("Physical"), s.limit_physical);
-            row(&lang.tr("Mental"), s.limit_mental);
-            row(&lang.tr("Social"), s.limit_social);
-            if self.doc.mag_enabled() {
-                row(&lang.tr("Astral"), s.limit_astral);
-            }
-        });
-        ui.add_space(10.0);
-        let imps = &self.doc.improvements;
-        let mods: Vec<_> = imps.list.iter().filter(|i| i.kind.contains("Limit")).collect();
-        ui.heading(lang.tr("Limit Modifiers"));
-        if mods.is_empty() {
-            ui.weak(lang.tr("None."));
-            return false;
-        }
-        egui::Grid::new("limit_mods").striped(true).num_columns(5).spacing([14.0, 3.0]).show(ui, |ui| {
-            for h in lang.tr_all(["Type", "Target", "Value", "Source", "Condition"]) {
-                ui.strong(h);
-            }
-            ui.end_row();
-            for i in mods {
-                let label = if imps.applies(i) { RichText::new(&i.kind) } else { RichText::new(&i.kind).weak() };
-                ui.label(label);
-                ui.label(&i.improved_name);
-                ui.label(fmt_opt(i.val));
-                ui.weak(&i.source);
-                ui.weak(&i.condition);
-                ui.end_row();
-            }
-        });
-        false
-    }
-
-    /// The attribute table, in Chummer's column order (Points, Karma,
-    /// Val (Aug), Metatype Limits), plus karma costs.
-    fn attributes_tab(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) -> bool {
-        let mut changed = false;
-        let career = self.doc.created;
-        let priority = chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod"));
-        let shown = self.shown_attributes();
-        let accent = crate::theme::accent(ui);
-        // Scrolls sideways instead of clipping the Raise buttons when the
-        // window is narrow; cells never wrap.
-        egui::ScrollArea::horizontal().id_salt("attributes_scroll").show(ui, |ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        TableBuilder::new(ui)
-            .id_salt("attributes")
-            .striped(true)
-            .column(Column::auto().at_least(130.0))
-            .columns(Column::auto().at_least(56.0), 6)
-            .header(22.0, |mut h| {
-                for t in lang.tr_all(["Attributes", "Points", "Karma", "Val (Aug)", "Metatype Limits", "Karma cost", "Next level"]) {
-                    h.col(|ui| {
-                        ui.strong(t);
-                    });
-                }
-            })
-            .body(|mut body| {
-                for name in shown {
-                    let Some(v) = self.sheet.attr_values(name).cloned() else { continue };
-                    body.row(24.0, |mut row| {
-                        row.col(|ui| {
-                            let key = format!("String_Attribute{name}Long");
-                            let long = if lang.has(&key) { lang.s(&key) } else { lang.tr(attributes::long_name(name)) };
-                            let r = ui.label(format!("{long} ({name})"));
-                            if let Some(h) = mystic_magic_hint(lang, name) {
-                                r.on_hover_text(h);
-                            }
-                        });
-                        row.col(|ui| {
-                            if let Some(a) = self.doc.attribute(name) {
-                                let (mut base, karma) = (a.base, a.karma);
-                                let max = attribute_base_max(&v, base, karma);
-                                let r = ui.add_enabled(priority && !career, egui::DragValue::new(&mut base).range(0..=max));
-                                if r.changed() {
-                                    changed |= self.doc.set(Command::SetAttributeBase { attribute: name.to_owned(), value: base });
-                                }
-                            }
-                        });
-                        row.col(|ui| {
-                            if let Some(a) = self.doc.attribute(name) {
-                                let mut karma = a.karma;
-                                let max = attribute_karma_max(&v, karma);
-                                if ui.add_enabled(!career, egui::DragValue::new(&mut karma).range(0..=max)).changed() {
-                                    changed |= self.doc.set(Command::SetAttributeKarma { attribute: name.to_owned(), value: karma });
-                                }
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(v.value.to_string());
-                                if v.total != v.value {
-                                    ui.colored_label(accent, format!("({})", v.total));
-                                }
-                            });
-                        });
-                        row.col(|ui| {
-                            ui.label(format!("{} / {} ({})", v.total_min, v.total_max, v.total_aug_max));
-                        });
-                        row.col(|ui| {
-                            ui.label(calc::attribute_karma_cost(&v, &self.rules).to_string());
-                        });
-                        row.col(|ui| {
-                            if career {
-                                match self.career_costs(engine).attribute(&self.doc, name) {
-                                    Some(c) => {
-                                        let r = ui.add_enabled(self.doc.karma >= c, egui::Button::new(lang.tr_fmt("Raise ({0} karma)", &[&c])));
-                                        if r.clicked() {
-                                            self.action = Some(CareerAction::RaiseAttribute(name.to_owned()));
-                                        }
-                                    }
-                                    None => {
-                                        ui.weak(lang.tr("at maximum"));
-                                    }
-                                }
-                            } else {
-                                match calc::attribute_upgrade_cost(&v, &self.rules) {
-                                    Some(c) => ui.label(lang.tr_fmt("{0} karma", &[&c])),
-                                    None => ui.weak(lang.tr("at maximum")),
-                                };
-                            }
-                        });
-                    });
-                }
-            });
-        });
-        ui.add_space(8.0);
-        ui.weak(if career {
-            lang.tr("Career mode: Raise spends karma and records it in the Karma & Nuyen log, where it can be undone.")
-        } else {
-            lang.tr("Creation mode: base uses attribute points (priority builds). Changing levels does not deduct karma automatically; the Karma cost column shows what they are worth.")
-        });
-        ui.label(format!("{} {}", lang.tr("Karma spent on attributes:"), self.sheet.attribute_karma_spent));
-        changed
-    }
-
-    fn skills_tab(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, roll: &mut Option<u32>) -> bool {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.skill_filter).hint_text(lang.tr("Filter skills")).desired_width(200.0));
-            ui.checkbox(&mut self.only_rated, lang.tr("Only skills with a rating"));
-            ui.separator();
-            if self.doc.created {
-                ui.label(format!("{} {}", lang.tr("Karma value of skills:"), self.sheet.skill_karma_spent));
-            } else {
-                ui.label(format!(
-                    "{} {} / {} · {} {}",
-                    lang.tr("Knowledge Points:"),
-                    self.sheet.knowledge_points_used,
-                    self.sheet.knowledge_points,
-                    lang.tr("karma spent on skills:"),
-                    self.sheet.skill_karma_spent
-                ));
-            }
-        });
-        ui.add_space(4.0);
-        let marks = self.item_marks(lang);
-        let filter = |name: &str, rating: i32| skill_matches(&self.skill_filter, self.only_rated, name, rating);
-        let rows: Vec<(usize, calc::SkillValues)> =
-            self.sheet.skills.iter().cloned().enumerate().filter(|(_, s)| filter(&s.name, s.rating)).collect();
-        let kno: Vec<(usize, calc::SkillValues)> =
-            self.sheet.knowledge_skills.iter().cloned().enumerate().filter(|(_, s)| filter(&s.name, s.rating)).collect();
-        let career = self.doc.created;
-        // Skills cap at 6 during creation (setting-dependent), 12 in career.
-        let cap = if career { self.rules.max_skill_rating_career } else { self.rules.max_skill_rating_create };
-        egui::TopBottomPanel::bottom("knowledge_panel").resizable(true).default_height(240.0).show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("kno_scroll").auto_shrink(false).show(ui, |ui| {
-                    ui.heading(lang.tr("Knowledge Skills"));
-                    ui.horizontal(|ui| {
-                        workspace::build::skills::knowledge_name_input(ui, &self.store, lang, &mut self.new_kno, 220.0);
-                        crate::combo::Combo::from_id_salt("kno_type").selected_text(lang.data_name("skills.xml", "", &self.new_kno.1)).show_ui(ui, |ui| {
-                            for t in ["Academic", "Interest", "Language", "Professional", "Street"] {
-                                crate::combo::selectable_value(ui, &mut self.new_kno.1, t.to_owned(), lang.data_name("skills.xml", "", t));
-                            }
-                        });
-                        if self.new_kno.1 == "Language" {
-                            ui.checkbox(&mut self.new_kno.2, lang.tr("Native"));
-                        }
-                        if ui.add_enabled(!self.new_kno.0.trim().is_empty(), egui::Button::new(lang.tr("Add"))).clicked() {
-                            let native = self.new_kno.1 == "Language" && self.new_kno.2;
-                            if career {
-                                self.action = Some(CareerAction::LearnKnowledge(self.new_kno.0.trim().to_owned(), self.new_kno.1.clone()));
-                            } else {
-                                let cmd = Command::AddKnowledgeSkill { name: self.new_kno.0.trim().to_owned(), kind: self.new_kno.1.clone(), native };
-                                changed |= self.doc.set(cmd);
-                            }
-                            self.new_kno.0.clear();
-                        }
-                    });
-                    let mut remove_kno: Option<String> = None;
-                    egui::Grid::new("kskills").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-                        for h in lang.tr_all(["Skill", "Type", "Base", "Karma", "Rating", "Pool", "Specializations", ""]) {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for (_, s) in &kno {
-                            ui.horizontal(|ui| {
-                                if let Some((msg, err)) = marks.get(&s.guid) {
-                                    crate::theme::warning_mark(ui, *err).on_hover_text(msg);
-                                }
-                                ui.label(&s.name);
-                            });
-                            ui.weak(lang.data_name("skills.xml", "", &s.category));
-                            if s.native {
-                                ui.weak(lang.tr("native"));
-                                ui.label("");
-                                ui.label("N");
-                                ui.label("N");
-                            } else {
-                                let (mut base, mut karma) = self.doc.knowledge_skills.iter().find(|k| k.guid == s.guid).map_or((0, 0), |k| (k.base, k.karma));
-                                if ui.add_enabled(!career, egui::DragValue::new(&mut base).range(0..=cap)).changed() {
-                                    changed |= self.doc.set(Command::SetKnowledgeBase { skill: s.guid.clone(), value: base });
-                                }
-                                if ui.add_enabled(!career, egui::DragValue::new(&mut karma).range(0..=cap)).changed() {
-                                    changed |= self.doc.set(Command::SetKnowledgeKarma { skill: s.guid.clone(), value: karma });
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.label(s.rating.to_string());
-                                    if career {
-                                        if let Some(c) = self.career_costs(engine).skill(&self.doc, &s.guid) {
-                                            if ui.add_enabled(self.doc.karma >= c, egui::Button::new(format!("↑ {c}"))).clicked() {
-                                                self.action = Some(CareerAction::RaiseSkill(s.guid.clone()));
-                                            }
-                                        }
-                                    }
-                                });
-                                ui.strong(skill_pool_text(s));
-                            }
-                            ui.horizontal(|ui| {
-                                if let Some(c) = self.spec_line(ui, lang, s) {
-                                    changed |= self.doc.run(c, status).is_some_and(|r| r.changed);
-                                }
-                                match self.spec_box(ui, engine, lang, s, 160.0) {
-                                    Some(workspace::build::skills::SpecEdit::Set(c)) => changed |= self.doc.run(c, status).is_some_and(|r| r.changed),
-                                    Some(workspace::build::skills::SpecEdit::Buy(a)) => self.action = Some(a),
-                                    None => {}
-                                }
-                            });
-                            if ui.small_button(crate::theme::glyph("🗑")).on_hover_text(lang.tr("Remove")).clicked() {
-                                remove_kno = Some(s.guid.clone());
-                            }
-                            ui.end_row();
-                        }
-                    });
-                    if let Some(g) = remove_kno {
-                        changed |= self.doc.set(Command::RemoveKnowledgeSkill { skill: g });
-                    }
-            });
-        });
-        if !self.doc.skill_groups.is_empty() {
-            egui::SidePanel::left("skill_groups_panel").resizable(true).default_width(270.0).show_inside(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("group_scroll").auto_shrink(false).show(ui, |ui| {
-                    if !self.doc.skill_groups.is_empty() {
-                        ui.add_space(12.0);
-                        ui.heading(lang.tr("Skill Groups"));
-                        egui::Grid::new("groups").striped(true).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
-                            for h in lang.tr_all(["Group", "Base", "Karma", "Rating"]) {
-                                ui.strong(h);
-                            }
-                            ui.end_row();
-                            let costs: Vec<Option<i32>> = self
-                                .doc
-                                .skill_groups
-                                .iter()
-                                .map(|g| if career { self.career_costs(engine).group(&self.doc, &g.name) } else { None })
-                                .collect();
-                            let karma = self.doc.karma;
-                            let groups = self.doc.skill_groups.clone();
-                            for (g, cost) in groups.iter().zip(costs) {
-                                ui.label(&g.name);
-                                let (mut base, mut gk) = (g.base, g.karma);
-                                if ui.add_enabled(!career, egui::DragValue::new(&mut base).range(0..=cap)).changed() {
-                                    changed |= self.doc.set(Command::SetGroupBase { group: g.name.clone(), value: base });
-                                }
-                                if ui.add_enabled(!career, egui::DragValue::new(&mut gk).range(0..=cap)).changed() {
-                                    changed |= self.doc.set(Command::SetGroupKarma { group: g.name.clone(), value: gk });
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.label(g.rating().to_string());
-                                    if let Some(c) = cost {
-                                        if ui.add_enabled(karma >= c, egui::Button::new(format!("↑ {c}"))).clicked() {
-                                            self.action = Some(CareerAction::RaiseGroup(g.name.clone()));
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                        });
-                    }
-                });
-            });
-        }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..Default::default() })).show_inside(ui, |ui| {
-            egui::ScrollArea::both().id_salt("active_scroll").auto_shrink(false).show(ui, |ui| {
-                    ui.heading(lang.tr("Active Skills"));
-                    egui::Grid::new("skills").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-                        for h in lang.tr_all(["Skill", "Attr", "Group", "Base", "Karma", "Rating", "Pool", "Specializations"]) {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for (_, s) in &rows {
-                            let r = SourceRef::new(&s.source, &s.page);
-                            let label = if s.disabled { RichText::new(&s.name).weak() } else { RichText::new(&s.name) };
-                            let name = ui
-                                .horizontal(|ui| {
-                                    if let Some((msg, err)) = marks.get(&s.guid) {
-                                        crate::theme::warning_mark(ui, *err).on_hover_text(msg);
-                                    }
-                                    ui.add(egui::Label::new(label).sense(egui::Sense::click()))
-                                })
-                                .inner;
-                            if let Some(r) = r {
-                                if name.on_hover_text(format!("{r} — {}", lang.tr("click to open the rulebook"))).clicked() {
-                                    pdf_ui::open(pdfs, &r, status);
-                                }
-                            }
-                            ui.label(&s.attribute);
-                            ui.weak(&s.group);
-                            let (mut base, mut karma) = self.doc.skills.iter().find(|k| k.guid == s.guid).map_or((0, 0), |k| (k.base, k.karma));
-                            let on = !s.disabled;
-                            if ui.add_enabled(!career && on, egui::DragValue::new(&mut base).range(0..=cap)).changed() {
-                                changed |= self.doc.set(Command::SetSkillBase { skill: s.guid.clone(), value: base });
-                            }
-                            if ui.add_enabled(on && !career, egui::DragValue::new(&mut karma).range(0..=cap)).changed() {
-                                changed |= self.doc.set(Command::SetSkillKarma { skill: s.guid.clone(), value: karma });
-                            }
-                            ui.label(s.rating.to_string());
-                            let pool = if s.rating == 0 && !s.default { "—".to_owned() } else { skill_pool_text(s) };
-                            if crate::theme::pool_chip(ui, pool).on_hover_text(lang.tr("Roll this pool")).clicked() {
-                                *roll = Some(s.pool.max(1) as u32);
-                            }
-                            ui.horizontal(|ui| {
-                                if career && !s.disabled {
-                                    if let Some(c) = self.career_costs(engine).skill(&self.doc, &s.guid) {
-                                        if ui.add_enabled(self.doc.karma >= c, egui::Button::new(format!("↑ {c}"))).on_hover_text(lang.tr("Raise for karma")).clicked() {
-                                            self.action = Some(CareerAction::RaiseSkill(s.guid.clone()));
-                                        }
-                                    }
-                                }
-                                if let Some(c) = self.spec_line(ui, lang, s) {
-                                    changed |= self.doc.run(c, status).is_some_and(|r| r.changed);
-                                }
-                                match self.spec_box(ui, engine, lang, s, 160.0) {
-                                    Some(workspace::build::skills::SpecEdit::Set(c)) => changed |= self.doc.run(c, status).is_some_and(|r| r.changed),
-                                    Some(workspace::build::skills::SpecEdit::Buy(a)) => self.action = Some(a),
-                                    None => {}
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-            });
-        });
-        changed
-    }
-
-    /// One of the magic, resonance, critter and martial arts tabs: its
-    /// summary line, then its sections (spells and spirits, powers, ...).
-    fn magic_page(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, tab: Tab) -> bool {
-        let mut changed = false;
-        if tab == Tab::Magician && self.doc.mag_enabled() && self.doc.is_magician() {
-            let current = self.doc.doc.child("tradition").map(|t| t.get("name")).unwrap_or_default();
-            ui.horizontal(|ui| {
-                ui.label(lang.tr("Tradition"));
-                let mut pick: Option<String> = None;
-                crate::combo::Combo::from_id_salt("tradition").selected_text(if current.is_empty() { lang.tr("Choose…") } else { current.clone() }).width(240.0).show_ui(ui, |ui| {
-                    if let Ok(doc) = self.store.doc("traditions.xml") {
-                        for r in data::records(&doc, "traditions", "tradition") {
-                            if crate::combo::selectable_label(ui, current == r.name(), r.name()).clicked() {
-                                pick = Some(r.name());
-                            }
-                        }
-                    }
-                });
-                if let Some(p) = pick {
-                    changed |= self.doc.run(Command::SetTradition { name: p }, status).is_some();
-                }
-            });
-        }
-        let m = chummer_core::items::magic::magic_summary_with(&self.doc, &self.sheet, Some(&self.store));
-        ui.horizontal_wrapped(|ui| match tab {
-            Tab::Magician => {
-                if !m.tradition.is_empty() {
-                    ui.label(format!("{} {}", lang.tr("Tradition:"), m.tradition));
-                    ui.label(lang.tr_fmt("Drain {0} = {1} dice", &[&m.drain_expression.replace(['{', '}'], ""), &m.drain_pool]));
-                }
-                if self.doc.mag_enabled() {
-                    ui.label(lang.tr_fmt("Astral {0} + {1}d6, limit {2}", &[&m.astral_initiative, &m.astral_initiative_dice, &m.astral_limit]));
-                }
-            }
-            Tab::Technomancer => {
-                if !m.stream.is_empty() {
-                    ui.label(lang.tr_fmt("Stream: {0} · Fading {1} = {2} dice", &[&m.stream, &m.fading_expression.replace(['{', '}'], ""), &m.fading_pool]));
-                }
-            }
-            Tab::Adept => {
-                if let Some((total, used)) = m.power_points {
-                    let t = RichText::new(format!("{} {used} / {total}", lang.tr("Power Points")));
-                    ui.label(if used > total { t.color(ui.visuals().error_fg_color) } else { t });
-                }
-            }
-            _ => {}
-        });
-        if tab == Tab::Initiation {
-            let techno = self.doc.res_enabled() && !self.doc.mag_enabled();
-            let grade = self.doc.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);
-            ui.horizontal(|ui| {
-                ui.label(format!("{} {grade}", if techno { lang.tr("Submersion Grade") } else { lang.tr("Initiate Grade") }));
-                if self.doc.created && (self.doc.mag_enabled() || self.doc.res_enabled()) {
-                    ui.checkbox(&mut self.initiation.group, lang.tr("Group"));
-                    ui.checkbox(&mut self.initiation.ordeal, lang.tr("Ordeal"));
-                    ui.checkbox(&mut self.initiation.schooling, lang.tr("Schooling"));
-                    let cost = career::initiation_karma_cost(engine, &self.doc, self.initiation);
-                    let label = format!("{} ({cost} {})", if techno { lang.tr("Submerge") } else { lang.tr("Initiate") }, lang.tr("karma"));
-                    if ui.add_enabled(self.doc.karma >= cost, egui::Button::new(label)).clicked() {
-                        self.action = Some(CareerAction::Initiate(self.initiation));
-                    }
-                }
-            });
-        }
-        let secs: Vec<Section> = match tab {
-            Tab::MartialArts => vec![sections::MARTIAL_ARTS],
-            // Spirits sit with spells; a technomancer's sprites with complex forms.
-            Tab::Magician => vec![sections::SPELLS, sections::SPIRITS],
-            Tab::Adept => vec![sections::POWERS],
-            Tab::Technomancer if self.visible(Tab::Magician) => vec![sections::COMPLEX_FORMS],
-            Tab::Technomancer => vec![sections::COMPLEX_FORMS, sections::SPIRITS],
-            Tab::Critter => vec![sections::CRITTER_POWERS],
-            Tab::Initiation => vec![sections::METAMAGICS],
-            _ => Vec::new(),
-        };
-        if matches!(tab, Tab::Magician | Tab::Adept) {
-            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
-            changed |= self.magic_editor.shared_ui(ui, &mut self.doc, &cx, status);
-        }
-        for (i, sec) in secs.into_iter().enumerate() {
-            if i > 0 {
-                ui.add_space(10.0);
-            }
-            ui.separator();
-            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
-            changed |= self.magic_editor.ui(ui, &mut self.doc, &cx, sec.container, status);
-            if sec.container == "spells" && ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("✨")), lang.tr("Create Spell…"))).clicked() {
-                self.spell_designer.open = true;
-            }
-            self.add_buttons(ui, engine, lang, sec.container);
-            changed |= self.section(ui, &sec, lang, pdfs, status);
-        }
-        changed
-    }
-
-    /// Final weapon stats (damage with STR, AP, accuracy, dice pool, ranges).
-    fn weapon_summary(&self, ui: &mut egui::Ui, lang: &Language) {
-        let weapons = self.doc.items("weapons", "weapon");
-        if weapons.is_empty() {
-            return;
-        }
-        egui::CollapsingHeader::new(RichText::new(lang.tr("Combat stats")).strong()).id_salt("combat_stats").default_open(true).show(ui, |ui| {
-            egui::Grid::new("weapon_stats").striped(true).num_columns(8).spacing([14.0, 3.0]).show(ui, |ui| {
-                for h in lang.tr_all(["Weapon", "Pool", "Damage", "AP", "Acc", "RC", "Reach", "Ranges"]) {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for w in weapons {
-                    let st = self.weapon_stats(w, true);
-                    ui.label(w.get("name"));
-                    match &st.spec {
-                        Some(spec) => ui.strong(format!("{}*", st.dice_pool)).on_hover_text(format!("{} ({spec})", st.skill)),
-                        None => ui.strong(st.dice_pool.to_string()).on_hover_text(&st.skill),
-                    };
-                    ui.label(&st.damage);
-                    ui.label(&st.ap);
-                    ui.label(st.accuracy.to_string());
-                    ui.label(&st.rc);
-                    ui.label(if st.reach != 0 { st.reach.to_string() } else { String::new() });
-                    let r = &st.ranges;
-                    let bands: Vec<&str> = [&r.short, &r.medium, &r.long, &r.extreme].into_iter().map(String::as_str).filter(|b| !b.is_empty()).collect();
-                    ui.label(bands.join(" / "));
-                    ui.end_row();
-                }
-            });
-        });
-    }
-
-    /// Vehicle totals after mods.
-    fn vehicle_summary(&self, ui: &mut egui::Ui, lang: &Language) {
-        let vehicles = self.doc.items("vehicles", "vehicle");
-        if vehicles.is_empty() {
-            return;
-        }
-        egui::CollapsingHeader::new(RichText::new(lang.tr("Vehicle stats")).strong()).id_salt("vehicle_stats").default_open(true).show(ui, |ui| {
-            egui::Grid::new("vehicle_stats").striped(true).num_columns(10).spacing([14.0, 3.0]).show(ui, |ui| {
-                for h in lang.tr_all(["Vehicle", "Handling", "Speed", "Accel", "Body", "Armor", "Pilot", "Sensor", "Seats", "Slots"]) {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for v in vehicles {
-                    let st = chummer_core::items::vehicle::stats(v);
-                    ui.label(v.get("name"));
-                    ui.label(&st.handling_text);
-                    ui.label(&st.speed_text);
-                    ui.label(&st.accel_text);
-                    ui.label(st.body.to_string());
-                    ui.label(st.armor.to_string());
-                    ui.label(st.pilot.to_string());
-                    ui.label(st.sensor.to_string());
-                    ui.label(st.seats.to_string());
-                    if st.is_drone {
-                        ui.label(format!("{}/{}", st.drone_mod_slots_used, st.drone_mod_slots));
-                    } else {
-                        ui.label(format!("{}/{}", st.slots_used, st.slots));
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-    }
-
-    /// "Add …" buttons for the kinds that live in a section's container.
-    fn add_buttons(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, container: &str) {
-        let tags = add_tags(container);
-        ui.horizontal(|ui| {
-            for t in tags {
-                let label = chummer_core::items::kind(t).map_or(*t, |k| k.label);
-                if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr_fmt("Add {0}…", &[&kind_noun(lang, label)]))).clicked() {
-                    self.open_select(t, engine);
-                }
-            }
-        });
-    }
-
-    /// Street Gear with Chummer's sub-tabs.
-    fn street_gear_tab(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        let tabs: Vec<(usize, String)> = STREET_GEAR.iter().enumerate().map(|(i, (label, _))| (i, lang.tr(label))).collect();
-        crate::theme::tab_strip(ui, &mut self.gear_tab, &tabs);
-        let mut changed = false;
-        egui::ScrollArea::both().id_salt(("gear_page", self.gear_tab)).auto_shrink(false).show(ui, |ui| {
-            changed = match STREET_GEAR.get(self.gear_tab).and_then(|(_, s)| *s) {
-                Some(sec) => self.gear_page(ui, engine, lang, pdfs, status, sec),
-                None => {
-                    if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("🧪")), lang.tr("Build custom drug…"))).clicked() {
-                        self.drug_builder.open = true;
-                    }
-                    crate::drug_ui::existing_drugs(ui, &mut self.doc, lang)
-                }
-            };
-        });
-        changed
-    }
-
-    /// An equipment section with its add buttons and summaries.
-    fn gear_page(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, sec: Section) -> bool {
-        let mut changed = false;
-        self.add_buttons(ui, engine, lang, sec.container);
-        match sec.container {
-            "weapons" => self.weapon_summary(ui, lang),
-            "vehicles" => self.vehicle_summary(ui, lang),
-            "cyberwares" => {
-                ui.label(format!("{} {}", lang.tr("Essence:"), format::essence(self.sheet.essence, self.rules.essence_decimals)));
-            }
-            "lifestyles" => {
-                let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
-                changed |= self.lifestyle_editor.ui(ui, &mut self.doc, &cx, status);
-            }
-            _ => {}
-        }
-        changed |= self.section(ui, &sec, lang, pdfs, status);
-        changed
-    }
-
-    /// A section's items as a tree table (`tree_table`), grouped and nested
-    /// like Chummer's tree view. Returns true if the character changed.
-    fn section(&mut self, ui: &mut egui::Ui, sec: &Section, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        let count = self.doc.doc.child(sec.container).map_or(0, |c| c.children_named(sec.item).count());
-        ui.heading(format!("{} ({count})", lang.tr(sec.label)));
-        if count == 0 {
-            ui.weak(lang.tr("None."));
-            return false;
-        }
-        let tree = chummer_core::tree::section_tree(&self.doc.doc, sec);
-        let headers: Vec<String> = sec.columns.iter().map(|c| lang.tr(c.header)).collect();
-        let selected = self.item_editor.as_ref().map(|(g, _)| g.as_str());
-        let mut remove = None;
-        let marks = self.item_marks(lang);
-        let levels = if sec.container == "qualities" { quality_levels(&self.doc, &self.store) } else { Default::default() };
-        let mut level_to = None;
-        let out = crate::tree_table::TreeTable::new(sec.container, &headers).selected(selected).show(ui, &tree, |n| with_level(tree_row(sec, n, lang, &marks), sec, n, &levels), |ui, n| {
-            let Entry::Item { el, top } = n.value else { return };
-            if let Some(&(mut lv, Some(max))) = levels.get(&el.get("guid")) {
-                if ui.add(egui::DragValue::new(&mut lv).range(1..=max)).on_hover_text(lang.tr("Level")).changed() {
-                    level_to = Some((el.get("guid"), lv));
-                }
-            }
-            pdf_ui::source_icon(ui, pdfs, SourceRef::of(el), status);
-            if top && ui.small_button(crate::theme::glyph("🗑")).on_hover_text(lang.tr("Remove (also removes its improvements)")).clicked() {
-                remove = Some((sec.container.to_owned(), el.get("guid"), display_name(sec, el, lang)));
-            }
-        });
-        if remove.is_some() {
-            self.confirm_remove = remove;
-        }
-        if let Some((g, l)) = level_to {
-            self.action = Some(CareerAction::SetQualityLevel(g, l));
-        }
-        if let Some(g) = out.clicked {
-            self.item_editor = Some((g, crate::item_editor::ItemEditor));
-        }
-        false
-    }
-
     /// Confirmation dialog for item removal. Returns true if an item went.
     fn confirm_dialog(&mut self, ctx: &egui::Context, lang: &Language) -> bool {
         let Some((container, guid, name)) = self.confirm_remove.clone() else { return false };
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("confirm_remove")).show(ctx, |ui| {
-            ui.heading(lang.tr("Remove item"));
+        dialog::modal(ctx, "confirm_remove", 420.0, |ui| {
+            dialog::heading(ui, &lang.tr("Remove item"));
             ui.label(lang.tr_fmt("Remove {0}? Its improvements are removed too. This cannot be undone.", &[&name]));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(lang.tr("Remove")).clicked() {
+            dialog::buttons(ui, |ui| {
+                if widgets::button(ui, Some(icons::TRASH), &lang.tr("Remove"), Look::Danger, 26.0).clicked() {
                     choice = Some(true);
                 }
-                if ui.button(lang.tr("Cancel")).clicked() {
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                     choice = Some(false);
                 }
             });
@@ -1402,19 +650,19 @@ impl CharacterView {
             return false;
         }
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("finish_creation")).show(ctx, |ui| {
-            ui.heading(lang.tr("Finish creation?"));
+        dialog::modal(ctx, "finish_creation", 460.0, |ui| {
+            dialog::heading(ui, &lang.tr("Finish creation?"));
             ui.label(lang.tr("The character switches to career mode. Creation budgets go away; karma and nuyen become plain resources."));
             // Everything still open, as Chummer's "are you sure?" prompts.
             for i in self.issues.iter().filter(|i| i.severity != chargen::issues::Severity::Info) {
                 let color = if i.is_error() { ui.visuals().error_fg_color } else { crate::theme::warn(ui) };
                 ui.colored_label(color, format!("• {}", issues_ui::message(lang, i)));
             }
-            ui.horizontal(|ui| {
-                if ui.button(lang.tr("Finish")).clicked() {
+            dialog::buttons(ui, |ui| {
+                if dialog::button(ui, &lang.tr("Finish"), true).clicked() {
                     choice = Some(true);
                 }
-                if ui.button(lang.tr("Cancel")).clicked() {
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                     choice = Some(false);
                 }
             });
@@ -1518,44 +766,13 @@ impl CharacterView {
                         });
                     }
                 }
-                if ui.add_enabled(!self.life.1.is_empty(), egui::Button::new(lang.tr("Add"))).clicked() {
+                if ui.add_enabled_ui(!self.life.1.is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0)).inner.clicked() {
                     let v = (!self.life.2.is_empty()).then(|| self.life.2.clone());
                     added |= self.doc.run(Command::AddLifeModule { module: self.life.1.clone(), version: v }, status).is_some();
                 }
             });
         });
         added
-    }
-
-    fn improvements_tab(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let changed = self.custom_improvements.tab(ui, &mut self.doc, &self.store, lang);
-        ui.separator();
-        let imps = &self.doc.improvements;
-        ui.label(lang.tr_fmt(
-            "{0} improvements ({1} active). These modifiers come from qualities, ware, powers and gear.",
-            &[&imps.list.len(), &imps.active().count()],
-        ));
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("imps").striped(true).num_columns(7).spacing([14.0, 3.0]).show(ui, |ui| {
-                for h in lang.tr_all(["Type", "Target", "Value", "Aug", "Min/Max", "Source", "Condition"]) {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for i in &imps.list {
-                    let label = if imps.applies(i) { RichText::new(&i.kind) } else { RichText::new(&i.kind).weak() };
-                    ui.label(label);
-                    ui.label(&i.improved_name);
-                    ui.label(fmt_opt(i.val));
-                    ui.label(fmt_opt(i.aug));
-                    ui.label(if i.min != 0.0 || i.max != 0.0 { format!("{}/{}", i.min, i.max) } else { String::new() });
-                    ui.weak(&i.source);
-                    ui.weak(&i.condition);
-                    ui.end_row();
-                }
-            });
-        });
-        changed
     }
 
     /// A quality's level stepper changed: run it after the frame (career
@@ -1575,116 +792,6 @@ impl CharacterView {
                 false
             }
         }
-    }
-
-    /// Career calendar: in-game weeks with notes (`CalendarWeek`).
-    fn calendar_ui(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        use chummer_core::calendar;
-        let mut changed = false;
-        ui.vertical(|ui| {
-            if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("➕")), lang.tr("Add Week"))).clicked() {
-                changed |= self.doc.set(Command::AddWeek);
-            }
-            let mut weeks = calendar::weeks(&self.doc);
-            weeks.sort_by_key(|w| std::cmp::Reverse((w.year, w.week)));
-            let mut remove = None;
-            egui::Grid::new("calendar_weeks").striped(true).num_columns(3).show(ui, |ui| {
-                for w in &weeks {
-                    ui.label(w.label());
-                    let mut notes = w.notes.clone();
-                    if ui.add(egui::TextEdit::singleline(&mut notes).desired_width(420.0)).changed() {
-                        changed |= self.doc.set(Command::SetWeekNotes { week: w.guid.clone(), notes });
-                    }
-                    if ui.small_button(crate::theme::glyph("🗑")).clicked() {
-                        remove = Some(w.guid.clone());
-                    }
-                    ui.end_row();
-                }
-            });
-            if let Some(g) = remove {
-                changed |= self.doc.set(Command::RemoveWeek { week: g });
-            }
-        });
-        changed
-    }
-
-    fn log_tab(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) -> bool {
-        let mut changed = false;
-        let entries = career::entries(&self.doc);
-        let totals = career::totals(&self.doc);
-        if self.doc.created {
-            let rep = career::reputation_for(engine, &self.doc);
-            ui.label(format!(
-                "{} {} · {} {} · {} {} · {} {}",
-                lang.tr("Career Karma"),
-                career::career_karma(&self.doc),
-                lang.tr("Street Cred"),
-                rep.street_cred,
-                lang.tr("Notoriety"),
-                rep.notoriety,
-                lang.tr("Public Awareness"),
-                rep.public_awareness
-            ));
-            changed |= crate::career_ui::actions_ui(ui, &mut self.doc, engine, lang);
-            ui.horizontal(|ui| {
-                crate::combo::Combo::from_id_salt("manual_kind").selected_text(if self.manual.0 { lang.tr("Karma") } else { lang.tr("Nuyen") }).show_ui(ui, |ui| {
-                    crate::combo::selectable_value(ui, &mut self.manual.0, true, lang.tr("Karma"));
-                    crate::combo::selectable_value(ui, &mut self.manual.0, false, lang.tr("Nuyen"));
-                });
-                ui.add(egui::DragValue::new(&mut self.manual.1).range(0.0..=1_000_000.0).max_decimals(2));
-                ui.add(egui::TextEdit::singleline(&mut self.manual.2).hint_text(lang.tr("Reason (e.g. run payout)")).desired_width(240.0));
-                let ok = self.manual.1 > 0.0;
-                let mut gain = None;
-                if ui.add_enabled(ok, egui::Button::new(lang.tr("Gain"))).clicked() {
-                    gain = Some(true);
-                }
-                if ui.add_enabled(ok, egui::Button::new(lang.tr("Spend"))).clicked() {
-                    gain = Some(false);
-                }
-                if let Some(g) = gain {
-                    match self.apply_manual(g) {
-                        Ok(()) => changed = true,
-                        Err(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                    }
-                }
-            });
-        }
-        ui.label(lang.tr_fmt(
-            "{0} entries · karma earned {1} · spent {2} · nuyen earned {3}",
-            &[&entries.len(), &totals.career_karma, &totals.karma_spent, &format::nuyen(totals.career_nuyen)],
-        ));
-        ui.add_space(4.0);
-        if entries.is_empty() {
-            ui.weak(lang.tr("No entries yet. Career-mode spending and income appear here."));
-            return changed;
-        }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("log").striped(true).num_columns(5).spacing([14.0, 3.0]).show(ui, |ui| {
-                for h in lang.tr_all(["Date", "Type", "Amount", "Reason", ""]) {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for e in entries.iter().rev() {
-                    ui.label(e.date.replace('T', " "));
-                    let karma = e.kind == career::ExpenseType::Karma;
-                    ui.label(if karma { lang.tr("Karma") } else { lang.tr("Nuyen") });
-                    let text = if karma { chummer_core::improvement::fmt_num(e.amount) } else { format::nuyen(e.amount) };
-                    ui.colored_label(if e.amount < 0.0 { crate::theme::warn(ui) } else { crate::theme::accent(ui) }, text);
-                    ui.label(&e.reason);
-                    if self.doc.created && e.undo.is_some() {
-                        if ui.small_button(lang.tr("Undo")).on_hover_text(lang.tr("Reverse this and refund it")).clicked() {
-                            self.action = Some(CareerAction::Undo(e.guid.clone()));
-                        }
-                    } else {
-                        ui.label("");
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        changed
     }
 
     /// The attributes the attribute table lists: the special ones only
@@ -1710,20 +817,6 @@ impl CharacterView {
         Ok(())
     }
 
-    fn notes_tab(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let mut changed = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (key, label) in TEXT_FIELDS.iter().filter(|(k, _)| *k == "gamenotes") {
-                ui.label(RichText::new(lang.tr(label)).strong());
-                let mut v = self.doc.field(key);
-                if ui.add(egui::TextEdit::multiline(&mut v).desired_width(f32::INFINITY).desired_rows(24)).changed() {
-                    changed |= self.doc.set(Command::SetField { key: (*key).to_owned(), value: v });
-                }
-                ui.add_space(8.0);
-            }
-        });
-        changed
-    }
 }
 
 /// The kinds the "Add …" buttons of a section's container offer (select
@@ -1769,14 +862,6 @@ fn attribute_base_max(v: &calc::AttributeValues, base: i32, karma: i32) -> i32 {
 /// Creation: the highest karma levels an attribute can take.
 fn attribute_karma_max(v: &calc::AttributeValues, karma: i32) -> i32 {
     (v.total_max - v.total_base).max(karma)
-}
-
-fn fmt_opt(v: f64) -> String {
-    if v == 0.0 {
-        String::new()
-    } else {
-        chummer_core::improvement::fmt_num(v)
-    }
 }
 
 /// The level of each shown quality row, by guid: (level, the maximum when
@@ -1870,12 +955,12 @@ fn tree_row(sec: &Section, n: &chummer_core::tree::ItemNode, lang: &Language, ma
                 Label::Text(s) => s.clone(),
                 Label::Grade(g) => format!("{} {g}", lang.tr("Grade")),
             };
-            crate::tree_table::RowView { cells: vec![text], group: true, ..Default::default() }
+            crate::tree_table::RowView { cells: vec![text], ..Default::default() }
         }
         Entry::Item { el, .. } => {
             let mut cells = vec![display_name(sec, el, lang)];
             cells.extend(sec.columns.iter().skip(1).map(|c| cell(el, c.field)));
-            crate::tree_table::RowView { cells, group: false, clickable: chummer_core::items::edit::is_item(el), hover: el.get("notes"), warning: marks.get(&el.get("guid")).cloned() }
+            crate::tree_table::RowView { cells, clickable: chummer_core::items::edit::is_item(el), hover: el.get("notes"), warning: marks.get(&el.get("guid")).cloned() }
         }
     }
 }

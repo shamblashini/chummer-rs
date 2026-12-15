@@ -505,30 +505,6 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, enabled: bool, text: impl Into<
     }
 }
 
-/// A dice pool as a clickable chip.
-pub fn pool_chip(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
-    let p = current(ui.ctx()).palette;
-    let b = egui::Button::new(egui::RichText::new(text).monospace().color(p.accent))
-        .fill(p.selection)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(3))
-        .min_size(egui::vec2(30.0, 0.0));
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
-        ui.add(b)
-    })
-    .inner
-}
-
-/// Extra marks on a tab: an issue badge, and with guided creation its
-/// checklist mark when it has no badge (`Some(true)` done, `Some(false)`
-/// not visited yet).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct TabDeco {
-    pub badge: Option<Badge>,
-    pub check: Option<bool>,
-}
-
 /// How many problems a tab (or row) has; `error` when any blocks
 /// finishing creation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,91 +531,6 @@ pub fn warning_mark(ui: &mut egui::Ui, error: bool) -> egui::Response {
         paint_mark(ui.painter(), rect, &t, error);
     }
     resp
-}
-
-/// [`tab`] with a badge or checklist mark.
-pub fn tab_with(ui: &mut egui::Ui, selected: bool, label: &str, close: bool, deco: TabDeco) -> (egui::Response, bool) {
-    let t = current(ui.ctx());
-    let p = t.palette;
-    let font = TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
-    let pad = egui::vec2(9.0, 6.0);
-    let close_w = if close { font.size + 4.0 } else { 0.0 };
-    let badge_font = FontId::proportional((font.size - 2.0).max(9.0));
-    let badge_galley = deco.badge.map(|b| ui.painter().layout_no_wrap(b.count.to_string(), badge_font.clone(), Color32::PLACEHOLDER));
-    let badge_w = badge_galley.as_ref().map_or(0.0, |g| 14.0 + g.size().x + 3.0);
-    let check = deco.check.filter(|_| deco.badge.is_none());
-    let badge_w = if check.is_some() { 16.0 } else { badge_w };
-    let size = egui::vec2(galley.size().x + 2.0 * pad.x + close_w + badge_w, galley.size().y + 2.0 * pad.y);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let close_rect = egui::Rect::from_min_max(egui::pos2(rect.max.x - close_w - pad.x * 0.5, rect.min.y), egui::pos2(rect.max.x - pad.x * 0.5, rect.max.y));
-    let over_close = close && resp.hover_pos().is_some_and(|pos| close_rect.contains(pos));
-    let closed = close && resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| close_rect.contains(pos));
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let hovered = resp.hovered();
-        if hovered && !selected {
-            painter.rect_filled(rect, CornerRadius::same(t.widget_radius), p.surface);
-        }
-        if selected {
-            let y = rect.bottom() - 1.0;
-            painter.line_segment([egui::pos2(rect.left() + 4.0, y), egui::pos2(rect.right() - 4.0, y)], Stroke::new(2.0_f32, p.accent));
-        }
-        let text_color = if selected || hovered { p.text } else { p.weak };
-        let label_w = galley.size().x;
-        painter.galley(rect.min + pad, galley, text_color);
-        if let (Some(b), Some(g)) = (deco.badge, badge_galley) {
-            let x = rect.min.x + pad.x + label_w + 3.0;
-            let mark = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 7.0), egui::vec2(14.0, 14.0));
-            paint_mark(painter, mark, &t, b.error);
-            let color = mark_color(&t, b.error);
-            painter.galley(egui::pos2(mark.max.x + 1.0, rect.center().y - g.size().y / 2.0), g, color);
-        }
-        if let Some(done) = check {
-            let mark = egui::Rect::from_min_size(egui::pos2(rect.min.x + pad.x + label_w + 3.0, rect.center().y - 6.0), egui::vec2(12.0, 12.0));
-            crate::view::paint_step_mark(painter, mark, done);
-        }
-        if close {
-            let c = if over_close { p.bad } else { p.weak };
-            painter.text(close_rect.center(), egui::Align2::CENTER_CENTER, "×", font, c);
-        }
-    }
-    (resp.on_hover_cursor(egui::CursorIcon::PointingHand), closed)
-}
-
-/// A row of tabs over a page. Returns true when the selection changed.
-pub fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, current: &mut T, tabs: &[(T, String)]) -> bool {
-    let decorated: Vec<(T, String, TabDeco)> = tabs.iter().map(|(v, l)| (*v, l.clone(), TabDeco::default())).collect();
-    tab_strip_with(ui, current, &decorated)
-}
-
-/// [`tab_strip`] with a badge or checklist mark per tab.
-pub fn tab_strip_with<T: PartialEq + Copy>(ui: &mut egui::Ui, current: &mut T, tabs: &[(T, String, TabDeco)]) -> bool {
-    let mut changed = false;
-    strip_frame(ui, |ui| {
-        for (v, label, deco) in tabs {
-            if tab_with(ui, *current == *v, label, false, *deco).0.clicked() && *current != *v {
-                *current = *v;
-                changed = true;
-            }
-        }
-    });
-    changed
-}
-
-/// Lays out tabs edge to edge with the line under them that the page
-/// hangs from.
-pub fn strip_frame(ui: &mut egui::Ui, add_tabs: impl FnOnce(&mut egui::Ui)) {
-    let t = current(ui.ctx());
-    let r = ui
-        .horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-            add_tabs(ui);
-        })
-        .response;
-    let y = r.rect.bottom();
-    ui.painter().line_segment([egui::pos2(ui.max_rect().left(), y), egui::pos2(ui.max_rect().right(), y)], Stroke::new(1.0_f32, t.palette.stroke));
-    ui.add_space(4.0);
 }
 
 // ----- persistence -----
