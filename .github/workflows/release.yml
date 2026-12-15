@@ -1,5 +1,5 @@
 name: Release
-# Push a tag to build the Linux, Windows and macOS packages and
+# Push a tag to build the Linux and Windows packages and
 # installers, publish them as a GitHub release (with SHA256SUMS), and
 # publish the chummer-authority server image to ghcr.io:
 # - vX.Y.Z (from master): the stable channel, a normal release;
@@ -19,6 +19,10 @@ on:
         type: choice
         options: [delta, stable]
         default: delta
+      macos:
+        description: "Also build macOS (about half an hour; not in tag releases)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -242,7 +246,10 @@ jobs:
 
   macos:
     # One universal (Apple Silicon + Intel) binary in a .app bundle, as a
-    # zip and as a disk image.
+    # zip and as a disk image. Only in manual runs that ask for it: it
+    # takes about half an hour and nobody runs the app on macOS yet, so
+    # tag releases have no macOS download.
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
     needs: version
     runs-on: macos-latest
     env:
@@ -360,7 +367,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    needs: [version, build, macos, authority-image]
+    needs: [version, build, authority-image]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
