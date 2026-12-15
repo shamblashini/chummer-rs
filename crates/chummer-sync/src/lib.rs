@@ -34,6 +34,7 @@ pub mod msg;
 pub mod persist;
 pub mod player;
 pub mod replica;
+pub mod scenes;
 pub mod server;
 
 pub use authority::{Authority, LocalApplied, Member, Reverted, Submitted};
@@ -77,11 +78,11 @@ mod tests {
         assert_eq!(VersionNotice::decode(&msg::encode(&1u8)), None);
         // A later app's notice, with a field this one does not know.
         let mut later = vec![0u8];
-        later.extend_from_slice(br#"{"app_version":"9.0.0","sync_version":9,"protocol_version":9,"os":"x"}"#);
+        later.extend_from_slice(br#"{"app_version":"99.0.0","sync_version":99,"protocol_version":99,"os":"x"}"#);
         let n = VersionNotice::decode(&later).unwrap();
-        assert_eq!((n.app_version.as_str(), n.sync_version), ("9.0.0", 9));
+        assert_eq!((n.app_version.as_str(), n.sync_version), ("99.0.0", 99));
         let mine = chummer_net::wire::APP_VERSION;
-        assert_eq!(n.refusal().to_string(), format!("Your chummer-rs is older than the campaign's server (version 9.0.0; yours is {mine}). Update chummer-rs."));
+        assert_eq!(n.refusal().to_string(), format!("Your chummer-rs is older than the campaign's server (version 99.0.0; yours is {mine}). Update chummer-rs."));
     }
 
     #[test]

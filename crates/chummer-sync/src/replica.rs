@@ -121,6 +121,8 @@ pub enum Event {
     Admin(AdminReply),
     /// A page of a character's history.
     History(HistoryPage),
+    /// Boards changed ([`Replica::scenes`]).
+    Scenes,
 }
 
 struct Copy {
@@ -173,6 +175,8 @@ pub struct Replica {
     gm_state: Option<GmState>,
     /// The server history pages asked for, per character (not saved).
     history: BTreeMap<CharacterId, HistoryPage>,
+    /// The boards and battle scenes we see, and our changes to them.
+    scenes: crate::scenes::SceneCopies,
 }
 
 impl std::fmt::Debug for Replica {
@@ -209,6 +213,7 @@ impl Replica {
             chat_rev: 0,
             gm_state: None,
             history: BTreeMap::new(),
+            scenes: Default::default(),
         }
     }
 
@@ -321,6 +326,18 @@ impl Replica {
         self.roll_outbox.push(PendingRoll { report: report.clone(), mailed: false });
         self.rolls_rev += 1;
         report
+    }
+
+    // ----- boards -----
+
+    /// The boards and battle scenes we see.
+    pub fn scenes(&self) -> &crate::scenes::SceneCopies {
+        &self.scenes
+    }
+
+    /// Change our copies (and queue the changes for the server).
+    pub fn scenes_mut(&mut self) -> &mut crate::scenes::SceneCopies {
+        &mut self.scenes
     }
 
     // ----- the chat -----
@@ -659,6 +676,12 @@ impl Replica {
                 vec![Event::GmState]
             }
             ServerMessage::Admin(a) => vec![Event::Admin(a)],
+            ServerMessage::Scenes(r) => {
+                let mut ev = vec![Event::Scenes];
+                ev.extend(self.scenes.take(&r).into_iter().map(|e| Event::Error(format!("a board change was refused: {e}"))));
+                ev
+            }
+            ServerMessage::BlobToken { .. } => Vec::new(),
             ServerMessage::History(h) => {
                 // A further page goes after what we have.
                 let id = h.character.clone();
@@ -880,6 +903,7 @@ impl Replica {
             rolls: self.rolls.iter().cloned().collect(),
             chat: self.chat.iter().cloned().collect(),
             chat_outbox: self.chat_outbox.clone(),
+            scenes: self.scenes.clone(),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -921,6 +945,7 @@ impl Replica {
             chat_rev: 0,
             gm_state: None,
             history: BTreeMap::new(),
+            scenes: f.scenes,
         })
     }
 
@@ -1000,6 +1025,8 @@ struct ReplicaFile {
     rolls: Vec<TableRoll>,
     chat: Vec<ChatLine>,
     chat_outbox: Vec<ChatPost>,
+    #[serde(default)]
+    scenes: crate::scenes::SceneCopies,
 }
 
 #[derive(Serialize, Deserialize)]

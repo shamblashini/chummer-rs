@@ -30,11 +30,38 @@ use crate::authority::{Authority, SnapshotJob, FORMAT_BYTES};
 use crate::history::{History, SNAPSHOT_EVERY};
 use crate::journal::Journal;
 use crate::lockwatch::{self, Guard};
+use crate::scenes::{SceneStore, ScenesReply};
 use crate::msg::{self, AdminReply, AdminRequest, CharacterId, ClientMessage, DecodeError, HistoryEntry, HistoryPage, ServerMessage, TableRoll, VersionNotice};
 
 /// The start of the refusal of a character that is in the campaign
 /// already (an upload resumed after a break skips those).
 pub const ALREADY: &str = "the character is in the campaign already";
+
+/// How long a picture-route token is good for.
+pub const BLOB_TOKEN_SECS: u64 = 3600;
+/// The most picture bytes one campaign keeps.
+pub const BLOB_QUOTA: u64 = 4 << 30;
+
+/// Why a picture route says no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobRefusal {
+    Unauthorized,
+    NotFound,
+    TooLarge,
+    Failed,
+}
+
+/// The bytes of the files under `dir`.
+fn walk_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => walk_size(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
+}
 
 /// Where a connection's pushes go.
 pub type Outbox = mpsc::UnboundedSender<Frame>;
@@ -84,6 +111,12 @@ pub struct CampaignHub {
     last_change: AtomicI64,
     /// Per character, the version of its newest history snapshot.
     snapshotted: Mutex<HashMap<CharacterId, u64>>,
+    /// Boards and battle scenes (`scenes/`).
+    scenes: Mutex<SceneStore>,
+    /// Pictures the scenes show (`blobs/`), by hash.
+    blobs: chummer_core::blob::Store,
+    /// Tokens for the picture routes: device and expiry (Unix seconds).
+    blob_tokens: Mutex<HashMap<String, (EndpointId, u64)>>,
 }
 
 impl std::fmt::Debug for CampaignHub {
@@ -150,6 +183,9 @@ impl CampaignHub {
             sessions: Mutex::default(),
             last_change: AtomicI64::new(0),
             snapshotted: Mutex::default(),
+            scenes: Mutex::new(SceneStore::open(&dir.join("scenes"))),
+            blobs: chummer_core::blob::Store::new(dir.join("blobs")),
+            blob_tokens: Mutex::default(),
         }
     }
 
@@ -316,7 +352,14 @@ impl CampaignHub {
                     a.mark_gm_state_sent(peer);
                 }
             }
+            let role = a.role(&peer);
             drop(a);
+            if let Some(role) = role {
+                let updates = self.scenes().outgoing(peer, role);
+                if !updates.is_empty() {
+                    msgs.push(ServerMessage::Scenes(ScenesReply { updates, ..Default::default() }));
+                }
+            }
             for m in msgs {
                 let payload = msg::encode(&m);
                 for o in &outs {
@@ -398,6 +441,8 @@ impl CampaignHub {
                 drop(a);
                 self.touch();
                 self.register(caller);
+                // Its boards come whole (it may have missed changes).
+                self.scenes().forget(&peer);
                 // What else it was not sent (rolls, chat, the GM's view)
                 // follows as pushes.
                 notify.push(peer);
@@ -441,7 +486,62 @@ impl CampaignHub {
             }
             ClientMessage::History { character, before, limit } => (Some(self.history_page(&peer, &character, before, limit)), Vec::new()),
             ClientMessage::Admin(req) => self.admin(caller, req),
+            ClientMessage::Scenes(ops) => {
+                let Some(role) = self.authority().role(&peer) else { return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new()) };
+                let mut st = self.scenes();
+                let (acked, refused, changed) = st.apply(peer, role, ops);
+                let updates = st.outgoing(peer, role);
+                drop(st);
+                let notify = if changed { self.online() } else { Vec::new() };
+                (Some(ServerMessage::Scenes(ScenesReply { updates, acked, refused })), notify)
+            }
+            ClientMessage::BlobToken => {
+                let token: String = chummer_net::keys::random32().iter().map(|b| format!("{b:02x}")).collect();
+                let expires = now_secs() + BLOB_TOKEN_SECS;
+                let mut t = self.blob_tokens.lock().unwrap_or_else(|e| e.into_inner());
+                let now = now_secs();
+                t.retain(|_, (_, exp)| *exp > now);
+                t.insert(token.clone(), (peer, expires));
+                (Some(ServerMessage::BlobToken { token, expires }), Vec::new())
+            }
         }
+    }
+
+    pub fn scenes(&self) -> Guard<'_, SceneStore> {
+        lockwatch::lock(&self.scenes, "scenes")
+    }
+
+    /// The member a picture-route token belongs to, and their role.
+    fn token_member(&self, token: &str) -> Option<(EndpointId, Role)> {
+        let (peer, exp) = *self.blob_tokens.lock().unwrap_or_else(|e| e.into_inner()).get(token)?;
+        if exp <= now_secs() {
+            return None;
+        }
+        let role = self.authority().role(&peer)?;
+        Some((peer, role))
+    }
+
+    /// A picture, for the holder of `token`: the GM any, a player those
+    /// shown in the boards they see.
+    pub fn blob_get(&self, token: &str, id: &chummer_core::blob::BlobId) -> Result<Vec<u8>, BlobRefusal> {
+        let (_, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
+        if role != Role::Gm && !self.scenes().may_fetch(role, id) {
+            return Err(BlobRefusal::NotFound);
+        }
+        self.blobs.get(id).ok_or(BlobRefusal::NotFound)
+    }
+
+    /// Store a picture a member uploads.
+    pub fn blob_put(&self, token: &str, bytes: &[u8]) -> Result<chummer_core::blob::BlobId, BlobRefusal> {
+        self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
+        if bytes.len() > chummer_core::blob::MAX_BLOB {
+            return Err(BlobRefusal::TooLarge);
+        }
+        let used: u64 = walk_size(self.blobs.dir());
+        if used + bytes.len() as u64 > BLOB_QUOTA {
+            return Err(BlobRefusal::TooLarge);
+        }
+        self.blobs.put(bytes).map_err(|_| BlobRefusal::Failed)
     }
 
     fn history_page(&self, peer: &EndpointId, id: &CharacterId, before: Option<u64>, limit: u32) -> ServerMessage {

@@ -183,7 +183,7 @@ impl World {
                 Ok((taken, notify)) => (ServerMessage::RollsTaken(taken), notify),
                 Err(e) => (ServerMessage::Error(e), vec![]),
             },
-            ClientMessage::Chat(_) | ClientMessage::Admin(_) | ClientMessage::History { .. } => (ServerMessage::Error("not in this test".into()), vec![]),
+            ClientMessage::Chat(_) | ClientMessage::Admin(_) | ClientMessage::History { .. } | ClientMessage::Scenes(_) | ClientMessage::BlobToken => (ServerMessage::Error("not in this test".into()), vec![]),
         };
         self.notify(notify);
         wire(&reply)
@@ -455,6 +455,8 @@ fn kind(m: &ServerMessage) -> String {
         ServerMessage::Admin(a) => format!("admin {a:?}"),
         ServerMessage::GmState(_) => "gm state".into(),
         ServerMessage::History(h) => format!("history of {}", h.character),
+        ServerMessage::Scenes(r) => format!("{} board update(s)", r.updates.len()),
+        ServerMessage::BlobToken { .. } => "a picture token".into(),
     }
 }
 

@@ -44,6 +44,7 @@
 pub mod controls;
 pub mod dialog;
 mod home;
+mod player_boards;
 pub mod icons;
 pub mod palette;
 pub mod pool_diff;
@@ -301,6 +302,8 @@ pub struct Workspace {
     /// The campaign's page tabs that are open, in their order (the
     /// others come back from +); kept between sessions.
     pub gm_tabs: GmTabs,
+    /// A joined campaign's boards (the player's view).
+    pub(crate) boards: player_boards::PlayerBoards,
     /// The tabs' order where it was changed by dragging.
     pub tab_order: Vec<(DocKey, Option<Section>)>,
     /// The tab being dragged.

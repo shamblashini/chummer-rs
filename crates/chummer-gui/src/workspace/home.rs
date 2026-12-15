@@ -220,6 +220,10 @@ impl App {
             self.home = Some(crate::Home::Roster);
             return;
         };
+        // The GM's shared boards, when there are any.
+        if self.ws_joined_boards_bar(ctx, i) {
+            return;
+        }
         let mut todo: Vec<Do> = Vec::new();
         let mut act: Option<JoinedDo> = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {

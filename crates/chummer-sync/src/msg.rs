@@ -56,8 +56,9 @@ use serde::{Deserialize, Serialize};
 /// membership's campaign id and presets, the built-ins in `Join`). 6:
 /// commands changed (`SetSpecialization`). 7: authority servers (the
 /// invite's member key in `Join`, no mail), chat, roll requests, the GM's
-/// administration, history.
-pub const SYNC_VERSION: u8 = 8;
+/// administration, history. 9: boards and battle scenes
+/// ([`ClientMessage::Scenes`]), picture downloads ([`ClientMessage::BlobToken`]).
+pub const SYNC_VERSION: u8 = 9;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -404,6 +405,11 @@ pub enum ClientMessage {
     /// A character's history, newest first, before `before` (`None`: from
     /// the newest), at most `limit` entries.
     History { character: CharacterId, before: Option<u64>, limit: u32 },
+    /// Changes to boards and battle scenes (answered with
+    /// [`ServerMessage::Scenes`]).
+    Scenes(Vec<crate::scenes::SceneOp>),
+    /// A token for the server's picture routes (`/blob/<campaign>/<hash>`).
+    BlobToken,
 }
 
 /// What a member posts to the chat.
@@ -610,6 +616,12 @@ pub enum ServerMessage {
     /// The GM's view of the campaign (to GMs, when it changed).
     GmState(GmState),
     History(HistoryPage),
+    /// What changed in the boards this member sees, and which of their
+    /// ops were taken.
+    Scenes(crate::scenes::ScenesReply),
+    /// A token for `Authorization: Bearer` on the picture routes, valid
+    /// until `expires` (Unix seconds).
+    BlobToken { token: String, expires: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]

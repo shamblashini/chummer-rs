@@ -366,6 +366,52 @@ impl PlayerSession {
         p
     }
 
+    /// Change the boards (queued for the server, shown at once).
+    pub fn edit_scenes<R>(&self, f: impl FnOnce(&mut crate::scenes::SceneCopies) -> R) -> R {
+        let r = f(self.replica().scenes_mut());
+        self.save_soon();
+        self.inner.flush.notify_one();
+        r
+    }
+
+    /// The campaign's server.
+    pub fn server(&self) -> &chummer_net::invite::ServerUrl {
+        &self.inner.cfg.link.server
+    }
+
+    pub fn campaign_id(&self) -> chummer_net::invite::CampaignId {
+        self.inner.cfg.link.campaign
+    }
+
+    /// TLS for the server (its own certificates included).
+    pub fn tls(&self) -> Arc<rustls::ClientConfig> {
+        self.inner.cfg.tls.clone()
+    }
+
+    /// A token for the server's picture routes, and when it expires.
+    pub async fn blob_token(&self) -> Result<(String, u64), String> {
+        let c = match self.conn() {
+            Some(c) => c,
+            None => {
+                self.sync().await;
+                self.conn().ok_or("could not reach the campaign's server")?
+            }
+        };
+        match self.request(&c, &ClientMessage::BlobToken).await.map_err(|e| e.to_string())? {
+            ServerMessage::BlobToken { token, expires } => Ok((token, expires)),
+            ServerMessage::Error(e) => Err(e),
+            other => {
+                let _ = self.handle(other);
+                Err("unexpected answer".into())
+            }
+        }
+    }
+
+    /// Runs `f` on the session's runtime.
+    pub fn run<F: std::future::Future<Output = ()> + Send + 'static>(&self, f: F) {
+        self.spawn(f);
+    }
+
     /// Sends an admin request (or a player's restore of their own
     /// character); the answer comes as an [`Event::Admin`] or an
     /// [`Event::Error`].
@@ -721,6 +767,12 @@ impl PlayerSession {
         let rolls = self.replica().rolls_message();
         if let Some(m) = rolls {
             let reply = self.request(conn, &m).await?;
+            let _ = self.handle(reply);
+        }
+        // Board changes.
+        let ops = self.replica().scenes().outbox().to_vec();
+        if !ops.is_empty() {
+            let reply = self.request(conn, &ClientMessage::Scenes(ops)).await?;
             let _ = self.handle(reply);
         }
         let posts: Vec<ChatPost> = self.replica().chat_outbox().to_vec();

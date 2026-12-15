@@ -14,6 +14,10 @@
 //! HTTP: `GET /ws` is the WebSocket ([`chummer_net::wire`]), `GET /`
 //! and `GET /health` say what the server is, and `GET /join/...` (an
 //! invite link opened in a browser) says how to join with the app.
+//! `GET /blob/<campaign>/<hash>` and `PUT /blob/<campaign>` fetch and
+//! store the pictures boards show, with a token from the WebSocket
+//! (`Authorization: Bearer`); a picture never changes under its hash, so
+//! it may be cached for good.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -23,9 +27,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::Router;
 use chummer_core::engine::Engine;
 use chummer_net::invite::CampaignId;
@@ -190,7 +195,14 @@ impl Server {
 
     /// The HTTP routes.
     pub fn router(&self) -> Router {
-        Router::new().route("/", get(index)).route("/health", get(|| async { "ok" })).route("/join/{*rest}", get(join_page)).route("/ws", get(ws_upgrade)).with_state(self.clone())
+        Router::new()
+            .route("/", get(index))
+            .route("/health", get(|| async { "ok" }))
+            .route("/join/{*rest}", get(join_page))
+            .route("/ws", get(ws_upgrade))
+            .route("/blob/{campaign}/{hash}", get(blob_get))
+            .route("/blob/{campaign}", put(blob_put).layer(DefaultBodyLimit::max(chummer_core::blob::MAX_BLOB + 1024)))
+            .with_state(self.clone())
     }
 
     /// Serves on `listener` until `shutdown` resolves, saving every couple
@@ -283,6 +295,52 @@ async fn join_page() -> Html<&'static str> {
          <li>Paste this page's address (the whole link) and press Join.</li></ol>\
          <p>Keep the link to yourself: it is your seat in the campaign. It works on one device.</p>",
     )
+}
+
+fn bearer(headers: &HeaderMap) -> String {
+    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().trim().to_owned()
+}
+
+fn refusal(r: hub::BlobRefusal) -> Response {
+    let code = match r {
+        hub::BlobRefusal::Unauthorized => StatusCode::UNAUTHORIZED,
+        hub::BlobRefusal::NotFound => StatusCode::NOT_FOUND,
+        hub::BlobRefusal::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        hub::BlobRefusal::Failed => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    code.into_response()
+}
+
+async fn blob_get(State(s): State<Server>, axum::extract::Path((campaign, hash)): axum::extract::Path<(String, String)>, headers: HeaderMap) -> Response {
+    let id = chummer_core::blob::BlobId(hash);
+    let Some(hub) = campaign.parse::<CampaignId>().ok().and_then(|c| s.campaign(&c)).filter(|_| id.is_valid()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = bearer(&headers);
+    match tokio::task::spawn_blocking(move || hub.blob_get(&token, &id)).await {
+        Ok(Ok(bytes)) => {
+            let kind = match bytes.get(..4) {
+                Some([0x89, b'P', b'N', b'G']) => "image/png",
+                Some([0xff, 0xd8, 0xff, _]) => "image/jpeg",
+                _ => "application/octet-stream",
+            };
+            ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], bytes).into_response()
+        }
+        Ok(Err(r)) => refusal(r),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn blob_put(State(s): State<Server>, axum::extract::Path(campaign): axum::extract::Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let Some(hub) = campaign.parse::<CampaignId>().ok().and_then(|c| s.campaign(&c)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = bearer(&headers);
+    match tokio::task::spawn_blocking(move || hub.blob_put(&token, &body)).await {
+        Ok(Ok(id)) => id.0.into_response(),
+        Ok(Err(r)) => refusal(r),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn ws_upgrade(State(s): State<Server>, ws: WebSocketUpgrade) -> Response {

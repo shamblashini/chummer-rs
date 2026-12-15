@@ -110,3 +110,55 @@ fn gm_board_shapes_and_shot() {
     assert_eq!(kinds, ["Rectangle", "Arrow", "Text", "Note"], "{:?}", board(&h).objects);
     h.shot("dark-board");
 }
+
+/// Online: the GM's board reaches a player once shared, and the player's
+/// joined campaign page shows it under Boards.
+#[test]
+fn gm_shares_a_board_with_an_online_player() {
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let rt = h.app.online.handle();
+    let gm = gm_session(&h);
+    let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+    let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+    let anna = {
+        let _g = rt.enter();
+        chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+    };
+    assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+
+    // The GM makes a board with a note; it stays the GM's.
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Boards;
+    h.frames(3);
+    h.click_text("New");
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    let c = Pos2::new(h.size.x * 0.55, h.size.y * 0.5);
+    h.click_at(c);
+    h.key(Key::N, Modifiers::NONE);
+    h.click_at(c);
+    h.frames(2);
+    h.type_text("Find the courier");
+    h.key(Key::Escape, Modifiers::NONE);
+    frames_until(&mut h, "the board on the server", |_| gm.try_replica().is_some_and(|r| r.scenes().confirmed().values().any(|s| s.objects.len() == 1)));
+    rt.block_on(anna.sync());
+    assert!(anna.replica().scenes().shown().is_empty(), "not shared yet");
+
+    // Shared: Anna's app gets it.
+    h.click_text("Players");
+    frames_until(&mut h, "the share on the server", |_| gm.try_replica().is_some_and(|r| r.scenes().outbox().is_empty() && r.scenes().confirmed().values().any(|s| s.visibility == Visibility::Players)));
+    frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.scenes().shown().values().any(|s| s.objects.iter().any(|o| o.kind.text() == Some("Find the courier")))));
+
+    // Anna's joined campaign page: Boards, the board and its note.
+    let mut hp = Harness::new(ThemeKind::Dark);
+    hp.size = WIDE;
+    hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+    let k = crate::workspace::space_key(&gm.link().campaign.to_string());
+    hp.app.home = Some(crate::Home::Joined(k));
+    frames_until(&mut hp, "the Boards switch", |hp| hp.find_where(|t| t.starts_with("Boards (")).is_some());
+    hp.click_where("Boards", |t| t.starts_with("Boards ("));
+    frames_until(&mut hp, "the note", |hp| hp.find_text("Find the courier").is_some());
+    hp.shot("dark-player-board");
+}

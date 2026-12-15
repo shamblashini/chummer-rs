@@ -1602,7 +1602,7 @@ impl Authority {
             ServerMessage::GmState(_) => {
                 self.gm_sent.insert(peer, (self.gm_rev, self.membership_rev));
             }
-            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) => {}
+            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) | ServerMessage::Scenes(_) | ServerMessage::BlobToken { .. } => {}
         }
     }
 

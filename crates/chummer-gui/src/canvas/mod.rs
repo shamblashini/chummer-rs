@@ -9,6 +9,7 @@
 pub mod camera;
 pub mod draw;
 pub mod images;
+pub mod remote;
 
 use chummer_core::campaign::scene::{Author, Kind, Layer, Meta, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind, Visibility};
 use chummer_core::lang::Language;
