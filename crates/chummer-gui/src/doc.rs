@@ -191,6 +191,12 @@ impl Doc {
         Some(Doc::of(Kind::Online(Box::new(Online { backend, ch, seen, revision: 0, undone: Default::default(), last_sync: Default::default() })), engine))
     }
 
+    /// The vehicle house rules (drone mods, drone armor) of the
+    /// character's settings.
+    pub fn vehicle_rules(&self) -> chummer_core::items::vehicle::VehicleRules {
+        chummer_core::items::vehicle::VehicleRules { ignore_rules: self.ch().flag("ignorerules"), ..self.engine.rules_for(self.ch()).vehicle }
+    }
+
     pub fn ch(&self) -> &Character {
         match &self.kind {
             Kind::Local(s) => s.ch(),

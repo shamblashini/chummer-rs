@@ -1425,7 +1425,7 @@ impl GmScreen {
                             let pools: Vec<String> = sheet.drones.iter().filter(|p| p.vehicle == v.get("guid") && p.test != rigging::Test::Initiative).map(|p| match p.limit { Some(l) => format!("{} {} [{l}]", lang.tr(p.test.label()), p.dice), None => format!("{} {}", lang.tr(p.test.label()), p.dice) }).collect();
                             let color = if mode.jumped_in() { ws.accent } else { ws.muted };
                             ui.label(RichText::new(format!("{} · {}", vname.to_uppercase(), lang.tr(mode.label()))).size(10.5).color(color)).on_hover_text(pools.join("\n"));
-                            let boxes = vehicle::condition_monitor(v, &Default::default());
+                            let boxes = vehicle::condition_monitor(v, &sheet.vehicle_rules);
                             if let Some(f) = widgets::small_track(ui, ("ws_gm_vcm", v.get("guid")), boxes, vehicle::filled(v), 12, 14.0, ws.physical, &lang.tr("Damage")) {
                                 todo.push(CardDo::Vehicle(v.get("guid"), f));
                             }

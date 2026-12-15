@@ -432,7 +432,7 @@ pub fn damage_modifier(v: &Element) -> i32 {
 
 /// Every test a vehicle can be asked for in its current mode.
 pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<DronePool> {
-    let st = vehicle::stats(v);
+    let st = vehicle::stats_with(v, &sheet.vehicle_rules);
     let mode = mode_of(v);
     let guid = v.get("guid");
     let vname = {

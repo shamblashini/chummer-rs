@@ -8,7 +8,6 @@
 
 use chummer_core::command::Command;
 use chummer_core::data::DataStore;
-use chummer_core::items::vehicle::VehicleRules;
 use chummer_core::lang::Language;
 use chummer_core::play::choke::{self, Band, Choke};
 use chummer_core::play::{ammo, matrix, vehicle};
@@ -365,7 +364,7 @@ impl PlayPanel {
 
 /// A vehicle's physical condition monitor.
 fn vehicle_track(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, v: &Element) -> bool {
-    let rules = VehicleRules::default();
+    let rules = ch.vehicle_rules();
     let boxes = vehicle::condition_monitor(v, &rules);
     let mut filled = vehicle::filled(v);
     ui.add_space(6.0);

@@ -1125,7 +1125,7 @@ impl CharacterView {
         }
         for v in &vehicles {
             let guid = v.get("guid");
-            let st = chummer_core::items::vehicle::stats(v);
+            let st = chummer_core::items::vehicle::stats_with(v, &self.sheet.vehicle_rules);
             let mode = rigging::mode_of(v);
             let name = super::display_name(&sections::VEHICLES, v, lang);
             let mine: Vec<&rigging::DronePool> = pools.iter().filter(|p| p.vehicle == guid).collect();
@@ -1185,7 +1185,7 @@ impl CharacterView {
                     }
                 });
                 let dm = rigging::damage_modifier(v);
-                let mut line = format!(
+                let line = format!(
                     "{} {} · {} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
                     lang.tr("Handling"),
                     st.handling_text,
@@ -1202,14 +1202,26 @@ impl CharacterView {
                     lang.tr("Sensor"),
                     st.sensor
                 );
-                if mode.rigger_rolls() {
-                    line = format!("{line} · {}", lang.data_name("skills.xml", "", rigging::skill_of(v)));
-                }
                 ui.label(RichText::new(line).size(11.5).color(ws.muted));
+                // The skill you drive it with (a guess from its type until set).
+                if mode.rigger_rolls() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(lang.tr("Driven with")).size(11.5).color(ws.muted));
+                        let cur = rigging::skill_of(v);
+                        crate::combo::Combo::from_id_salt(("rig_skill", &guid)).selected_text(lang.data_name("skills.xml", "", cur)).width(170.0).show_ui(ui, |ui| {
+                            for s in rigging::PILOT_SKILLS {
+                                if crate::combo::selectable_label(ui, s == cur, lang.data_name("skills.xml", "", s)).clicked() && s != cur {
+                                    changed |= self.doc.set(Command::SetItemText { guid: guid.clone(), field: rigging::SKILL_FIELD.into(), value: s.into() });
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(widgets::overline(&lang.tr("Condition"), &ws));
-                    let boxes = vehicle::condition_monitor(v, &Default::default());
+                    let boxes = vehicle::condition_monitor(v, &self.sheet.vehicle_rules);
                     let filled = vehicle::filled(v);
                     let per_row = ((ui.available_width() - 90.0) / 16.0).floor().max(4.0) as i32;
                     if let Some(f) = widgets::small_track(ui, ("ws_vcm", &guid), boxes, filled, per_row, 14.0, ws.physical, &lang.tr("Condition Monitor")) {

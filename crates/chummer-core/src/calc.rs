@@ -77,6 +77,9 @@ pub struct Rules {
     pub special_karma_cost_based_on_shown_value: bool,
     /// `MysAdeptSecondMAGAttribute`: mystic adepts have a separate MAGAdept.
     pub mys_adept_second_mag_attribute: bool,
+    /// The drone house rules (drone mods, drone armor). `ignore_rules` is
+    /// the character's, set by [`compute`].
+    pub vehicle: crate::items::vehicle::VehicleRules,
 }
 
 impl Default for Rules {
@@ -121,6 +124,7 @@ impl Default for Rules {
             ess_loss_reduces_maximum_only: false,
             special_karma_cost_based_on_shown_value: false,
             mys_adept_second_mag_attribute: false,
+            vehicle: Default::default(),
         }
     }
 }
@@ -169,6 +173,7 @@ impl Rules {
             ess_loss_reduces_maximum_only: s.flag("esslossreducesmaximumonly"),
             special_karma_cost_based_on_shown_value: s.flag("specialkarmacostbasedonshownvalue"),
             mys_adept_second_mag_attribute: s.flag("mysadeptsecondmagattribute"),
+            vehicle: crate::items::vehicle::VehicleRules::from_settings(s, false),
         }
     }
 }
@@ -560,6 +565,8 @@ pub struct Sheet {
     /// Every vehicle's and drone's tests in its control mode
     /// (`play::rigging`), for the play view and roll requests.
     pub drones: Vec<crate::play::rigging::DronePool>,
+    /// The vehicle house rules the sheet's vehicle values use.
+    pub vehicle_rules: crate::items::vehicle::VehicleRules,
     pub attribute_karma_spent: i32,
     pub skill_karma_spent: i32,
     /// `SkillGroup.CurrentKarmaCost` summed.
@@ -850,6 +857,7 @@ pub fn compute(ch: &Character, rules: &Rules, store: Option<&DataStore>, catalog
         s.skills = skills;
         s.knowledge_skills = kno;
         // The vehicles' tests (they use the skills).
+        s.vehicle_rules = crate::items::vehicle::VehicleRules { ignore_rules: ch.flag("ignorerules"), ..rules.vehicle };
         s.drones = crate::play::rigging::all_pools(ch, &s);
     }
     s

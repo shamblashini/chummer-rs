@@ -269,7 +269,7 @@ impl Ctx<'_> {
             None => (total - item_children(kids).iter().map(|k| row_total(k, self)).sum::<f64>()).max(0.0),
         };
         let weapon = (el.name == "weapon").then(|| v.weapon_stats(el, true));
-        let vstats = (el.name == "vehicle").then(|| chummer_core::items::vehicle::stats(el));
+        let vstats = (el.name == "vehicle").then(|| chummer_core::items::vehicle::stats_with(el, &v.sheet.vehicle_rules));
         let mut cells = Vec::with_capacity(self.cols.len());
         for c in &self.cols[1..] {
             let cell = match c.key {

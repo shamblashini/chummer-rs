@@ -517,7 +517,10 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         }
         Unload { weapon } => flag(ammo::unload(ch, weapon)),
         SetCharges { weapon, count } => flag(ammo::set_charges(ch, weapon, *count)),
-        SetVehicleDamage { vehicle: guid, filled } => flag(vehicle::set_filled(ch, guid, *filled, &Default::default())),
+        SetVehicleDamage { vehicle: guid, filled } => {
+            let rules = crate::items::vehicle::VehicleRules { ignore_rules: ch.flag("ignorerules"), ..engine.rules_for(ch).vehicle };
+            flag(vehicle::set_filled(ch, guid, *filled, &rules))
+        }
         SetMatrixDamage { device, filled } => flag(matrix::set_filled(ch, device, *filled)),
         SetActiveCommlink { device, on } => flag(matrix::set_active(ch, device, *on)),
         SetHomeNode { device, on } => flag(matrix::set_home_node(ch, device, *on)),
