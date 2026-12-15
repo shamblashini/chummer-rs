@@ -10,7 +10,7 @@ name = "chummer-cli"
 path = "src/main.rs"
 
 [dependencies]
-chummer-core.workspace = true
+chummer-core = { workspace = true, features = ["knowledge"] }
 anyhow.workspace = true
 
 [target.'cfg(unix)'.dependencies]

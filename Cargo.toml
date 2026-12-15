@@ -9,7 +9,8 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/shamblashini/chummer-rs"
 
 [workspace.dependencies]
-chummer-core = { path = "crates/chummer-core" }
+# The servers leave out the knowledge base (SQLite); the apps turn it on.
+chummer-core = { path = "crates/chummer-core", default-features = false }
 chummer-brand = { path = "crates/chummer-brand" }
 quick-xml = "0.42"
 thiserror = "2"

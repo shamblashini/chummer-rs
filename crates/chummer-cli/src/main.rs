@@ -77,6 +77,17 @@ USAGE:
     chummer-cli sheets [lang]              List available sheets (bundled and your own)
     chummer-cli folders                    Show where your files live
 
+    chummer-cli knowledge import [--books A,B] [--library <sourcebooks.xml>]
+                                           Import item entries from your linked
+                                           sourcebook PDFs (needs Poppler); they
+                                           stay on this computer
+    chummer-cli knowledge search <text>    Search the knowledge base
+    chummer-cli knowledge extract <list.tsv> <out-dir> [--library <file>]
+                                           Cut out the entries of the records in
+                                           the list (data file, tab, record id per
+                                           line) into one text file each, for
+                                           checking the import by hand
+
     chummer-cli settings list              List settings presets (house rules)
     chummer-cli settings export <name|key> -o <file.xml>
                                            Save a preset as a Chummer settings file
@@ -130,6 +141,7 @@ fn run(args: &[String]) -> Result<()> {
         "check" => check(&Engine::load()?, rest),
         "search" => search(&Engine::load()?, rest),
         "sources" => sources_cmd(&Engine::load()?, rest),
+        "knowledge" => knowledge_cmd(rest),
         "settings" => settings_cmd(&Engine::load()?, rest),
         "new" => new_cmd(&Engine::load()?, rest),
         "export" => export_cmd(&Engine::load()?, rest),
@@ -745,6 +757,85 @@ fn all_sheets(xml: &chummer_core::xml::Element, lang_code: &str, dir: &Path) -> 
     println!("{} of {} sheets rendered into {}", sheets.len() - failed, sheets.len(), dir.display());
     if failed > 0 {
         bail!("{failed} sheet(s) failed");
+    }
+    Ok(())
+}
+
+fn knowledge_cmd(rest: &[String]) -> Result<()> {
+    use chummer_core::knowledge::{self, import, Store};
+    use chummer_core::sources::SourcebookLibrary;
+    let opt = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
+    let lib = match opt("--library") {
+        Some(p) => SourcebookLibrary::from_xml(&chummer_core::xml::parse(&std::fs::read_to_string(&p)?)?),
+        None => SourcebookLibrary::load(),
+    };
+    let db = || -> Result<Store> {
+        let path = opt("--db").map(PathBuf::from).or_else(knowledge::default_path).context("no data folder")?;
+        Ok(Store::open(&path)?)
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    match rest.first().map(String::as_str) {
+        Some("import") => {
+            import::available()?;
+            let engine = Engine::load()?;
+            let books: Vec<String> = opt("--books").map(|b| b.split(',').map(str::to_owned).collect()).unwrap_or_default();
+            let targets: Vec<import::Target> = import::targets(&engine.store).into_iter().filter(|t| books.is_empty() || books.contains(&t.source.book)).filter(|t| lib.is_linked(&t.source.book)).collect();
+            let results = import::run(&lib, &targets, |d, n| eprint!("\r{d}/{n}"), &cancel);
+            eprintln!();
+            let entries: Vec<knowledge::Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e) = r { Some(e.clone()) } else { None }).collect();
+            let added = db()?.add_all(&entries)?;
+            let missing = results.iter().filter(|(_, r)| *r == import::Got::NotFound).count();
+            let unsure = results.iter().filter(|(_, r)| *r == import::Got::Ambiguous).count();
+            println!("{} found ({added} new), {missing} not found, {unsure} ambiguous", entries.len());
+        }
+        Some("search") => {
+            let text = rest[1..].iter().filter(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>().join(" ");
+            for h in db()?.search(&text, 20) {
+                println!("{} ({} p. {})  {}", h.title, h.book, h.page, h.snippet);
+            }
+        }
+        Some("extract") => {
+            import::available()?;
+            let (Some(list), Some(out)) = (rest.get(1), rest.get(2)) else { bail!("usage: knowledge extract <list.tsv> <out-dir>") };
+            let engine = Engine::load()?;
+            let all = import::targets(&engine.store);
+            let wanted: Vec<import::Target> = std::fs::read_to_string(list)?
+                .lines()
+                .filter_map(|l| {
+                    let mut it = l.split('\t');
+                    let (file, id) = (it.next()?.trim(), it.next()?.trim());
+                    all.iter().find(|t| t.file == file && t.record.eq_ignore_ascii_case(id)).cloned()
+                })
+                .collect();
+            std::fs::create_dir_all(out)?;
+            let results = import::run(&lib, &wanted, |_, _| {}, &cancel);
+            let mut summary = String::new();
+            for (t, r) in &results {
+                let verdict = match r {
+                    import::Got::Found(e) => {
+                        let name: String = t.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+                        std::fs::write(Path::new(out).join(format!("{}-{}-{name}.txt", t.source.book, t.source.page)), e.original.clone().unwrap_or_default())?;
+                        "found"
+                    }
+                    import::Got::NotFound => "NOT FOUND",
+                    import::Got::Ambiguous => "AMBIGUOUS",
+                    import::Got::NoBook => "NO BOOK",
+                };
+                summary.push_str(&format!("{verdict}\t{}\t{}\t{}\t{}\n", t.file, t.record, t.source, t.name));
+            }
+            std::fs::write(Path::new(out).join("summary.tsv"), &summary)?;
+            print!("{summary}");
+        }
+        Some("explain") => {
+            // Development: how the parser reads a PDF page.
+            let (Some(book), Some(page), Some(name)) = (rest.get(1), rest.get(2).and_then(|p| p.parse::<i32>().ok()), rest.get(3)) else { bail!("usage: knowledge explain <book> <page> <name>") };
+            let b = lib.books.get(book.as_str()).and_then(|b| b.path.clone().map(|p| (p, b.offset))).context("book not linked")?;
+            let p = (page + b.1) as u32;
+            let pages = import::read_pages(&b.0, p.saturating_sub(1), p + 1 + chummer_core::knowledge::pdf::PAGES_AFTER).unwrap_or_default();
+            let body = import::sample_fonts(&b.0, p).body();
+            print!("{}", chummer_core::knowledge::pdf::explain(&pages, name, body.as_ref()));
+        }
+        _ => bail!("usage: knowledge import | search <text> | extract <list.tsv> <out-dir>"),
     }
     Ok(())
 }

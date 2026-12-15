@@ -704,6 +704,7 @@ dependencies = [
  "lzma-rust2",
  "postcard",
  "quick-xml 0.42.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

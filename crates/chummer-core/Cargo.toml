@@ -17,6 +17,8 @@ blake3.workspace = true
 zip.workspace = true
 flate2.workspace = true
 dirs.workspace = true
+# The knowledge base (SQLite with full-text search); not in the servers.
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 
 [dev-dependencies]
 # An independent LZMA decoder to check .chum5lz files against.
@@ -24,3 +26,7 @@ lzma-rs = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation"] }
+
+[features]
+default = ["knowledge"]
+knowledge = ["dep:rusqlite"]

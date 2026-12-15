@@ -10,7 +10,7 @@ name = "chummer-rs"
 path = "src/main.rs"
 
 [dependencies]
-chummer-core.workspace = true
+chummer-core = { workspace = true, features = ["knowledge"] }
 chummer-brand.workspace = true
 anyhow.workspace = true
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
