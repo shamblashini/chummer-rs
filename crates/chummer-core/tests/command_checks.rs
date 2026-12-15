@@ -250,6 +250,69 @@ fn removing_a_paid_quality_that_refunds_gives_its_karma_back() {
     assert_eq!(ch.karma, karma);
 }
 
+fn take_quality(ch: &mut Character, e: &Engine, name: &str, rating: i32) -> Result<String, String> {
+    run(ch, e, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: name.into() }, purchase: Purchase { rating, ..one() } })
+}
+
+fn copies(ch: &Character, name: &str) -> usize {
+    ch.items("qualities", "quality").iter().filter(|q| q.get("name") == name).count()
+}
+
+#[test]
+fn a_quality_needs_its_requirements_and_a_copy_left_in_career_mode() {
+    let e = engine();
+    let mut ch = career(&e);
+    // Soma is an adept: Magician is forbidden with Adept, and Technomancer
+    // with magic.
+    for q in ["Magician", "Technomancer"] {
+        let karma = ch.karma;
+        assert!(take_quality(&mut ch, &e, q, 0).is_err(), "{q} taken");
+        assert_eq!((copies(&ch, q), ch.karma), (0, karma));
+    }
+    // No <limit> number: one copy.
+    take_quality(&mut ch, &e, "Ambidextrous", 0).unwrap();
+    let karma = ch.karma;
+    assert!(take_quality(&mut ch, &e, "Ambidextrous", 0).is_err());
+    assert_eq!((copies(&ch, "Ambidextrous"), ch.karma), (1, karma));
+    // Levels: up to the limit (3), not past it.
+    take_quality(&mut ch, &e, "Will to Live", 2).unwrap();
+    take_quality(&mut ch, &e, "Will to Live", 9).unwrap();
+    assert_eq!(copies(&ch, "Will to Live"), 3);
+    assert!(take_quality(&mut ch, &e, "Will to Live", 0).is_err());
+    assert_eq!(copies(&ch, "Will to Live"), 3);
+    // Not free either.
+    assert!(run(&mut ch, &e, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: "Ambidextrous".into() }, purchase: Purchase { free: true, ..one() } }).is_err());
+    assert_eq!(copies(&ch, "Ambidextrous"), 1);
+}
+
+#[test]
+fn a_quality_needs_its_requirements_and_a_copy_left_while_creating() {
+    let e = engine();
+    let mut ch = mundane(&e);
+    // Adept needs no magic but forbids Magician; Magician then refused.
+    take_quality(&mut ch, &e, "Adept", 0).unwrap();
+    assert!(take_quality(&mut ch, &e, "Magician", 0).is_err());
+    take_quality(&mut ch, &e, "Ambidextrous", 0).unwrap();
+    assert!(take_quality(&mut ch, &e, "Ambidextrous", 0).is_err());
+    take_quality(&mut ch, &e, "Will to Live", 9).unwrap();
+    assert_eq!(copies(&ch, "Will to Live"), 3);
+    assert!(take_quality(&mut ch, &e, "Will to Live", 0).is_err());
+    assert_eq!((copies(&ch, "Magician"), copies(&ch, "Ambidextrous")), (0, 1));
+}
+
+#[test]
+fn a_character_that_ignores_the_rules_takes_any_quality() {
+    let e = engine();
+    let mut ch = mundane(&e);
+    // (Not a command: SetField does not set rule flags.)
+    ch.set_field("ignorerules", "True".to_owned());
+    take_quality(&mut ch, &e, "Adept", 0).unwrap();
+    take_quality(&mut ch, &e, "Magician", 0).unwrap();
+    take_quality(&mut ch, &e, "Ambidextrous", 0).unwrap();
+    take_quality(&mut ch, &e, "Ambidextrous", 0).unwrap();
+    assert_eq!((copies(&ch, "Magician"), copies(&ch, "Ambidextrous")), (1, 2));
+}
+
 // ---------------------------------------------------------------------------
 // Placement and capacity
 // ---------------------------------------------------------------------------

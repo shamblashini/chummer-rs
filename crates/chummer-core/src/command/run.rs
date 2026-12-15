@@ -782,6 +782,17 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
     let kind = items::kind(tag).ok_or_else(|| Rejected::new(format!("unknown item kind {tag}")))?;
     with_record(store, kind.file, kind.data_container, kind.data_item, record, |rec| {
         let name = rec.name();
+        // A quality's requirements and how many copies it allows.
+        let quality_slots = if tag == "quality" { quality_slots(ch, engine, rec)? } else { None };
+        let mut purchase = std::borrow::Cow::Borrowed(purchase);
+        if let Some(left) = quality_slots {
+            // A level to reach: no more levels than are left.
+            let taken = items::quality::taken(ch, rec);
+            if purchase.rating > taken + left {
+                purchase.to_mut().rating = taken + left;
+            }
+        }
+        let purchase = &*purchase;
         if ch.created && matches!(tag, "quality" | "martialart" | "critterpower" | "aiprogram") {
             let answer = purchase.answer.as_deref();
             match tag {
@@ -791,7 +802,7 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
                 _ => {
                     // One karma expense per level, as Chummer's loop; a
                     // level that cannot be paid for ends it.
-                    let n = chargen::quality_copies_to_add(ch, rec, purchase.rating);
+                    let n = chargen::quality_copies_to_add(ch, rec, purchase.rating).min(quality_slots.unwrap_or(i32::MAX));
                     if n == 0 {
                         return Err(Rejected::new(format!("{name} is already at level {}", items::quality::taken(ch, rec))));
                     }
@@ -854,6 +865,28 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         }
         said(msg)
     })
+}
+
+/// Whether the player may take the quality `rec` (`SelectionShared.
+/// RequirementsMet`, as the selection list shows it): its `<required>` and
+/// `<forbidden>` conditions, and a copy left under its `<limit>` (one copy
+/// unless the data gives a number or `False`). Returns the copies left,
+/// `None` for no limit; nothing is checked when the character ignores
+/// the rules.
+fn quality_slots(ch: &Character, engine: &Engine, rec: Record<'_>) -> Result<Option<i32>, Rejected> {
+    use crate::requirements::{self, Check};
+    if ch.flag("ignorerules") {
+        return Ok(None);
+    }
+    let sheet = engine.sheet(ch);
+    let unmet = requirements::unmet(rec.el(), &Check { ch, sheet: &sheet, ignore_quality: None });
+    if !unmet.is_empty() {
+        return Err(Rejected::new(format!("{} cannot be taken: {}", rec.name(), unmet.join("; "))));
+    }
+    match requirements::remaining_quality_slots(rec.el(), ch) {
+        Some(0) => Err(Rejected::new(format!("{} is already taken as often as it can be", rec.name()))),
+        left => Ok(left.map(|n| i32::try_from(n).unwrap_or(i32::MAX))),
+    }
 }
 
 /// Marks a karma purchase as free, the way each kind's cost counting
