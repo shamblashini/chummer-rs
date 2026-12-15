@@ -266,3 +266,18 @@ async fn another_protocol_version_is_refused_with_a_message() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// A local copy saved in a form this program can no longer read does not
+/// stop the session: it is set aside and a fresh copy is used.
+#[tokio::test]
+async fn an_unreadable_local_copy_is_set_aside() -> Result<()> {
+    let dir = tmp("unreadable");
+    let link = InviteLink { server: "http://127.0.0.1:9".parse()?, campaign: chummer_net::invite::CampaignId::random(), member: None };
+    // An old postcard copy (format 5) whose types no longer match.
+    std::fs::write(dir.join("Anna.replica"), b"CRSR\x00\x05\xef\xa5\x02")?;
+    let s = session(&SecretKey::generate(), &dir, "Anna", link)?;
+    assert!(s.try_replica().is_some_and(|r| r.membership().is_none()), "a fresh copy");
+    assert!(dir.join("Anna.replica.unreadable").exists(), "the old one kept, renamed");
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}

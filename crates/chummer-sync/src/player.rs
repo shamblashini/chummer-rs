@@ -145,9 +145,25 @@ impl PlayerSession {
     /// journals kept), else a new one is made. Make it inside a tokio
     /// runtime: it starts its send task there.
     pub fn new(secret: SecretKey, engine: Arc<Engine>, cfg: PlayerConfig) -> Result<PlayerSession, crate::persist::PersistError> {
-        let replica = match &cfg.path {
-            Some(p) if p.exists() => {
-                let mut r = Replica::load(&engine, p)?;
+        // A local copy this program cannot read (one saved before its
+        // types changed) is set aside, not fatal: the server has the
+        // campaign, and a fresh copy fetches it again. Changes not sent
+        // yet in that copy are lost (the file stays, renamed).
+        let loaded = match &cfg.path {
+            Some(p) if p.exists() => match Replica::load(&engine, p) {
+                Ok(r) => Some(r),
+                Err(e @ (crate::persist::PersistError::Decode(_) | crate::persist::PersistError::Named(_) | crate::persist::PersistError::Version { .. } | crate::persist::PersistError::Magic(_) | crate::persist::PersistError::Character(_))) => {
+                    let aside = p.with_extension("replica.unreadable");
+                    tracing::warn!("{}: {e}; set aside as {} and fetched again from the server", p.display(), aside.display());
+                    std::fs::rename(p, &aside)?;
+                    None
+                }
+                Err(e) => return Err(e),
+            },
+            _ => None,
+        };
+        let replica = match (&cfg.path, loaded) {
+            (Some(p), Some(mut r)) => {
                 let log = outbox_log_path(p);
                 let made = read_outbox_log(&log);
                 if !made.is_empty() {
