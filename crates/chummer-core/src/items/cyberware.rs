@@ -581,8 +581,13 @@ fn is_limb(e: &Element) -> bool {
 pub fn rating_range(ch: &Character, store: &DataStore, rec: Record<'_>, limb: Option<&Element>) -> (i32, i32) {
     let attrs = sheet_attributes(ch, store);
     let src = WareAttributes { sheet: SheetAttributes(&attrs), limb: limb.filter(|l| is_limb(l)), vehicle: None };
-    let min = eval_rating(&rec.get("minrating"), &src);
     let max = eval_rating(&rec.get("rating"), &src);
+    // Ware with a rating has at least rating 1 (`SelectCyberware` starts
+    // the minimum at 1); at 0 it would cost and weigh nothing.
+    let min = match rec.get("minrating") {
+        m if m.trim().is_empty() => i32::from(max > 0),
+        m => eval_rating(&m, &src),
+    };
     (min, max.max(min))
 }
 
