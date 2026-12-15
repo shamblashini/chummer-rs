@@ -55,24 +55,19 @@ fn undo_karma_object(ch: &mut Character, engine: &Engine, e: &ExpenseEntry) -> R
             let rules = super::CareerRules::for_character(engine, ch).rules;
             super::actions::degrade_attribute(ch, &rules, id);
         }
-        K::AddQuality => chargen::remove_quality(ch, id),
-        K::AddSpell => {
-            ch.remove_item("spells", id);
-        }
-        K::AddComplexForm => {
-            ch.remove_item("complexforms", id);
-        }
-        K::AddMetamagic => {
-            if !ch.remove_item("metamagics", id) {
-                ch.remove_item("arts", id);
+        // What was bought must still be there: undoing the purchase of a
+        // quality already removed (or bought off) would refund it twice.
+        K::AddQuality => {
+            if !ch.items("qualities", "quality").iter().any(|q| q.get_eq_ignore_case("guid", id)) {
+                return Err(gone());
             }
+            chargen::remove_quality(ch, id);
         }
-        K::AddMartialArt => {
-            ch.remove_item("martialarts", id);
-        }
-        K::AddCritterPower => {
-            ch.remove_item("critterpowers", id);
-        }
+        K::AddSpell => taken_back(ch.remove_item("spells", id))?,
+        K::AddComplexForm => taken_back(ch.remove_item("complexforms", id))?,
+        K::AddMetamagic => taken_back(ch.remove_item("metamagics", id) || ch.remove_item("arts", id))?,
+        K::AddMartialArt => taken_back(ch.remove_item("martialarts", id))?,
+        K::AddCritterPower => taken_back(ch.remove_item("critterpowers", id))?,
         K::SkillSpec | K::AddSpecialization => remove_specialization(ch, id),
         K::ImproveSkillGroup => lower_skill_group(ch, engine, id)?,
         K::AddSkill => undo_add_skill(ch, engine, id)?,
@@ -238,31 +233,51 @@ fn undo_nuyen_object(ch: &mut Character, e: &ExpenseEntry) -> Result<(), CareerE
     if id.is_empty() {
         return Ok(());
     }
+    // The amount is refunded in full, so what it bought must come back in
+    // full: an item sold, or gear partly used, loaded or sold, is refused.
     match u.nuyen_type {
         N::ManualAdd | N::ManualSubtract | N::ImproveInitiateGrade => {}
         N::IncreaseLifestyle => {
-            if let Some(l) = find_item_deep_mut(&mut ch.doc, id) {
-                let months = l.get_i32("months").unwrap_or(1);
-                l.set_child_text("months", (months - 1).to_string());
+            let l = find_item_deep_mut(&mut ch.doc, id).ok_or_else(gone)?;
+            let months = l.get_i32("months").unwrap_or(1);
+            if months < 1 {
+                return Err(gone());
             }
+            l.set_child_text("months", (months - 1).to_string());
         }
-        N::AddGear | N::AddArmorGear | N::AddCyberwareGear | N::AddWeaponGear | N::AddVehicleGear => reduce_gear(ch, id, u.qty),
+        N::AddGear | N::AddArmorGear | N::AddCyberwareGear | N::AddWeaponGear | N::AddVehicleGear => reduce_gear(ch, id, u.qty)?,
         N::ModifyVehicleWeaponMount => return Err(CareerError::Unsupported(u.nuyen_type.as_str().into())),
-        _ => {
-            take_item(ch, id);
-        }
+        _ => taken_back(take_item(ch, id).is_some())?,
     }
     Ok(())
 }
 
+/// The refusal when what an entry bought is no longer there as bought.
+fn gone() -> CareerError {
+    CareerError::Refused("what this entry bought is no longer there as it was bought (sold, used or removed), so it cannot be undone".into())
+}
+
+fn taken_back(removed: bool) -> Result<(), CareerError> {
+    if removed { Ok(()) } else { Err(gone()) }
+}
+
 /// Take back the quantity bought; delete the gear when none is left.
-fn reduce_gear(ch: &mut Character, guid: &str, qty: f64) {
-    let Some(g) = find_item_deep_mut(&mut ch.doc, guid) else { return };
+/// Refused when the gear is gone, has fewer than were bought, or is
+/// loaded in a weapon.
+fn reduce_gear(ch: &mut Character, guid: &str, qty: f64) -> Result<(), CareerError> {
+    if crate::play::ammo::is_loaded(ch, guid) {
+        return Err(gone());
+    }
+    let g = find_item_deep_mut(&mut ch.doc, guid).ok_or_else(gone)?;
     let left = g.get_f64("qty").unwrap_or(1.0) - qty;
-    if qty > 0.0 && left > 0.0 {
+    if qty > 0.0 && left < -1e-9 {
+        return Err(gone());
+    }
+    if qty > 0.0 && left > 1e-9 {
         g.set_child_text("qty", fmt_num(left));
         ch.dirty = true;
     } else {
         take_item(ch, guid);
     }
+    Ok(())
 }

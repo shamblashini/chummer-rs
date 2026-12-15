@@ -156,3 +156,64 @@ fn moving_a_plugin_between_items_of_the_same_worth_is_allowed_in_career_mode() {
     run(&mut ch, &e, Command::MoveItem { item: designer.clone(), to }).unwrap();
     assert_eq!(edit::parent(&ch, &designer).map(|p| p.get("guid")), Some(b));
 }
+
+// ---------------------------------------------------------------------------
+// Undoing a purchase
+// ---------------------------------------------------------------------------
+
+/// The ledger entry whose undo names `object`.
+fn entry_for(ch: &Character, object: &str) -> String {
+    chummer_core::career::entries(ch).into_iter().find(|x| x.undo.as_ref().is_some_and(|u| u.object_id.eq_ignore_ascii_case(object))).map(|x| x.guid).expect("no entry for the purchase")
+}
+
+#[test]
+fn a_purchase_cannot_be_undone_after_the_item_was_sold() {
+    let e = engine();
+    let mut ch = career(&e);
+    let start = ch.nuyen;
+    let jazz = add(&mut ch, &e, "gear", "Jazz", Purchase { qty: 10.0, ..one() }).unwrap();
+    let entry = entry_for(&ch, &jazz);
+    run(&mut ch, &e, Command::SellItem { guid: jazz, fraction: 1.0 }).unwrap();
+    assert!(run(&mut ch, &e, Command::UndoExpense { entry }).is_err());
+    assert!(close(ch.nuyen, start));
+}
+
+#[test]
+fn an_ammunition_purchase_cannot_be_undone_after_some_of_it_was_loaded() {
+    let e = engine();
+    let mut ch = career(&e);
+    let w = add(&mut ch, &e, "weapon", "Ares Predator V", one()).unwrap();
+    let ammo = add(&mut ch, &e, "gear", "Ammo: Regular Ammo", Purchase { qty: 100.0, answer: Some("Heavy Pistols".into()), ..one() }).unwrap();
+    let entry = entry_for(&ch, &ammo);
+    run(&mut ch, &e, Command::Reload { weapon: w, ammo: Some(ammo), count: 15 }).unwrap();
+    let nuyen = ch.nuyen;
+    assert!(run(&mut ch, &e, Command::UndoExpense { entry }).is_err());
+    assert!(close(ch.nuyen, nuyen));
+}
+
+#[test]
+fn an_untouched_purchase_can_still_be_undone() {
+    let e = engine();
+    let mut ch = career(&e);
+    let start = ch.nuyen;
+    let jazz = add(&mut ch, &e, "gear", "Jazz", Purchase { qty: 10.0, ..one() }).unwrap();
+    let entry = entry_for(&ch, &jazz);
+    run(&mut ch, &e, Command::UndoExpense { entry }).unwrap();
+    assert!(close(ch.nuyen, start));
+    assert!(edit::find(&ch, &jazz).is_none());
+}
+
+#[test]
+fn a_quality_purchase_cannot_be_undone_after_the_quality_was_removed() {
+    let e = engine();
+    let mut ch = career(&e);
+    let karma = ch.karma;
+    run(&mut ch, &e, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: "Ambidextrous".into() }, purchase: one() }).unwrap();
+    let q = ch.items("qualities", "quality").iter().find(|q| q.get("name") == "Ambidextrous").map(|q| q.get("guid")).unwrap();
+    let entry = entry_for(&ch, &q);
+    run(&mut ch, &e, Command::RemoveItem { container: "qualities".into(), guid: q }).unwrap();
+    let after_removal = ch.karma;
+    assert!(run(&mut ch, &e, Command::UndoExpense { entry }).is_err());
+    assert_eq!(ch.karma, after_removal);
+    assert!(ch.karma <= karma);
+}

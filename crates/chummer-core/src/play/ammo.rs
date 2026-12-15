@@ -339,6 +339,11 @@ fn pool_mut<'a>(ch: &'a mut Character, weapon_guid: &str) -> &'a mut Element {
 }
 
 /// Guids of every gear loaded in some clip.
+/// Whether the gear `guid` is loaded in a weapon's clip.
+pub fn is_loaded(ch: &Character, guid: &str) -> bool {
+    loaded_ids(&ch.doc).iter().any(|l| l.eq_ignore_ascii_case(guid))
+}
+
 fn loaded_ids(doc: &Element) -> Vec<String> {
     crate::items::edit::scoped(doc, "ammo::loaded_ids", || {
         let mut clips = Vec::new();
