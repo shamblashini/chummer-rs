@@ -469,7 +469,7 @@ pub fn gear_guids(ch: &Character) -> std::collections::HashSet<String> {
     let mut stack: Vec<&Element> = GEAR_LISTS.iter().flat_map(|(c, i, _)| ch.items(c, i)).collect();
     while let Some(e) = stack.pop() {
         for list in CHILD_LISTS {
-            stack.extend(e.child(list).into_iter().flat_map(Element::elements));
+            stack.extend(e.children_named(list).flat_map(Element::elements));
         }
         out.insert(e.get("guid"));
     }
@@ -485,8 +485,10 @@ const GEAR_LISTS: [(&str, &str, Area); 5] = [
     ("vehicles", "vehicle", Area::Vehicles),
 ];
 
-/// Child lists that hold sub-items with their own availability.
-const CHILD_LISTS: [&str; 7] = ["children", "gears", "armormods", "accessories", "mods", "cyberwares", "weapons"];
+/// Child lists that hold sub-items with their own availability: a
+/// vehicle's weapon mounts (with the weapons in them) and a weapon's
+/// underbarrel weapons (one `<underbarrel>` per weapon) included.
+const CHILD_LISTS: [&str; 9] = ["children", "gears", "armormods", "accessories", "mods", "cyberwares", "weapons", "weaponmounts", "underbarrel"];
 
 fn included(e: &Element) -> bool {
     e.get_bool("includedinparent").unwrap_or(false) || e.get_bool("included").unwrap_or(false)
@@ -519,7 +521,7 @@ fn total_avail(ch: &Character, store: Option<&DataStore>, e: &Element) -> Option
         return Some(a);
     }
     for list in CHILD_LISTS {
-        for c in e.child(list).into_iter().flat_map(Element::elements) {
+        for c in e.children_named(list).flat_map(Element::elements) {
             if included(c) {
                 continue;
             }
@@ -564,7 +566,7 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
     }
     while let Some((e, area, top)) = stack.pop() {
         for list in CHILD_LISTS {
-            for c in e.child(list).into_iter().flat_map(Element::elements) {
+            for c in e.children_named(list).flat_map(Element::elements) {
                 stack.push((c, area, false));
             }
         }

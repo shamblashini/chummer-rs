@@ -321,3 +321,48 @@ fn restricted_gear_is_used_up() {
     let list = issues_of(&engine, &ch);
     assert!(find(&list, IssueKind::RestrictedGearUsed).is_some());
 }
+
+/// Weapons in a vehicle's weapon mount and underbarrel weapons are gear
+/// too: their availability counts, once each, against the limit and
+/// against Restricted Gear.
+#[test]
+fn availability_counts_in_weapon_mounts_and_underbarrels() {
+    use chummer_core::command::{self, Command, Envelope, RecordRef};
+    use chummer_core::items::Purchase;
+    let engine = Engine::load().unwrap();
+    let mut ch = new_char(&engine, STANDARD, "Human", ['D', 'E', 'A', 'B', 'C'], "Mundane");
+    let mut seed = 10;
+    let mut buy = |ch: &mut Character, tag: &str, name: &str, parent: Option<&str>| -> String {
+        let before = issues::gear_guids(ch);
+        let p = Purchase { qty: 1.0, cost_multiplier: 1.0, parent: parent.map(str::to_owned), ..Default::default() };
+        let cmd = Command::AddItem { tag: tag.into(), record: RecordRef { id: String::new(), name: name.into() }, purchase: p };
+        seed += 1;
+        command::apply(ch, &engine, &Envelope::new(cmd, seed, 0, "")).unwrap_or_else(|e| panic!("{name}: {}", e.reason));
+        let named = |g: &String| chummer_core::items::edit::find(ch, g).is_some_and(|e| e.name == tag && e.get("name") == name);
+        issues::gear_guids(ch).into_iter().find(|g| !before.contains(g) && named(g)).unwrap()
+    };
+    let car = buy(&mut ch, "vehicle", "Ford Americar (Sedan)", None);
+    command::apply(&mut ch, &engine, &Envelope::new(Command::AddWeaponMount { vehicle: car.clone(), size: "Standard [SR5]".into() }, 1, 0, "")).unwrap();
+    let mount = ch.items("vehicles", "vehicle")[0].child("weaponmounts").unwrap().elements().next().unwrap().get("guid");
+    // Availability 14F, in the mount.
+    let rifle = buy(&mut ch, "weapon", "Yamaha Raiden", Some(&mount));
+    // An underbarrel weapon (availability 16F).
+    let ak = buy(&mut ch, "weapon", "AK-97", None);
+    let laser = buy(&mut ch, "weapon", "Underbarrel Laser", Some(&ak));
+    // And one on its own, for comparison.
+    buy(&mut ch, "weapon", "Yamaha Raiden", None);
+    let over: Vec<String> = issues_of(&engine, &ch).into_iter().filter(|i| i.kind == IssueKind::AvailabilityTooHigh).filter_map(|i| i.item).collect();
+    for g in [&rifle, &laser] {
+        assert_eq!(over.iter().filter(|o| *o == g).count(), 1, "{g} flagged once: {over:?}");
+    }
+    assert!(!over.contains(&mount) && !over.contains(&car), "the mount and car are within the limit");
+
+    // Restricted Gear covers one of them; the others stay errors.
+    let store = engine.store_for_character(&ch);
+    let doc = store.doc("qualities.xml").unwrap();
+    let rec = chummer_core::data::records(&doc, "qualities", "quality").into_iter().find(|q| q.name() == "Restricted Gear").unwrap();
+    chummer_core::chargen::add_quality(&mut ch, &store, rec, None);
+    let list = issues_of(&engine, &ch);
+    assert_eq!(list.iter().filter(|i| i.kind == IssueKind::RestrictedGearUsed).count(), 1, "{list:?}");
+    assert_eq!(list.iter().filter(|i| i.kind == IssueKind::AvailabilityTooHigh).count(), over.len() - 1);
+}
