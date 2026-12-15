@@ -803,3 +803,39 @@ fn an_adept_power_is_not_set_above_its_maximum_level() {
     assert_eq!(level(&ch), was);
     assert_eq!(e.sheet(&ch).initiative_dice, dice);
 }
+
+// ---------------------------------------------------------------------------
+// Spells
+// ---------------------------------------------------------------------------
+
+fn add_spell(ch: &mut Character, e: &Engine, name: &str) -> Result<String, String> {
+    run(ch, e, Command::AddSpell { record: RecordRef { id: String::new(), name: name.into() }, answer: None, options: Default::default() })
+}
+
+fn spell_issue(e: &Engine, ch: &Character) -> Option<String> {
+    use chummer_core::chargen::{self, issues};
+    let rules = e.rules_for(ch);
+    let store = e.store_for_character(ch);
+    let sheet = chummer_core::calc::compute(ch, &rules, Some(&store), Some(&e.catalog));
+    let lib = e.settings();
+    let settings = lib.resolve(&ch.field("settings")).unwrap();
+    let b = chargen::budget_with(ch, &sheet, &rules, settings, Some(&store));
+    issues::issues(ch, &b, &sheet, settings, Some(&store)).into_iter().find(|i| i.kind == issues::IssueKind::TooManySpells).map(|i| i.message())
+}
+
+#[test]
+fn while_creating_spells_stop_at_twice_the_spellcasting_rating() {
+    let e = engine();
+    let mut ch = creating(&e, "Magician", ['D', 'A', 'B', 'C', 'E']);
+    let sc = e.sheet(&ch).skills.iter().find(|s| s.name == "Spellcasting").unwrap().guid.clone();
+    run(&mut ch, &e, Command::SetSkillBase { skill: sc.clone(), value: 1 }).unwrap();
+    // Spellcasting 1: two spells.
+    add_spell(&mut ch, &e, "Manabolt").unwrap();
+    add_spell(&mut ch, &e, "Heal").unwrap();
+    assert!(add_spell(&mut ch, &e, "Stunbolt").is_err());
+    assert_eq!(ch.items("spells", "spell").len(), 2);
+    assert_eq!(spell_issue(&e, &ch), None, "at the limit is fine");
+    // The rating lowered afterwards: over the limit, an issue.
+    run(&mut ch, &e, Command::SetSkillBase { skill: sc, value: 0 }).unwrap();
+    assert_eq!(spell_issue(&e, &ch).as_deref(), Some("2 spells, rituals or alchemical preparations, only 0 allowed"));
+}

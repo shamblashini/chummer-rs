@@ -49,6 +49,9 @@ fn field_name(key: &str) -> Result<(), Rejected> {
     }
 }
 
+/// Chummer's `Message_SpellLimit`, when a spell is added past the creation limit.
+const SPELL_LIMIT: &str = "You cannot have more spells, rituals or alchemical preparations than twice your MAG score. Ref: Page 69, SR5 Core.";
+
 /// The character fields `SetField` may set, the ones the GUI edits: the
 /// personal details and long texts (`INFO_FIELDS`, `TEXT_FIELDS`; not the
 /// metatype, which `ChangeMetatype` changes), the reputation values, the
@@ -583,6 +586,9 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
 
         // ----- magic -----
         AddSpell { record, answer, options } => {
+            if !ch.created && crate::gm::custom_spell::creation_limit_reached(ch, &engine.sheet(ch)) {
+                return Err(Rejected::new(SPELL_LIMIT));
+            }
             let name = with_record(store, "spells.xml", "spells", "spell", record, |rec| {
                 let name = rec.name();
                 if ch.created {
@@ -596,7 +602,7 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         }
         AddCustomSpell { design } => {
             if !ch.created && crate::gm::custom_spell::creation_limit_reached(ch, &engine.sheet(ch)) {
-                return Err(Rejected::new("You cannot have more spells, rituals or alchemical preparations than twice your MAG score. Ref: Page 69, SR5 Core."));
+                return Err(Rejected::new(SPELL_LIMIT));
             }
             crate::gm::custom_spell::add(ch, engine, design).map_err(reject)?;
             changed()

@@ -434,12 +434,17 @@ pub fn element(d: &SpellDesign, guid: &str) -> Element {
 /// Spellcasting and Ritual Spellcasting (plus `SpellLimit`) spells, unless
 /// the character ignores rules.
 pub fn creation_limit_reached(ch: &Character, sheet: &crate::calc::Sheet) -> bool {
+    creation_limit(ch, sheet).is_some_and(|limit| ch.items("spells", "spell").len() as i32 >= limit)
+}
+
+/// The most spells a character may have while creating (see
+/// [`creation_limit_reached`]); `None` when it ignores the rules.
+pub fn creation_limit(ch: &Character, sheet: &crate::calc::Sheet) -> Option<i32> {
     if ch.flag("ignorerules") {
-        return false;
+        return None;
     }
     let rating = |name: &str| sheet.skills.iter().find(|s| s.name == name).map_or(0, |s| s.rating);
-    let limit = 2 * rating("Spellcasting").max(rating("Ritual Spellcasting")) + ch.improvements.val_int("SpellLimit", None);
-    ch.items("spells", "spell").len() as i32 >= limit
+    Some(2 * rating("Spellcasting").max(rating("Ritual Spellcasting")) + ch.improvements.val_int("SpellLimit", None))
 }
 
 /// Add the designed spell. In career mode it is paid like any learned

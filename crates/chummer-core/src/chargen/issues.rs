@@ -121,6 +121,8 @@ pub enum IssueKind {
     PowerPointsOver,
     PowerPointsLeft,
     FreeSpellsLeft,
+    /// More spells than the creation limit (`creation_limit`).
+    TooManySpells,
     NoTradition,
     NoStream,
     EssenceTooLow,
@@ -168,6 +170,7 @@ impl IssueKind {
             PowerPointsOver => "{0} over your Adept Power Point maximum ({1})",
             PowerPointsLeft => "{0} Power Points left to spend",
             FreeSpellsLeft => "{0} free spells left to choose",
+            TooManySpells => "{0} spells, rituals or alchemical preparations, only {1} allowed",
             NoTradition => "No Magic Tradition has been selected",
             NoStream => "No Technomancer Stream has been selected",
             EssenceTooLow => "{0} over the Essence limit",
@@ -185,13 +188,13 @@ impl IssueKind {
         }
     }
 
-    pub const ALL: [IssueKind; 37] = {
+    pub const ALL: [IssueKind; 38] = {
         use IssueKind::*;
         [
             AttributePointsOver, AttributePointsLeft, SpecialPointsOver, SpecialPointsLeft, TooManyAttributesAtMax, SkillPointsOver, SkillPointsLeft,
             SkillGroupPointsOver, SkillGroupPointsLeft, KnowledgePointsLeft, MultipleSpecializations, TooManyNativeLanguages, NativeLanguagesLeft,
             KarmaOver, KarmaCarryOver, NuyenOver, NuyenCarryOver, PositiveQualityLimit, NegativeQualityLimit, MentorPending, PowerPointsOver,
-            PowerPointsLeft, FreeSpellsLeft, NoTradition, NoStream, EssenceTooLow, MartialArtsCount, TechniquesCount, HighContact,
+            PowerPointsLeft, FreeSpellsLeft, TooManySpells, NoTradition, NoStream, EssenceTooLow, MartialArtsCount, TechniquesCount, HighContact,
             ContactPointsLeft, AvailabilityTooHigh, RestrictedGearUsed, AvailabilityAllowed, BannedGrade, OverCapacity, NoMetatype, NoAlias,
         ]
     };
@@ -350,6 +353,12 @@ pub fn issues(ch: &Character, b: &Budget, sheet: &Sheet, settings: &CharacterSet
     if free_left > 0 {
         let area = if ch.is_technomancer() && !ch.is_magician() { Area::ComplexForms } else { Area::Spells };
         out.push(Issue::new(Warning, FreeSpellsLeft, area, vec![n(free_left)]));
+    }
+    // At most twice the spellcasting rating (`tsCreateSpell_Click` and the
+    // spell selection refuse more; this catches a rating lowered later).
+    let spells = ch.items("spells", "spell").len() as i32;
+    if let Some(limit) = crate::gm::custom_spell::creation_limit(ch, sheet).filter(|l| spells > *l) {
+        out.push(Issue::new(Error, TooManySpells, Area::Spells, vec![n(spells), n(limit)]));
     }
     // Files from before 5.190 keep the tradition's name as the element text.
     let tradition = ch.doc.child("tradition").map(|t| if t.child("name").is_some() { t.get("name") } else { t.text() }).unwrap_or_default();
