@@ -19,7 +19,7 @@ mod karma;
 pub mod guide;
 pub mod rebuild;
 pub mod issues;
-pub use karma::{connection_maximum, karma_breakdown};
+pub use karma::{connection_maximum, karma_breakdown, quality_contributes_to_bp};
 
 /// Version written as `<appversion>`. Chummer5a uses it to choose load
 /// fix-ups, so it must be a real Chummer version, not ours.

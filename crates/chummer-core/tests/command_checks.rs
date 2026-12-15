@@ -217,3 +217,35 @@ fn a_quality_purchase_cannot_be_undone_after_the_quality_was_removed() {
     assert_eq!(ch.karma, after_removal);
     assert!(ch.karma <= karma);
 }
+
+// ---------------------------------------------------------------------------
+// Qualities
+// ---------------------------------------------------------------------------
+
+fn add_quality(ch: &mut Character, e: &Engine, name: &str, free: bool) -> String {
+    run(ch, e, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: name.into() }, purchase: Purchase { free, ..one() } }).unwrap();
+    ch.items("qualities", "quality").iter().find(|q| q.get("name") == name).map(|q| q.get("guid")).unwrap()
+}
+
+#[test]
+fn removing_a_quality_added_free_refunds_no_karma() {
+    let e = engine();
+    let mut ch = career(&e);
+    let karma = ch.karma;
+    // Latent Dracomorphosis refunds its karma when removed.
+    let q = add_quality(&mut ch, &e, "Latent Dracomorphosis", true);
+    assert_eq!(ch.karma, karma);
+    run(&mut ch, &e, Command::RemoveItem { container: "qualities".into(), guid: q }).unwrap();
+    assert_eq!(ch.karma, karma, "the free quality was refunded");
+}
+
+#[test]
+fn removing_a_paid_quality_that_refunds_gives_its_karma_back() {
+    let e = engine();
+    let mut ch = career(&e);
+    let karma = ch.karma;
+    let q = add_quality(&mut ch, &e, "Latent Dracomorphosis", false);
+    assert!(ch.karma < karma);
+    run(&mut ch, &e, Command::RemoveItem { container: "qualities".into(), guid: q }).unwrap();
+    assert_eq!(ch.karma, karma);
+}

@@ -558,7 +558,10 @@ pub fn remove_quality(ch: &mut Character, engine: &Engine, quality_guid: &str) -
         }
         require_karma(ch, cost)?;
         Some(book_karma(ch, -cost, format!("Removed Negative Quality {name}"), undo))
-    } else if refunds_on_remove(engine, &q) {
+    } else if refunds_on_remove(engine, &q) && chargen::quality_contributes_to_bp(ch, &q) {
+        // Only karma that was paid comes back: a quality added free
+        // (`contributetobp` False, granted by the metatype, a free
+        // mentor...) refunds nothing.
         let mut refund = bp * cr.rules.karma_quality;
         if !cr.dont_double_quality_purchases && double {
             refund *= 2;
