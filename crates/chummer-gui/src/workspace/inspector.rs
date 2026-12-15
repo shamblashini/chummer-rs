@@ -108,8 +108,7 @@ impl WsItemEditor {
             ui.add(egui::Label::new(RichText::new(e.get("name")).font(widgets::bold(14.0)).color(ws.text)).wrap());
             if let Some(r) = SourceRef::of(&e) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let tip = if pdfs.is_linked(&r.book) { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-                    if widgets::button(ui, Some(icons::BOOK_OPEN), &r.to_string(), Look::Ghost, 22.0).on_hover_text(tip).clicked() {
+                    if let Some(r) = crate::knowledge_ui::book_button(ui, pdfs, lang, &r, &crate::knowledge_ui::Find::item(&e), 22.0) {
                         pdf_ui::open(pdfs, &r, status);
                     }
                 });

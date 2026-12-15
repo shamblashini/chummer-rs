@@ -1,0 +1,734 @@
+//! The knowledge base in the app: book links that show an item's entry,
+//! the Knowledge window (search, read, edit with "show changes", import
+//! from the user's PDFs) and its palette entries.
+//!
+//! There are two kinds of knowledge base: the user's own (on this
+//! computer, editable: a GM's house rules) and those a campaign's GM sent
+//! (read-only here). Both are searched; the own one is opened when it
+//! exists, and made the first time something is written to it.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use chummer_core::engine::Engine;
+use chummer_core::knowledge::{self, import, Change, Edit, Entry, Hit, Kind, Store, View};
+use chummer_core::lang::Language;
+use chummer_core::sources::{SourceRef, SourcebookLibrary};
+use eframe::egui::{self, RichText};
+
+use crate::workspace::widgets::{self, Look};
+use crate::workspace::{dialog, icons};
+
+// ---------------------------------------------------------------------------
+// Shared state
+// ---------------------------------------------------------------------------
+
+/// What a book link is a link to: a data record, or a saved item by its
+/// name (no record id at hand), or just the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Find {
+    pub file: String,
+    pub record: String,
+    pub name: String,
+}
+
+impl Find {
+    pub fn record(file: &str, record: &str, name: &str) -> Find {
+        Find { file: file.to_owned(), record: record.to_owned(), name: name.to_owned() }
+    }
+
+    pub fn named(name: &str) -> Find {
+        Find { name: name.to_owned(), ..Default::default() }
+    }
+
+    /// A saved item (its data record by `sourceid` when it has one).
+    pub fn item(el: &chummer_core::xml::Element) -> Find {
+        Find { file: String::new(), record: el.get("sourceid"), name: el.get("name") }
+    }
+}
+
+/// An entry and where it is from.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub view: View,
+    /// From the user's own knowledge base (editable), not a campaign's.
+    pub own: bool,
+}
+
+/// Asked from a popup or the palette; the app opens the window for it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Show(String),
+    Edit(String),
+    NewRule,
+    /// Write the entry of an item that has none: (what, its page).
+    NewItem(Find, Option<SourceRef>),
+    Open,
+}
+
+#[derive(Default)]
+struct Shared {
+    own: Option<Store>,
+    /// The own base was looked for (it may not exist yet).
+    tried: bool,
+    /// Knowledge bases campaigns sent, by campaign.
+    campaigns: Vec<(String, Store)>,
+    cache: HashMap<(Find, String, i32), Option<Found>>,
+    request: Option<Request>,
+    error: Option<String>,
+    /// Bumped on every change (windows refresh their lists).
+    generation: u64,
+}
+
+fn shared() -> MutexGuard<'static, Shared> {
+    static S: OnceLock<Mutex<Shared>> = OnceLock::new();
+    let mut g = S.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if !g.tried {
+        g.tried = true;
+        // Only an existing base is opened: looking does not make one.
+        if let Some(p) = knowledge::default_path().filter(|p| p.is_file()) {
+            match Store::open(&p) {
+                Ok(s) => g.own = Some(s),
+                Err(e) => g.error = Some(e.to_string()),
+            }
+        }
+    }
+    g
+}
+
+impl Shared {
+    fn changed(&mut self) {
+        self.cache.clear();
+        self.generation += 1;
+    }
+
+    /// The own base, made when missing.
+    fn own_mut(&mut self) -> Result<&mut Store, String> {
+        if self.own.is_none() {
+            let path = knowledge::default_path().ok_or("no folder for the knowledge base")?;
+            self.own = Some(Store::open(&path).map_err(|e| e.to_string())?);
+        }
+        Ok(self.own.as_mut().expect("just opened"))
+    }
+
+    fn stores(&self) -> impl Iterator<Item = (&Store, bool)> {
+        self.own.iter().map(|s| (s, true)).chain(self.campaigns.iter().map(|(_, s)| (s, false)))
+    }
+
+    fn get(&self, key: &str) -> Option<Found> {
+        self.stores().find_map(|(s, own)| s.get(key).map(|view| Found { view, own }))
+    }
+}
+
+/// The entry a book link shows, if there is one.
+pub fn lookup(r: &SourceRef, f: &Find) -> Option<Found> {
+    let mut g = shared();
+    let k = (f.clone(), r.book.clone(), r.page);
+    if let Some(hit) = g.cache.get(&k) {
+        return hit.clone();
+    }
+    let hit = g.stores().find_map(|(s, own)| s.find(&f.file, &f.record, &f.name, &r.book, r.page).map(|view| Found { view, own }));
+    g.cache.insert(k, hit.clone());
+    hit
+}
+
+pub fn get(key: &str) -> Option<Found> {
+    shared().get(key)
+}
+
+/// Full-text search over every knowledge base; `true` for the own one.
+pub fn search(text: &str, limit: usize) -> Vec<(Hit, bool)> {
+    let g = shared();
+    let mut out: Vec<(Hit, bool)> = Vec::new();
+    for (s, own) in g.stores() {
+        for h in s.search(text, limit) {
+            if !out.iter().any(|(o, _)| o.key == h.key) {
+                out.push((h, own));
+            }
+        }
+    }
+    out.truncate(limit);
+    out
+}
+
+/// Ask the app to open the Knowledge window for `r`.
+pub fn request(r: Request) {
+    shared().request = Some(r);
+}
+
+pub fn take_request() -> Option<Request> {
+    shared().request.take()
+}
+
+pub fn generation() -> u64 {
+    shared().generation
+}
+
+/// Number of entries in the own base and in the campaigns' bases.
+pub fn counts() -> (usize, usize) {
+    let g = shared();
+    (g.own.as_ref().map_or(0, Store::len), g.campaigns.iter().map(|(_, s)| s.len()).sum())
+}
+
+/// Change the own knowledge base (made when missing).
+pub fn with_own<R>(f: impl FnOnce(&mut Store) -> R) -> Result<R, String> {
+    let mut g = shared();
+    let r = f(g.own_mut()?);
+    g.changed();
+    Ok(r)
+}
+
+/// Put in (or replace) the knowledge base a campaign sent.
+#[expect(dead_code, reason = "campaign sync puts it in")]
+pub fn set_campaign(campaign: &str, views: &[View]) -> Result<(), String> {
+    let mut store = Store::memory().map_err(|e| e.to_string())?;
+    store.replace_all(views).map_err(|e| e.to_string())?;
+    let mut g = shared();
+    g.campaigns.retain(|(c, _)| c != campaign);
+    if !views.is_empty() {
+        g.campaigns.push((campaign.to_owned(), store));
+    }
+    g.changed();
+    Ok(())
+}
+
+/// Every entry of the own base (to send to a campaign).
+#[expect(dead_code, reason = "campaign sync sends it")]
+pub fn own_entries() -> Vec<View> {
+    shared().own.as_ref().map(Store::all).unwrap_or_default()
+}
+
+/// Entries by title for the window's list (no search typed).
+fn all_titles(limit: usize) -> Vec<(Hit, bool)> {
+    let g = shared();
+    let mut out: Vec<(Hit, bool)> = Vec::new();
+    for (s, own) in g.stores() {
+        for v in s.all() {
+            if out.iter().any(|(h, _)| h.key == v.entry.key) {
+                continue;
+            }
+            out.push((Hit { key: v.entry.key.clone(), kind: v.entry.kind, title: v.title().to_owned(), book: v.entry.book.clone(), page: v.entry.page, snippet: String::new() }, own));
+        }
+    }
+    out.sort_by_cached_key(|(h, _)| h.title.to_lowercase());
+    out.truncate(limit);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Book links
+// ---------------------------------------------------------------------------
+
+/// A book link ("📖 SR5 p. 143"). With an entry for it, a click shows the
+/// entry, with the PDF one more click away; without, a click opens the
+/// PDF, and the GM can write the entry from its menu. Returns the page to
+/// open in the PDF viewer, when asked.
+pub fn book_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, r: &SourceRef, find: &Find, height: f32) -> Option<SourceRef> {
+    let linked = pdfs.is_linked(&r.book);
+    let found = lookup(r, find);
+    let glyph = if found.is_some() { icons::BOOK_BOOKMARK } else if linked { icons::BOOK_OPEN } else { icons::BOOK };
+    let mut open = None;
+    match found {
+        Some(f) => {
+            let resp = widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, height).on_hover_text(lang.tr("Read the entry"));
+            egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                if entry_card(ui, lang, &f, linked) == Some(CardAction::Pdf) {
+                    open = Some(r.clone());
+                    ui.close();
+                }
+            });
+        }
+        None => {
+            let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
+            let resp = widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, height).on_hover_text(hover);
+            if resp.clicked() {
+                open = Some(r.clone());
+            }
+            resp.context_menu(|ui| {
+                if ui.button(lang.tr("Open the sourcebook at this page")).clicked() {
+                    open = Some(r.clone());
+                    ui.close();
+                }
+                if ui.button(lang.tr("Write the definition…")).clicked() {
+                    request(Request::NewItem(find.clone(), Some(r.clone())));
+                    ui.close();
+                }
+            });
+        }
+    }
+    open
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CardAction {
+    Pdf,
+}
+
+/// An entry in a popup: title, text, and what can be done with it.
+fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Option<CardAction> {
+    let ws = crate::theme::ws(ui);
+    let mut act = None;
+    ui.set_max_width(440.0);
+    ui.label(RichText::new(f.view.title()).font(widgets::bold(14.0)).color(ws.text));
+    ui.label(RichText::new(source_line(lang, &f.view, f.own)).size(11.0).color(ws.muted));
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical().id_salt("kb_card").max_height(340.0).show(ui, |ui| {
+        ui.add(egui::Label::new(RichText::new(f.view.text()).size(12.5).color(ws.text)).wrap().selectable(true));
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if linked && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
+            act = Some(CardAction::Pdf);
+        }
+        if f.own && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Ghost, 24.0).clicked() {
+            request(Request::Edit(f.view.entry.key.clone()));
+            ui.close();
+        }
+        if widgets::button(ui, Some(icons::BOOKS), &lang.tr("Knowledge base"), Look::Ghost, 24.0).clicked() {
+            request(Request::Show(f.view.entry.key.clone()));
+            ui.close();
+        }
+    });
+    act
+}
+
+/// "Rule · SR5 p. 170 · house rule" under an entry's title.
+fn source_line(lang: &Language, v: &View, own: bool) -> String {
+    let mut parts = vec![lang.tr(if v.entry.kind == Kind::Rule { "Rule" } else { "Item" })];
+    if let Some(s) = v.entry.source() {
+        parts.push(s.to_string());
+    }
+    if !v.tags().is_empty() {
+        parts.push(v.tags().join(", "));
+    }
+    if v.changed() {
+        parts.push(lang.tr("changed by the GM"));
+    } else if v.written() {
+        parts.push(lang.tr("written by the GM"));
+    }
+    if !own {
+        parts.push(lang.tr("from the campaign"));
+    }
+    parts.join(" · ")
+}
+
+// ---------------------------------------------------------------------------
+// Palette
+// ---------------------------------------------------------------------------
+
+/// Palette entries for `query`: matching entries, and for the own ones
+/// "Edit definition".
+pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::palette::Entry> {
+    use crate::workspace::palette::{Entry as PEntry, Kind as PKind, Target};
+    if query.trim().chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (h, own) in search(query, 12) {
+        let where_ = match SourceRef::new(&h.book, &h.page.to_string()) {
+            Some(s) => format!("{} · {s}", lang.tr("Definition")),
+            None => lang.tr("Definition"),
+        };
+        out.push(PEntry { kind: PKind::Knowledge, icon: icons::BOOK_BOOKMARK, title: h.title.clone(), detail: format!("{where_} · {}", h.snippet), hint: String::new(), keywords: String::new(), enabled: true, target: Target::Knowledge(h.key.clone()) });
+        if own {
+            out.push(PEntry {
+                kind: PKind::Knowledge,
+                icon: icons::PENCIL_SIMPLE,
+                title: lang.tr_fmt("Edit definition: {0}", &[&h.title]),
+                detail: where_,
+                hint: String::new(),
+                keywords: h.title.clone(),
+                enabled: true,
+                target: Target::EditKnowledge(h.key.clone()),
+            });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The Knowledge window
+// ---------------------------------------------------------------------------
+
+/// The editor's fields.
+#[derive(Debug, Clone, Default)]
+struct Draft {
+    /// The entry edited; `None` for a new one (`new` says what).
+    key: Option<String>,
+    new: Option<Entry>,
+    title: String,
+    tags: String,
+    text: String,
+    book: String,
+    page: String,
+}
+
+/// An import running in the background.
+struct Running {
+    done: Arc<AtomicUsize>,
+    total: Arc<AtomicUsize>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// What an import found.
+pub struct ImportReport {
+    pub found: usize,
+    pub added: usize,
+    pub missing: usize,
+    pub error: Option<String>,
+}
+
+const IMPORT_JOB: &str = "knowledge-import";
+
+#[derive(Default)]
+pub struct KnowledgeWindow {
+    search: String,
+    selected: Option<String>,
+    draft: Option<Draft>,
+    show_changes: bool,
+    /// Asking before a delete or a revert: the entry's key.
+    confirm: Option<(String, bool)>,
+    message: Option<(String, bool)>,
+    list: Vec<(Hit, bool)>,
+    /// (search, generation) the list is for.
+    list_for: Option<(String, u64)>,
+    running: Option<Running>,
+}
+
+impl KnowledgeWindow {
+    /// Act on a request from a popup or the palette.
+    pub fn handle(&mut self, r: Request) {
+        match r {
+            Request::Open => {}
+            Request::Show(k) => {
+                self.selected = Some(k);
+                self.draft = None;
+            }
+            Request::Edit(k) => {
+                self.selected = Some(k.clone());
+                self.start_edit(&k);
+            }
+            Request::NewRule => {
+                let id = knowledge::new_rule_id();
+                let e = Entry { key: knowledge::rule_key(&id), kind: Kind::Rule, file: String::new(), record: String::new(), title: String::new(), tags: Vec::new(), book: String::new(), page: 0, original: None };
+                self.draft = Some(Draft { new: Some(e), ..Default::default() });
+            }
+            Request::NewItem(f, src) => {
+                let record = if f.record.is_empty() { format!("name:{}", f.name.to_lowercase()) } else { f.record.clone() };
+                let e = Entry {
+                    key: knowledge::item_key(&f.file, &record),
+                    kind: Kind::Item,
+                    file: f.file.clone(),
+                    record: f.record.clone(),
+                    title: f.name.clone(),
+                    tags: Vec::new(),
+                    book: src.as_ref().map(|s| s.book.clone()).unwrap_or_default(),
+                    page: src.as_ref().map_or(0, |s| s.page),
+                    original: None,
+                };
+                let (book, page) = (e.book.clone(), if e.page > 0 { e.page.to_string() } else { String::new() });
+                self.draft = Some(Draft { new: Some(e), title: f.name.clone(), book, page, ..Default::default() });
+            }
+        }
+    }
+
+    fn start_edit(&mut self, key: &str) {
+        if let Some(f) = get(key).filter(|f| f.own) {
+            let v = &f.view;
+            self.draft = Some(Draft {
+                key: Some(key.to_owned()),
+                new: None,
+                title: v.title().to_owned(),
+                tags: v.tags().join(", "),
+                text: v.text().to_owned(),
+                book: v.entry.book.clone(),
+                page: if v.entry.page > 0 { v.entry.page.to_string() } else { String::new() },
+            });
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary) -> Option<SourceRef> {
+        self.poll(lang);
+        let mut open_pdf = None;
+        let ws = crate::theme::ws(ui);
+        ui.horizontal(|ui| {
+            dialog::search(ui, &mut self.search, &lang.tr("Search definitions and rules"), 300.0);
+            if widgets::button(ui, Some(icons::PLUS), &lang.tr("New rule entry"), Look::Secondary, 26.0).clicked() {
+                self.handle(Request::NewRule);
+            }
+            match &self.running {
+                Some(r) => {
+                    let (d, t) = (r.done.load(Ordering::Relaxed), r.total.load(Ordering::Relaxed));
+                    ui.label(RichText::new(lang.tr_fmt("Importing… {0} of {1}", &[&d, &t])).color(ws.muted));
+                    if widgets::button(ui, Some(icons::X), &lang.tr("Stop"), Look::Ghost, 26.0).clicked() {
+                        r.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                None => {
+                    let tip = lang.tr("Read the entries of the game data's items from your own linked sourcebook PDFs. They stay on this computer (and go only to your campaigns' players).");
+                    if widgets::button(ui, Some(icons::DOWNLOAD_SIMPLE), &lang.tr("Import from your PDFs"), Look::Ghost, 26.0).on_hover_text(tip).clicked() {
+                        self.start_import(ui.ctx(), lang, engine, pdfs);
+                    }
+                }
+            }
+        });
+        if let Some((m, err)) = &self.message {
+            ui.label(RichText::new(m).size(12.0).color(if *err { ws.error } else { ws.muted }));
+        }
+        let (own, theirs) = counts();
+        let yours = widgets::count(lang, own as i64, "{0} entry of yours", "{0} entries of yours");
+        let theirs = widgets::count(lang, theirs as i64, "{0} from a campaign", "{0} from campaigns");
+        ui.label(RichText::new(format!("{yours} · {theirs}")).size(11.5).color(ws.muted));
+        dialog::rule(ui);
+
+        // The list (search hits, or everything by title) and the entry.
+        let gen = generation();
+        if self.list_for.as_ref() != Some(&(self.search.clone(), gen)) {
+            self.list = if self.search.trim().is_empty() { all_titles(500) } else { search(&self.search, 200) };
+            self.list_for = Some((self.search.clone(), gen));
+        }
+        let h = ui.available_height();
+        ui.columns(2, |cols| {
+            let list = dialog::list_frame(&cols[0]);
+            list.show(&mut cols[0], |ui| {
+                ui.set_min_height(h - 20.0);
+                if self.list.is_empty() {
+                    dialog::note(ui, if self.search.is_empty() { lang.tr("No entries yet. Import them from your PDFs, or write them.") } else { lang.tr("No matches") });
+                }
+                egui::ScrollArea::vertical().id_salt("kb_list").auto_shrink([false; 2]).show_rows(ui, 25.0, self.list.len(), |ui, range| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (hit, own) in &self.list[range] {
+                        let extra = match SourceRef::new(&hit.book, &hit.page.to_string()) {
+                            Some(s) if *own => s.to_string(),
+                            Some(s) => format!("{s} · {}", lang.tr("campaign")),
+                            None => String::new(),
+                        };
+                        if dialog::list_row(ui, self.selected.as_deref() == Some(hit.key.as_str()), &hit.title, &extra, false).clicked() {
+                            self.selected = Some(hit.key.clone());
+                            self.draft = None;
+                            self.show_changes = false;
+                        }
+                    }
+                });
+            });
+            let ui = &mut cols[1];
+            egui::ScrollArea::vertical().id_salt("kb_entry").auto_shrink([false; 2]).max_height(h - 10.0).show(ui, |ui| {
+                if self.draft.is_some() {
+                    self.editor(ui, lang);
+                } else if let Some(f) = self.selected.as_deref().and_then(get) {
+                    open_pdf = self.viewer(ui, lang, &f, pdfs);
+                } else {
+                    widgets::empty_state(ui, icons::BOOKS, &lang.tr("Nothing selected"), &lang.tr("Search on the left, or pick an entry."));
+                }
+            });
+        });
+        open_pdf
+    }
+
+    /// An entry: title, where it is from, the text (or the changes).
+    fn viewer(&mut self, ui: &mut egui::Ui, lang: &Language, f: &Found, pdfs: &SourcebookLibrary) -> Option<SourceRef> {
+        let ws = crate::theme::ws(ui);
+        let v = &f.view;
+        let mut open = None;
+        dialog::heading(ui, v.title());
+        ui.label(RichText::new(source_line(lang, v, f.own)).size(11.5).color(ws.muted));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(s) = v.entry.source().filter(|s| pdfs.is_linked(&s.book)) {
+                if widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
+                    open = Some(s);
+                }
+            }
+            if f.own && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Secondary, 24.0).clicked() {
+                self.start_edit(&v.entry.key);
+            }
+            if v.changed() {
+                widgets::check(ui, &mut self.show_changes, &lang.tr("Show changes"));
+                if f.own && widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Revert to the original"), Look::Ghost, 24.0).clicked() {
+                    self.confirm = Some((v.entry.key.clone(), false));
+                }
+            }
+            if f.own && v.written() && widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), Look::Danger, 24.0).clicked() {
+                self.confirm = Some((v.entry.key.clone(), true));
+            }
+        });
+        if let Some((key, delete)) = self.confirm.clone().filter(|(k, _)| *k == v.entry.key) {
+            ui.horizontal(|ui| {
+                let q = if delete { lang.tr("Delete this entry?") } else { lang.tr("Take back your changes and show the original?") };
+                dialog::warning(ui, q);
+                if dialog::button(ui, &lang.tr(if delete { "Delete" } else { "Revert" }), true).clicked() {
+                    let r = with_own(|s| if delete { s.delete(&key) } else { s.revert(&key) });
+                    self.report(r.and_then(|r| r.map_err(|e| e.to_string())));
+                    self.confirm = None;
+                    if delete {
+                        self.selected = None;
+                    }
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                    self.confirm = None;
+                }
+            });
+        }
+        dialog::rule(ui);
+        if self.show_changes && v.changed() {
+            changes(ui, v.entry.original.as_deref().unwrap_or_default(), v.text());
+        } else {
+            ui.add(egui::Label::new(RichText::new(v.text()).size(13.0).color(ws.text)).wrap().selectable(true));
+        }
+        open
+    }
+
+    /// The editor: title, tags, book and page (written entries), text.
+    fn editor(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        let ws = crate::theme::ws(ui);
+        let Some(d) = self.draft.as_mut() else { return };
+        let written = d.new.is_some() || d.key.as_deref().and_then(get).is_some_and(|f| f.view.written());
+        dialog::heading(ui, &lang.tr(if d.new.is_some() { "New entry" } else { "Edit definition" }));
+        if !written {
+            dialog::note(ui, lang.tr("The imported text stays as it is; your version is shown instead, and you can always go back to it."));
+        }
+        egui::Grid::new("kb_editor").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            dialog::label(ui, &lang.tr("Title"));
+            widgets::text_field(ui, &mut d.title, &lang.tr("Name of the rule or item"), 320.0);
+            ui.end_row();
+            dialog::label(ui, &lang.tr("Tags"));
+            widgets::text_field(ui, &mut d.tags, &lang.tr("e.g. matrix, house rule"), 320.0);
+            ui.end_row();
+            if written {
+                dialog::label(ui, &lang.tr("Book and page"));
+                ui.horizontal(|ui| {
+                    widgets::text_field(ui, &mut d.book, &lang.tr("Book"), 70.0);
+                    widgets::text_field(ui, &mut d.page, &lang.tr("page"), 60.0);
+                });
+                ui.end_row();
+            }
+        });
+        ui.add_space(4.0);
+        dialog::notes_area(ui, "kb_text", &mut d.text, 14, &lang.tr("The text"));
+        let mut save = false;
+        let mut cancel = false;
+        dialog::buttons(ui, |ui| {
+            save = dialog::button(ui, &lang.tr("Save"), true).clicked();
+            cancel = dialog::button(ui, &lang.tr("Cancel"), false).clicked();
+        });
+        if d.title.trim().is_empty() && save {
+            ui.label(RichText::new(lang.tr("Give the entry a title.")).color(ws.error));
+            return;
+        }
+        if cancel {
+            self.draft = None;
+            return;
+        }
+        if save {
+            let d = self.draft.take().expect("editing");
+            let edit = Edit { title: d.title.trim().to_owned(), tags: knowledge::parse_tags(&d.tags), text: d.text.trim().to_owned() };
+            let page: i32 = d.page.trim().parse().unwrap_or(0);
+            let r = with_own(|s| match (&d.new, &d.key) {
+                (Some(e), _) => {
+                    let mut e = e.clone();
+                    e.title = edit.title.clone();
+                    e.tags = edit.tags.clone();
+                    e.book = d.book.trim().to_owned();
+                    e.page = page;
+                    let key = e.key.clone();
+                    s.write(e, &edit).map(|_| key)
+                }
+                (None, Some(k)) => {
+                    let written = s.get(k).is_some_and(|v| v.written());
+                    s.set_edit(k, &edit).and_then(|_| if written { s.set_source(k, d.book.trim(), page) } else { Ok(()) }).map(|_| k.clone())
+                }
+                (None, None) => Ok(String::new()),
+            });
+            match r {
+                Ok(Ok(key)) => {
+                    self.selected = Some(key);
+                    self.message = Some((lang.tr("Saved."), false));
+                }
+                Ok(Err(e)) => self.message = Some((e.to_string(), true)),
+                Err(e) => self.message = Some((e, true)),
+            }
+        }
+    }
+
+    fn report(&mut self, r: Result<(), String>) {
+        if let Err(e) = r {
+            self.message = Some((e, true));
+        }
+    }
+
+    fn start_import(&mut self, ctx: &egui::Context, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary) {
+        if let Err(e) = import::available() {
+            self.message = Some((lang.tr(&e.to_string()), true));
+            return;
+        }
+        if pdfs.linked_count() == 0 {
+            self.message = Some((lang.tr(&import::ImportError::NoBooks.to_string()), true));
+            return;
+        }
+        let Some(path) = knowledge::default_path() else { return };
+        // Made now, so the import can write to it on its own connection.
+        if let Err(e) = with_own(|_| ()) {
+            self.message = Some((e, true));
+            return;
+        }
+        let r = Running { done: Arc::default(), total: Arc::default(), cancel: Arc::default() };
+        let (done, total, cancel) = (r.done.clone(), r.total.clone(), r.cancel.clone());
+        let (engine, pdfs) = (engine.clone(), pdfs.clone());
+        let started = crate::bg::spawn(ctx, IMPORT_JOB, lang.tr("Importing definitions…"), move || {
+            let targets: Vec<import::Target> = import::targets(&engine.store).into_iter().filter(|t| pdfs.is_linked(&t.source.book)).collect();
+            total.store(targets.len(), Ordering::Relaxed);
+            let results = import::run(&pdfs, &targets, |d, _| done.store(d, Ordering::Relaxed), &cancel);
+            let entries: Vec<Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e) = r { Some(e.clone()) } else { None }).collect();
+            let missing = results.iter().filter(|(_, r)| matches!(r, import::Got::NotFound | import::Got::Ambiguous)).count();
+            let added = Store::open(&path).and_then(|mut s| s.add_all(&entries));
+            match added {
+                Ok(added) => ImportReport { found: entries.len(), added, missing, error: None },
+                Err(e) => ImportReport { found: entries.len(), added: 0, missing, error: Some(e.to_string()) },
+            }
+        });
+        if started {
+            self.running = Some(r);
+            self.message = None;
+        }
+    }
+
+    fn poll(&mut self, lang: &Language) {
+        if self.running.is_none() {
+            return;
+        }
+        if let Some(rep) = crate::bg::take::<ImportReport>(IMPORT_JOB) {
+            let stopped = self.running.take().is_some_and(|r| r.cancel.load(Ordering::Relaxed));
+            // The import wrote on its own connection: read again.
+            let mut g = shared();
+            if let Some(p) = knowledge::default_path() {
+                g.own = Store::open(&p).ok();
+            }
+            g.changed();
+            drop(g);
+            self.message = Some(match rep.error {
+                Some(e) => (e, true),
+                None if stopped => (lang.tr("Import stopped."), false),
+                None => (lang.tr_fmt("Imported {0} entries ({1} new). {2} items have no entry of their own in the books (they are in tables, or named differently).", &[&rep.found, &rep.added, &rep.missing]), false),
+            });
+        }
+    }
+}
+
+/// The original and the edit, word by word: taken out struck through in
+/// the error colour, put in on the accent colour.
+fn changes(ui: &mut egui::Ui, old: &str, new: &str) {
+    let ws = crate::theme::ws(ui);
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(13.0);
+    for c in knowledge::diff(old, new) {
+        let (text, fmt) = match &c {
+            Change::Same(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.text, ..Default::default() }),
+            Change::Removed(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.error, strikethrough: egui::Stroke::new(1.0_f32, ws.error), ..Default::default() }),
+            Change::Added(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.text, background: ws.selection, underline: egui::Stroke::new(1.0_f32, ws.accent), ..Default::default() }),
+        };
+        job.append(text, 0.0, fmt);
+    }
+    job.wrap.max_width = ui.available_width();
+    ui.add(egui::Label::new(job).wrap().selectable(true));
+}

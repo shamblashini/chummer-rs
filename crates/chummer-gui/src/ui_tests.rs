@@ -3569,3 +3569,79 @@ fn workspace_palette_buys_records() {
     catalog_search(&mut h, i, "RCC");
     assert!(h.find_text("Essy Motors DroneMaster").is_some(), "{:?}", h.on_screen());
 }
+
+/// The knowledge base: the palette finds an entry by its text, the
+/// Knowledge window shows it, a GM's edit shows its changes and can be
+/// taken back, and the record's book link in the Master Index shows the
+/// entry in a popup. The entry's text is invented.
+#[test]
+fn knowledge_base_palette_window_and_book_link() {
+    use chummer_core::knowledge::{Edit, Entry};
+    use chummer_core::sources::SourceRef;
+    let mut h = Harness::new(ThemeKind::Dark);
+    let entry = Entry::item("weapons.xml", "971c711b-db32-4339-9203-865ef38f350e", "Ares Predator V", &SourceRef { book: "SR5".into(), page: 426 }, "A sturdy invented pistol that hums a tune when drawn.".into());
+    let key = entry.key.clone();
+    crate::knowledge_ui::with_own(|s| s.add(&entry).unwrap()).unwrap();
+
+    // Ctrl+K finds it by words of its text and shows it.
+    h.palette_pick("hums tune");
+    h.frames(3);
+    assert!(h.app.show_knowledge, "the palette opened the Knowledge window");
+    assert!(h.find_where(|t| t.contains("invented pistol that hums")).is_some(), "{:?}", h.on_screen());
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("knowledge-window");
+    }
+
+    // A GM's edit: the window shows it, "Show changes" marks it, Revert
+    // takes it back.
+    crate::knowledge_ui::with_own(|s| s.set_edit(&key, &Edit { title: "Ares Predator V".into(), tags: vec!["house rule".into()], text: "A sturdy invented pistol that sings a tune when drawn.".into() }).unwrap()).unwrap();
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("pistol that sings")).is_some(), "{:?}", h.on_screen());
+    h.click_text(&h.app.lang.tr("Show changes"));
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("hums") && t.contains("sings")).is_some(), "both words in the changes: {:?}", h.on_screen());
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("knowledge-changes");
+    }
+    h.click_text(&h.app.lang.tr("Revert to the original"));
+    h.frames(1);
+    h.click_text(&h.app.lang.tr("Revert"));
+    h.frames(2);
+    assert!(crate::knowledge_ui::get(&key).is_some_and(|f| f.view.edit.is_none()), "reverted");
+    h.app.show_knowledge = false;
+    h.frames(1);
+
+    // The record's book link in the Master Index shows the entry.
+    let kind = chummer_core::data::BROWSABLE.iter().position(|b| b.1 == "weapons.xml" && b.3 == "weapon").unwrap();
+    let doc = h.app.engine.store.doc("weapons.xml").unwrap();
+    let index = chummer_core::data::records(&doc, "weapons", "weapon").iter().position(|r| r.name() == "Ares Predator V").unwrap();
+    go_special(&mut h, Section::DataBrowser);
+    h.app.browser.show_record(&h.app.engine.store, kind, index);
+    h.frames(3);
+    assert!(h.find_where(|t| t.contains("invented pistol")).is_none(), "not shown before the click");
+    h.click_text("SR5 p. 426");
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("invented pistol that hums")).is_some(), "the popup shows the entry: {:?}", h.on_screen());
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("knowledge-popup");
+    }
+    egui::Popup::close_all(&h.ctx);
+
+    // The GM writes a rule entry; the palette finds it.
+    h.palette_pick(&h.app.lang.tr("New rule entry…"));
+    h.frames(2);
+    h.click_text(&h.app.lang.tr("Name of the rule or item"));
+    h.type_text("Sparkle Checks");
+    h.click_text(&h.app.lang.tr("The text"));
+    h.type_text("Roll two invented dice per sparkle.");
+    h.frames(1);
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("knowledge-editor");
+    }
+    h.click_text(&h.app.lang.tr("Save"));
+    h.frames(2);
+    let hits = crate::knowledge_ui::search("sparkle", 5);
+    assert_eq!(hits.len(), 1, "saved and found");
+    assert_eq!(hits[0].0.title, "Sparkle Checks");
+    assert!(h.find_where(|t| t.contains("invented dice per sparkle")).is_some(), "the new entry is shown: {:?}", h.on_screen());
+}

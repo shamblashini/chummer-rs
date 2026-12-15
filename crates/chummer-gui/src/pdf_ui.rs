@@ -13,14 +13,11 @@ use crate::workspace::{dialog, icons};
 
 pub type Status = Option<(String, bool)>;
 
-/// A small "📖 SR5 p. 143" link. Opens the PDF, or reports why it cannot.
-pub fn source_link(ui: &mut egui::Ui, lib: &SourcebookLibrary, lang: &Language, r: Option<SourceRef>, status: &mut Status) {
+/// A small "📖 SR5 p. 143" link. Opens the PDF, or reports why it cannot;
+/// with a knowledge-base entry for `find`, shows the entry first.
+pub fn source_link(ui: &mut egui::Ui, lib: &SourcebookLibrary, lang: &Language, r: Option<SourceRef>, find: &crate::knowledge_ui::Find, status: &mut Status) {
     let Some(r) = r else { return };
-    let linked = lib.is_linked(&r.book);
-    // An open book when its PDF is linked, a closed one when not.
-    let glyph = if linked { icons::BOOK_OPEN } else { icons::BOOK };
-    let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-    if widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, 22.0).on_hover_text(hover).clicked() {
+    if let Some(r) = crate::knowledge_ui::book_button(ui, lib, lang, &r, find, 22.0) {
         open(lib, &r, status);
     }
 }

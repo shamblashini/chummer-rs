@@ -2404,8 +2404,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             to_compare = true;
         }
         if let Some(src) = SourceRef::of(r.el()) {
-            let tip = if pdfs.is_linked(&src.book) { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-            if widgets::button(ui, Some(icons::BOOK_OPEN), &src.to_string(), Look::Ghost, 26.0).on_hover_text(tip).clicked() {
+            if let Some(src) = crate::knowledge_ui::book_button(ui, pdfs, lang, &src, &crate::knowledge_ui::Find::record("", &r.id(), &r.name()), 26.0) {
                 pdf_ui::open(pdfs, &src, status);
             }
         }

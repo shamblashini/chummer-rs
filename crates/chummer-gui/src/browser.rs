@@ -119,7 +119,7 @@ impl DataBrowser {
                 egui::ScrollArea::vertical().id_salt("browser_detail").auto_shrink([false; 2]).show(ui, |ui| ui.vertical(|ui| match self.selected.and_then(|i| recs.get(i)) {
                     Some(r) => {
                         ui.label(egui::RichText::new(lang.data_name(file, &r.id(), &r.name())).font(crate::workspace::widgets::bold(16.0)).color(ws.text));
-                        pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), status);
+                        pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), &crate::knowledge_ui::Find::record(file, &r.id(), &r.name()), status);
                         ui.add_space(6.0);
                         record_fields(ui, r.el(), 0);
                     }

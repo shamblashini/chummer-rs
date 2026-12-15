@@ -40,6 +40,8 @@ pub enum Cmd {
     Roster,
     CharacterSettings,
     Sourcebooks,
+    Knowledge,
+    NewRule,
     OnlineSettings,
     Preferences,
     UserFolder,
@@ -52,7 +54,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 29] = [
+    pub const ALL: [Cmd; 31] = [
         Cmd::NewCharacter,
         Cmd::NewCritter,
         Cmd::Open,
@@ -73,6 +75,8 @@ impl Cmd {
         Cmd::Roster,
         Cmd::CharacterSettings,
         Cmd::Sourcebooks,
+        Cmd::Knowledge,
+        Cmd::NewRule,
         Cmd::OnlineSettings,
         Cmd::Preferences,
         Cmd::UserFolder,
@@ -107,6 +111,8 @@ impl Cmd {
             Cmd::Roster => "Character Roster",
             Cmd::CharacterSettings => "Character Settings…",
             Cmd::Sourcebooks => "Sourcebooks (PDFs)…",
+            Cmd::Knowledge => "Knowledge base…",
+            Cmd::NewRule => "New rule entry…",
             Cmd::OnlineSettings => "Online Settings…",
             Cmd::Preferences => "Preferences…",
             Cmd::UserFolder => "Open user data folder",
@@ -123,7 +129,7 @@ impl Cmd {
     pub fn menu(self) -> &'static str {
         match self {
             Cmd::Undo | Cmd::Redo => "Edit",
-            Cmd::DiceRoller | Cmd::Initiative | Cmd::MasterIndex | Cmd::Roster | Cmd::CharacterSettings | Cmd::Sourcebooks | Cmd::OnlineSettings | Cmd::Preferences | Cmd::UserFolder => "Tools",
+            Cmd::DiceRoller | Cmd::Initiative | Cmd::MasterIndex | Cmd::Roster | Cmd::CharacterSettings | Cmd::Sourcebooks | Cmd::Knowledge | Cmd::NewRule | Cmd::OnlineSettings | Cmd::Preferences | Cmd::UserFolder => "Tools",
             Cmd::Dark | Cmd::Light | Cmd::GuidedCreation => "View",
             Cmd::About | Cmd::CrashLogs => "Help",
             _ => "File",
@@ -162,6 +168,8 @@ impl Cmd {
             Cmd::Roster => icons::HOUSE,
             Cmd::CharacterSettings => icons::SLIDERS,
             Cmd::Sourcebooks => icons::BOOK_OPEN,
+            Cmd::Knowledge => icons::BOOKS,
+            Cmd::NewRule => icons::NOTE_PENCIL,
             Cmd::OnlineSettings => icons::CLOUD_CHECK,
             Cmd::Preferences => icons::GEAR,
             Cmd::UserFolder => icons::FOLDER_OPEN,
@@ -188,6 +196,10 @@ pub enum Target {
     /// A game-data record in the Master Index: (`data::BROWSABLE` index,
     /// record index).
     Record { kind: usize, index: usize },
+    /// A knowledge-base entry: show it.
+    Knowledge(String),
+    /// A knowledge-base entry of the user's own: edit it.
+    EditKnowledge(String),
     /// Career: buy an advance for the open character; `preview` is the
     /// line under the list ("Pistols 7 · karma 14 → 0").
     Raise { raise: Raise, preview: String },
@@ -216,6 +228,8 @@ pub enum Kind {
     Document,
     Item,
     Record,
+    /// A definition or rule from the knowledge base.
+    Knowledge,
 }
 
 /// One line of the palette.
@@ -331,7 +345,7 @@ pub struct Palette {
     /// Game-data records, once built.
     records: Option<Arc<Vec<Entry>>>,
     /// The last search: (query, number of entries) → results.
-    cache: Option<((String, usize), Vec<Entry>)>,
+    cache: Option<((String, usize, u64), Vec<Entry>)>,
     /// The character in front: its name, its settings' books and every
     /// book's name by code. Game-data results from other books say so.
     pub books: Option<Books>,
@@ -401,8 +415,8 @@ impl Palette {
         self.cache = None;
     }
 
-    fn results(&mut self, entries: &[Entry]) -> Vec<Entry> {
-        let key = (self.query.clone(), entries.len());
+    fn results(&mut self, entries: &[Entry], lang: &Language) -> Vec<Entry> {
+        let key = (self.query.clone(), entries.len(), crate::knowledge_ui::generation());
         if let Some((k, r)) = &self.cache {
             if *k == key {
                 return r.clone();
@@ -416,6 +430,8 @@ impl Palette {
                 let room = SHOWN.saturating_sub(r.len()).max(12);
                 r.extend(search(recs, &self.query, room));
             }
+            // Then definitions and rules (full-text: by their text too).
+            r.extend(crate::knowledge_ui::palette_entries(&self.query, lang).into_iter().take(8));
         }
         self.cache = Some((key, r.clone()));
         r
@@ -465,7 +481,7 @@ impl Palette {
                     });
                 });
                 // The list for the text as typed this frame.
-                let results = self.results(entries);
+                let results = self.results(entries, lang);
                 self.selected = self.selected.min(results.len().saturating_sub(1));
                 if up {
                     self.selected = self.selected.saturating_sub(1);
@@ -553,7 +569,7 @@ impl Palette {
                         widgets::kbd(ui, "Enter");
                         note(ui, lang.tr("run"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            note(ui, lang.tr("Commands, items, rules and sections"));
+                            note(ui, lang.tr("Commands, items, definitions, rules and sections"));
                         });
                     });
                 });
@@ -578,6 +594,8 @@ fn preview(e: &Entry, character: bool, lang: &Language) -> String {
         Target::Document(_) => lang.tr("Switch to"),
         Target::Record { kind, .. } if character && buy_tag(*kind).is_some() => lang.tr("Buy from the catalog"),
         Target::Record { .. } => lang.tr("Master Index"),
+        Target::Knowledge(_) => lang.tr("Read the definition"),
+        Target::EditKnowledge(_) => lang.tr("Edit definition"),
         Target::Raise { preview, .. } => preview.clone(),
     }
 }

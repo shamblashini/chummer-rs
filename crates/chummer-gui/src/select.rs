@@ -219,7 +219,7 @@ impl SelectDialog {
                     Some(i) => {
                         let r = recs[i];
                         dialog::heading(ui, &lang.data_name(self.kind.file, &r.id(), &r.name()));
-                        pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), status);
+                        pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), &crate::knowledge_ui::Find::record(self.kind.file, &r.id(), &r.name()), status);
                         for w in requirements::unmet(r.el(), &check) {
                             dialog::warning(ui, w);
                         }

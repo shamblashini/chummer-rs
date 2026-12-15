@@ -632,8 +632,8 @@ impl CharacterView {
                             }
                             widgets::cell(ui, w.next().unwrap_or(80.0), 30.0, |ui| {
                                 if let Some(r) = &src {
-                                    if source_button(ui, pdfs, lang, r) {
-                                        book = Some(r.clone());
+                                    if let Some(r) = source_button(ui, pdfs, lang, r, &crate::knowledge_ui::Find::item(el)) {
+                                        book = Some(r);
                                     }
                                 }
                             });
@@ -681,9 +681,8 @@ impl CharacterView {
 }
 
 /// A sourcebook reference as a small ghost button ("SR5 p. 65"), dimmed
-/// when no PDF is linked. True when clicked.
-pub(crate) fn source_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, r: &SourceRef) -> bool {
-    let linked = pdfs.is_linked(&r.book);
-    let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-    widgets::button(ui, Some(icons::BOOK_OPEN), &r.to_string(), Look::Ghost, 22.0).on_hover_text(hover).clicked()
+/// when no PDF is linked; it shows the knowledge-base entry of `find`
+/// when there is one. The page to open in the PDF, when asked.
+pub(crate) fn source_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, r: &SourceRef, find: &crate::knowledge_ui::Find) -> Option<SourceRef> {
+    crate::knowledge_ui::book_button(ui, pdfs, lang, r, find, 22.0)
 }

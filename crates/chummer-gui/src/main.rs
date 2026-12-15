@@ -30,6 +30,7 @@ mod item_editor;
 mod lang_notice;
 mod online;
 mod pdf_ui;
+mod knowledge_ui;
 mod prefs;
 mod relationships_ui;
 mod play_ui;
@@ -107,6 +108,9 @@ struct App {
     show_dice: bool,
     show_about: bool,
     show_sources: bool,
+    /// The Knowledge window (definitions and rules).
+    show_knowledge: bool,
+    knowledge: knowledge_ui::KnowledgeWindow,
     show_settings: bool,
     show_initiative: bool,
     show_print: bool,
@@ -170,6 +174,8 @@ impl App {
         let sources_window = pdf_ui::SourcesWindow::new(&engine.store);
         let mut app = App {
             show_sources: false,
+            show_knowledge: false,
+            knowledge: Default::default(),
             show_settings: false,
             show_initiative: false,
             show_print: false,
@@ -1025,6 +1031,23 @@ impl App {
             });
         }
         self.show_sources = open;
+        // Asked from a book link's popup or the palette.
+        if let Some(r) = knowledge_ui::take_request() {
+            self.show_knowledge = true;
+            self.knowledge.handle(r);
+        }
+        let mut open = self.show_knowledge;
+        if open {
+            let engine = self.engine.clone();
+            let mut pdf = None;
+            workspace::dialog::window(ctx, "knowledge", &self.lang.tr("Knowledge base"), &mut open, egui::vec2(980.0, 640.0), true, |ui| {
+                pdf = self.knowledge.ui(ui, &self.lang, &engine, &self.pdfs);
+            });
+            if let Some(r) = pdf {
+                pdf_ui::open(&self.pdfs, &r, &mut self.status);
+            }
+        }
+        self.show_knowledge = open;
         let mut open = self.show_export;
         if open {
             workspace::dialog::window(ctx, "export_character", &self.lang.tr("Export Character"), &mut open, egui::vec2(460.0, 220.0), true, |ui| self.export_ui(ui));

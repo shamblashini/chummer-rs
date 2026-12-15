@@ -236,6 +236,12 @@ impl Store {
             if let Some(v) = self.get(&super::item_key(file, record)) {
                 return Some(v);
             }
+            // A saved item's record id, its data file not known.
+            if file.is_empty() {
+                if let Some(v) = self.query(&format!("{} WHERE e.record = ?1 COLLATE NOCASE LIMIT 1", Self::VIEW), [record]).pop() {
+                    return Some(v);
+                }
+            }
         }
         let on_page: Vec<View> = self.query(&format!("{} WHERE e.book = ?1 AND e.page = ?2", Self::VIEW), params![book, page]);
         let name = name.trim();
@@ -365,6 +371,7 @@ mod tests {
         assert_eq!(v.text(), "Roll two dice per sparkle.");
         // Lookups: by record id, by name on the page, the only rule on a page.
         assert_eq!(s.find("gear.xml", "aaa-1", "", "", 0).unwrap().entry.title, "Glowing Widget");
+        assert_eq!(s.find("", "AAA-1", "", "", 0).unwrap().entry.title, "Glowing Widget", "a saved item's record id");
         assert_eq!(s.find("gear.xml", "", "glowing widget", "XB", 12).unwrap().entry.title, "Glowing Widget");
         assert!(s.find("gear.xml", "", "Other", "XB", 12).is_none());
         assert_eq!(s.find("", "", "", "XB", 40).unwrap().entry.key, key);

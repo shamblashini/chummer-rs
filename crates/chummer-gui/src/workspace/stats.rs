@@ -208,7 +208,7 @@ impl CharacterView {
                 }
             }
             if let Some(r) = SourceRef::new(&s.source, &s.page) {
-                if source_button(ui, pdfs, lang, &r) {
+                if let Some(r) = source_button(ui, pdfs, lang, &r, &crate::knowledge_ui::Find::named(&s.name)) {
                     book = Some(r);
                 }
             }

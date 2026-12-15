@@ -434,7 +434,7 @@ impl CharacterView {
                                     ui.set_max_width(380.0);
                                     ui.add(egui::Label::new(lang.tr(h.status.step.explanation(&method))).wrap());
                                     let (book, page) = h.status.step.source(&method);
-                                    crate::pdf_ui::source_link(ui, pdfs, lang, SourceRef::new(book, page), status);
+                                    crate::pdf_ui::source_link(ui, pdfs, lang, SourceRef::new(book, page), &Default::default(), status);
                                 });
                                 ui.label(RichText::new("·").color(ink.muted));
                             }
