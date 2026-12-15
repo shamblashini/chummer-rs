@@ -7,6 +7,9 @@ use chummer_core::dice::{self, Glitch, Rng};
 use chummer_core::lang::Language;
 use eframe::egui;
 
+use crate::workspace::icons;
+use crate::workspace::widgets::{self, Look};
+
 /// What a logged roll came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -171,12 +174,19 @@ impl DiceRoller {
     pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
         ui.horizontal(|ui| {
             ui.label(lang.tr("Dice"));
-            ui.add(egui::DragValue::new(&mut self.pool).range(1..=100));
-            ui.checkbox(&mut self.use_limit, lang.tr("Limit"));
-            ui.add_enabled(self.use_limit, egui::DragValue::new(&mut self.limit).range(0..=50));
-            ui.checkbox(&mut self.rule_of_six, lang.tr("Rule of Six (Edge)"));
+            let mut pool = self.pool as i32;
+            if widgets::num_stepper(ui, "dice_pool", &mut pool, 1, 100, &lang.tr("Fewer dice"), &lang.tr("More dice")).changed() {
+                self.pool = pool.clamp(1, 100) as u32;
+            }
+            let limit = lang.tr("Limit");
+            widgets::check(ui, &mut self.use_limit, &limit);
+            let mut l = self.limit as i32;
+            if ui.add_enabled_ui(self.use_limit, |ui| widgets::num_stepper(ui, "dice_limit", &mut l, 0, 50, &lang.tr_fmt("Lower {0}", &[&limit]), &lang.tr_fmt("Raise {0}", &[&limit]))).inner.changed() {
+                self.limit = l.clamp(0, 50) as u32;
+            }
+            widgets::check(ui, &mut self.rule_of_six, &lang.tr("Rule of Six (Edge)"));
         });
-        if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("🎲")), lang.tr("Roll"))).clicked() {
+        if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll"), Look::Primary, 26.0).clicked() {
             self.roll_as("", self.pool, self.use_limit.then_some(self.limit));
         }
         if let Some(Entry { outcome: Outcome::Hits(r), at, .. }) = self.history.first() {

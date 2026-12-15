@@ -9,6 +9,8 @@ use chummer_core::lang::Language;
 use eframe::egui::{self, RichText};
 
 use crate::init_adjust::{self, AdjustForm};
+use crate::workspace::icons;
+use crate::workspace::widgets::{self, Look};
 
 /// An open character, for the tracker's quick add.
 pub struct OpenCharacter {
@@ -67,12 +69,16 @@ impl Tracker {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, open_characters: &[OpenCharacter]) {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text(lang.tr("Name")).desired_width(140.0));
-            ui.label(lang.tr("Base"));
-            ui.add(egui::DragValue::new(&mut self.new_base).range(0..=40));
+            widgets::text_field(ui, &mut self.new_name, &lang.tr("Name"), 140.0);
+            let base = lang.tr("Base");
+            ui.label(&base);
+            widgets::num_stepper(ui, "tracker_new_base", &mut self.new_base, 0, 40, &lang.tr_fmt("Lower {0}", &[&base]), &lang.tr_fmt("Raise {0}", &[&base]));
             ui.label(lang.tr("Dice"));
-            ui.add(egui::DragValue::new(&mut self.new_dice).range(1..=5));
-            if ui.add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(lang.tr("Add"))).clicked() {
+            let mut d = self.new_dice as i32;
+            if widgets::num_stepper(ui, "tracker_new_dice", &mut d, 1, 5, &lang.tr("Fewer dice"), &lang.tr("More dice")).changed() {
+                self.new_dice = d.clamp(1, 5) as u32;
+            }
+            if ui.add_enabled_ui(!self.new_name.trim().is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0)).inner.clicked() {
                 self.add(self.new_name.trim().to_owned(), self.new_base, self.new_dice, Vec::new());
                 self.new_name.clear();
             }
@@ -81,7 +87,7 @@ impl Tracker {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(lang.tr("Add an open character"));
                 for c in open_characters {
-                    if ui.small_button(format!("+ {}", c.name)).clicked() {
+                    if widgets::button(ui, None, &format!("+ {}", c.name), Look::Ghost, 22.0).clicked() {
                         self.add(c.name.clone(), c.base, c.dice, c.boosts.clone());
                     }
                 }
@@ -89,13 +95,13 @@ impl Tracker {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button(format!("{} {}", crate::theme::glyph(crate::theme::glyph("🎲")), lang.tr("Roll initiative"))).clicked() {
+            if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), Look::Primary, 26.0).clicked() {
                 self.enc.new_round(&mut self.rng, |_| None);
             }
-            if ui.add_enabled(self.enc.pass > 0 && self.enc.has_next_pass(), egui::Button::new(lang.tr("Next pass"))).clicked() {
+            if ui.add_enabled_ui(self.enc.pass > 0 && self.enc.has_next_pass(), |ui| widgets::button(ui, None, &lang.tr("Next pass"), Look::Secondary, 26.0)).inner.clicked() {
                 self.enc.next_pass();
             }
-            if ui.button(lang.tr("Clear")).clicked() {
+            if widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 26.0).clicked() {
                 self.enc = Encounter::new("");
                 self.boosts.clear();
             }
@@ -123,8 +129,8 @@ impl Tracker {
                 let name = RichText::new(&c.name);
                 ui.label(if active && !c.acted { name.color(crate::theme::accent(ui)).strong() } else if active { name } else { name.weak() });
                 ui.label(format!("{} + {}d6", c.base, c.dice));
-                ui.add(egui::DragValue::new(&mut c.score));
-                ui.checkbox(&mut c.acted, "");
+                widgets::num_stepper(ui, ("tracker_score", c.id), &mut c.score, -999, 999, &lang.tr("Lower"), &lang.tr("Raise"));
+                widgets::check(ui, &mut c.acted, "");
                 let c = &self.enc.combatants[i];
                 ui.horizontal(|ui| {
                     // A grid cell is as narrow as last frame's: grow it.
@@ -139,7 +145,7 @@ impl Tracker {
                         }
                     });
                 });
-                if ui.small_button("×").clicked() {
+                if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Remove")).clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();

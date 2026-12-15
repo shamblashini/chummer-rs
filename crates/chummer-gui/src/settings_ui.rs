@@ -604,7 +604,7 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
     egui::Grid::new("set_general").num_columns(2).striped(true).show(ui, |ui| {
         ui.label(lang.tr("Name"));
         let mut name = el.get("name");
-        if ui.text_edit_singleline(&mut name).changed() {
+        if crate::workspace::dialog::text_input(ui, &mut name, "", 240.0).changed() {
             el.set_child_text("name", name);
             dirty = true;
         }
@@ -640,9 +640,10 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
         for c in el.clone().elements() {
             let t = c.text();
             if c.elements().next().is_none() && t.trim().parse::<i64>().is_ok() {
-                ui.label(label(&c.name, lang));
+                let l = label(&c.name, lang);
+                ui.label(&l);
                 let mut v: i64 = t.trim().parse().unwrap_or(0);
-                if ui.add(egui::DragValue::new(&mut v)).changed() {
+                if number(ui, ("set_num", &c.name), &mut v, &l, lang) {
                     el.set_child_text(&c.name, v.to_string());
                     dirty = true;
                 }
@@ -687,15 +688,28 @@ fn options_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut 
     dirty
 }
 
+/// A whole-number setting as a stepper. The values have no fixed range,
+/// so it is a wide one. Returns true when it changed.
+fn number(ui: &mut egui::Ui, id: impl std::hash::Hash, v: &mut i64, what: &str, lang: &Language) -> bool {
+    const LIMIT: i32 = 999_999;
+    let mut n = (*v).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    if crate::workspace::widgets::num_stepper(ui, id, &mut n, -LIMIT, LIMIT, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what])).changed() {
+        *v = i64::from(n);
+        return true;
+    }
+    false
+}
+
 fn karma_costs_ui(ui: &mut egui::Ui, el: &mut Element, lang: &Language) -> bool {
     let mut dirty = false;
     egui::Grid::new("set_karma").num_columns(4).striped(true).show(ui, |ui| {
         let costs: Vec<Element> = el.child("karmacost").map(|k| k.elements().cloned().collect()).unwrap_or_default();
         for (i, c) in costs.iter().enumerate() {
             let l = label(&c.name, lang);
-            ui.label(if l == c.name { c.name.trim_start_matches("karma").to_owned() } else { l });
+            let l = if l == c.name { c.name.trim_start_matches("karma").to_owned() } else { l };
+            ui.label(&l);
             let mut v: i64 = c.text().trim().parse().unwrap_or(0);
-            if ui.add(egui::DragValue::new(&mut v)).changed() {
+            if number(ui, ("set_karma", &c.name), &mut v, &l, lang) {
                 el.child_or_insert("karmacost").set_child_text(&c.name, v.to_string());
                 dirty = true;
             }
@@ -837,7 +851,7 @@ fn custom_data_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &L
     let mut set = enabled.clone();
     for d in dirs {
         let mut on = set.contains(&d.name);
-        let r = ui.checkbox(&mut on, &d.name);
+        let r = crate::workspace::dialog::check(ui, &mut on, &d.name);
         let r = match d.manifest.as_ref().and_then(|m| m.description("en-us")) {
             Some(desc) => r.on_hover_text(desc),
             None => r,

@@ -193,7 +193,7 @@ impl App {
         let mut pick: Option<(PathBuf, PathBuf)> = None;
         let current = self.current().and_then(|i| self.views[i].path());
         let now = SystemTime::now();
-        crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Restore backup")).id(egui::Id::new("restore_backup")).open(&mut open), egui::vec2(560.0, 420.0), egui::vec2(380.0, 240.0), false).show(ctx, |ui| {
+        crate::workspace::dialog::window(ctx, "restore_backup", &self.lang.tr("Restore backup"), &mut open, egui::vec2(560.0, 420.0), true, |ui| {
             ui.weak(self.lang.tr("Earlier versions kept when you saved over a file. Opening one gives a modified copy; save it to replace the file."));
             ui.add_space(6.0);
             let Some(files) = &self.ux.restore.files else {
@@ -220,7 +220,7 @@ impl App {
                                 ui.label(age(b.modified, now, &self.lang));
                                 ui.weak(format!("{} KB", b.size.div_ceil(1024)));
                                 let busy = self.ux.restore.loading.is_some();
-                                if ui.add_enabled(!busy, egui::Button::new(self.lang.tr("Open"))).clicked() {
+                                if ui.add_enabled_ui(!busy, |ui| crate::workspace::dialog::button(ui, &self.lang.tr("Open"), false)).inner.clicked() {
                                     pick = Some((b.path.clone(), f.original.clone()));
                                 }
                                 ui.end_row();

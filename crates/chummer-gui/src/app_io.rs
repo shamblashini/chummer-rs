@@ -23,6 +23,7 @@ use eframe::egui;
 
 use crate::bg;
 use crate::view::{CharacterView, Tab};
+use crate::workspace::dialog;
 use crate::App;
 
 /// What to do once a save succeeded.
@@ -222,26 +223,20 @@ impl App {
             return;
         };
         let mut choice = None;
-        egui::Window::new(self.lang.tr("Export to Chummer5a"))
-            .id(egui::Id::new("chummer_export_notice"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_max_width(460.0);
-                ui.label(self.lang.tr(chummer_core::chumrs::CHUMMER_EXPORT_NOTICE));
-                ui.add_space(4.0);
-                ui.checkbox(&mut self.io.export_dont_ask, self.lang.tr("Don't show this again"));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button(self.lang.tr("Export…")).clicked() {
-                        choice = Some(true);
-                    }
-                    if ui.button(self.lang.tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        choice = Some(false);
-                    }
-                });
+        dialog::modal(ctx, "chummer_export_notice", 460.0, |ui| {
+            dialog::heading(ui, &self.lang.tr("Export to Chummer5a"));
+            ui.label(self.lang.tr(chummer_core::chumrs::CHUMMER_EXPORT_NOTICE));
+            ui.add_space(4.0);
+            dialog::check(ui, &mut self.io.export_dont_ask, &self.lang.tr("Don't show this again"));
+            dialog::buttons(ui, |ui| {
+                if dialog::button(ui, &self.lang.tr("Export…"), true).clicked() {
+                    choice = Some(true);
+                }
+                if dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(false);
+                }
             });
+        });
         let Some(go) = choice else { return };
         self.io.ask_export = None;
         if go {
@@ -284,29 +279,23 @@ impl App {
         };
         let name = self.views[idx].path().and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned())).unwrap_or_default();
         let mut choice = None;
-        egui::Window::new(self.lang.tr("Save"))
-            .id(egui::Id::new("save_format_question"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(self.lang.tr_fmt("{0} is a Chummer5a file.", &[&name]));
-                ui.label(self.lang.tr("chummer-rs saves characters as .chumrs: smaller, checked for damage, and it keeps the change history. The Chummer5a file stays as it is; File → Export to Chummer5a writes one again at any time."));
-                ui.label(egui::RichText::new(self.lang.tr(chummer_core::chumrs::CHUMMER_EXPORT_NOTICE)).weak());
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let b = ui.button(self.lang.tr("Save as .chumrs…"));
-                    if b.clicked() {
-                        choice = Some(1);
-                    }
-                    if ui.button(self.lang.tr("Keep saving as Chummer5a")).clicked() {
-                        choice = Some(2);
-                    }
-                    if ui.button(self.lang.tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        choice = Some(0);
-                    }
-                });
+        dialog::modal(ctx, "save_format_question", 460.0, |ui| {
+            dialog::heading(ui, &self.lang.tr("Save"));
+            ui.label(self.lang.tr_fmt("{0} is a Chummer5a file.", &[&name]));
+            ui.label(self.lang.tr("chummer-rs saves characters as .chumrs: smaller, checked for damage, and it keeps the change history. The Chummer5a file stays as it is; File → Export to Chummer5a writes one again at any time."));
+            dialog::note(ui, self.lang.tr(chummer_core::chumrs::CHUMMER_EXPORT_NOTICE));
+            dialog::buttons(ui, |ui| {
+                if dialog::button(ui, &self.lang.tr("Save as .chumrs…"), true).clicked() {
+                    choice = Some(1);
+                }
+                if dialog::button(ui, &self.lang.tr("Keep saving as Chummer5a"), false).clicked() {
+                    choice = Some(2);
+                }
+                if dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(0);
+                }
             });
+        });
         let Some(choice) = choice else { return };
         self.io.ask_format = None;
         match choice {

@@ -21,6 +21,8 @@ use chummer_core::paths;
 use eframe::egui;
 
 use crate::theme;
+use crate::workspace::icons;
+use crate::workspace::widgets::{self, Look};
 
 pub const SETUP_DONE: &str = "setup_done";
 pub const CHECK_UPDATES: &str = "check_updates";
@@ -183,7 +185,11 @@ pub fn prefs_ui(ui: &mut egui::Ui, p: &mut Prefs, lang: &chummer_core::lang::Lan
     egui::Grid::new("prefs_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
         ui.label(lang.tr("Autosave every"));
         ui.horizontal(|ui| {
-            changed |= ui.add(egui::DragValue::new(&mut p.autosave_minutes).range(0..=120)).changed();
+            let mut v = p.autosave_minutes as i32;
+            if widgets::num_stepper(ui, "prefs_autosave", &mut v, 0, 120, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
+                p.autosave_minutes = v.clamp(0, 120) as u32;
+                changed = true;
+            }
             ui.label(lang.tr("minutes"));
         });
         ui.end_row();
@@ -191,7 +197,11 @@ pub fn prefs_ui(ui: &mut egui::Ui, p: &mut Prefs, lang: &chummer_core::lang::Lan
         ui.weak(lang.tr("Unsaved characters are copied to a recovery folder (never over your file). 0 turns the timer off."));
         ui.end_row();
         ui.label(lang.tr("Backups per file"));
-        changed |= ui.add(egui::DragValue::new(&mut p.backup_count).range(0..=100)).changed();
+        let mut v = p.backup_count as i32;
+        if widgets::num_stepper(ui, "prefs_backups", &mut v, 0, 100, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
+            p.backup_count = v.clamp(0, 100) as usize;
+            changed = true;
+        }
         ui.end_row();
         ui.label("");
         ui.weak(lang.tr("Saving over a file keeps its previous version; File → Restore backup… lists them."));
@@ -202,7 +212,7 @@ pub fn prefs_ui(ui: &mut egui::Ui, p: &mut Prefs, lang: &chummer_core::lang::Lan
     });
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button(lang.tr("Run the first-start setup again…")).clicked() {
+        if widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Run the first-start setup again…"), Look::Secondary, 24.0).clicked() {
             action = Some(PrefsAction::RunSetup);
         }
     });

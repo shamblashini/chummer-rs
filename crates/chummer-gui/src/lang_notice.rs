@@ -55,7 +55,7 @@ impl App {
                 ui.set_max_width(360.0);
                 ui.label(notice_text(&self.lang));
                 ui.add_space(6.0);
-                if ui.button(self.lang.tr("Got it")).clicked() {
+                if crate::workspace::dialog::button(ui, &self.lang.tr("Got it"), true).clicked() {
                     ok = true;
                 }
             });

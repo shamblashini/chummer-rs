@@ -182,7 +182,8 @@ impl ImprovementsPanel {
                     ui.horizontal_top(|ui| {
                         ui.label(RichText::new(lang.tr("Notes:")).size(12.0).color(ws.muted));
                         let mut text = ch.improvements.list[n].notes.clone();
-                        if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width((ui.available_width() - 40.0).max(120.0))).changed() {
+                        let width = (ui.available_width() - 40.0).max(120.0);
+                        if ui.allocate_ui(egui::vec2(width, 0.0), |ui| dialog::text_area(ui, &mut text, 2, ws.text)).inner.changed() {
                             changed |= ch.set(Command::SetImprovementNotes { at: at(ch, n), notes: text });
                         }
                         if widgets::icon_button(ui, icons::CHECK, 24.0).on_hover_text(lang.tr("OK")).clicked() {
@@ -346,8 +347,10 @@ impl ImprovementsPanel {
                     ui.end_row();
                 }
                 let num = |ui: &mut egui::Ui, label: &str, v: &mut f64, decimals: usize| {
-                    dialog::label(ui, &lang.tr(label));
-                    ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(decimals));
+                    let label = lang.tr(label);
+                    dialog::label(ui, &label);
+                    let what = label.trim_end_matches(':');
+                    widgets::qty_stepper(ui, ("imp_num", what), v, -99_999.0, 99_999.0, 1.0, decimals, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]));
                     ui.end_row();
                 };
                 if t.has(&Field::Val) {

@@ -17,6 +17,8 @@ use chummer_sync::SyncMode;
 use eframe::egui::{self, RichText};
 
 use crate::doc::{Doc, ONLINE_UNDO};
+use crate::workspace::icons;
+use crate::workspace::widgets::{self, Look};
 
 /// The time of day an entry was made (UTC), "14:05:09".
 fn time_of(e: &LogEntry) -> String {
@@ -104,7 +106,7 @@ fn earlier(ui: &mut egui::Ui, doc: &Doc, lang: &Language) {
 fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        if ui.add_enabled(doc.can_undo(), egui::Button::new(lang.tr("Undo my last change"))).on_hover_text(lang.tr(ONLINE_UNDO)).clicked() {
+        if ui.add_enabled_ui(doc.can_undo(), |ui| widgets::button(ui, Some(icons::ARROW_U_UP_LEFT), &lang.tr("Undo my last change"), Look::Secondary, 24.0)).inner.on_hover_text(lang.tr(ONLINE_UNDO)).clicked() {
             changed |= doc.undo().is_some();
         }
     });
@@ -127,7 +129,7 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
             for r in &refused {
                 ui.label(format!("• {}: {}", r.description, r.reason));
             }
-            if ui.button(lang.tr("Dismiss")).clicked() {
+            if widgets::button(ui, None, &lang.tr("Dismiss"), Look::Secondary, 24.0).clicked() {
                 doc.dismiss_refused();
             }
         }
@@ -154,12 +156,12 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
             }
             ui.horizontal(|ui| {
                 if let Some(v) = l.revert {
-                    if ui.small_button(lang.tr("Revert")).on_hover_text(lang.tr("Take this change back")).clicked() {
+                    if widgets::button(ui, None, &lang.tr("Revert"), Look::Ghost, 22.0).on_hover_text(lang.tr("Take this change back")).clicked() {
                         act = Some(doc.revert(v));
                     }
                 }
                 if let Some(v) = l.version {
-                    if ui.small_button(lang.tr("Back to this")).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
+                    if widgets::button(ui, None, &lang.tr("Back to this"), Look::Ghost, 22.0).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
                         act = Some(doc.restore(v));
                     }
                 }
@@ -171,7 +173,7 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
     ui.add_space(6.0);
     match doc.server_history() {
         None => {
-            if ui.button(lang.tr("Load the full history from the server")).clicked() {
+            if widgets::button(ui, Some(icons::CLOCK_COUNTER_CLOCKWISE), &lang.tr("Load the full history from the server"), Look::Secondary, 24.0).clicked() {
                 doc.load_history(None);
             }
         }
@@ -182,13 +184,13 @@ fn online(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
                     ui.weak(format!("v{}", e.version));
                     ui.weak(short_time(e.at));
                     ui.label(format!("{}: {}", e.author_name, e.text));
-                    if ui.small_button(lang.tr("Back to this")).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
+                    if widgets::button(ui, None, &lang.tr("Back to this"), Look::Ghost, 22.0).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
                         act = Some(doc.restore(e.version));
                     }
                     ui.end_row();
                 }
             });
-            if page.more && ui.button(lang.tr("Load more")).clicked() {
+            if page.more && widgets::button(ui, None, &lang.tr("Load more"), Look::Secondary, 24.0).clicked() {
                 doc.load_history(page.entries.last().map(|e| e.version));
             }
         }

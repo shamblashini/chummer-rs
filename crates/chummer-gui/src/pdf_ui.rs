@@ -6,7 +6,10 @@ use std::sync::mpsc;
 use chummer_core::data::DataStore;
 use chummer_core::lang::Language;
 use chummer_core::sources::{self, BookInfo, SourceRef, Sourcebook, SourcebookLibrary};
-use eframe::egui::{self, RichText};
+use eframe::egui;
+
+use crate::workspace::widgets::{self, Look};
+use crate::workspace::{dialog, icons};
 
 pub type Status = Option<(String, bool)>;
 
@@ -14,10 +17,10 @@ pub type Status = Option<(String, bool)>;
 pub fn source_link(ui: &mut egui::Ui, lib: &SourcebookLibrary, lang: &Language, r: Option<SourceRef>, status: &mut Status) {
     let Some(r) = r else { return };
     let linked = lib.is_linked(&r.book);
-    let text = RichText::new(format!("{} {r}", crate::theme::glyph(crate::theme::glyph("📖")))).small();
-    let text = if linked { text } else { text.weak() };
+    // An open book when its PDF is linked, a closed one when not.
+    let glyph = if linked { icons::BOOK_OPEN } else { icons::BOOK };
     let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-    if ui.add(egui::Button::new(text).frame(false)).on_hover_text(hover).clicked() {
+    if widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, 22.0).on_hover_text(hover).clicked() {
         open(lib, &r, status);
     }
 }
@@ -89,8 +92,8 @@ impl SourcesWindow {
         ui.separator();
 
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(lang.tr("Filter books")).desired_width(200.0));
-            ui.checkbox(&mut self.only_linked, lang.tr("Only linked"));
+            dialog::search(ui, &mut self.filter, &lang.tr("Filter books"), 200.0);
+            widgets::check(ui, &mut self.only_linked, &lang.tr("Only linked"));
             ui.weak(lang.tr_fmt("{0} of {1} linked", &[&lib.linked_count(), &self.books.len()]));
         });
         let needle = self.filter.to_lowercase();
@@ -110,7 +113,7 @@ impl SourcesWindow {
                     ui.monospace(&b.code);
                     ui.label(&b.name);
                     let entry = lib.books.entry(b.code.clone()).or_default();
-                    changed |= ui.add(egui::DragValue::new(&mut entry.offset).range(-50..=50)).on_hover_text(lang.tr("PDF page = printed page + offset")).changed();
+                    changed |= widgets::num_stepper(ui, ("pdf_offset", &b.code), &mut entry.offset, -50, 50, &lang.tr("Lower"), &lang.tr("Raise")).on_hover_text(lang.tr("PDF page = printed page + offset")).changed();
                     match &entry.path {
                         Some(p) => {
                             let name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -125,14 +128,13 @@ impl SourcesWindow {
                         }
                     }
                     ui.horizontal(|ui| {
-                        if ui.small_button(lang.tr("Choose…")).clicked() && crate::bg::dialog(ui.ctx(), PICK_BOOK, || rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file()) {
+                        if widgets::button(ui, None, &lang.tr("Choose…"), Look::Secondary, 22.0).clicked() && crate::bg::dialog(ui.ctx(), PICK_BOOK, || rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file()) {
                             self.choosing = Some(b.code.clone());
                         }
-                        if entry.path.is_some()
-                            && ui.small_button(lang.tr("Clear")).clicked() {
-                                entry.path = None;
-                                changed = true;
-                            }
+                        if entry.path.is_some() && widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 22.0).clicked() {
+                            entry.path = None;
+                            changed = true;
+                        }
                     });
                     ui.end_row();
                 }
@@ -190,7 +192,7 @@ impl SourcesWindow {
         ui.horizontal_wrapped(|ui| {
             let importing = crate::bg::busy(IMPORT);
             for pfx in self.prefixes.clone() {
-                if ui.add_enabled(!importing, egui::Button::new(lang.tr_fmt("Import from Chummer5a ({0})", &[&prefix_label(&pfx)]))).on_hover_text(pfx.display().to_string()).clicked() {
+                if ui.add_enabled_ui(!importing, |ui| widgets::button(ui, Some(icons::DOWNLOAD_SIMPLE), &lang.tr_fmt("Import from Chummer5a ({0})", &[&prefix_label(&pfx)]), Look::Secondary, 26.0)).inner.on_hover_text(pfx.display().to_string()).clicked() {
                     // Reading Chummer5a's settings runs on its own thread.
                     crate::bg::spawn(ui.ctx(), IMPORT, lang.tr("Importing sourcebooks…"), move || {
                         let r = sources::import_from_wine(&pfx).map_err(|e| e.to_string());
@@ -200,12 +202,12 @@ impl SourcesWindow {
             }
             let scanning = self.scan.is_some();
             let label = if scanning { lang.tr("Scanning…") } else { lang.tr("Scan a Folder for PDF Files…") };
-            if ui.add_enabled(!scanning, egui::Button::new(label)).clicked() {
+            if ui.add_enabled_ui(!scanning, |ui| widgets::button(ui, Some(icons::FOLDER_OPEN), &label, Look::Secondary, 26.0)).inner.clicked() {
                 crate::bg::dialog(ui.ctx(), PICK_FOLDER, || rfd::FileDialog::new().pick_folder());
             }
             let can_detect = sources::which("pdftotext").is_some();
             let busy = self.detect.is_some();
-            let r = ui.add_enabled(can_detect && !busy, egui::Button::new(if busy { lang.tr("Detecting offsets…") } else { lang.tr("Detect page offsets") }));
+            let r = ui.add_enabled_ui(can_detect && !busy, |ui| widgets::button(ui, None, &if busy { lang.tr("Detecting offsets…") } else { lang.tr("Detect page offsets") }, Look::Secondary, 26.0)).inner;
             let r = if can_detect { r.on_hover_text(lang.tr("Reads each PDF with pdftotext to find where printed page numbers start")) } else { r.on_disabled_hover_text(lang.tr("Install poppler (pdftotext) to detect offsets")) };
             if r.clicked() {
                 self.start_detect(lib);

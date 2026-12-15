@@ -18,7 +18,7 @@ use eframe::egui;
 
 use crate::browser::record_fields;
 use crate::pdf_ui::{self, Status};
-use crate::workspace::dialog;
+use crate::workspace::{dialog, widgets};
 
 /// Extra list columns per kind: (header, data field).
 pub(crate) fn columns(tag: &str) -> &'static [(&'static str, &'static str)] {
@@ -271,14 +271,16 @@ impl SelectDialog {
         egui::Grid::new("purchase").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             if max_rating > 0 {
                 let min = r.el().get_i32("minrating").unwrap_or(1).clamp(0, max_rating);
-                ui.label(r.el().child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).unwrap_or_else(|| lang.tr("Rating")));
+                let label = r.el().child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).unwrap_or_else(|| lang.tr("Rating"));
+                ui.label(&label);
                 self.purchase.rating = self.purchase.rating.clamp(min, max_rating);
-                ui.add(egui::DragValue::new(&mut self.purchase.rating).range(min..=max_rating));
+                widgets::rating_stepper(ui, &mut self.purchase.rating, min, max_rating, &lang.tr_fmt("Lower {0}", &[&label]), &lang.tr_fmt("Raise {0}", &[&label]));
                 ui.end_row();
             }
             if matches!(self.kind.tag, "gear" | "drug") {
-                ui.label(lang.tr("Quantity"));
-                ui.add(egui::DragValue::new(&mut self.purchase.qty).range(1.0..=1000.0).max_decimals(0));
+                let label = lang.tr("Quantity");
+                ui.label(&label);
+                widgets::qty_stepper(ui, "purchase_qty", &mut self.purchase.qty, 1.0, 1000.0, 1.0, 0, &lang.tr_fmt("Lower {0}", &[&label]), &lang.tr_fmt("Raise {0}", &[&label]));
                 ui.end_row();
             }
             if matches!(self.kind.tag, "cyberware" | "bioware") {

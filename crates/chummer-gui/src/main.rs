@@ -847,7 +847,7 @@ impl App {
                     open_sheets = true;
                 }
             });
-            ui.checkbox(&mut self.print_notes, self.lang.tr("Include notes"));
+            workspace::dialog::check(ui, &mut self.print_notes, &self.lang.tr("Include notes"));
             ui.weak(self.lang.tr("The sheet opens in your browser; use its Print command for paper or PDF."));
         });
         if go {
@@ -885,18 +885,18 @@ impl App {
         };
         let campaign = matches!(p, Pending::CloseCampaign);
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
-            ui.heading(self.lang.tr("Unsaved Changes"));
+        workspace::dialog::modal(ctx, "unsaved", 400.0, |ui| {
+            workspace::dialog::heading(ui, &self.lang.tr("Unsaved Changes"));
+            ui.add_space(4.0);
             ui.label(format!("Save changes to {what} before closing?"));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(self.lang.tr("Save")).clicked() {
+            workspace::dialog::buttons(ui, |ui| {
+                if workspace::dialog::button(ui, &self.lang.tr("Save"), true).clicked() {
                     choice = Some(0);
                 }
-                if ui.button(self.lang.tr("Don't save")).clicked() {
+                if workspace::dialog::button(ui, &self.lang.tr("Don't save"), false).clicked() {
                     choice = Some(1);
                 }
-                if ui.button(self.lang.tr("Cancel")).clicked() {
+                if workspace::dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() {
                     choice = Some(2);
                 }
             });
@@ -1001,30 +1001,38 @@ impl App {
         if !self.ws_out(dice) {
             let mut open = self.show_dice;
             let mut pop = false;
-            crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Dice Roller")).id(egui::Id::new("dice_roller")).open(&mut open), egui::vec2(380.0, 320.0), egui::vec2(300.0, 200.0), true).show(ctx, |ui| {
-                pop = self.ws_pop_button(ui);
-                self.dice.ui(ui, &self.lang)
-            });
+            if open {
+                workspace::dialog::window(ctx, "dice_roller", &self.lang.tr("Dice Roller"), &mut open, egui::vec2(380.0, 320.0), false, |ui| {
+                    pop = self.ws_pop_button(ui);
+                    self.dice.ui(ui, &self.lang)
+                });
+            }
             self.show_dice = open;
             self.ws_pop(ctx, dice, pop);
         }
         let mut open = self.show_sources;
-        crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Sourcebooks")).id(egui::Id::new("sourcebooks")).open(&mut open), egui::vec2(820.0, 620.0), egui::vec2(480.0, 300.0), false).show(ctx, |ui| {
-            let _s = trace::span("sourcebooks window");
-            if self.sources_window.ui(ui, &mut self.pdfs, &self.lang) {
-                if let Err(e) = self.pdfs.save() {
-                    self.status = Some((format!("Could not save sourcebook settings: {e}"), true));
+        if open {
+            workspace::dialog::window(ctx, "sourcebooks", &self.lang.tr("Sourcebooks"), &mut open, egui::vec2(820.0, 620.0), true, |ui| {
+                let _s = trace::span("sourcebooks window");
+                if self.sources_window.ui(ui, &mut self.pdfs, &self.lang) {
+                    if let Err(e) = self.pdfs.save() {
+                        self.status = Some((format!("Could not save sourcebook settings: {e}"), true));
+                    }
                 }
-            }
-        });
+            });
+        }
         self.show_sources = open;
         let mut open = self.show_export;
-        crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Export Character")).id(egui::Id::new("export_character")).open(&mut open), egui::vec2(460.0, 220.0), egui::vec2(340.0, 160.0), false).show(ctx, |ui| self.export_ui(ui));
+        if open {
+            workspace::dialog::window(ctx, "export_character", &self.lang.tr("Export Character"), &mut open, egui::vec2(460.0, 220.0), true, |ui| self.export_ui(ui));
+        }
         self.show_export = open;
         self.format_question(ctx);
         self.export_question(ctx);
         let mut open = self.show_print;
-        crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Character Sheet")).id(egui::Id::new("character_sheet")).open(&mut open), egui::vec2(560.0, 240.0), egui::vec2(380.0, 170.0), false).show(ctx, |ui| self.print_ui(ui));
+        if open {
+            workspace::dialog::window(ctx, "character_sheet", &self.lang.tr("Character Sheet"), &mut open, egui::vec2(560.0, 240.0), true, |ui| self.print_ui(ui));
+        }
         self.show_print = open;
         let initiative = workspace::PanelId::Initiative;
         if !self.ws_out(initiative) {
@@ -1032,10 +1040,12 @@ impl App {
             let mut pop = false;
             // Only while it shows: the suggestions read every open character.
             let chars = if open { self.initiative_characters() } else { Vec::new() };
-            crate::workspace::dialog::fit(ctx, egui::Window::new(self.lang.tr("Initiative tracker")).id(egui::Id::new("initiative_tracker")).open(&mut open), egui::vec2(480.0, 420.0), egui::vec2(320.0, 200.0), true).show(ctx, |ui| {
-                pop = self.ws_pop_button(ui);
-                self.initiative.ui(ui, &self.lang, &chars)
-            });
+            if open {
+                workspace::dialog::window(ctx, "initiative_tracker", &self.lang.tr("Initiative tracker"), &mut open, egui::vec2(480.0, 420.0), false, |ui| {
+                    pop = self.ws_pop_button(ui);
+                    self.initiative.ui(ui, &self.lang, &chars)
+                });
+            }
             self.show_initiative = open;
             self.ws_pop(ctx, initiative, pop);
         }
@@ -1051,12 +1061,14 @@ impl App {
             self.reload_settings();
         }
         let mut open = self.show_about;
-        egui::Window::new(format!("{} chummer-rs", self.lang.tr("About"))).id(egui::Id::new("about")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(format!("chummer-rs {}", env!("CARGO_PKG_VERSION")));
-            ui.label(self.lang.tr("A Rust rewrite of Chummer5a, the Shadowrun 5e character manager."));
-            ui.label(self.lang.tr("Game data and translations come from Chummer5a (GPL-3.0)."));
-            ui.hyperlink("https://github.com/chummer5a/chummer5a");
-        });
+        if open {
+            workspace::dialog::window(ctx, "about", &format!("{} chummer-rs", self.lang.tr("About")), &mut open, egui::vec2(380.0, 0.0), false, |ui| {
+                ui.label(format!("chummer-rs {}", env!("CARGO_PKG_VERSION")));
+                ui.label(self.lang.tr("A Rust rewrite of Chummer5a, the Shadowrun 5e character manager."));
+                ui.label(self.lang.tr("Game data and translations come from Chummer5a (GPL-3.0)."));
+                ui.hyperlink("https://github.com/chummer5a/chummer5a");
+            });
+        }
         self.show_about = open;
         if let Some(w) = self.wizard.as_mut() {
             match w.show(ctx, &self.engine, &self.lang) {

@@ -10,6 +10,7 @@ use chummer_core::lang::Language;
 use eframe::egui::{self, RichText};
 
 use crate::workspace::icons;
+use crate::workspace::widgets::{self, Look};
 
 /// The typed-in adjustment, kept between frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +86,7 @@ pub fn chips(ui: &mut egui::Ui, lang: &Language, adjust: &[InitAdjust]) -> Optio
                     tip.push_str(&format!("\n{}", lang.tr("dice from the next roll")));
                 }
                 ui.label(RichText::new(chip_text(a, lang)).size(11.0).color(accent)).on_hover_text(tip);
-                if ui.add(egui::Button::new(RichText::new(icons::X).size(10.0)).frame(false).small()).on_hover_text(lang.tr("Remove")).clicked() {
+                if widgets::icon_button(ui, icons::X, 16.0).on_hover_text(lang.tr("Remove")).clicked() {
                     out = Some(k);
                 }
             });
@@ -105,7 +106,7 @@ pub fn menu(ui: &mut egui::Ui, lang: &Language, form: &mut AdjustForm, suggestio
         for s in suggestions {
             let on = active.iter().any(|a| a.source == s.adjust.source);
             let text = if s.ask { format!("{}…", s.adjust.label) } else { format!("{}: {} {}", s.adjust.label, s.adjust.effect(), lasts_text(&s.adjust, lang)) };
-            let r = ui.add_enabled(!on, egui::Button::new(text)).on_hover_text(&s.note).on_disabled_hover_text(lang.tr("In effect"));
+            let r = ui.add_enabled_ui(!on, |ui| widgets::button(ui, None, &text, Look::Secondary, 24.0)).inner.on_hover_text(&s.note).on_disabled_hover_text(lang.tr("In effect"));
             if r.clicked() {
                 if s.ask {
                     form.take(&s.adjust);
@@ -120,17 +121,17 @@ pub fn menu(ui: &mut egui::Ui, lang: &Language, form: &mut AdjustForm, suggestio
     ui.label(RichText::new(lang.tr("Adjust")).strong());
     egui::Grid::new("init_adjust_form").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label(lang.tr("Name"));
-        ui.add(egui::TextEdit::singleline(&mut form.label).hint_text(lang.tr("Initiative")).desired_width(150.0));
+        widgets::text_field(ui, &mut form.label, &lang.tr("Initiative"), 150.0);
         ui.end_row();
-        ui.label(lang.tr("Score"));
-        let plus = if form.score > 0 { "+" } else { "" };
-        ui.add(egui::DragValue::new(&mut form.score).range(-30..=30).prefix(plus));
+        let score = lang.tr("Score");
+        ui.label(&score);
+        widgets::num_stepper(ui, "init_adjust_score", &mut form.score, -30, 30, &lang.tr_fmt("Lower {0}", &[&score]), &lang.tr_fmt("Raise {0}", &[&score]));
         ui.end_row();
         ui.label(lang.tr("Dice"));
         ui.horizontal(|ui| {
-            let plus = if form.dice > 0 { "+" } else { "" };
-            ui.add(egui::DragValue::new(&mut form.dice).range(-4..=4).suffix("d6").prefix(plus));
-            ui.add_enabled(form.dice > 0, egui::Checkbox::new(&mut form.roll_now, lang.tr("roll now"))).on_hover_text(lang.tr("Off: from the next roll"));
+            widgets::num_stepper(ui, "init_adjust_dice", &mut form.dice, -4, 4, &lang.tr("Fewer dice"), &lang.tr("More dice"));
+            ui.label("d6");
+            ui.add_enabled_ui(form.dice > 0, |ui| widgets::check(ui, &mut form.roll_now, &lang.tr("roll now"))).inner.on_hover_text(lang.tr("Off: from the next roll"));
         });
         ui.end_row();
         ui.label(lang.tr("Duration"));
@@ -143,14 +144,17 @@ pub fn menu(ui: &mut egui::Ui, lang: &Language, form: &mut AdjustForm, suggestio
                 }
             });
             if let Lasts::Turns(_) = form.lasts {
-                ui.add(egui::DragValue::new(&mut form.turns).range(1..=99));
+                let mut n = form.turns as i32;
+                if widgets::num_stepper(ui, "init_adjust_turns", &mut n, 1, 99, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
+                    form.turns = n.clamp(1, 99) as u32;
+                }
                 form.lasts = Lasts::Turns(form.turns);
             }
         });
         ui.end_row();
     });
     let empty = form.score == 0 && form.dice == 0;
-    if ui.add_enabled(!empty, egui::Button::new(format!("{} {}", icons::PLUS, lang.tr("Add")))).clicked() {
+    if ui.add_enabled_ui(!empty, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Primary, 24.0)).inner.clicked() {
         out = Some(form.adjust(lang));
         *form = AdjustForm { lasts: form.lasts, turns: form.turns, ..AdjustForm::default() };
         ui.close();
@@ -160,7 +164,7 @@ pub fn menu(ui: &mut egui::Ui, lang: &Language, form: &mut AdjustForm, suggestio
 
 /// A button that opens [`menu`] in a popup; returns the adjustment to add.
 pub fn button(ui: &mut egui::Ui, lang: &Language, form: &mut AdjustForm, suggestions: &[Suggestion], active: &[InitAdjust], text: impl Into<egui::WidgetText>) -> Option<InitAdjust> {
-    let r = ui.add(egui::Button::new(text).small()).on_hover_text(lang.tr("Add to the Initiative Score or dice"));
+    let r = widgets::button(ui, None, text.into().text(), Look::Secondary, 22.0).on_hover_text(lang.tr("Add to the Initiative Score or dice"));
     let mut out = None;
     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         out = menu(ui, lang, form, suggestions, active);
