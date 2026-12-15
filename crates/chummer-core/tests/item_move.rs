@@ -187,9 +187,10 @@ fn ware_follows_the_purchase_rules_of_limbs() {
     assert_eq!(mv(&mut s, &vm, Dest::Item(left.clone())).unwrap_err(), "Obvious Full Arm only takes Bodyware, Cosmetic Enhancement, Cyberlimb, Cyberlimb Enhancement, Cyberlimb Accessory, Cyber Implant Weapon, Headware, Nanocybernetics.");
     // The capacity of the right arm: 15, holster 5; a gyromount 8 fits,
     // a second does not.
+    // (Each is bought into the left arm, which holds one at a time.)
     let g1 = buy(&mut s, "cyberware", "Cyberarm Gyromount", 0, Some(&left), None);
-    let g2 = buy(&mut s, "cyberware", "Cyberarm Gyromount", 0, Some(&left), Some("x"));
     mv(&mut s, &g1, Dest::Item(right.clone())).unwrap();
+    let g2 = buy(&mut s, "cyberware", "Cyberarm Gyromount", 0, Some(&left), Some("x"));
     assert_eq!(mv(&mut s, &g2, Dest::Item(right.clone())).unwrap_err(), "Obvious Full Arm is full (13/15 capacity used; Cyberarm Gyromount needs 8).");
 }
 

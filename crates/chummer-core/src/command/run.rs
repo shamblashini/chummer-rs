@@ -103,13 +103,14 @@ fn attribute_mut<'a>(ch: &'a mut Character, name: &str) -> Result<&'a mut crate:
 }
 
 /// An item's rating or quantity (`what`) is set only while creating and
-/// only on items bought on their own: in career mode a different rating
-/// or quantity is bought (Chummer's career screen has no such spinners),
+/// only on items bought on their own: in career mode a higher rating or
+/// quantity is bought (Chummer's career screen has no such spinners),
 /// and an item that comes with its parent keeps what the data gives it.
-fn editable_amount(ch: &Character, guid: &str, what: &str) -> Result<(), Rejected> {
+/// `using_up`: a quantity lowered in career mode (one used, no refund).
+fn editable_amount(ch: &Character, guid: &str, what: &str, using_up: bool) -> Result<(), Rejected> {
     let name = edit::find(ch, guid).map(|e| e.get("name")).ok_or_else(|| Rejected::new(format!("no item with guid {guid}")))?;
-    if ch.created {
-        return Err(Rejected::new(format!("In career mode the {what} of {name} cannot be changed: sell it and buy it again")));
+    if ch.created && !using_up {
+        return Err(Rejected::new(format!("In career mode the {what} of {name} cannot be raised or set: buy more instead")));
     }
     if edit::is_included(ch, guid) {
         return Err(Rejected::new(format!("{name} comes with its parent item: its {what} cannot be changed")));
@@ -127,6 +128,46 @@ fn valid_quantity(ch: &Character, guid: &str, qty: f64) -> Result<(), Rejected> 
         return Err(Rejected::new(if fractional { format!("{n} is not a quantity: it must be more than 0") } else { format!("{n} is not a quantity: it must be a whole number of at least 1") }));
     }
     Ok(())
+}
+
+/// How far items are over their capacity (used beyond total, or vehicle
+/// slots), taken before a change, to refuse a change that puts one of them
+/// further over when the settings enforce capacity
+/// (`place::enforces_capacity`). An item already over (an old save, a
+/// setting switched on later) may stay so, but not get worse.
+struct Overflow {
+    before: Vec<(String, f64)>,
+}
+
+impl Overflow {
+    fn over(ch: &Character, guid: &str) -> f64 {
+        edit::capacity(ch, guid).map_or(0.0, |(used, total)| (used - total).max(0.0))
+    }
+
+    /// Note the items `guids` (empty ones are skipped), when enforced.
+    fn watch<'a>(ch: &Character, engine: &Engine, guids: impl IntoIterator<Item = &'a str>) -> Overflow {
+        let before = if items::place::enforces_capacity(ch, engine) {
+            guids.into_iter().filter(|g| !g.is_empty()).map(|g| (g.to_owned(), Self::over(ch, g))).collect()
+        } else {
+            Vec::new()
+        };
+        Overflow { before }
+    }
+
+    /// Refuse when one of the items is further over than before; `item`
+    /// names what was added or changed, for the message.
+    fn check(&self, ch: &Character, item: &str) -> Result<(), Rejected> {
+        for (g, was) in &self.before {
+            if Self::over(ch, g) > was + 1e-9 {
+                let (used, total) = edit::capacity(ch, g).unwrap_or_default();
+                let place = edit::find(ch, g).map(|e| e.get("name")).unwrap_or_default();
+                let name = edit::find(ch, item).map(|e| e.get("name")).unwrap_or_else(|| "It".into());
+                let fmt = crate::improvement::fmt_num;
+                return Err(Rejected::new(format!("{name} does not fit: {place} would use {} of its {} capacity", fmt(used), fmt(total))));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
@@ -310,13 +351,22 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             said(format!("Sold for {}", format::nuyen(v)))
         }
         SetItemRating { guid, rating } => {
-            editable_amount(ch, guid, "rating")?;
+            editable_amount(ch, guid, "rating", false)?;
+            // Neither its parent nor the item itself may end up holding
+            // more than fits (a mod's capacity grows with its rating; an
+            // item's own capacity shrinks with it).
+            let parent = edit::parent(ch, guid).map(|p| p.get("guid")).unwrap_or_default();
+            let watch = Overflow::watch(ch, engine, [parent.as_str(), guid.as_str()]);
             edit::apply_rating_change(ch, store, guid, *rating).map_err(Rejected::new)?;
+            watch.check(ch, guid)?;
             changed()
         }
         SetQualityLevel { guid, level } => set_quality_level(ch, engine, store, guid, *level),
         SetItemQuantity { guid, qty } => {
-            editable_amount(ch, guid, "quantity")?;
+            // Career mode: lowering is using some up (Play's "use one");
+            // the last one goes with RemoveItem/DeleteItem.
+            let now = edit::find(ch, guid).and_then(|e| e.get_f64("qty")).unwrap_or(1.0);
+            editable_amount(ch, guid, "quantity", *qty < now)?;
             valid_quantity(ch, guid, *qty)?;
             flag(edit::set_quantity(ch, guid, *qty))
         }
@@ -365,7 +415,9 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             }
         }
         AddWeaponMount { vehicle, size } => {
-            edit::add_weapon_mount(ch, store, vehicle, size).map_err(Rejected::new)?;
+            let watch = Overflow::watch(ch, engine, [vehicle.as_str()]);
+            let guid = edit::add_weapon_mount(ch, store, vehicle, size).map_err(Rejected::new)?;
+            watch.check(ch, &guid)?;
             changed()
         }
         AddCustomDrug { name, grade, components } => add_custom_drug(ch, store, name, grade, components),
@@ -645,8 +697,21 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
             .map_err(reject)?;
             return said(format!("Added {name}"));
         }
+        // Into another item: the purchase rules of the place, as the
+        // catalog checks them (kind, categories, mounts, parent details);
+        // its capacity after the add, with the rating the item got.
+        let parent = purchase.parent.as_deref().filter(|p| !p.is_empty());
+        if let Some(pg) = parent {
+            let cand = items::place::Candidate::Record { tag, rec: rec.el(), rating: purchase.rating };
+            let dest = items::place::Dest::Item(pg.to_owned());
+            if let Err(m) = items::place::check(ch, store, cand, &dest, false) {
+                return Err(Rejected::new(m.message(&name, &items::place::place_name(ch, &dest))));
+            }
+        }
+        let watch = Overflow::watch(ch, engine, parent);
         let guid = items::add(tag, ch, store, rec, purchase).map_err(|e| Rejected::new(format!("Could not add {name}: {e}")))?;
         edit::settle_new_item(ch, &guid);
+        watch.check(ch, &guid)?;
         // Into a location: a top-level item of a kind with locations.
         if let Some(loc) = purchase.location.as_deref().filter(|l| !l.is_empty()) {
             if !edit::has_location(ch, &guid) || !edit::locations(ch, &guid).iter().any(|(g, _)| g.eq_ignore_ascii_case(loc)) {

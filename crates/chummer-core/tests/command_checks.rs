@@ -251,12 +251,97 @@ fn removing_a_paid_quality_that_refunds_gives_its_karma_back() {
 }
 
 // ---------------------------------------------------------------------------
+// Placement and capacity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_item_is_not_bought_into_a_place_that_does_not_take_it() {
+    let e = engine();
+    let mut ch = career(&e);
+    let pistol = add(&mut ch, &e, "weapon", "Ares Predator V", one()).unwrap();
+    let nuyen = ch.nuyen;
+    assert!(add(&mut ch, &e, "armormod", "Fire Resistance", Purchase { rating: 1, ..into(&pistol) }).is_err());
+    assert!(close(ch.nuyen, nuyen));
+}
+
+#[test]
+fn an_item_is_not_bought_into_a_full_parent() {
+    let e = engine();
+    let mut ch = career(&e);
+    let jacket = add(&mut ch, &e, "armor", "Armor Jacket", one()).unwrap();
+    let six = Purchase { rating: 6, ..into(&jacket) };
+    add(&mut ch, &e, "armormod", "Fire Resistance", six.clone()).unwrap();
+    add(&mut ch, &e, "armormod", "Fire Resistance", six.clone()).unwrap();
+    assert_eq!(edit::capacity(&ch, &jacket), Some((12.0, 12.0)));
+    assert!(add(&mut ch, &e, "armormod", "Fire Resistance", six).is_err());
+    assert_eq!(edit::capacity(&ch, &jacket), Some((12.0, 12.0)));
+}
+
+#[test]
+fn a_rating_is_not_raised_past_the_parents_capacity() {
+    let e = engine();
+    let mut ch = load("Barrett");
+    let jacket = add(&mut ch, &e, "armor", "Armor Jacket", one()).unwrap();
+    add(&mut ch, &e, "armormod", "Fire Resistance", Purchase { rating: 6, ..into(&jacket) }).unwrap();
+    add(&mut ch, &e, "armormod", "Fire Resistance", Purchase { rating: 5, ..into(&jacket) }).unwrap();
+    let small = add(&mut ch, &e, "armormod", "Fire Resistance", Purchase { rating: 1, ..into(&jacket) }).unwrap();
+    assert_eq!(edit::capacity(&ch, &jacket), Some((12.0, 12.0)));
+    assert!(run(&mut ch, &e, Command::SetItemRating { guid: small.clone(), rating: 6 }).is_err());
+    assert_eq!(edit::find(&ch, &small).unwrap().get("rating"), "1");
+}
+
+#[test]
+fn a_rating_may_be_raised_into_free_capacity() {
+    let e = engine();
+    let mut ch = load("Barrett");
+    let jacket = add(&mut ch, &e, "armor", "Armor Jacket", one()).unwrap();
+    let m = add(&mut ch, &e, "armormod", "Fire Resistance", Purchase { rating: 1, ..into(&jacket) }).unwrap();
+    run(&mut ch, &e, Command::SetItemRating { guid: m.clone(), rating: 6 }).unwrap();
+    assert_eq!(edit::find(&ch, &m).unwrap().get("rating"), "6");
+}
+
+#[test]
+fn vehicle_mods_and_weapon_mounts_need_free_slots() {
+    let e = engine();
+    let mut ch = career(&e);
+    let v = add(&mut ch, &e, "vehicle", "Dodge Scoot (Scooter)", one()).unwrap();
+    let (_, slots) = edit::capacity(&ch, &v).unwrap();
+    // Gecko Tips take 4 slots on a Body 4 vehicle.
+    while edit::capacity(&ch, &v).unwrap().0 + 4.0 <= slots {
+        add(&mut ch, &e, "mod", "Gecko Tips", into(&v)).unwrap();
+    }
+    let nuyen = ch.nuyen;
+    assert!(add(&mut ch, &e, "mod", "Gecko Tips", into(&v)).is_err());
+    assert!(run(&mut ch, &e, Command::AddWeaponMount { vehicle: v.clone(), size: "Heavy [SR5]".into() }).is_err());
+    assert!(edit::capacity(&ch, &v).unwrap().0 <= slots);
+    assert!(close(ch.nuyen, nuyen));
+}
+
+// ---------------------------------------------------------------------------
 // Rating, quantity and selling
 // ---------------------------------------------------------------------------
 
 /// The first data-included item of a character that has a rating range.
 fn included_with_rating(ch: &Character, e: &Engine) -> String {
     all_guids(ch).into_iter().find(|g| edit::is_included(ch, g) && edit::rating_range(ch, &e.store, g).is_some_and(|(lo, hi)| hi > lo)).expect("an included item with a rating")
+}
+
+#[test]
+fn in_career_mode_a_quantity_can_be_lowered_for_free_but_not_raised() {
+    let e = engine();
+    let mut ch = career(&e);
+    let jazz = add(&mut ch, &e, "gear", "Jazz", Purchase { qty: 5.0, ..one() }).unwrap();
+    let nuyen = ch.nuyen;
+    // Using one up: no refund.
+    run(&mut ch, &e, Command::SetItemQuantity { guid: jazz.clone(), qty: 4.0 }).unwrap();
+    assert_eq!(edit::find(&ch, &jazz).unwrap().get_f64("qty"), Some(4.0));
+    assert!(close(ch.nuyen, nuyen));
+    // Raising is buying more: refused here.
+    assert!(run(&mut ch, &e, Command::SetItemQuantity { guid: jazz.clone(), qty: 10.0 }).is_err());
+    // The last one is removed, not set to 0.
+    assert!(run(&mut ch, &e, Command::SetItemQuantity { guid: jazz.clone(), qty: 0.0 }).is_err());
+    assert_eq!(edit::find(&ch, &jazz).unwrap().get_f64("qty"), Some(4.0));
+    assert!(close(ch.nuyen, nuyen));
 }
 
 #[test]
