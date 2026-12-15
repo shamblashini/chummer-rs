@@ -2234,11 +2234,10 @@ fn default_kind(shape: chummer_core::campaign::scene::TemplateShape) -> chummer_
     }
 }
 
-/// The grid's colour: the theme's accent (half strength: every fifth line
-/// is stronger), unless the scene sets its own.
+/// The grid's colour: the theme's accent, unless the scene sets its own.
 fn grid_color(c: Rgba, ws: &theme::WsPalette) -> Color32 {
     if c.0[3] == 0 || c == chummer_core::campaign::scene::Grid::default().color {
-        ws.accent.gamma_multiply(0.5)
+        ws.accent
     } else {
         draw::color(c)
     }
