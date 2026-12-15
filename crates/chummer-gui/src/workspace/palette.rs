@@ -431,7 +431,7 @@ impl Palette {
                 r.extend(search(recs, &self.query, room));
             }
             // Then definitions and rules (full-text: by their text too).
-            r.extend(crate::knowledge_ui::palette_entries(&self.query, lang).into_iter().take(8));
+            r.extend(crate::knowledge_ui::palette_entries(&self.query, lang));
         }
         self.cache = Some((key, r.clone()));
         r

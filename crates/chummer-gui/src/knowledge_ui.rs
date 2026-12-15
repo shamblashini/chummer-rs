@@ -420,14 +420,16 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (h, own) in search(query, 12) {
+    let mut edits = Vec::new();
+    for (h, own) in search(query, 8) {
         let where_ = match SourceRef::new(&h.book, &h.page.to_string()) {
             Some(s) => format!("{} · {s}", lang.tr("Definition")),
             None => lang.tr("Definition"),
         };
         out.push(PEntry { kind: PKind::Knowledge, icon: icons::BOOK_BOOKMARK, title: h.title.clone(), detail: format!("{where_} · {}", h.snippet), hint: String::new(), keywords: String::new(), enabled: true, target: Target::Knowledge(h.key.clone()) });
-        if own {
-            out.push(PEntry {
+        // "Edit definition" for the best few of the user's own, after.
+        if own && edits.len() < 3 {
+            edits.push(PEntry {
                 kind: PKind::Knowledge,
                 icon: icons::PENCIL_SIMPLE,
                 title: lang.tr_fmt("Edit definition: {0}", &[&h.title]),
@@ -439,6 +441,7 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
             });
         }
     }
+    out.extend(edits);
     out
 }
 
