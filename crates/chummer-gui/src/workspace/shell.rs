@@ -235,13 +235,23 @@ impl App {
             Space::Gm => {
                 if self.gm.is_some() {
                     use crate::gm_screen::drawer::GmPage;
+                    let scenes = self.gm.as_ref().map(|g| g.scene_names()).unwrap_or_default();
                     for &p in &self.ws.gm_tabs.0 {
                         // A page in its own window is not a tab.
-                        if p != GmPage::Table && self.ws.pops.is_out(PopKey::new(DocKey::Campaign, PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p)))) {
+                        if p.pops_out() && self.ws.pops.is_out(PopKey::new(DocKey::Campaign, PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p)))) {
                             continue;
                         }
+                        // A board's tab is named after it (one of another
+                        // campaign, or deleted, is not shown).
+                        let name = match p {
+                            GmPage::Scene(_, id) => match scenes.iter().find(|s| s.1 == id) {
+                                Some(s) => s.2.clone(),
+                                None => continue,
+                            },
+                            _ => self.lang.tr(p.label()),
+                        };
                         let section = if p == GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
-                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name: self.lang.tr(p.label()), note: String::new(), closable: p != GmPage::Table });
+                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name, note: String::new(), closable: p != GmPage::Table });
                     }
                 }
             }
@@ -494,7 +504,7 @@ impl App {
                     // Right click: a window of its own (a campaign page
                     // but the Table), close.
                     let page = match t.section {
-                        Some(Section::GmPage(p)) if p != crate::gm_screen::drawer::GmPage::Table => Some(p),
+                        Some(Section::GmPage(p)) if p.pops_out() => Some(p),
                         _ => None,
                     };
                     if page.is_some() || t.closable {
@@ -550,7 +560,33 @@ impl App {
                 egui::Popup::menu(&r).show(|ui| {
                     // The campaign's closed pages.
                     if space == Space::Gm {
-                        let closed: Vec<_> = crate::gm_screen::drawer::GmPage::ALL.into_iter().filter(|p| !self.ws.gm_tabs.0.contains(p)).collect();
+                        use chummer_core::campaign::scene::SceneKind;
+                        use crate::gm_screen::drawer::GmPage;
+                        // A new board or battle map, in a tab of its own.
+                        for (kind, label) in [(SceneKind::Board, "New board"), (SceneKind::Battle, "New battle map")] {
+                            if ui.button(format!("{}  {}", GmPage::Scene(kind, Default::default()).icon(), self.lang.tr(label))).clicked() {
+                                if let Some(gm) = self.gm.as_mut() {
+                                    let id = gm.board_create(kind, &self.lang);
+                                    pick = Some((DocKey::Campaign, Some(Section::GmPage(GmPage::Scene(kind, id)))));
+                                }
+                            }
+                        }
+                        // The campaign's boards and maps not open as tabs.
+                        let scenes = self.gm.as_ref().map(|g| g.scene_names()).unwrap_or_default();
+                        let closed: Vec<_> = scenes.iter().map(|(k, id, name)| (GmPage::Scene(*k, *id), name.clone())).filter(|(p, _)| !self.ws.gm_tabs.0.contains(p)).collect();
+                        if !closed.is_empty() {
+                            ui.menu_button(format!("{}  {}", icons::FOLDER_OPEN, self.lang.tr("Open a board or battle map")), |ui| {
+                                for (p, name) in &closed {
+                                    if ui.button(format!("{}  {name}", p.icon())).clicked() {
+                                        pick = Some((DocKey::Campaign, Some(Section::GmPage(*p))));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        ui.separator();
+                        // The campaign's closed pages.
+                        let closed: Vec<_> = GmPage::ALL.into_iter().filter(|p| !self.ws.gm_tabs.0.contains(p)).collect();
                         for p in &closed {
                             if ui.button(format!("{}  {}", p.icon(), self.lang.tr(p.label()))).clicked() {
                                 pick = Some((DocKey::Campaign, Some(Section::GmPage(*p))));
@@ -1225,7 +1261,12 @@ impl App {
         let action = match self.gm.as_mut() {
             Some(gm) => {
                 gm.ws_track_dialogs(ctx);
-                gm.ws_ui(ctx, &mut gm_env(&engine, &self.lang, &mut self.views, &mut self.status, &mut self.online, &mut self.ws.pops))
+                let a = gm.ws_ui(ctx, &mut gm_env(&engine, &self.lang, &mut self.views, &mut self.status, &mut self.online, &mut self.ws.pops));
+                if let Some(p) = gm.go_page.take() {
+                    let s = if p == crate::gm_screen::drawer::GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
+                    self.ws_go(DocKey::Campaign, s);
+                }
+                a
             }
             None => {
                 self.home = Some(Home::Roster);

@@ -16,16 +16,16 @@ pub enum GmPage {
     Activity,
     /// The GM award and the GM's notes.
     Notes,
-    /// Boards: notes, text and pictures, kept or shared.
-    Boards,
-    /// Battle maps: a map, tokens, measuring, templates, fog.
-    Battle,
+    /// One board or battle map, in a tab of its own (opened and made
+    /// from the tab bar's + menu).
+    Scene(chummer_core::campaign::scene::SceneKind, chummer_core::campaign::SceneId),
     /// The city map (the GM's).
     City,
 }
 
 impl GmPage {
-    pub const ALL: [GmPage; 8] = [GmPage::Table, GmPage::Encounter, GmPage::Battle, GmPage::Boards, GmPage::City, GmPage::Players, GmPage::Activity, GmPage::Notes];
+    /// The fixed pages (boards and battle maps come and go).
+    pub const ALL: [GmPage; 6] = [GmPage::Table, GmPage::Encounter, GmPage::City, GmPage::Players, GmPage::Activity, GmPage::Notes];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
@@ -35,8 +35,8 @@ impl GmPage {
             GmPage::Players => "Players",
             GmPage::Activity => "Activity",
             GmPage::Notes => "Notes",
-            GmPage::Boards => "Boards",
-            GmPage::Battle => "Battle maps",
+            GmPage::Scene(chummer_core::campaign::scene::SceneKind::Board, _) => "Board",
+            GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _) => "Battle map",
             GmPage::City => "City map",
         }
     }
@@ -49,10 +49,38 @@ impl GmPage {
             GmPage::Players => icons::IDENTIFICATION_CARD,
             GmPage::Activity => icons::CLOCK_COUNTER_CLOCKWISE,
             GmPage::Notes => icons::NOTE_PENCIL,
-            GmPage::Boards => icons::CHALKBOARD_SIMPLE,
-            GmPage::Battle => icons::GRID_FOUR,
+            GmPage::Scene(chummer_core::campaign::scene::SceneKind::Board, _) => icons::CHALKBOARD_SIMPLE,
+            GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _) => icons::GRID_FOUR,
             GmPage::City => icons::MAP_TRIFOLD,
         }
+    }
+
+    /// May it open in a window of its own? (The Table stays; boards, maps
+    /// and the city need the whole page.)
+    pub fn pops_out(self) -> bool {
+        !matches!(self, GmPage::Table | GmPage::Scene(..) | GmPage::City)
+    }
+
+    /// Its name in the saved tab list.
+    pub fn code(self) -> String {
+        match self {
+            GmPage::Scene(k, id) => format!("{}:{id}", if k == chummer_core::campaign::scene::SceneKind::Battle { "battle" } else { "board" }),
+            p => p.label().to_owned(),
+        }
+    }
+
+    pub fn from_code(w: &str) -> Option<GmPage> {
+        use chummer_core::campaign::scene::SceneKind;
+        let w = w.trim();
+        if let Some((k, id)) = w.split_once(':') {
+            let kind = match k {
+                "battle" => SceneKind::Battle,
+                "board" => SceneKind::Board,
+                _ => return None,
+            };
+            return id.parse().ok().map(|id| GmPage::Scene(kind, id));
+        }
+        GmPage::ALL.into_iter().find(|p| p.label() == w)
     }
 }
 

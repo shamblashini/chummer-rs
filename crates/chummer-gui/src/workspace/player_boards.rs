@@ -1,10 +1,10 @@
 //! A joined campaign's boards, as a player sees them: the ones the GM
 //! shares, without what the GM hides. A board the GM lets players edit
-//! takes their notes and moves.
+//! takes their text and moves.
 
 use chummer_core::campaign::scene::{Author, Scene, Visibility};
 use chummer_core::campaign::SceneId;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use super::widgets;
 use super::icons;
@@ -26,6 +26,8 @@ pub(crate) struct PlayerBoards {
     pings: Vec<([f64; 2], i64)>,
     /// The newest GM pull taken (Unix ms).
     pulled: i64,
+    /// The list of boards is folded to a strip.
+    folded: bool,
 }
 
 impl App {
@@ -72,9 +74,8 @@ impl App {
                 b.canvas.show(p.scene, p.at, p.pull.unwrap_or(1.0));
             }
         }
-        egui::SidePanel::left("ws_joined_boards_list").exact_width(220.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 8 })).show(ctx, |ui| {
-            ui.label(RichText::new(lang.tr("Boards")).font(widgets::bold(15.0)).color(ws.text));
-            ui.add_space(8.0);
+        let mut open = !b.folded;
+        crate::gm_screen::boards::side_panel(ctx, "joined_boards", &mut open, &lang.tr("Boards"), &lang, |ui| {
             for s in &scenes {
                 let glyph = if s.players_edit { icons::PENCIL_SIMPLE } else { icons::CHALKBOARD_SIMPLE };
                 let tip = lang.tr(if s.players_edit { "You can add to this board" } else { "The GM's board (to read)" });
@@ -83,6 +84,7 @@ impl App {
                 }
             }
         });
+        b.folded = !open;
         let mut status = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |ui| {
             let Some(mut scene) = b.open.and_then(|id| scenes.iter().find(|s| s.id == id)).cloned() else { return };

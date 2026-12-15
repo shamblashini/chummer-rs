@@ -167,7 +167,8 @@ pub struct Object {
 pub enum Kind {
     /// Text on its own; `size` is the letter height in world units.
     Text { text: String, size: f64, color: Rgba },
-    /// A sticky note: text on a coloured card.
+    /// A text box: text in a frame (`color` its border; transparent: the
+    /// theme's).
     Note { text: String, color: Rgba },
     /// A picture, stretched to the object's size.
     Image { image: BlobRef },
@@ -195,6 +196,9 @@ pub enum Kind {
     /// A planned route: waypoints relative to the centre, drawn with each
     /// leg's length (drones, a run across the roof).
     Path { points: Vec<[f64; 2]>, color: Rgba },
+    /// A measurement left on the map: its two ends, relative to the
+    /// centre, drawn with the distance between them.
+    Measure { points: [[f64; 2]; 2] },
 }
 
 /// A blast's Damage Value at its centre and its fall-off: `per_m` less a
@@ -280,7 +284,7 @@ impl Kind {
     pub fn noun(&self) -> &'static str {
         match self {
             Kind::Text { .. } => "Text",
-            Kind::Note { .. } => "Note",
+            Kind::Note { .. } => "Text box",
             Kind::Image { .. } => "Picture",
             Kind::Shape { shape: ShapeKind::Rect, .. } => "Rectangle",
             Kind::Shape { shape: ShapeKind::Ellipse, .. } => "Ellipse",
@@ -290,6 +294,7 @@ impl Kind {
             Kind::Template { blast: Some(_), .. } => "Blast",
             Kind::Template { shape, .. } => shape.noun(),
             Kind::Path { .. } => "Route",
+            Kind::Measure { .. } => "Measurement",
             Kind::Pin { .. } => "Pin",
         }
     }
@@ -341,6 +346,7 @@ impl Object {
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,
             Kind::Path { points, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
+            Kind::Measure { points } => points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
             Kind::Template { shape, points, .. } => {
                 let shape_ok = match shape {
                     TemplateShape::Circle => true,

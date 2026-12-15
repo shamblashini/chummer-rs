@@ -23,9 +23,23 @@ fn board(h: &Harness) -> &chummer_core::campaign::scene::Scene {
 
 fn boards_page(kind: ThemeKind) -> Harness {
     let (mut h, _) = gm_with_campaign(kind);
-    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Boards;
     h.frames(3);
     h
+}
+
+/// A new board or battle map from the tab bar's + menu: its own tab
+/// opens, the name field ready to type in.
+fn new_scene(h: &mut Harness, kind: SceneKind) {
+    // The + on the tab bar: on the Table tab's row.
+    let row = h.find_text("Table").expect("the Table tab");
+    let plus = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::PLUS && (r.center().y - row.center().y).abs() < 8.0).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("the tab bar's +: {:?}", h.on_screen()));
+    h.click_at(plus.center());
+    h.frames(2);
+    let label = if kind == SceneKind::Battle { "New battle map" } else { "New board" };
+    h.click_where(label, |t| t.ends_with(label));
+    h.frames(3);
+    let gm = h.app.gm.as_ref().unwrap();
+    assert!(matches!(gm.page, crate::gm_screen::drawer::GmPage::Scene(k, _) if k == kind), "{:?}", gm.page);
 }
 
 /// Make a board and name it; add a note by keyboard and mouse, write in it,
@@ -33,8 +47,7 @@ fn boards_page(kind: ThemeKind) -> Harness {
 #[test]
 fn gm_board_notes_drag_undo_and_share() {
     let mut h = boards_page(ThemeKind::Dark);
-    h.click_text("New");
-    h.frames(2);
+    new_scene(&mut h, SceneKind::Board);
     for _ in 0..12 {
         h.key(Key::Backspace, Modifiers::NONE);
     }
@@ -85,8 +98,7 @@ fn gm_board_notes_drag_undo_and_share() {
 #[test]
 fn gm_board_shapes_and_shot() {
     let mut h = boards_page(ThemeKind::Dark);
-    h.click_text("New");
-    h.frames(2);
+    new_scene(&mut h, SceneKind::Board);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     let c = Pos2::new(h.size.x * 0.55, h.size.y * 0.5);
@@ -107,7 +119,7 @@ fn gm_board_shapes_and_shot() {
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
     let kinds: Vec<&str> = board(&h).objects.iter().map(|o| o.kind.noun()).collect();
-    assert_eq!(kinds, ["Rectangle", "Arrow", "Text", "Note"], "{:?}", board(&h).objects);
+    assert_eq!(kinds, ["Rectangle", "Arrow", "Text", "Text box"], "{:?}", board(&h).objects);
     h.shot("dark-board");
 }
 
@@ -130,10 +142,8 @@ fn gm_shares_a_board_with_an_online_player() {
     assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
 
     // The GM makes a board with a note; it stays the GM's.
-    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Boards;
     h.frames(3);
-    h.click_text("New");
-    h.frames(2);
+    new_scene(&mut h, SceneKind::Board);
     h.key(Key::Enter, Modifiers::NONE);
     let c = Pos2::new(h.size.x * 0.55, h.size.y * 0.5);
     h.click_at(c);
@@ -171,10 +181,8 @@ fn gm_shares_a_board_with_an_online_player() {
 fn gm_battle_map_tokens_measure_blast_fog() {
     use chummer_core::campaign::scene::{Author, Kind, Layer, Object, SceneCmd, TemplateShape};
     let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
-    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Battle;
     h.frames(3);
-    h.click_text("New");
-    h.frames(2);
+    new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     let battle = |h: &Harness| {
@@ -213,8 +221,32 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     // Measure, then a blast 3 squares wide.
     let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
     h.key(Key::M, Modifiers::NONE);
+    // Dragged: a quick look, gone on release.
     drag(&mut h, cam.to_screen(view, [moved.x, moved.y]), cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]));
-    assert!(h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "the measurement: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains(" m · 3 sq")).is_none(), "a dragged measurement goes: {:?}", h.on_screen());
+    // Clicked, then clicked again: it stays on the map, as an object.
+    h.click_at(cam.to_screen(view, [moved.x, moved.y]));
+    h.frame(vec![Event::PointerMoved(cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]))]);
+    h.frames(1);
+    assert!(h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "measuring to the pointer: {:?}", h.on_screen());
+    h.click_at(cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]));
+    h.frames(2);
+    let measures = |h: &Harness| battle(h).objects.iter().filter(|o| matches!(o.kind, Kind::Measure { .. })).map(|o| o.id).collect::<Vec<_>>();
+    assert_eq!(measures(&h).len(), 1);
+    // A second one; both stay.
+    h.click_at(cam.to_screen(view, [moved.x, moved.y - 3.0]));
+    h.click_at(cam.to_screen(view, [moved.x + 6.0, moved.y - 3.0]));
+    h.frames(2);
+    assert_eq!(measures(&h).len(), 2);
+    h.frame(vec![Event::PointerMoved(view.center() + Vec2::new(0.0, 200.0))]);
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("6.0 m · 4 sq")).is_some() && h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "{:?}", h.on_screen());
+    // Selected and deleted: gone.
+    h.key(Key::V, Modifiers::NONE);
+    h.click_at(cam.to_screen(view, [moved.x + 3.0, moved.y - 3.0]));
+    h.key(Key::Delete, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(measures(&h).len(), 1, "the second measurement removed");
     h.key(Key::B, Modifiers::NONE);
     drag(&mut h, cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]), cam.to_screen(view, [moved.x - 1.5, moved.y + 3.0]));
     assert!(battle(&h).objects.iter().any(|o| matches!(o.kind, Kind::Template { shape: TemplateShape::Circle, .. })));
@@ -233,6 +265,14 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     let t = b.cell_at([moved.x, moved.y]);
     assert!(b.fog.revealed.contains(&t) && !b.fog.revealed.contains(&[t[0] + 6, t[1]]));
     h.shot("dark-battle-map");
+    // The light theme: the grid still shows; the side panel folds away.
+    h.set_kind(ThemeKind::Light);
+    h.frames(3);
+    h.shot("light-battle-map");
+    h.click_where("the panel's fold button", |t| t == crate::workspace::icons::CARET_DOUBLE_RIGHT);
+    h.frames(3);
+    assert!(!h.app.gm.as_ref().unwrap().side_open);
+    h.shot("light-battle-map-folded");
 }
 
 /// The city map, on the city folder named by `CHUMMER_CITY` when it is
@@ -303,10 +343,8 @@ fn gm_city_map_levels_districts_and_search() {
 fn gm_battle_planning_ranges_route_steps_blast() {
     use chummer_core::campaign::scene::{Blast, Kind};
     let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
-    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Battle;
     h.frames(3);
-    h.click_text("New");
-    h.frames(2);
+    new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     let battle = |h: &Harness| {

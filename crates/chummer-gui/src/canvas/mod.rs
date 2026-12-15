@@ -81,7 +81,7 @@ impl Tool {
         match self {
             Tool::Select => "Select",
             Tool::Hand => "Pan",
-            Tool::Note => "Note",
+            Tool::Note => "Text box",
             Tool::Text => "Text",
             Tool::Rect => "Rectangle",
             Tool::Ellipse => "Ellipse",
@@ -123,7 +123,7 @@ impl Tool {
         match self {
             Tool::Select => icons::CURSOR,
             Tool::Hand => icons::HAND,
-            Tool::Note => icons::NOTE,
+            Tool::Note => icons::TEXTBOX,
             Tool::Text => icons::TEXT_T,
             Tool::Rect => icons::RECTANGLE,
             Tool::Ellipse => icons::CIRCLE,
@@ -199,8 +199,9 @@ pub struct Canvas {
     /// What tokens show, by their character (member id); set by the
     /// caller each frame.
     pub token_info: std::collections::HashMap<String, draw::TokenInfo>,
-    /// The last measurement, shown until the next.
-    ruler: Option<(World, World)>,
+    /// A measurement begun with a click: its start (the next click
+    /// leaves it on the map).
+    measuring: Option<World>,
     fog_tex: Option<draw::FogTexture>,
     /// Where the canvas was drawn last frame.
     pub view: Rect,
@@ -242,7 +243,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0 }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0 }
     }
 }
 
@@ -400,6 +401,11 @@ impl Canvas {
         let mut images = images.lock().expect("images");
         images.poll(ui.ctx());
         let u = unit(scene);
+        // A battle map's square, for the measurements.
+        let sq = (scene.kind == SceneKind::Battle && scene.grid.size > 0.0).then_some(scene.grid.size);
+        if self.tool != Tool::Ruler {
+            self.measuring = None;
+        }
         let editable = who == Author::Gm || (scene.players_edit && scene.visibility == Visibility::Players);
 
         // ----- input -----
@@ -496,6 +502,16 @@ impl Canvas {
                 match self.tool {
                     Tool::Note | Tool::Text if editable => self.create_text(scene, w, who, u, &mut out),
                     Tool::Route if editable => self.route.push(w),
+                    Tool::Ruler => match self.measuring.take() {
+                        None => self.measuring = Some(w),
+                        // The second click leaves the measurement on the map.
+                        Some(a) if editable && self.cam.len((w[0] - a[0]).hypot(w[1] - a[1])) >= CLICK_SLOP => {
+                            let c = [(a[0] + w[0]) / 2.0, (a[1] + w[1]) / 2.0];
+                            let obj = Object::new(Layer::Objects, c[0], c[1], (w[0] - a[0]).abs(), (w[1] - a[1]).abs(), Kind::Measure { points: [[a[0] - c[0], a[1] - c[1]], [w[0] - c[0], w[1] - c[1]]] });
+                            self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out);
+                        }
+                        Some(_) => {}
+                    },
                     Tool::Blast if editable && self.armed.is_some() => {
                         let b = self.armed.take().expect("armed");
                         let r = b.reach();
@@ -548,7 +564,7 @@ impl Canvas {
                         self.selection = vec![o.id];
                     }
                     None => {
-                        // Double-click on empty space: a note there.
+                        // Double-click on empty space: a text box there.
                         self.create_note(scene, w, who, u, &mut out);
                     }
                     _ => {}
@@ -587,7 +603,7 @@ impl Canvas {
         match scene.kind {
             SceneKind::Board if self.plain => {}
             SceneKind::Board => draw::dots(&painter, &self.cam, view, 40.0, ws.divider),
-            SceneKind::Battle if scene.grid.kind != chummer_core::campaign::scene::GridKind::None => draw::grid_lines(&painter, &self.cam, view, scene.grid.size, scene.grid.origin, draw::color(scene.grid.color)),
+            SceneKind::Battle if scene.grid.kind != chummer_core::campaign::scene::GridKind::None => draw::grid_lines(&painter, &self.cam, view, scene.grid.size, scene.grid.origin, grid_color(scene.grid.color, &ws)),
             SceneKind::Battle => {}
         }
         let moving: Vec<ObjectId> = match &self.drag {
@@ -604,7 +620,7 @@ impl Canvas {
         };
         let editing = self.editing.as_ref().map(|e| e.id);
         {
-            let mut cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+            let mut cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
             let order = scene.drawing_order();
             let split = order.iter().position(|o| o.layer != Layer::Map).unwrap_or(order.len());
             for (n, o) in order.iter().enumerate() {
@@ -667,7 +683,7 @@ impl Canvas {
                     Tool::Cone => chummer_core::campaign::scene::TemplateShape::Cone { angle: 45.0 },
                     _ => chummer_core::campaign::scene::TemplateShape::Line { width: scene.grid.size.max(0.5) },
                 };
-                let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+                let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
                 draw::template(&cx, [0.0, 0.0], shape, &[*start, *now], draw::TEMPLATE);
             }
             Some(Drag::Create { tool, start, now }) => {
@@ -689,7 +705,7 @@ impl Canvas {
                     _ => {}
                 }
             }
-            Some(Drag::Ruler { start, now }) => ruler(&painter, &self.cam, view, scene, *start, *now),
+            Some(Drag::Ruler { start, now }) => draw::measure(&painter, &self.cam, view, sq, *start, *now, false),
             Some(Drag::Fog { reveal, start, now }) => {
                 let r = Rect::from_two_pos(self.cam.to_screen(view, *start), self.cam.to_screen(view, *now));
                 let c = if *reveal { ws.success } else { ws.error };
@@ -701,10 +717,10 @@ impl Canvas {
             }
             _ => {}
         }
-        if self.drag.is_none() {
-            if let Some((a, b)) = self.ruler {
-                ruler(&painter, &self.cam, view, scene, a, b);
-            }
+        // A measurement begun with a click: to the pointer, until the
+        // next click leaves it on the map.
+        if let (None, Some(a), Some(h)) = (&self.drag, self.measuring, hover) {
+            draw::measure(&painter, &self.cam, view, sq, a, self.cam.to_world(view, h), false);
         }
         // A weapon's range around its token.
         if let Some((tid, wi)) = self.rings {
@@ -714,7 +730,7 @@ impl Canvas {
             });
             match found {
                 Some((c, w)) => {
-                    let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+                    let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
                     draw::range_rings(&cx, c, &w.name, &w.bands);
                 }
                 None => self.rings = None,
@@ -726,7 +742,7 @@ impl Canvas {
             if let Some(p) = hover {
                 pts.push(self.cam.to_world(view, p));
             }
-            let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+            let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq };
             draw::route(&cx, [0.0, 0.0], &pts, ws.accent);
         }
         // Pings: rings that grow and fade, and who.
@@ -829,7 +845,7 @@ impl Canvas {
             Tool::Rect | Tool::Ellipse | Tool::Arrow if editable => Some(Drag::Create { tool: self.tool, start: w, now: w }),
             Tool::Pen if editable => Some(Drag::Pen { points: vec![w] }),
             Tool::Ruler => {
-                self.ruler = None;
+                self.measuring = None;
                 Some(Drag::Ruler { start: w, now: w })
             }
             Tool::Blast | Tool::Cone | Tool::Strip if editable => Some(Drag::Create { tool: self.tool, start: w, now: w }),
@@ -842,7 +858,8 @@ impl Canvas {
     fn finish_drag(&mut self, scene: &mut Scene, d: Drag, view: Rect, who: Author, u: f64, ws: &theme::WsPalette, out: &mut Out) {
         match d {
             Drag::Pan => {}
-            Drag::Ruler { start, now } => self.ruler = Some((start, now)),
+            // A dragged measurement is a quick look: gone on release.
+            Drag::Ruler { .. } => {}
             Drag::Fog { reveal, start, now } => {
                 let b = [start[0].min(now[0]), start[1].min(now[1]), start[0].max(now[0]), start[1].max(now[1])];
                 let cells: Vec<[i32; 2]> = scene.cells_in(b).collect();
@@ -959,7 +976,7 @@ impl Canvas {
     }
 
     fn create_note(&mut self, scene: &mut Scene, w: World, who: Author, u: f64, out: &mut Out) {
-        let obj = Object::new(Layer::Objects, w[0], w[1], 220.0 * u, 220.0 * u, Kind::Note { text: String::new(), color: self.note_color });
+        let obj = Object::new(Layer::Objects, w[0], w[1], 260.0 * u, 120.0 * u, Kind::Note { text: String::new(), color: self.note_color });
         let id = obj.id;
         if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
             self.selection = vec![id];
@@ -1040,7 +1057,7 @@ impl Canvas {
             Some(Err(e)) => out.status = Some((e, true)),
             None => {
                 if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
-                    let mut obj = Object::new(Layer::Objects, at[0], at[1], 220.0 * u, 220.0 * u, Kind::Note { text: t.to_owned(), color: self.note_color });
+                    let mut obj = Object::new(Layer::Objects, at[0], at[1], 260.0 * u, 120.0 * u, Kind::Note { text: t.to_owned(), color: self.note_color });
                     obj.h = obj.h.max(note_height(t, obj.w, u));
                     let id = obj.id;
                     if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out) {
@@ -1110,9 +1127,10 @@ impl Canvas {
                         Key::A if cmd => self.selection = scene.objects.iter().map(|o| o.id).collect(),
                         Key::D if cmd && editable => self.duplicate(scene, who, u, out),
                         Key::Delete | Key::Backspace if editable => self.remove_selection(scene, who, out),
-                        Key::Escape if !self.route.is_empty() || self.armed.is_some() => {
+                        Key::Escape if !self.route.is_empty() || self.armed.is_some() || self.measuring.is_some() => {
                             self.route.clear();
                             self.armed = None;
+                            self.measuring = None;
                         }
                         Key::Escape => {
                             if self.drag.take().is_none() {
@@ -1385,8 +1403,10 @@ impl Canvas {
                     let notes = objs.iter().all(|o| matches!(o.kind, Kind::Note { .. }));
                     let inked = objs.iter().all(|o| matches!(o.kind, Kind::Text { .. } | Kind::Shape { .. } | Kind::Line { .. }));
                     if notes {
-                        for c in Rgba::NOTES {
-                            if swatch(ui, draw::color(c), objs.iter().all(|o| matches!(o.kind, Kind::Note { color, .. } if color == c))).clicked() {
+                        // The frame's colour (automatic: the theme's).
+                        for c in INKS {
+                            let shown = if c.0[3] == 0 { ws.divider } else { draw::color(c) };
+                            if swatch(ui, shown, objs.iter().all(|o| matches!(o.kind, Kind::Note { color, .. } if color == c))).on_hover_text(if c.0[3] == 0 { lang.tr("Automatic (the theme's)") } else { String::new() }).clicked() {
                                 self.note_color = c;
                                 changes = objs.iter().cloned().map(|mut o| {
                                     if let Kind::Note { color, .. } = &mut o.kind {
@@ -1614,26 +1634,14 @@ impl Canvas {
     }
 }
 
-/// A measurement: the line, its length in metres and in squares.
-fn ruler(p: &egui::Painter, cam: &Camera, view: Rect, scene: &Scene, a: World, b: World) {
-    let (sa, sb) = (cam.to_screen(view, a), cam.to_screen(view, b));
-    let col = Color32::from_rgb(255, 220, 90);
-    p.line_segment([sa, sb], Stroke::new(2.5_f32, Color32::from_black_alpha(160)));
-    p.line_segment([sa, sb], Stroke::new(1.5_f32, col));
-    p.circle_filled(sa, 3.5, col);
-    p.circle_filled(sb, 3.5, col);
-    let d = (b[0] - a[0]).hypot(b[1] - a[1]);
-    let mut text = draw::metres(d);
-    if scene.kind == SceneKind::Battle && scene.grid.size > 0.0 {
-        // Squares the way the table counts them: the longer side.
-        let s = scene.grid.size;
-        let n = ((b[0] - a[0]).abs() / s).round().max(((b[1] - a[1]).abs() / s).round());
-        text = format!("{text} · {n} sq");
+/// The grid's colour: the default (and transparent) follow the theme, so
+/// the lines show on light and dark alike.
+fn grid_color(c: Rgba, ws: &theme::WsPalette) -> Color32 {
+    if c.0[3] == 0 || c == chummer_core::campaign::scene::Grid::default().color {
+        ws.text.gamma_multiply(0.22)
+    } else {
+        draw::color(c)
     }
-    let g = draw::galley(p, &text, 13.0, Color32::WHITE, 300.0);
-    let at = draw::keep_in(view, sb + Vec2::new(10.0, -g.size().y - 6.0), g.size(), 6.0);
-    p.rect_filled(Rect::from_min_size(at, g.size()).expand(4.0), 4.0, Color32::from_black_alpha(190));
-    p.galley(at, g, Color32::WHITE);
 }
 
 /// May `who` change `o` at all (ignoring locks)?
@@ -1670,6 +1678,7 @@ fn hits(o: &Object, w: World, tol: f64) -> bool {
             let t = tol + width / 2.0;
             points.windows(2).any(|s| seg_dist([o.x + s[0][0], o.y + s[0][1]], [o.x + s[1][0], o.y + s[1][1]], w) <= t)
         }
+        Kind::Measure { points: [a, b] } => seg_dist([o.x + a[0], o.y + a[1]], [o.x + b[0], o.y + b[1]], w) <= tol * 2.0,
         Kind::Shape { shape: ShapeKind::Ellipse, .. } | Kind::Token { .. } => {
             let (rx, ry) = ((o.w / 2.0).abs() + tol, (o.h / 2.0).abs() + tol);
             let (dx, dy) = ((w[0] - o.x) / rx, (w[1] - o.y) / ry);
@@ -1737,12 +1746,15 @@ fn resized(o: &Object, h: usize, w: World, shift: bool) -> Object {
     }
     let mut n = o.clone();
     let (nw, nh) = (x1 - x0, y1 - y0);
-    if let Kind::Line { points, .. } = &mut n.kind {
-        let (sx, sy) = (if o.w > 0.0 { nw / o.w } else { 1.0 }, if o.h > 0.0 { nh / o.h } else { 1.0 });
-        for p in points.iter_mut() {
-            p[0] *= sx;
-            p[1] *= sy;
-        }
+    let (sx, sy) = (if o.w > 0.0 { nw / o.w } else { 1.0 }, if o.h > 0.0 { nh / o.h } else { 1.0 });
+    let points: &mut [[f64; 2]] = match &mut n.kind {
+        Kind::Line { points, .. } => points,
+        Kind::Measure { points } => points,
+        _ => &mut [],
+    };
+    for p in points.iter_mut() {
+        p[0] *= sx;
+        p[1] *= sy;
     }
     n.x = (x0 + x1) / 2.0;
     n.y = (y0 + y1) / 2.0;

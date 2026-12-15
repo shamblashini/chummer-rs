@@ -241,18 +241,18 @@ pub struct GmTabs(pub Vec<crate::gm_screen::drawer::GmPage>);
 impl Default for GmTabs {
     fn default() -> Self {
         use crate::gm_screen::drawer::GmPage;
-        GmTabs(vec![GmPage::Table, GmPage::Encounter, GmPage::Battle, GmPage::Boards, GmPage::Players])
+        GmTabs(vec![GmPage::Table, GmPage::Encounter, GmPage::Players])
     }
 }
 
 impl GmTabs {
     pub fn to_text(&self) -> String {
-        self.0.iter().map(|p| p.label()).collect::<Vec<_>>().join(",")
+        self.0.iter().map(|p| p.code()).collect::<Vec<_>>().join(",")
     }
 
     pub fn from_text(t: &str) -> GmTabs {
         use crate::gm_screen::drawer::GmPage;
-        let mut v: Vec<GmPage> = t.split(',').filter_map(|w| GmPage::ALL.into_iter().find(|p| p.label() == w.trim())).collect();
+        let mut v: Vec<GmPage> = t.split(',').filter_map(GmPage::from_code).collect();
         v.dedup();
         if !v.contains(&GmPage::Table) {
             v.insert(0, GmPage::Table);

@@ -54,21 +54,17 @@ impl GmScreen {
             });
             return;
         };
-        egui::SidePanel::left("ws_gm_city").exact_width(290.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 8 })).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(lang.tr("City map")).font(widgets::bold(15.0)).color(ws.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::icon_button(ui, icons::FOLDER_OPEN, 24.0).on_hover_text(lang.tr("Another city folder…")).clicked() {
-                        crate::bg::dialog(ctx, PICK, || rfd::FileDialog::new().pick_folder());
-                    }
-                });
-            });
+        let mut side_open = self.side_open;
+        super::boards::side_panel(ctx, "city", &mut side_open, &lang.tr("City map"), lang, |ui| {
+            if widgets::button(ui, Some(icons::FOLDER_OPEN), &lang.tr("Another city folder…"), Look::Ghost, 24.0).clicked() {
+                crate::bg::dialog(ctx, PICK, || rfd::FileDialog::new().pick_folder());
+            }
             ui.add_space(6.0);
             let r = widgets::text_field(ui, &mut map.search, &lang.tr("Find a place or district"), ui.available_width());
             if r.changed() {
                 map.search_now();
             }
-            egui::ScrollArea::vertical().id_salt("city_side").show(ui, |ui| {
+            {
                 if !map.hits.is_empty() {
                     let hits = map.hits.clone();
                     for h in hits.iter().take(30) {
@@ -152,18 +148,23 @@ impl GmScreen {
                         }
                     });
                 } else {
-                    ui.label(widgets::text(lang.tr("Click a district to see and change its 2080 profile. Pins (I), notes (N), text and areas are yours, kept beside the city."), widgets::Role::Caption, ws.muted));
+                    ui.label(widgets::text(lang.tr("Click a district to see and change its 2080 profile. Pins (I), text boxes (N), text and areas are yours, kept beside the city."), widgets::Role::Caption, ws.muted));
                 }
-            });
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.label(RichText::new("© OpenStreetMap contributors").size(10.5).color(ws.muted));
-                if map.busy() {
-                    ui.label(RichText::new(lang.tr("Drawing the map…")).size(11.0).color(ws.muted));
-                }
-            });
+            }
         });
+        self.side_open = side_open;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |ui| {
             let out = map.ui(ui, lang);
+            // The map data's attribution, and whether tiles are still coming.
+            let r = ui.max_rect();
+            let mut text = "© OpenStreetMap contributors".to_owned();
+            if map.busy() {
+                text = format!("{}  ·  {text}", lang.tr("Drawing the map…"));
+            }
+            let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(10.5), ws.muted);
+            let at = r.right_bottom() - g.size() - egui::vec2(8.0, 6.0);
+            ui.painter().rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 3.0, ws.chrome.gamma_multiply(0.85));
+            ui.painter().galley(at, g, ws.muted);
             if let Some(s) = out.status {
                 *env.status = Some(s);
             }

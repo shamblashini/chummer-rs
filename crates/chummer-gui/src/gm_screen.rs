@@ -226,10 +226,15 @@ pub struct GmScreen {
     pub(crate) save_now: bool,
     /// The encounter's typed-in initiative adjustment.
     adjust_form: crate::init_adjust::AdjustForm,
-    /// The Boards tab.
+    /// The boards' tabs (the open one's canvas, the others' kept).
     pub(crate) boards: boards::BoardsState,
-    /// The Battle maps tab.
+    /// The battle maps' tabs.
     pub(crate) battle: boards::BoardsState,
+    /// The side panel of the boards, maps and city is shown (else folded
+    /// to a strip on the right).
+    pub(crate) side_open: bool,
+    /// A page to go to (and open as a tab): a board just duplicated.
+    pub(crate) go_page: Option<crate::gm_screen::drawer::GmPage>,
     /// The City map tab: the city, once its folder is known.
     pub(crate) city: Option<crate::citymap::CityMap>,
     pub(crate) city_error: Option<String>,
@@ -318,6 +323,8 @@ impl GmScreen {
             adjust_form: Default::default(),
             boards: Default::default(),
             battle: Default::default(),
+            side_open: true,
+            go_page: None,
             city: None,
             city_error: None,
         }

@@ -46,6 +46,8 @@ pub struct Cx<'a> {
     pub ws: &'a WsPalette,
     /// World units per board unit ([`super::unit`]).
     pub unit: f64,
+    /// A battle map's square, for measurements' square counts.
+    pub grid: Option<f64>,
 }
 
 /// The text size on screen: in half points (galleys are cached per size).
@@ -87,14 +89,15 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
     let center = cx.cam.to_screen(cx.view, [o.x + offset[0], o.y + offset[1]]);
     match &o.kind {
         Kind::Note { text, color: c } => {
-            let round = CornerRadius::same(cx.cam.len(4.0).clamp(0.0, 8.0) as u8);
-            // A soft shadow under the card.
-            let sh = cx.cam.len(4.0).clamp(1.0, 8.0);
-            cx.painter.rect_filled(r.translate(Vec2::splat(sh * 0.6)), round, Color32::from_black_alpha(if o.hidden { 20 } else { 50 }));
-            cx.painter.rect_filled(r, round, fade(color(*c)));
+            // Text in a frame: the page's own surface, a thin border (its
+            // colour, else the theme's).
+            let round = CornerRadius::same(cx.cam.len(6.0 * cx.unit).clamp(0.0, 8.0) as u8);
+            let border = if c.0[3] == 0 { cx.ws.divider } else { color(*c) };
+            let bw = cx.cam.len(2.0 * cx.unit).clamp(1.0, 2.5);
+            cx.painter.rect(r, round, fade(cx.ws.chrome), Stroke::new(bw, fade(border)), StrokeKind::Inside);
             if !editing {
                 let pad = cx.cam.len(NOTE_PAD * cx.unit);
-                text_block(cx, text, NOTE_TEXT * cx.unit, fade(Color32::from_gray(30)), r.shrink(pad));
+                text_block(cx, text, NOTE_TEXT * cx.unit, fade(cx.ws.text), r.shrink(pad));
             }
         }
         Kind::Text { text, size, color: c } => {
@@ -150,6 +153,10 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             }
         }
         Kind::Template { .. } | Kind::Path { .. } => {}
+        Kind::Measure { points } => {
+            let at = |p: [f64; 2]| [o.x + offset[0] + p[0], o.y + offset[1] + p[1]];
+            measure(cx.painter, &cx.cam, cx.view, cx.grid, at(points[0]), at(points[1]), o.hidden);
+        }
         Kind::Pin { label, color: c } => {
             // A marker standing on the point, and its label.
             let col = fade(if c.0[3] == 0 { cx.ws.accent } else { color(*c) });
@@ -567,4 +574,27 @@ pub fn range_rings(cx: &Cx<'_>, c: [f64; 2], name: &str, bands: &[f64; 4]) {
     let p = keep_in(cx.view, at + Vec2::new(-g.size().x / 2.0, 28.0), g.size(), 6.0);
     cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
     cx.painter.galley(p, g, Color32::WHITE);
+}
+
+/// A measurement: the line, its length in metres and, on a battle map
+/// (`grid` its square), in squares. `faint`: one hidden from the players.
+pub fn measure(p: &Painter, cam: &Camera, view: Rect, grid: Option<f64>, a: [f64; 2], b: [f64; 2], faint: bool) {
+    let (sa, sb) = (cam.to_screen(view, a), cam.to_screen(view, b));
+    let k = if faint { 0.45 } else { 1.0 };
+    let col = Color32::from_rgb(255, 220, 90).gamma_multiply(k);
+    p.line_segment([sa, sb], Stroke::new(2.5_f32, Color32::from_black_alpha(160).gamma_multiply(k)));
+    p.line_segment([sa, sb], Stroke::new(1.5_f32, col));
+    p.circle_filled(sa, 3.5, col);
+    p.circle_filled(sb, 3.5, col);
+    let d = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let mut text = metres(d);
+    if let Some(s) = grid.filter(|s| *s > 0.0) {
+        // Squares the way the table counts them: the longer side.
+        let n = ((b[0] - a[0]).abs() / s).round().max(((b[1] - a[1]).abs() / s).round());
+        text = format!("{text} · {n} sq");
+    }
+    let g = galley(p, &text, 13.0, Color32::WHITE, 300.0);
+    let at = keep_in(view, sb + Vec2::new(10.0, -g.size().y - 6.0), g.size(), 6.0);
+    p.rect_filled(Rect::from_min_size(at, g.size()).expand(4.0), 4.0, Color32::from_black_alpha(190).gamma_multiply(k));
+    p.galley(at, g, Color32::WHITE.gamma_multiply(k));
 }
