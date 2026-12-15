@@ -497,7 +497,7 @@ fn owner_of<'a>(e: &'a Element, guid: &str, top: bool) -> Option<&'a Element> {
 fn spec_of<'a>(p: &Purchase, rec: Record<'_>, parent: Option<&'a Element>) -> Spec<'a> {
     Spec {
         rating: p.rating,
-        qty: Some(if p.qty > 0.0 { p.qty } else { default_qty(rec) }),
+        qty: Some(if super::edit::single_install(&rec.category()) { 1.0 } else if p.qty > 0.0 { p.qty } else { default_qty(rec) }),
         forced: String::new(),
         answer: p.answer.clone(),
         parent,

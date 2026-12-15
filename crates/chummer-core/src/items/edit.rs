@@ -561,10 +561,19 @@ pub fn apply_rating_change(ch: &mut Character, store: &DataStore, guid: &str, ra
 /// pack size `costfor`, when that is smaller than 1).
 pub fn set_quantity(ch: &mut Character, guid: &str, qty: f64) -> bool {
     let Some(e) = find_mut(ch, guid).filter(|e| matches!(e.name.as_str(), "gear" | "drug")) else { return false };
+    if single_install(&e.get("category")) {
+        return false;
+    }
     let min = e.get_f64("costfor").filter(|c| *c > 0.0).unwrap_or(1.0).min(1.0);
     e.set_child_text("qty", crate::improvement::fmt_num(qty.max(min)));
     ch.dirty = true;
     true
+}
+
+/// Gear of these categories is a function or enhancement installed in its
+/// parent (a sensor, goggles, an earbud): one at a time, no quantity.
+pub fn single_install(category: &str) -> bool {
+    matches!(category, "Sensor Functions" | "Vision Enhancements" | "Audio Enhancements")
 }
 
 /// Whether the item kind has an equipped state in Chummer's detail pane.

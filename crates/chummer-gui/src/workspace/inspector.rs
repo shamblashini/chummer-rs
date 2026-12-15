@@ -161,7 +161,7 @@ impl WsItemEditor {
                 }
                 ui.end_row();
             }
-            if matches!(e.name.as_str(), "gear" | "drug") {
+            if matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category")) {
                 caption(ui, &lang.tr("Quantity"));
                 let mut q = e.get_f64("qty").unwrap_or(1.0);
                 let step = e.get_f64("costfor").filter(|c| *c > 0.0).unwrap_or(1.0);

@@ -433,7 +433,9 @@ fn rating_for(r: Record<'_>, want: i32) -> i32 {
 
 /// What the character has, by record id (or name), lowercase: (rating,
 /// grade) of each.
-fn owned_items(ch: &Character, sec: &chummer_core::sections::Section) -> std::collections::HashMap<String, Vec<(i32, String)>> {
+/// Adding into a `target` (its guid): what is in it only, not the same
+/// items in other vehicles, sensors or weapons.
+fn owned_items(ch: &Character, sec: &chummer_core::sections::Section, target: Option<&str>) -> std::collections::HashMap<String, Vec<(i32, String)>> {
     let mut out: std::collections::HashMap<String, Vec<(i32, String)>> = std::collections::HashMap::new();
     fn walk(nodes: &[chummer_core::tree::ItemNode], out: &mut std::collections::HashMap<String, Vec<(i32, String)>>) {
         for n in nodes {
@@ -445,7 +447,21 @@ fn owned_items(ch: &Character, sec: &chummer_core::sections::Section) -> std::co
             walk(&n.children, out);
         }
     }
-    walk(&chummer_core::tree::section_tree(&ch.doc, sec), &mut out);
+    fn find<'a, 'b>(nodes: &'a [chummer_core::tree::ItemNode<'b>], guid: &str) -> Option<&'a chummer_core::tree::ItemNode<'b>> {
+        nodes.iter().find_map(|n| match &n.value {
+            chummer_core::tree::Entry::Item { el, .. } if el.get("guid").eq_ignore_ascii_case(guid) => Some(n),
+            _ => find(&n.children, guid),
+        })
+    }
+    let tree = chummer_core::tree::section_tree(&ch.doc, sec);
+    match target {
+        Some(g) => {
+            if let Some(n) = find(&tree, g) {
+                walk(&n.children, &mut out);
+            }
+        }
+        None => walk(&tree, &mut out),
+    }
     out
 }
 
@@ -589,7 +605,7 @@ impl CharacterView {
         let check = Check { ch: &self.doc, sheet: &self.sheet, ignore_quality: None };
         let several = c.slots.iter().filter(|s| s.on).count() > 1;
         let needle = c.search.trim().to_lowercase();
-        let owned = owned_items(&self.doc, &super::ws_items::section_of(c.page));
+        let owned = owned_items(&self.doc, &super::ws_items::section_of(c.page), c.purchase.parent.as_deref());
         // The target: what fits it sorts first.
         let host = c.purchase.parent.as_ref().and_then(|g| place::Host::of(&self.doc, &self.store, g));
         let target_name = host.as_ref().map(|h| super::display_name(&super::ws_items::section_of(c.page), &h.el, lang)).unwrap_or_default();
@@ -2014,7 +2030,9 @@ impl CharacterView {
                     c.purchase.answer = Some(joined);
                 }
             }
-            if matches!(tag, "gear" | "drug") {
+            if tag == "gear" && items::edit::single_install(&r.category()) {
+                c.purchase.qty = 1.0;
+            } else if matches!(tag, "gear" | "drug") {
                 caption(ui, &lang.tr("Quantity"));
                 widgets::qty_stepper(ui, "ws_catalog_qty", &mut c.purchase.qty, 1.0, 1000.0, 1.0, 0, &lang.tr("Lower"), &lang.tr("Raise"));
                 ui.end_row();
@@ -2519,4 +2537,31 @@ fn details_strip(ui: &mut egui::Ui, c: &mut Catalog, sheet: &Sheet, decimals: u3
         }
     });
     add
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adding into a sensor: "Installed" counts what is in that sensor,
+    /// not the same function in the character's other sensors.
+    #[test]
+    fn installed_counts_the_target_only() {
+        let store = chummer_core::data::DataStore::discover().unwrap();
+        let doc = store.doc("gear.xml").unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Barrett.chum5");
+        let mut ch = Character::load(&path).unwrap();
+        let rec = |n: &str| data::find(&doc, "gears", "gear", n).unwrap();
+        let mut sensors = Vec::new();
+        for _ in 0..3 {
+            let s = items::add("gear", &mut ch, &store, rec("Sensor Array"), &Purchase { rating: 2, ..Default::default() }).unwrap();
+            items::add("gear", &mut ch, &store, rec("Laser Range Finder"), &Purchase { parent: Some(s.clone()), ..Default::default() }).unwrap();
+            sensors.push(s);
+        }
+        let key = rec("Laser Range Finder").id().to_lowercase();
+        let all = owned_items(&ch, &chummer_core::sections::GEAR, None);
+        assert_eq!(all.get(&key).map(Vec::len), Some(3));
+        let one = owned_items(&ch, &chummer_core::sections::GEAR, Some(&sensors[1]));
+        assert_eq!(one.get(&key).map(Vec::len), Some(1));
+    }
 }

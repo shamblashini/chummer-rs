@@ -195,3 +195,23 @@ fn addon_categories_come_from_the_data_record() {
     assert!(edit::addon_categories(&ch, &store, &l).is_empty());
     assert!(edit::addon_categories(&ch, &store, "no such item").is_empty());
 }
+
+/// A sensor function is one install: added at quantity 1 whatever was
+/// asked, and its quantity cannot be raised.
+#[test]
+fn sensor_functions_have_no_quantity() {
+    let store = DataStore::discover().unwrap();
+    let doc = store.doc("gear.xml").unwrap();
+    let mut ch = fixture("Barrett.chum5");
+    let sensor = data::find(&doc, "gears", "gear", "Sensor Array").unwrap();
+    let s = items::add("gear", &mut ch, &store, sensor, &Purchase { rating: 2, ..Default::default() }).unwrap();
+    let lrf = data::find(&doc, "gears", "gear", "Laser Range Finder").unwrap();
+    let g = items::add("gear", &mut ch, &store, lrf, &Purchase { qty: 5.0, parent: Some(s), ..Default::default() }).unwrap();
+    assert_eq!(edit::find(&ch, &g).unwrap().get_f64("qty"), Some(1.0));
+    assert!(!edit::set_quantity(&mut ch, &g, 4.0));
+    assert_eq!(edit::find(&ch, &g).unwrap().get_f64("qty"), Some(1.0));
+    // Other gear still takes a quantity.
+    let rec = data::find(&doc, "gears", "gear", "Chemsuit").unwrap();
+    let c = items::add("gear", &mut ch, &store, rec, &Purchase { rating: 1, ..Default::default() }).unwrap();
+    assert!(edit::set_quantity(&mut ch, &c, 3.0));
+}
