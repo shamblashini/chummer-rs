@@ -57,6 +57,20 @@ impl MapTheme {
     }
 }
 
+/// A token's side: its own, or (tokens saved before sides, all "unknown")
+/// the one its old colour stood for.
+pub fn effective_side(side: Side, color: chummer_core::campaign::scene::Rgba) -> Side {
+    if side != Side::Unknown {
+        return side;
+    }
+    match color.0 {
+        [70, 130, 230, _] => Side::Friend,
+        [210, 60, 60, _] | [150, 90, 210, _] => Side::Hostile,
+        [220, 170, 60, _] => Side::Neutral,
+        _ => Side::Unknown,
+    }
+}
+
 /// A side's colour (the style's; drawn through [`MapTheme::sem`]).
 pub fn side_color(s: Side) -> Color32 {
     rgb(match s {
@@ -580,7 +594,8 @@ pub fn building(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], floors:
     let shadow: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, [q[0] + 0.7 * o, q[1] + o])).collect();
     fill_poly(p, &shadow, Color32::from_black_alpha((if th.light { 50.0 } else { 90.0 } * k) as u8));
     let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
-    let roof = mix(th.ground, rgb(st::city_roof(floors)), if th.light { 0.55 } else { 0.85 });
+    // As the made maps' roofs (the battle ramp over the ground).
+    let roof = mix(th.ground, rgb(st::battle_roof(floors)), 0.78);
     fill_poly(p, &scr, roof.gamma_multiply(k));
     let edge = th.sem(rgb(st::BUILDING_EDGE)).gamma_multiply(k);
     p.add(Shape::line(closed(&scr), Stroke::new(1.5_f32, edge)));
@@ -599,7 +614,8 @@ pub fn building(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], floors:
     if area > 60.0 && cam.len(3.0) >= 18.0 {
         let c = pts.iter().fold([0.0, 0.0], |s, q| [s[0] + q[0], s[1] + q[1]]);
         let c = [c[0] / pts.len() as f64, c[1] / pts.len() as f64];
-        label(p, cam.to_screen(view, c), egui::Align2::CENTER_CENTER, &format!("{}F", floors.max(1.0).round()), 11.0, th.text.gamma_multiply(0.75 * k), false);
+        let light = Color32::from_rgb(200, 251, 255).gamma_multiply(0.8 * k);
+        p.text(cam.to_screen(view, c), egui::Align2::CENTER_CENTER, format!("{}F", floors.max(1.0).round()), FontId::monospace(11.0), light);
     }
 }
 
@@ -802,6 +818,15 @@ pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], 
             best = Some((t, [a[0] + r[0] * t, a[1] + r[1] * t]));
         }
     };
+    // A made map's buildings, walls and hedges.
+    for b in &scene.blockers {
+        for w in b.points.windows(2) {
+            hit(w[0], w[1]);
+        }
+        if let (true, Some(f), Some(l)) = (b.closed, b.points.first(), b.points.last()) {
+            hit(*l, *f);
+        }
+    }
     for o in &scene.objects {
         let at = |q: &[f64; 2]| [o.x + q[0], o.y + q[1]];
         match &o.kind {

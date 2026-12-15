@@ -248,6 +248,7 @@ impl SceneStore {
                     return Err("too many boards".into());
                 }
                 // Checked the way commands are: rebuilt object by object.
+                scene.check_extras().map_err(|e| e.to_string())?;
                 let mut s = Scene { objects: Vec::new(), ..(**scene).clone() };
                 for o in &scene.objects {
                     s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).map_err(|e| e.to_string())?;

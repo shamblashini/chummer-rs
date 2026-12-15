@@ -529,6 +529,8 @@ pub struct MadeBattle {
     pub cell: f64,
     pub image: chummer_core::blob::BlobRef,
     pub labels: Vec<chummer_map::battle::MapLabel>,
+    /// What blocks sight (the picture's buildings, walls, hedges).
+    pub blockers: Vec<(Vec<[f64; 2]>, bool)>,
 }
 
 impl CityMap {
@@ -633,7 +635,7 @@ impl CityMap {
                 let sq = chummer_map::battle::Square { center, size, cell, seed };
                 let m = chummer_map::battle::generate(&r, &sq).map_err(|e| e.to_string())?;
                 let image = crate::canvas::images::import_rgba(m.width, m.height, &m.rgba)?;
-                Ok(MadeBattle { name, size, cell, image, labels: m.labels })
+                Ok(MadeBattle { name, size, cell, image, labels: m.labels, blockers: m.blockers })
             })();
             let _ = tx.send(made);
             ctx.request_repaint();

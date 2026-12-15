@@ -656,7 +656,12 @@ fn gm_battle_map_from_the_city() {
     let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).expect("a battle map");
     assert_eq!((s.grid.size, s.objects.iter().filter(|o| matches!(o.kind, Kind::Image { .. }) && o.layer == Layer::Map && o.locked).count()), (5.0, 1));
     assert!(s.objects.iter().filter(|o| o.layer == Layer::Gm).count() > 3, "labels for the GM");
-    assert!(s.objects.iter().any(|o| o.layer == Layer::Objects && o.kind.text().is_some_and(|t| t.contains("OpenStreetMap"))), "the credit");
+    assert!(s.credit.contains("OpenStreetMap"), "the credit, drawn in every view");
+    assert!(s.blockers.iter().filter(|b| b.closed).count() > 3, "the buildings block sight");
+    // A line straight through the middle of the first building is blocked.
+    let b = s.blockers.iter().find(|b| b.closed && b.points.len() >= 3).unwrap();
+    let c = b.points.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / b.points.len() as f64, a[1] + p[1] / b.points.len() as f64]);
+    assert!(crate::canvas::tactical::sight_blocked(s, [c[0] - 300.0, c[1]], c).is_some(), "sight stops at it");
     let players = { let mut p = s.clone(); p.visibility = chummer_core::campaign::scene::Visibility::Players; p.for_players().unwrap() };
     assert!(players.objects.iter().all(|o| o.layer != Layer::Gm), "no names for the players");
     frames_until(&mut h, "the picture", |h| {
@@ -744,6 +749,15 @@ fn gm_battle_drawing_tools() {
     // The building's corners on half squares.
     let b = s.objects.iter().find(|o| matches!(o.kind, Kind::Building { .. })).unwrap();
     assert!(((b.x - 12.0).abs() < 1e-6) && (b.w - 6.0).abs() < 1e-6, "snapped: {} {}", b.x, b.w);
+    // Points clicked with one tool do not carry over to another.
+    tool(&mut h, Tool::Wall);
+    h.click_at(at(3.0, 22.5));
+    h.click_at(at(9.0, 22.5));
+    h.key(Key::V, Modifiers::NONE);
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert_eq!(battle(&h).objects.len(), s.objects.len(), "nothing made from dropped points");
     // Line of sight across the building: blocked.
     h.key(Key::K, Modifiers::NONE);
     let (a, z) = (at(6.0, 9.0), at(18.0, 9.0));

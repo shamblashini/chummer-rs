@@ -712,11 +712,28 @@ pub struct Scene {
     pub fog: Fog,
     /// Changes applied: a scene's version.
     pub version: u64,
+    /// What blocks sight on a map made from a city (its buildings, walls
+    /// and hedges are in its picture): outlines and lines, in the scene's
+    /// units.
+    pub blockers: Vec<Blocker>,
+    /// A credit drawn in the corner of every view of it (the map data's).
+    pub credit: String,
 }
+
+/// An outline (closed) or a line that blocks sight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Blocker {
+    pub points: Vec<[f64; 2]>,
+    pub closed: bool,
+}
+
+/// The most blockers a scene keeps.
+pub const MAX_BLOCKERS: usize = 20_000;
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0 }
+        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new() }
     }
 }
 
@@ -747,6 +764,18 @@ impl Scene {
     /// layer stays: it is drawn darkened).
     pub fn for_players(&self) -> Option<Scene> {
         (self.visibility == Visibility::Players).then(|| Scene { objects: self.objects.iter().filter(|o| Scene::player_sees(o) && (o.layer == Layer::Map || self.lit(o))).cloned().collect(), ..self.clone() })
+    }
+
+    /// Whether the scene's own fields (not its objects) are within limits.
+    pub fn check_extras(&self) -> Result<(), SceneError> {
+        let ok = self.blockers.len() <= MAX_BLOCKERS
+            && self.blockers.iter().all(|b| b.points.len() <= MAX_POINTS && b.points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD))
+            && self.credit.chars().count() <= 300;
+        if ok {
+            Ok(())
+        } else {
+            Err(SceneError::TooBig)
+        }
     }
 
     /// The grid square holding world point `p`.

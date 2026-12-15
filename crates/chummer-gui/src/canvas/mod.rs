@@ -287,6 +287,8 @@ pub struct Canvas {
     pub surface: chummer_core::campaign::scene::Surface,
     /// Walk and run rings shown around this token.
     moves: Option<ObjectId>,
+    /// The tool the clicked points (`route`) belong to.
+    route_tool: Tool,
 }
 
 /// A weapon a token's character has, for range rings and blasts.
@@ -309,7 +311,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select }
     }
 }
 
@@ -471,6 +473,11 @@ impl Canvas {
         let sq = (scene.kind == SceneKind::Battle && scene.grid.size > 0.0).then_some(scene.grid.size);
         if self.tool != Tool::Ruler {
             self.measuring = None;
+        }
+        // Points clicked out with another tool are dropped.
+        if self.tool != self.route_tool {
+            self.route.clear();
+            self.route_tool = self.tool;
         }
         let editable = who == Author::Gm || (scene.players_edit && scene.visibility == Visibility::Players);
 
@@ -843,6 +850,11 @@ impl Canvas {
                 // Each side's length while drawing.
                 tactical::ruler(&painter, &self.cam, view, &pts[pts.len().saturating_sub(2)..], sq, true);
             }
+        }
+        // The map data's credit, in the corner, for everyone.
+        if !scene.credit.is_empty() {
+            let at = view.right_bottom() - Vec2::new(8.0, 6.0);
+            tactical::label(&painter, at, egui::Align2::RIGHT_BOTTOM, &scene.credit, 10.5, ws.muted, false);
         }
         // Line of sight while dragging.
         if let Some(Drag::Sight { start, now }) = &self.drag {
@@ -2031,6 +2043,20 @@ fn place_feature(scene: &Scene, tool: Tool, at: World, radius: Option<f64>) -> O
 /// within 2 m.
 fn nearest_side(scene: &Scene, at: World) -> Option<f64> {
     let mut best: Option<(f64, f64)> = None;
+    let mut side = |a: World, b: World| {
+        let d = seg_dist(a, b, at);
+        if d <= 2.0 && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, (b[1] - a[1]).atan2(b[0] - a[0])));
+        }
+    };
+    for bl in &scene.blockers {
+        for w in bl.points.windows(2) {
+            side(w[0], w[1]);
+        }
+        if let (true, Some(f), Some(l)) = (bl.closed, bl.points.first(), bl.points.last()) {
+            side(*l, *f);
+        }
+    }
     for o in &scene.objects {
         let pts: Vec<World> = match &o.kind {
             Kind::Building { points, .. } => points.iter().chain(points.first()).map(|q| [o.x + q[0], o.y + q[1]]).collect(),
@@ -2038,10 +2064,7 @@ fn nearest_side(scene: &Scene, at: World) -> Option<f64> {
             _ => continue,
         };
         for s in pts.windows(2) {
-            let d = seg_dist(s[0], s[1], at);
-            if d <= 2.0 && best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, (s[1][1] - s[0][1]).atan2(s[1][0] - s[0][0])));
-            }
+            side(s[0], s[1]);
         }
     }
     best.map(|(_, a)| a)

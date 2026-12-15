@@ -65,6 +65,9 @@ pub struct BattleMap {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub labels: Vec<MapLabel>,
+    /// What blocks sight (building outlines, walls, hedges), in metres from
+    /// the top left, y down: (points, closed).
+    pub blockers: Vec<(Vec<[f64; 2]>, bool)>,
 }
 
 /// The features a square needs, loaded once.
@@ -601,13 +604,14 @@ pub fn render(f: &Features, sq: &Square) -> BattleMap {
     }
 
     let labels = labels(f, sq);
+    let blockers = blockers(f, sq);
     // Not premultiplied.
     let mut rgba = Vec::with_capacity(cv.pix.data().len());
     for px in cv.pix.pixels() {
         let c = px.demultiply();
         rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
     }
-    BattleMap { width: cv.pix.width(), height: cv.pix.height(), rgba, labels }
+    BattleMap { width: cv.pix.width(), height: cv.pix.height(), rgba, labels, blockers }
 }
 
 /// Surface patterns over the area tints.
@@ -808,6 +812,12 @@ fn trees(cv: &mut Canvas, f: &Features, roads: &[&Feature], rng: &mut Rng) {
     let mut out: Vec<Tree> = Vec::new();
     for t in &f.trees {
         match t.class.as_str() {
+            "row" if t.geom.lines().is_empty() => {
+                // Rows come as their trees too.
+                for p in t.geom.points() {
+                    out.push((p, rng.range(2.2, 3.2), false));
+                }
+            }
             "row" => {
                 for l in t.geom.lines() {
                     let mut d = 2.0;
@@ -975,6 +985,30 @@ fn barriers(cv: &mut Canvas, f: &Features) {
             }
         }
     }
+}
+
+/// What blocks sight: building outlines, walls, city walls and hedges
+/// within the square (and a little around it).
+fn blockers(f: &Features, sq: &Square) -> Vec<(Vec<[f64; 2]>, bool)> {
+    let b = sq.bounds();
+    let near = |pts: &[En]| pts.iter().any(|p| p[0] >= b[0] - 10.0 && p[0] <= b[2] + 10.0 && p[1] >= b[1] - 10.0 && p[1] <= b[3] + 10.0);
+    let local = |pts: &[En]| pts.iter().map(|p| [p[0] - b[0], b[3] - p[1]]).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for bd in &f.buildings {
+        for rings in bd.geom.polygons() {
+            if let Some(r) = rings.first().filter(|r| near(r)) {
+                out.push((local(r), true));
+            }
+        }
+    }
+    for w in f.barriers.iter().filter(|w| matches!(w.class.as_str(), "wall" | "city_wall" | "hedge")) {
+        for l in w.geom.lines() {
+            if near(l) {
+                out.push((local(l), false));
+            }
+        }
+    }
+    out
 }
 
 /// Labels for the GM: places (2080 names), street names, floors.

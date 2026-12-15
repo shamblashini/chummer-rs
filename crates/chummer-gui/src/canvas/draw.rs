@@ -186,10 +186,11 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
                 super::tactical::label(cx.painter, Pos2::new(tip.x + 10.0, head.y), egui::Align2::LEFT_CENTER, label, 12.0, fade(cx.ws.text), false);
             }
         }
-        Kind::Token { label, side, domain, icon, .. } => {
+        Kind::Token { label, side, domain, icon, color: c, .. } => {
             // The tactical symbol, one square wide.
             let cell = r.width().max(r.height()) / 0.92;
-            let frame = super::tactical::symbol(cx.painter, center, cell, *side, *domain, *icon, label, o.hidden);
+            let side = super::tactical::effective_side(*side, *c);
+            let frame = super::tactical::symbol(cx.painter, center, cell, side, *domain, *icon, label, o.hidden);
             if let Some(i) = info {
                 if i.acting {
                     // Its turn: a light outline (not a side's colour).
