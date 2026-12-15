@@ -309,6 +309,9 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             changed()
         }
         AddSpecialization { skill, name } => {
+            if ch.created {
+                return Err(Rejected::new("in career mode a specialization is bought with karma"));
+            }
             can_specialize(ch, engine, skill)?;
             chargen::add_specialization(ch, skill, name).map_err(Rejected::new)?;
             changed()

@@ -437,6 +437,9 @@ fn points_and_karma_levels_are_not_set_in_career_mode() {
         Command::SetAttributeBase { attribute: "BOD".into(), value: 5 },
         Command::AddKnowledgeSkill { name: "Free".into(), kind: "Street".into(), native: true },
     ];
+    if let Some(s) = ch.skills.iter().find(|s| s.base + s.karma > 0) {
+        refused.push(Command::AddSpecialization { skill: s.guid.clone(), name: "Free spec".into() });
+    }
     if let Some(k) = ch.knowledge_skills.first().map(|k| k.guid.clone()) {
         refused.push(Command::SetKnowledgeBase { skill: k.clone(), value: 6 });
         refused.push(Command::SetKnowledgeKarma { skill: k, value: 6 });
