@@ -250,9 +250,11 @@ fn gm_city_map_levels_districts_and_search() {
     let _ = std::fs::create_dir_all(&work);
     std::fs::copy(dir.join("districts.json"), work.join("districts.json")).unwrap();
     let gpkg = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gpkg")).unwrap();
-    let link = work.join(gpkg.file_name().unwrap());
-    if !link.exists() {
-        std::os::unix::fs::symlink(&gpkg, &link).unwrap();
+    for src in [gpkg.clone(), dir.join("overlays.json"), dir.join("overlays.npz")] {
+        let link = work.join(src.file_name().unwrap());
+        if src.exists() && !link.exists() {
+            std::os::unix::fs::symlink(&src, &link).unwrap();
+        }
     }
     let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
     h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::City;
@@ -263,7 +265,11 @@ fn gm_city_map_levels_districts_and_search() {
         h.frames(2);
     };
     settle(&mut h);
+    frames_until(&mut h, "the overlays", |h| h.app.gm.as_ref().unwrap().city.as_ref().unwrap().has_overlays());
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().overlay = crate::citymap::Overlay::Security;
+    h.frames(3);
     h.shot("dark-city-whole");
+    h.app.gm.as_mut().unwrap().city.as_mut().unwrap().overlay = crate::citymap::Overlay::None;
     // Into the old town (the Rynek).
     let rynek = chummer_map::proj::forward([17.0327, 51.1101]);
     h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([rynek[0], -rynek[1]], 0.3));

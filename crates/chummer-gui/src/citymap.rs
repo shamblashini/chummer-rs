@@ -314,6 +314,63 @@ impl Default for Overrides {
     }
 }
 
+/// Which raster lies over the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overlay {
+    #[default]
+    None,
+    Security,
+    Matrix,
+    Astral,
+}
+
+/// The security codes' colours, Z (worst) to AAA.
+pub const SECURITY: [Color32; 8] = [
+    Color32::from_rgb(150, 20, 30),
+    Color32::from_rgb(210, 50, 40),
+    Color32::from_rgb(230, 120, 40),
+    Color32::from_rgb(230, 200, 60),
+    Color32::from_rgb(160, 210, 70),
+    Color32::from_rgb(70, 190, 110),
+    Color32::from_rgb(50, 170, 190),
+    Color32::from_rgb(70, 120, 230),
+];
+
+/// A raster as a picture (row 0 at the top: the north).
+fn overlay_image(o: &chummer_map::overlays::Overlays, which: Overlay) -> Option<egui::ColorImage> {
+    let r = match which {
+        Overlay::Security => o.security.as_ref()?,
+        Overlay::Matrix => o.matrix.as_ref()?,
+        Overlay::Astral => o.astral.as_ref()?,
+        Overlay::None => return None,
+    };
+    let (lo, hi) = r.range();
+    let amax = lo.abs().max(hi.abs()).max(1e-6);
+    let mut img = egui::ColorImage::new([r.width, r.height], vec![Color32::TRANSPARENT; r.width * r.height]);
+    for row in 0..r.height {
+        for col in 0..r.width {
+            let v = r.data[row * r.width + col];
+            if !v.is_finite() {
+                continue;
+            }
+            let c = match which {
+                Overlay::Security => SECURITY[(v as usize).min(7)].gamma_multiply(0.55),
+                Overlay::Matrix => {
+                    let t = ((v - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0).sqrt();
+                    Color32::from_rgba_unmultiplied(80 + (150.0 * t) as u8, 60, 230, (t * 170.0) as u8)
+                }
+                _ => {
+                    let t = (v / amax).clamp(-1.0, 1.0);
+                    let a = (t.abs().sqrt() * 170.0) as u8;
+                    if t >= 0.0 { Color32::from_rgba_unmultiplied(90, 230, 140, a) } else { Color32::from_rgba_unmultiplied(190, 60, 200, a) }
+                }
+            };
+            img.pixels[(r.height - 1 - row) * r.width + col] = c;
+        }
+    }
+    Some(img)
+}
+
 /// The city map page's state.
 pub struct CityMap {
     pub city: City,
@@ -330,6 +387,11 @@ pub struct CityMap {
     reader: Option<chummer_map::Reader>,
     /// Where to look at next frame (a search hit): world point and zoom.
     pub fly_to: Option<([f64; 2], f64)>,
+    /// The raster shown over the map.
+    pub overlay: Overlay,
+    overlays: Option<Arc<chummer_map::overlays::Overlays>>,
+    overlays_rx: Option<mpsc::Receiver<Option<chummer_map::overlays::Overlays>>>,
+    overlay_tex: Option<(Overlay, egui::TextureHandle)>,
 }
 
 impl CityMap {
@@ -345,7 +407,15 @@ impl CityMap {
         let b = city.bounds();
         let marks: &Overrides = &overrides;
         canvas.show(marks.marks.id, [(b[0] + b[2]) / 2.0, -(b[1] + b[3]) / 2.0], 0.02);
-        Ok(CityMap { city, tiles, canvas, overrides, dirty: false, selected: None, search: String::new(), hits: Vec::new(), show_districts: true, show_labels: true, reader, fly_to: None })
+        // The rasters load in the background (tens of megabytes).
+        let (tx, rx) = mpsc::channel();
+        let odir = dir.to_owned();
+        let octx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(chummer_map::overlays::Overlays::open(&odir).ok());
+            octx.request_repaint();
+        });
+        Ok(CityMap { city, tiles, canvas, overrides, dirty: false, selected: None, search: String::new(), hits: Vec::new(), show_districts: true, show_labels: true, reader, fly_to: None, overlay: Overlay::None, overlays: None, overlays_rx: Some(rx), overlay_tex: None })
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -356,6 +426,11 @@ impl CityMap {
         chummer_core::container::atomic_write(&self.city.dir.join(OVERRIDES), &bytes).map_err(|e| e.to_string())?;
         self.dirty = false;
         Ok(())
+    }
+
+    /// Whether the overlays are there (loaded and found).
+    pub fn has_overlays(&self) -> bool {
+        self.overlays.is_some()
     }
 
     /// Tiles still being built.
@@ -432,6 +507,27 @@ impl CityMap {
                 painter.add(egui::Shape::mesh(m));
                 if k.level == level {
                     labels.extend(t.labels.iter().cloned());
+                }
+            }
+        }
+        // The raster over the map.
+        if let Some(rx) = &self.overlays_rx {
+            if let Ok(o) = rx.try_recv() {
+                self.overlays = o.map(Arc::new);
+                self.overlays_rx = None;
+            }
+        }
+        if self.overlay != Overlay::None {
+            if let Some(o) = self.overlays.clone() {
+                if self.overlay_tex.as_ref().is_none_or(|(w, _)| *w != self.overlay) {
+                    self.overlay_tex = overlay_image(&o, self.overlay).map(|img| (self.overlay, painter.ctx().load_texture("city-overlay", img, egui::TextureOptions::LINEAR)));
+                }
+                if let Some((_, tex)) = &self.overlay_tex {
+                    let g = &o.grid;
+                    let (e0, n0) = (g.origin_x, g.origin_y);
+                    let (e1, n1) = (e0 + g.width as f64 * g.cell_m, n0 + g.height as f64 * g.cell_m);
+                    let r = cam.rect_to_screen(view, [e0, -n1, e1, -n0]);
+                    painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
             }
         }

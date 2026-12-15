@@ -88,6 +88,26 @@ impl GmScreen {
                     widgets::check(ui, &mut map.show_labels, &lang.tr("Labels"));
                     widgets::check(ui, &mut map.show_districts, &lang.tr("District names"));
                 });
+                if map.has_overlays() {
+                    use crate::citymap::Overlay;
+                    ui.add_space(4.0);
+                    ui.label(widgets::overline(&lang.tr("Overlay"), &ws));
+                    let items = [(lang.tr("None"), String::new()), (lang.tr("Security"), lang.tr("Security rating, AAA to Z")), (lang.tr("Matrix"), lang.tr("Device density: more hosts, more noise")), (lang.tr("Astral"), lang.tr("Background count: green sanctified or natural, purple toxic"))];
+                    let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                    let at = [Overlay::None, Overlay::Security, Overlay::Matrix, Overlay::Astral].iter().position(|o| *o == map.overlay).unwrap_or(0);
+                    if let Some(n) = widgets::segmented(ui, &refs, at, 24.0) {
+                        map.overlay = [Overlay::None, Overlay::Security, Overlay::Matrix, Overlay::Astral][n];
+                    }
+                    if map.overlay == Overlay::Security {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for (i, code) in ["Z", "E", "D", "C", "B", "A", "AA", "AAA"].iter().enumerate() {
+                                widgets::dot(ui, crate::citymap::SECURITY[i], 9.0);
+                                ui.label(RichText::new(*code).size(11.0).color(ws.text));
+                            }
+                        });
+                    }
+                }
                 ui.add_space(8.0);
                 // The selected district: its numbers and the GM's 2080 profile.
                 if let Some((id, _)) = map.selected.clone() {
