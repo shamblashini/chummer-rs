@@ -191,11 +191,21 @@ pub fn find_by_guid_mut<'a>(e: &'a mut Element, guid: &str) -> Option<&'a mut El
 /// A random (v4) GUID, formatted like .NET's `Guid.ToString()`.
 ///
 /// Inside a deterministic scope (`command::apply`) the GUID comes from the
-/// command's seed instead.
+/// command's seed instead, drawn again while it names something the
+/// character has (the client picks the seed and may reuse one).
 pub fn new_guid() -> String {
     if let Some(a) = crate::dice::scoped_u64() {
         let b = crate::dice::scoped_u64().unwrap_or(0);
-        return format_guid(a, b);
+        let mut g = format_guid(a, b);
+        for _ in 0..1000 {
+            if crate::dice::claim_guid(&g) {
+                break;
+            }
+            let a = crate::dice::scoped_u64().unwrap_or(0);
+            let b = crate::dice::scoped_u64().unwrap_or(0);
+            g = format_guid(a, b);
+        }
+        return g;
     }
     let mut rng = crate::dice::Rng::from_time();
     // Mix in a process-wide counter so GUIDs made in the same instant differ.

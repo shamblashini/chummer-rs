@@ -54,6 +54,9 @@ impl Rng {
 struct Scope {
     rng: Rng,
     now: String,
+    /// GUIDs already in use, lowercase ([`reserve_guids`]); `None`: not
+    /// known.
+    taken: Option<std::collections::HashSet<String>>,
 }
 
 thread_local! {
@@ -85,9 +88,29 @@ fn splitmix(mut z: u64) -> u64 {
 /// thread. Used by `command::apply` so a change gives the same result on
 /// every machine.
 pub fn deterministic(seed: u64, now: String) -> ScopeGuard {
-    let scope = Scope { rng: Rng::seeded(splitmix(seed)), now };
+    let scope = Scope { rng: Rng::seeded(splitmix(seed)), now, taken: None };
     let prev = SCOPE.with(|s| s.borrow_mut().replace(scope));
     ScopeGuard { prev }
+}
+
+/// Tell the deterministic scope which GUIDs are in use already: a seed the
+/// client chose (and may reuse) must not give a GUID the character has
+/// ([`claim_guid`]).
+pub fn reserve_guids(guids: impl IntoIterator<Item = String>) {
+    SCOPE.with(|s| {
+        if let Some(sc) = s.borrow_mut().as_mut() {
+            sc.taken = Some(guids.into_iter().map(|g| g.to_ascii_lowercase()).collect());
+        }
+    });
+}
+
+/// Take `guid` for a new object: false when the scope knows it is in use
+/// already (true outside a scope, or when the scope knows none).
+pub fn claim_guid(guid: &str) -> bool {
+    SCOPE.with(|s| match s.borrow_mut().as_mut().and_then(|sc| sc.taken.as_mut()) {
+        Some(taken) => taken.insert(guid.to_ascii_lowercase()),
+        None => true,
+    })
 }
 
 /// The next value of the deterministic scope's generator, if one is set.

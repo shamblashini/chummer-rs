@@ -545,6 +545,35 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
+/// Every GUID the character holds: each `<guid>` in the document, and the
+/// skills, knowledge skills and specializations kept outside it. A new
+/// GUID must be none of these.
+fn guids_in_use(ch: &Character) -> Vec<String> {
+    fn walk(e: &crate::xml::Element, out: &mut Vec<String>) {
+        for c in e.elements() {
+            if c.name == "guid" {
+                let t = c.text();
+                if !t.trim().is_empty() {
+                    out.push(t.trim().to_owned());
+                }
+            } else {
+                walk(c, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&ch.doc, &mut out);
+    for s in &ch.skills {
+        out.push(s.guid.clone());
+        out.extend(s.specs.iter().map(|p| p.guid.clone()));
+    }
+    for k in &ch.knowledge_skills {
+        out.push(k.guid.clone());
+        out.extend(k.specs.iter().map(|p| p.guid.clone()));
+    }
+    out
+}
+
 /// Apply one command. This is the only way the GUI and the CLI change a
 /// character. On success the derived state (essence loss) is refreshed as
 /// after any edit and the character is marked modified; on failure it is
@@ -553,6 +582,7 @@ pub fn apply(ch: &mut Character, engine: &Engine, env: &Envelope) -> Result<Appl
     env.cmd.check_numbers()?;
     let before = ch.clone();
     let _scope = crate::dice::deterministic(env.seed, env.at_iso());
+    crate::dice::reserve_guids(guids_in_use(ch));
     let rules_matter = env.cmd.affects_rules();
     let essence_before = if rules_matter { Some(essence_key(ch, engine)) } else { None };
     match run::run(ch, engine, &env.cmd) {
