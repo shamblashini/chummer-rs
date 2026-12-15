@@ -58,3 +58,34 @@ fn drone_pools_follow_the_control_mode() {
     let t = chummer_core::roll_targets::resolve(&sheet, &hot.key).expect("a roll target");
     assert_eq!(t.pool, hot.dice);
 }
+
+/// Wounds count once in a rigger's pool, and hot-sim's die is not added
+/// to initiative (hot-sim gives 4D6 instead).
+#[test]
+fn wounds_count_once_and_hot_sim_skips_initiative() {
+    let engine = Engine::load().unwrap();
+    let mut ch = fixture("Mittens Chargen.chum5");
+    let drone = ch.items("vehicles", "vehicle").into_iter().find(|v| chummer_core::items::vehicle::is_drone(v)).unwrap().get("guid");
+    let run = |ch: &mut Character, cmd: Command, seed: u64| command::apply(ch, &engine, &Envelope::new(cmd, seed, 0, "")).unwrap();
+    run(&mut ch, Command::SetItemText { guid: drone.clone(), field: rigging::MODE_FIELD.into(), value: Mode::Hot.key().into() }, 1);
+    let well = engine.sheet(&ch);
+    let pool = |s: &chummer_core::calc::Sheet, t: Test| s.drones.iter().find(|d| d.vehicle == drone && d.test == t).unwrap().clone();
+    let before = pool(&well, Test::Sensor);
+    run(&mut ch, Command::SetStunDamage { filled: 6 }, 2);
+    let hurt = engine.sheet(&ch);
+    let wound = hurt.wound_modifier;
+    assert!(wound < 0, "6 stun gives a wound modifier");
+    let after = pool(&hurt, Test::Sensor);
+    assert_eq!(after.dice, (before.dice + wound).max(0), "{:?} → {:?}", before.parts, after.parts);
+    let init = pool(&hurt, Test::Initiative);
+    assert!(!init.parts.iter().any(|p| p.label == "Hot-sim"), "{:?}", init.parts);
+}
+
+/// An RCC's autosofts are found among its plugins.
+#[test]
+fn rcc_autosofts_are_found() {
+    let ch = fixture("BLUE.chum5");
+    let rig = rigging::rig(&ch);
+    let rcc = rig.rcc.expect("BLUE has an RCC");
+    assert!(!rcc.autosofts.is_empty(), "the RCC's autosofts: {rcc:?}");
+}

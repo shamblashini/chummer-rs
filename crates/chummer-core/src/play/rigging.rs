@@ -148,6 +148,8 @@ pub enum Soft {
     Maneuvering,
     Stealth,
     Targeting,
+    /// [Weapon] Melee: a drone's melee weapon (Rigger 5.0).
+    Melee,
 }
 
 impl Soft {
@@ -159,13 +161,14 @@ impl Soft {
             Soft::Maneuvering => "Maneuvering",
             Soft::Stealth => "Stealth",
             Soft::Targeting => "Targeting",
+            Soft::Melee => "Melee",
         }
     }
 
     /// A model ([Model]) or weapon ([Weapon]) autosoft works for one
     /// model or weapon only.
     pub fn for_one(self) -> bool {
-        matches!(self, Soft::Evasion | Soft::Maneuvering | Soft::Stealth | Soft::Targeting)
+        matches!(self, Soft::Evasion | Soft::Maneuvering | Soft::Stealth | Soft::Targeting | Soft::Melee)
     }
 
     fn of_name(name: &str) -> Option<Soft> {
@@ -173,7 +176,7 @@ impl Soft {
         if !n.contains("autosoft") {
             return None;
         }
-        [Soft::Clearsight, Soft::ElectronicWarfare, Soft::Evasion, Soft::Maneuvering, Soft::Stealth, Soft::Targeting].into_iter().find(|s| n.contains(&s.label().to_lowercase()))
+        [Soft::Clearsight, Soft::ElectronicWarfare, Soft::Evasion, Soft::Maneuvering, Soft::Stealth, Soft::Targeting, Soft::Melee].into_iter().find(|s| n.contains(&s.label().to_lowercase()))
     }
 }
 
@@ -189,7 +192,8 @@ pub struct Autosoft {
 }
 
 fn autosofts_under(e: &Element, shared: bool, out: &mut Vec<Autosoft>) {
-    for g in e.child("gears").into_iter().flat_map(|g| g.children_named("gear")) {
+    // A vehicle's gear is under <gears>; a gear's plugins under <children>.
+    for g in ["gears", "children"].into_iter().filter_map(|c| e.child(c)).flat_map(|g| g.children_named("gear")) {
         if let Some(kind) = Soft::of_name(&g.get("name")) {
             out.push(Autosoft { kind, rating: g.get_i32("rating").unwrap_or(0).max(0), target: g.get("extra"), shared });
         }
@@ -248,7 +252,9 @@ pub fn rig(ch: &Character) -> Rig {
     let mut r = Rig { simple: ch.doc.child("riggerrules").is_some_and(|e| e.text() == "simple"), ..Default::default() };
     if let Some(cy) = ch.doc.child("cyberwares") {
         walk(cy, &mut |e| {
-            if e.name == "cyberware" && e.get("name").starts_with("Control Rig") {
+            // The rig itself (not a Control Rig Booster).
+            let n = e.get("name");
+            if e.name == "cyberware" && (n == "Control Rig" || n.starts_with("Control Rig (") || n.starts_with("Vehicle Control Rig")) {
                 r.control_rig = r.control_rig.max(e.get_i32("rating").unwrap_or(1).max(1));
             }
         });
@@ -393,7 +399,8 @@ fn sum(parts: &[Part]) -> i32 {
 /// modifiers, or −1 defaulting (0 when it cannot default).
 fn skill_dice(sheet: &Sheet, skill: &str) -> (i32, String) {
     match sheet.skills.iter().find(|s| s.name.eq_ignore_ascii_case(skill) && !s.disabled) {
-        Some(s) if s.rating > 0 => (s.pool - sheet.attr(&s.attribute), skill.to_owned()),
+        // The sheet's pool has the wound modifier in; the pools add it once.
+        Some(s) if s.rating > 0 => (s.pool - sheet.attr(&s.attribute) - sheet.wound_modifier.min(0), skill.to_owned()),
         Some(s) if s.default => (-1, format!("{skill} (defaulting)")),
         _ => (0, format!("{skill} (untrained)")),
     }
@@ -453,7 +460,7 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
         if wound != 0 && test != Test::Soak {
             parts.push(part("Your wounds", wound));
         }
-        if mode == Mode::Hot && jumped && !matches!(test, Test::Soak | Test::Defense) {
+        if mode == Mode::Hot && jumped && !matches!(test, Test::Soak | Test::Defense | Test::Initiative) {
             parts.push(part("Hot-sim", 1));
             notes.push("Hot-sim: +1 die to vehicle actions (SR5 p. 266).".into());
         }
@@ -527,11 +534,15 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
             notes.push(format!("Passive targeting: Sensor {} as the limit instead (SR5 p. 184).", st.sensor));
         }
         let (parts, blocked) = match mode {
-            Mode::Autopilot => match soft(Soft::Targeting, &w.get("name")) {
-                Some(a) => (vec![part("Pilot", pilot), part(format!("Targeting autosoft {}", a.rating), a.rating)], None),
-                None if rig.simple => (vec![part("Pilot", pilot), part("No Targeting autosoft", -1)], None),
-                None => (vec![part("Pilot", pilot)], Some(format!("No Targeting autosoft for the {wname}: drones cannot fire untrained (SR5 p. 183)."))),
-            },
+            Mode::Autopilot => {
+                // A melee weapon needs a Melee autosoft, a gun a Targeting one.
+                let (kind, name) = if ws.ranges.short.is_empty() { (Soft::Melee, "Melee") } else { (Soft::Targeting, "Targeting") };
+                match soft(kind, &w.get("name")) {
+                    Some(a) => (vec![part("Pilot", pilot), part(format!("{name} autosoft {}", a.rating), a.rating)], None),
+                    None if rig.simple => (vec![part("Pilot", pilot), part(format!("No {name} autosoft"), -1)], None),
+                    None => (vec![part("Pilot", pilot)], Some(format!("No {name} autosoft for the {wname}: drones cannot attack untrained (SR5 p. 183)."))),
+                }
+            }
             Mode::Manual => {
                 let (d, l) = skill_dice(sheet, "Gunnery");
                 (vec![part(l, d), part("Agility", sheet.attr("AGI"))], None)
@@ -592,13 +603,8 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
     // Defense: a drone on autopilot evades with Pilot + Evasion; a
     // driven vehicle with the driver's skill + Reaction.
     {
-        let mut lim = vec![part("Handling", st.handling)];
-        if dmg != 0 {
-            lim.push(part("Damage", dmg));
-        }
-        if jumped {
-            lim.push(part("Control rig", cr));
-        }
+        let mut lim = Vec::new();
+        handling(&mut lim);
         let parts = if mode.rigger_rolls() {
             let (d, l) = skill_dice(sheet, skill);
             vec![part(l, d), part("Reaction", sheet.attr("REA"))]
@@ -618,7 +624,9 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
     let (score_parts, dice, note) = match mode {
         Mode::Autopilot => (vec![part("Pilot × 2", pilot * 2)], 4, "Autonomous: Pilot × 2 + 4D6 (SR5 p. 270)."),
         Mode::Cold | Mode::Hot if jumped => {
-            let dp = rig.rcc.as_ref().map_or(sheet.matrix_cold_initiative - sheet.attr("INT"), |r| r.data_processing);
+            // Without an RCC: the commlink's Data Processing (the sheet's
+            // cold-sim score less Intuition and the wounds it holds).
+            let dp = rig.rcc.as_ref().map_or(sheet.matrix_cold_initiative - sheet.attr("INT") - sheet.wound_modifier.min(0), |r| r.data_processing);
             (vec![part("Data Processing", dp), part("Intuition", sheet.attr("INT"))], if mode == Mode::Hot { 4 } else { 3 }, "Jumped in: your VR initiative (SR5 p. 266).")
         }
         _ => (vec![part("Reaction", sheet.attr("REA")), part("Intuition", sheet.attr("INT"))], sheet.initiative_dice, "Your own initiative while you control it."),
