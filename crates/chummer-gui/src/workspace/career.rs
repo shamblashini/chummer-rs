@@ -67,7 +67,8 @@ impl CharacterView {
                 if let Some(i) = ui.push_id("manual_kind", |ui| widgets::segmented(ui, &[(&karma_tip, &karma_tip), (&nuyen_tip, &nuyen_tip)], usize::from(!self.manual.0), 24.0)).inner {
                     self.manual.0 = i == 0;
                 }
-                ui.add(egui::DragValue::new(&mut self.manual.1).range(0.0..=1_000_000.0).max_decimals(2));
+                let step = if self.manual.0 { 1.0 } else { 100.0 };
+                widgets::qty_stepper(ui, "manual_amount", &mut self.manual.1, 0.0, 1_000_000.0, step, 2, &lang.tr("Less"), &lang.tr("More"));
             };
             let mut buttons = |ui: &mut egui::Ui| {
                 if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Gain"), Look::Primary, 24.0)).inner.clicked() {

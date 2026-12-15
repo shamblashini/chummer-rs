@@ -541,7 +541,7 @@ impl App {
                         new = true;
                     }
                     let w = ui.available_width() - 8.0;
-                    ui.add(egui::TextEdit::singleline(&mut form.search).hint_text(format!("{}  {}", icons::MAGNIFYING_GLASS, lang.tr("Search your characters"))).desired_width(w).margin(Margin::symmetric(8, 5)));
+                    super::dialog::search(ui, &mut form.search, &lang.tr("Search your characters"), w);
                 });
             });
             ui.add_space(4.0);
@@ -700,13 +700,10 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add(egui::TextEdit::singleline(&mut h.filter).hint_text(lang.tr("Filter by name, metatype, concept")).desired_width(240.0));
+            super::dialog::search(ui, &mut h.filter, &lang.tr("Filter by name, metatype, concept"), 260.0);
             let labels = [lang.tr("All statuses"), lang.tr("Creation"), lang.tr("Career")];
-            crate::combo::Combo::from_id_salt("ws_home_status").selected_text(labels[h.status].clone()).width(130.0).show_ui(ui, |ui| {
-                for (i, l) in labels.iter().enumerate() {
-                    crate::combo::selectable_value(ui, &mut h.status, i, l);
-                }
-            });
+            let options: Vec<(usize, String)> = labels.iter().cloned().enumerate().collect();
+            super::controls::filter_menu(ui, &mut h.status, 0, &options, &lang.tr("Show characters in creation or in career"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if !self.roster_folders.is_empty() && widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Refresh"), Look::Ghost, 26.0).clicked() {
@@ -1047,7 +1044,7 @@ impl App {
             let link = &mut self.ws.home_page.link;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.add(egui::TextEdit::singleline(link).hint_text("chummer-rs://join/…").desired_width(ui.available_width() - 60.0));
+                widgets::text_field(ui, link, "chummer-rs://join/…", ui.available_width() - 60.0);
                 let ok = link.trim().parse::<chummer_net::invite::InviteLink>().is_ok();
                 let r = ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &lang.tr("Join"), Look::Primary, 26.0)).inner;
                 if r.clicked() {

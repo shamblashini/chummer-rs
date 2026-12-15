@@ -186,7 +186,7 @@ impl WsItemEditor {
             if let Some(field) = edit::custom_name_field(&tag) {
                 caption(ui, &if tag == "lifestyle" { lang.tr("Name") } else { lang.tr("Custom name") });
                 let mut v = e.get(field);
-                if ui.add(egui::TextEdit::singleline(&mut v).desired_width(ui.available_width().min(220.0))).changed() {
+                if widgets::text_field(ui, &mut v, &lang.tr("Custom name"), ui.available_width().min(220.0)).changed() {
                     res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: field.to_owned(), value: v });
                 }
                 ui.end_row();
@@ -216,7 +216,7 @@ impl WsItemEditor {
                 ui.label("");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add(egui::TextEdit::singleline(&mut self.new_location).hint_text(lang.tr("New location")).desired_width(120.0));
+                    widgets::text_field(ui, &mut self.new_location, &lang.tr("New location"), 140.0);
                     let name = self.new_location.trim().to_owned();
                     if ui.add_enabled_ui(!name.is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0)).inner.clicked() {
                         res.changed |= ch.set(Command::AddItemLocation { guid: guid.to_owned(), name });
@@ -320,7 +320,17 @@ impl WsItemEditor {
         if ch.created && tag != "lifestyle" {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.add(egui::DragValue::new(&mut self.sell_percent).range(0.0..=100.0).suffix(" %"));
+                // The same choices as the inventory's Sell… menu.
+                const PERCENTS: [f64; 4] = [100.0, 75.0, 50.0, 25.0];
+                let labels: Vec<String> = PERCENTS.iter().map(|p| format!("{p} %")).collect();
+                let items: Vec<(&str, &str)> = labels.iter().map(|l| ("", l.as_str())).collect();
+                let at = PERCENTS.iter().position(|p| (*p - self.sell_percent).abs() < 0.5).unwrap_or(2);
+                if let Some(i) = ui.push_id("sell_percent", |ui| widgets::segmented(ui, &items, at, 24.0)).inner {
+                    self.sell_percent = PERCENTS[i];
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 let value = edit::sale_value(ch, store, guid, self.sell_percent / 100.0);
                 let r = widgets::button(ui, Some(icons::COINS), &lang.tr_fmt("Sell for {0}", &[&format::nuyen(value)]), Look::Secondary, 26.0);
                 if r.on_hover_text(lang.tr("Removes the item and adds the proceeds to the log")).clicked() {
@@ -331,15 +341,15 @@ impl WsItemEditor {
                     }
                 }
             });
-            return;
         }
-        let text = if self.confirm_remove { lang.tr("Click again to delete") } else { lang.tr("Delete") };
+        let what = if ch.created && tag != "lifestyle" { lang.tr("Remove without refund") } else { lang.tr("Remove") };
+        let text = if self.confirm_remove { lang.tr("Click again to remove") } else { what };
         let r = ui
             .scope(|ui| {
                 if self.confirm_remove {
                     ui.visuals_mut().override_text_color = Some(ws.error);
                 }
-                widgets::button(ui, Some(icons::TRASH), &text, if self.confirm_remove { Look::Outline } else { Look::Secondary }, 26.0)
+                widgets::button(ui, Some(icons::TRASH), &text, if self.confirm_remove { Look::Outline } else { Look::Danger }, 26.0)
             })
             .inner;
         if r.on_hover_text(lang.tr("Also removes its improvements and everything inside it")).clicked() {

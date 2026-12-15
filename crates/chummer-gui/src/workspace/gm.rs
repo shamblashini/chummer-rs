@@ -162,7 +162,7 @@ impl GmScreen {
                     }
                     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.label(lang.tr("Campaign"));
-                        if ui.add(egui::TextEdit::singleline(&mut self.campaign.name).desired_width(200.0)).changed() {
+                        if widgets::text_field(ui, &mut self.campaign.name, &lang.tr("Campaign name"), 220.0).changed() {
                             self.dirty = true;
                         }
                         if let Some(p) = &self.path {
@@ -1275,9 +1275,9 @@ impl GmScreen {
                     });
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(lang.tr("Physical")).size(11.5).color(ws.muted));
-                        dirty |= ui.add(egui::DragValue::new(&mut t.physical).range(1..=30)).changed();
+                        dirty |= widgets::num_stepper(ui, "gm_track_physical", &mut t.physical, 1, 30, &lang.tr("Fewer boxes"), &lang.tr("More boxes")).changed();
                         ui.label(RichText::new(lang.tr("Stun")).size(11.5).color(ws.muted));
-                        dirty |= ui.add(egui::DragValue::new(&mut t.stun).range(0..=30)).changed();
+                        dirty |= widgets::num_stepper(ui, "gm_track_stun", &mut t.stun, 0, 30, &lang.tr("Fewer boxes"), &lang.tr("More boxes")).changed();
                     });
                     ui.label(widgets::overline(&lang.tr("Damage"), &ws));
                     attack = damage_entry(ui, &mut self.damage, lang, &lang.tr("Apply"), false);
@@ -1715,9 +1715,9 @@ impl GmScreen {
                     self.award.karma = i == 0;
                 }
                 let (step, max) = if self.award.karma { (1.0, 1000.0) } else { (100.0, 10_000_000.0) };
-                ui.add(egui::DragValue::new(&mut self.award.amount).range(0.0..=max).speed(step));
+                widgets::qty_stepper(ui, "gm_award_amount", &mut self.award.amount, 0.0, max, step, 0, &lang.tr("Less"), &lang.tr("More"));
             });
-            ui.add(egui::TextEdit::singleline(&mut self.award.note).hint_text(lang.tr("Reason")).desired_width(f32::INFINITY));
+            widgets::text_field(ui, &mut self.award.note, &lang.tr("Reason"), ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let ok = self.award.amount > 0.0;
@@ -2063,13 +2063,13 @@ fn encounter_row(ui: &mut egui::Ui, c: &chummer_core::campaign::Combatant, kind:
             ui.horizontal(|ui| {
                 ui.label(lang.tr("Score"));
                 let mut score = c.score;
-                if ui.add(egui::DragValue::new(&mut score).range(-40..=60)).changed() {
+                if widgets::num_stepper(ui, "gm_init_score", &mut score, -40, 60, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
                     out = Some(RowDo::Score(score));
                 }
-                if ui.button("−5").on_hover_text(lang.tr("Interrupt action")).clicked() {
+                if widgets::button(ui, None, "−5", Look::Ghost, 22.0).on_hover_text(lang.tr("Interrupt action")).clicked() {
                     out = Some(RowDo::Score(c.score - 5));
                 }
-                if ui.button("−10").clicked() {
+                if widgets::button(ui, None, "−10", Look::Ghost, 22.0).on_hover_text(lang.tr("Interrupt action (−10)")).clicked() {
                     out = Some(RowDo::Score(c.score - 10));
                 }
             });

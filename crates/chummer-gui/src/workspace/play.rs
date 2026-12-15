@@ -1162,9 +1162,13 @@ impl CharacterView {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(RichText::new(lang.tr("Dice")).size(11.5).color(ws.muted));
-            ui.add(egui::DragValue::new(&mut roller.pool).range(1..=100));
+            let mut pool = roller.pool as i32;
+            widgets::num_stepper(ui, "play_roller_pool", &mut pool, 1, 100, &lang.tr("Fewer dice"), &lang.tr("More dice"));
+            roller.pool = pool.max(1) as u32;
             widgets::check(ui, &mut roller.use_limit, &lang.tr("Limit"));
-            ui.add_enabled(roller.use_limit, egui::DragValue::new(&mut roller.limit).range(0..=50));
+            let mut limit = roller.limit as i32;
+            ui.add_enabled_ui(roller.use_limit, |ui| widgets::num_stepper(ui, "play_roller_limit", &mut limit, 0, 50, &lang.tr("Lower"), &lang.tr("Raise")));
+            roller.limit = limit.max(0) as u32;
         });
         widgets::check(ui, &mut roller.rule_of_six, &lang.tr("Rule of Six (Edge)"));
         let label = lang.tr_fmt("Roll {0} dice", &[&roller.pool]);
