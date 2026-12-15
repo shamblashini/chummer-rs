@@ -210,7 +210,9 @@ pub const INKS: [Rgba; 8] = [Rgba::TRANSPARENT, Rgba::rgb(230, 80, 80), Rgba::rg
 
 enum Drag {
     Pan,
-    Move { ids: Vec<ObjectId>, start: World, now: World },
+    /// Moving the selection; `stops`: a token's corners on the way (the
+    /// moves to each, snapped), dropped with Space.
+    Move { ids: Vec<ObjectId>, start: World, now: World, stops: Vec<World> },
     Resize { handle: usize, orig: Box<Object>, now: Box<Object> },
     Marquee { start: Pos2, now: Pos2 },
     Create { tool: Tool, start: World, now: World },
@@ -303,6 +305,11 @@ pub struct Canvas {
     pending_kind: Option<chummer_core::campaign::scene::TemplateKind>,
     /// The token the Token tool places.
     pending_token: Option<place::TokenSpec>,
+    /// The tokens a picture being chosen is for.
+    picture_for: Vec<ObjectId>,
+    /// Tokens to give their character's portrait (token, member): the
+    /// caller has the characters.
+    pub portrait_wanted: Vec<(ObjectId, String)>,
     /// Looking only (the GM viewing as the players): nothing can be changed.
     pub read_only: bool,
     /// The place menu's "Search the app…": the text typed (the caller opens
@@ -330,7 +337,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new() }
     }
 }
 
@@ -550,7 +557,17 @@ impl Canvas {
         let world_at = |cam: &Camera, p: Pos2| cam.to_world(view, p);
 
         // Panning: the Pan tool, the middle button, or Space held.
-        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) || (resp.dragged_by(egui::PointerButton::Primary) && space) {
+        // (Not while moving: there Space drops a corner of the path.)
+        let moving_now = matches!(self.drag, Some(Drag::Move { .. }));
+        if moving_now && space && ui.input(|i| i.key_pressed(Key::Space)) {
+            if let Some(Drag::Move { ids, start, now, stops }) = &mut self.drag {
+                let d = move_delta(scene, ids, *start, *now);
+                if stops.last() != Some(&d) && d != [0.0, 0.0] {
+                    stops.push(d);
+                }
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) || (resp.dragged_by(egui::PointerButton::Primary) && space && !moving_now) {
             self.cam.pan(resp.drag_delta());
             if self.drag.is_none() {
                 self.drag = Some(Drag::Pan);
@@ -622,6 +639,10 @@ impl Canvas {
                         if let Some(spec) = self.pending_token.clone() {
                             let obj = token_object(scene, &spec, w);
                             let id = obj.id;
+                            // A character with a portrait: its picture.
+                            if let Some((m, _)) = spec.member.as_ref().filter(|(m, _)| self.token_info.get(m).is_some_and(|i| i.portrait)) {
+                                self.portrait_wanted.push((id, m.clone()));
+                            }
                             if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
                                 self.selection = vec![id];
                                 self.placed();
@@ -749,7 +770,7 @@ impl Canvas {
             _ => Vec::new(),
         };
         let delta = match &self.drag {
-            Some(Drag::Move { start, now, .. }) => [now[0] - start[0], now[1] - start[1]],
+            Some(Drag::Move { ids, start, now, .. }) => move_delta(scene, ids, *start, *now),
             _ => [0.0, 0.0],
         };
         let resizing = match &self.drag {
@@ -926,8 +947,28 @@ impl Canvas {
         if let Some(Drag::Sight { start, now }) = &self.drag {
             tactical::sight(&painter, &self.cam, view, *start, *now, tactical::sight_blocked(scene, *start, *now));
         }
+        // Moving a token: where it came from, the path, how far, and its
+        // walk and run rings round where it started.
+        if let Some(Drag::Move { ids, start, now, stops }) = &self.drag {
+            if let Some(o) = ids.iter().filter_map(|id| scene.get(*id)).find(|o| matches!(o.kind, Kind::Token { .. })) {
+                let d = move_delta(scene, ids, *start, *now);
+                let mut pts = vec![[o.x, o.y]];
+                pts.extend(stops.iter().chain(std::iter::once(&d)).map(|s| [o.x + s[0], o.y + s[1]]));
+                let agi = match &o.kind {
+                    Kind::Token { member: Some(m), .. } => self.token_info.get(m).and_then(|i| i.agility),
+                    _ => None,
+                };
+                let reach = agi.map(|a| (a as f64 * 2.0, a as f64 * 4.0));
+                if let Some((walk, run)) = reach {
+                    tactical::movement(&painter, &self.cam, view, [o.x, o.y], walk, run);
+                }
+                if d != [0.0, 0.0] || !stops.is_empty() {
+                    tactical::move_path(&painter, &self.cam, view, &pts, self.cam.len(o.w.max(o.h)) / 2.0, reach);
+                }
+            }
+        }
         // Walk and run rings round a token (its Agility × 2 and × 4).
-        if let Some(tid) = self.moves {
+        if let Some(tid) = self.moves.filter(|_| !matches!(self.drag, Some(Drag::Move { .. }))) {
             match scene.get(tid).and_then(|o| match &o.kind {
                 Kind::Token { member: Some(m), .. } => self.token_info.get(m).and_then(|i| i.agility).map(|a| ([o.x, o.y], a)),
                 _ => None,
@@ -1038,7 +1079,7 @@ impl Canvas {
                             }
                         }
                         let ids: Vec<ObjectId> = self.selection.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| !o.locked && who_may(scene, who, o))).collect();
-                        (editable && !ids.is_empty()).then_some(Drag::Move { ids, start: w, now: w })
+                        (editable && !ids.is_empty()).then_some(Drag::Move { ids, start: w, now: w, stops: Vec::new() })
                     }
                     None => {
                         if !shift {
@@ -1073,19 +1114,8 @@ impl Canvas {
                 let cells: Vec<[i32; 2]> = scene.cells_in(b).collect();
                 self.exec(scene, SceneCmd::Fog { reveal, cells }, who, out);
             }
-            Drag::Move { ids, start, now } => {
-                let (mut dx, mut dy) = (now[0] - start[0], now[1] - start[1]);
-                // Battle maps: the token dragged lands in the middle of a square.
-                if scene.kind == SceneKind::Battle && scene.grid.snap && scene.grid.kind != chummer_core::campaign::scene::GridKind::None {
-                    if let Some(o) = ids.iter().filter_map(|id| scene.get(*id)).find(|o| matches!(o.kind, Kind::Token { .. })) {
-                        let s = scene.grid.size;
-                        let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
-                        let tx = ((o.x + dx - gx) / s).floor() * s + gx + s / 2.0;
-                        let ty = ((o.y + dy - gy) / s).floor() * s + gy + s / 2.0;
-                        dx = tx - o.x;
-                        dy = ty - o.y;
-                    }
-                }
+            Drag::Move { ids, start, now, .. } => {
+                let [dx, dy] = move_delta(scene, &ids, start, now);
                 if self.cam.len(dx.hypot(dy)) > 0.5 {
                     self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
                 }
@@ -1661,6 +1691,26 @@ impl Canvas {
             Some(false) => self.redo(scene, who, out),
             None => {}
         }
+        // A token's picture, chosen: theirs, shown in a circle unless a
+        // square was chosen.
+        if let Some(Some(file)) = crate::bg::take::<Option<std::path::PathBuf>>("canvas:token-picture") {
+            match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|b| images::import_file(&b)) {
+                Ok(img) => {
+                    for id in std::mem::take(&mut self.picture_for) {
+                        if let Some(mut o) = scene.get(id).cloned() {
+                            if let Kind::Token { image, look, .. } = &mut o.kind {
+                                *image = Some(img.clone());
+                                if *look == chummer_core::campaign::scene::TokenLook::Symbol {
+                                    *look = chummer_core::campaign::scene::TokenLook::Round;
+                                }
+                            }
+                            self.exec(scene, SceneCmd::Replace { object: o }, who, out);
+                        }
+                    }
+                }
+                Err(e) => out.status = Some((e, true)),
+            }
+        }
         if let Some(Some(files)) = crate::bg::take::<Option<Vec<std::path::PathBuf>>>("canvas:picture") {
             for (n, f) in files.iter().enumerate() {
                 match std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| images::import_file(&b)) {
@@ -1845,6 +1895,31 @@ impl Canvas {
                                 }
                             }
                         }).response.on_hover_text(lang.tr("What it is: the icon in its frame"));
+                        widgets::divider(ui, Some(20.0));
+                        // How it looks: the symbol, or a picture in a circle or square.
+                        use chummer_core::campaign::scene::TokenLook;
+                        for (lk, glyph) in [(TokenLook::Symbol, icons::SHIELD), (TokenLook::Round, icons::CIRCLE), (TokenLook::Square, icons::SQUARE)] {
+                            let on = objs.iter().all(|o| matches!(o.kind, Kind::Token { look, .. } if look == lk));
+                            if tool_button(ui, glyph, on).on_hover_text(lang.tr(lk.noun())).clicked() {
+                                changes = objs.iter().cloned().map(|mut o| {
+                                    if let Kind::Token { look, .. } = &mut o.kind {
+                                        *look = lk;
+                                    }
+                                    o
+                                }).collect();
+                            }
+                        }
+                        if tool_button(ui, icons::IMAGE_SQUARE, false).on_hover_text(lang.tr("Choose its picture…")).clicked() {
+                            self.picture_for = objs.iter().map(|o| o.id).collect();
+                            crate::bg::dialog(ui.ctx(), "canvas:token-picture", || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_file());
+                        }
+                        let portraits: Vec<(ObjectId, String)> = objs.iter().filter_map(|o| match &o.kind {
+                            Kind::Token { member: Some(m), .. } if self.token_info.get(m).is_some_and(|i| i.portrait) => Some((o.id, m.clone())),
+                            _ => None,
+                        }).collect();
+                        if !portraits.is_empty() && tool_button(ui, icons::USER_SQUARE, false).on_hover_text(lang.tr("Use the character's portrait")).clicked() {
+                            self.portrait_wanted = portraits;
+                        }
                         widgets::divider(ui, Some(20.0));
                     }
                     // A token with a character: its walk and run rings.
@@ -2141,6 +2216,21 @@ impl Canvas {
     }
 }
 
+/// How far a drag from `start` to `now` moves `ids`: on a battle map a
+/// token among them lands in the middle of a square.
+fn move_delta(scene: &Scene, ids: &[ObjectId], start: World, now: World) -> World {
+    let (mut dx, mut dy) = (now[0] - start[0], now[1] - start[1]);
+    if scene.kind == SceneKind::Battle && scene.grid.snap && scene.grid.kind != chummer_core::campaign::scene::GridKind::None {
+        if let Some(o) = ids.iter().filter_map(|id| scene.get(*id)).find(|o| matches!(o.kind, Kind::Token { .. })) {
+            let s = scene.grid.size;
+            let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
+            dx = ((o.x + dx - gx) / s).floor() * s + gx + s / 2.0 - o.x;
+            dy = ((o.y + dy - gy) / s).floor() * s + gy + s / 2.0 - o.y;
+        }
+    }
+    [dx, dy]
+}
+
 /// A token from the place menu at `w`: in the middle of its square on a
 /// battle map, a square wide.
 fn token_object(scene: &Scene, spec: &place::TokenSpec, w: World) -> Object {
@@ -2151,7 +2241,7 @@ fn token_object(scene: &Scene, spec: &place::TokenSpec, w: World) -> Object {
         Some((id, name)) => (Some(id.clone()), name.clone()),
         None => (None, String::new()),
     };
-    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon })
+    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default() })
 }
 
 /// A point snapped to half a grid square on a battle map (Ctrl: free).

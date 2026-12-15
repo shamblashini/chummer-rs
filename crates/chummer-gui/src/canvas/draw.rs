@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use chummer_core::campaign::scene::{Kind, Object, Rgba, Scene, ShapeKind};
+use chummer_core::campaign::scene::{Kind, Object, Rgba, Scene, ShapeKind, Side, TokenLook};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 use super::camera::Camera;
@@ -73,6 +73,8 @@ pub struct TokenInfo {
     pub acting: bool,
     /// Its Agility (for walk and run rings).
     pub agility: Option<i32>,
+    /// Its character has a portrait (a mugshot) to use as its picture.
+    pub portrait: bool,
 }
 
 
@@ -186,11 +188,14 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
                 super::tactical::label(cx.painter, Pos2::new(tip.x + 10.0, head.y), egui::Align2::LEFT_CENTER, label, 12.0, fade(cx.ws.text), false);
             }
         }
-        Kind::Token { label, side, domain, icon, color: c, .. } => {
-            // The tactical symbol, one square wide.
+        Kind::Token { label, side, domain, icon, color: c, look, image, .. } => {
+            // The tactical symbol, or its picture, one square wide.
             let cell = r.width().max(r.height()) / 0.92;
             let side = super::tactical::effective_side(*side, *c);
-            let frame = super::tactical::symbol(cx.painter, center, cell, side, *domain, *icon, label, o.hidden);
+            let frame = match look {
+                TokenLook::Symbol => super::tactical::symbol(cx.painter, center, cell, side, *domain, *icon, label, o.hidden),
+                _ => picture_token(cx, center, cell * 0.92, *look == TokenLook::Round, side, image.as_ref(), label, o.hidden),
+            };
             if let Some(i) = info {
                 if i.acting {
                     // Its turn: a light outline (not a side's colour).
@@ -223,6 +228,105 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
     if o.hidden {
         hidden_mark(cx, o, r, center);
     }
+}
+
+/// A token as its picture: cropped to fill a circle (`round`) or a square
+/// `size` points wide, ringed in its side's colour; its initials until
+/// the picture is there. Returns its rectangle.
+#[allow(clippy::too_many_arguments)]
+pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, size: f32, round: bool, side: Side, image: Option<&chummer_core::blob::BlobRef>, label: &str, faint: bool) -> Rect {
+    let th = super::tactical::MapTheme::of(cx.ctx);
+    let k = if faint { 0.45 } else { 1.0 };
+    let col = th.sem(super::tactical::side_color(side)).gamma_multiply(k);
+    let rad = size / 2.0;
+    let rect = Rect::from_center_size(c, Vec2::splat(size));
+    // The outline, in token space (-1..1): a circle, or a square with
+    // slightly rounded corners.
+    let n = 48;
+    let shape: Vec<[f32; 2]> = if round {
+        (0..n).map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            [a.cos(), a.sin()]
+        }).collect()
+    } else {
+        let (e, rr) = (1.0_f32, 0.16_f32);
+        let mut v = Vec::new();
+        for (cx_, cy_, a0) in [(e - rr, e - rr, 0.0_f32), (-(e - rr), e - rr, 90.0), (-(e - rr), -(e - rr), 180.0), (e - rr, -(e - rr), 270.0)] {
+            for j in 0..=4 {
+                let a = (a0 + j as f32 * 22.5).to_radians();
+                v.push([cx_ + rr * a.cos(), cy_ + rr * a.sin()]);
+            }
+        }
+        v
+    };
+    let screen: Vec<Pos2> = shape.iter().map(|q| c + Vec2::new(q[0], q[1]) * rad).collect();
+    cx.painter.add(Shape::convex_polygon(screen.clone(), th.ground, Stroke::NONE));
+    let shown = image.map(|i| (cx.images.get(cx.ctx, i), i.width.max(1) as f32, i.height.max(1) as f32));
+    match shown {
+        Some((Shown::Ready(tiles), w, h)) => {
+            // Cover: the middle square of the picture.
+            let (hu, hv) = if w > h { (h / w / 2.0, 0.5) } else { (0.5, w / h / 2.0) };
+            let uv_of = |q: [f32; 2]| [0.5 + q[0] * hu, 0.5 + q[1] * hv];
+            let poly: Vec<[f32; 2]> = shape.iter().map(|q| uv_of(*q)).collect();
+            let tint = Color32::WHITE.gamma_multiply(k);
+            for (t, part) in &tiles.0 {
+                // The outline cut to this tile, as a fan.
+                let cut = clip_to(&poly, [part.min.x, part.min.y, part.max.x, part.max.y]);
+                if cut.len() < 3 {
+                    continue;
+                }
+                let mut mesh = egui::Mesh::with_texture(t.id());
+                for q in &cut {
+                    let tok = [(q[0] - 0.5) / hu, (q[1] - 0.5) / hv];
+                    let local = Pos2::new((q[0] - part.min.x) / part.width().max(1e-6), (q[1] - part.min.y) / part.height().max(1e-6));
+                    mesh.vertices.push(egui::epaint::Vertex { pos: c + Vec2::new(tok[0], tok[1]) * rad, uv: local, color: tint });
+                }
+                for i in 1..cut.len() as u32 - 1 {
+                    mesh.add_triangle(0, i, i + 1);
+                }
+                cx.painter.add(Shape::mesh(mesh));
+            }
+        }
+        _ => {
+            cx.painter.add(Shape::convex_polygon(screen.clone(), col.gamma_multiply(0.18), Stroke::NONE));
+            let initials: String = label.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
+            if !initials.is_empty() && size >= 12.0 {
+                cx.painter.text(c, egui::Align2::CENTER_CENTER, initials, FontId::proportional((size * 0.36).max(6.0)), col);
+            }
+        }
+    }
+    let mut ring = screen;
+    ring.push(ring[0]);
+    cx.painter.add(Shape::line(ring, Stroke::new((size * 0.06).clamp(1.5, 3.5), col)));
+    if !label.is_empty() && size >= 10.0 {
+        super::tactical::label(cx.painter, c + Vec2::new(rad + 6.0, 0.0), egui::Align2::LEFT_CENTER, label, (0.22 * size).clamp(10.0, 14.0), col, true);
+    }
+    rect
+}
+
+/// A convex polygon cut to a rectangle (min x, min y, max x, max y).
+fn clip_to(poly: &[[f32; 2]], r: [f32; 4]) -> Vec<[f32; 2]> {
+    let mut out = poly.to_vec();
+    // Each edge: (axis, bound, keep below).
+    for (axis, bound, below) in [(0, r[0], false), (0, r[2], true), (1, r[1], false), (1, r[3], true)] {
+        let inside = |p: &[f32; 2]| if below { p[axis] <= bound } else { p[axis] >= bound };
+        let input = std::mem::take(&mut out);
+        for i in 0..input.len() {
+            let (a, b) = (input[i], input[(i + 1) % input.len()]);
+            let (ia, ib) = (inside(&a), inside(&b));
+            if ia {
+                out.push(a);
+            }
+            if ia != ib {
+                let t = (bound - a[axis]) / (b[axis] - a[axis]);
+                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+        }
+        if out.is_empty() {
+            break;
+        }
+    }
+    out
 }
 
 /// What marks an object the players do not see (only the GM is sent

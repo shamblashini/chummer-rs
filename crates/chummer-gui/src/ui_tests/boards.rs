@@ -591,11 +591,11 @@ fn battle_tactical_style_sheet() {
     for (row, side) in Side::ALL.into_iter().enumerate() {
         for (col, icon) in Icon::ALL.into_iter().enumerate() {
             let domain = if icon == Icon::Spirit { Domain::Astral } else { Domain::Ground };
-            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon }));
+            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon, look: Default::default() }));
         }
     }
     for (col, domain) in Domain::ALL.into_iter().enumerate() {
-        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone }));
+        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone, look: Default::default() }));
     }
     let tpl = |x: f64, y: f64, shape: TemplateShape, kind: TemplateKind, reach: [f64; 2], blast: Option<Blast>| {
         Object::new(Layer::Objects, x, y, 1.0, 1.0, Kind::Template { shape, points: [[0.0, 0.0], reach], color: Rgba::TRANSPARENT, blast, kind, label: String::new() })
@@ -1054,4 +1054,58 @@ fn battle_view_as_players() {
     h.app.gm.as_mut().unwrap().view_players = false;
     h.frames(2);
     assert!(h.find_text("secret").is_some(), "back as the GM");
+}
+
+/// Dragging a character's token: its walk and run rings where it started,
+/// the path through a corner dropped with Space, how far and whether a
+/// walk or a run; it lands in a square. A token can be a round picture.
+#[test]
+fn battle_token_move_path_and_picture_look() {
+    use chummer_core::campaign::scene::{Kind, TokenLook};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
+    h.frames(2);
+    let (_, name) = members[0].clone();
+    place_member(&mut h, &name);
+    let tok = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    let from = cam.to_screen(view, [tok.x, tok.y]);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let space = |pressed| Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.frame(vec![Event::PointerMoved(from)]);
+    h.frame(vec![button(from, true)]);
+    let corner = from + Vec2::new(6.0 * 20.0, 0.0);
+    for i in 1..=4 {
+        h.frame(vec![Event::PointerMoved(from + (corner - from) * (i as f32 / 4.0))]);
+    }
+    h.frame(vec![space(true)]);
+    h.frame(vec![space(false)]);
+    let to = corner + Vec2::new(0.0, 6.0 * 20.0);
+    for i in 1..=4 {
+        h.frame(vec![Event::PointerMoved(corner + (to - corner) * (i as f32 / 4.0))]);
+    }
+    assert!(h.find_where(|t| t.contains(" m · WALK") || t.contains(" m · RUN") || t.contains(" m · TOO FAR")).is_some(), "how far, and how: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("12 m") || t.starts_with("12.")).is_some(), "6 m across and 6 m down, by the corner: {:?}", h.on_screen());
+    h.shot("dark-battle-move-path");
+    h.frame(vec![button(to, false)]);
+    h.frames(2);
+    let moved = battle(&h).objects.iter().find(|o| o.id == tok.id).cloned().unwrap();
+    assert!((moved.x - tok.x - 6.0).abs() < 1.01 && (moved.y - tok.y - 6.0).abs() < 1.01, "it went there: {:?}", (moved.x - tok.x, moved.y - tok.y));
+    // A round picture (its initials until it has one).
+    h.click_at(cam.to_screen(view, [moved.x, moved.y]));
+    h.frames(2);
+    let circle = crate::workspace::icons::CIRCLE;
+    h.click_where("Round picture", |t| t == circle);
+    h.frames(2);
+    assert!(matches!(battle(&h).objects.iter().find(|o| o.id == tok.id).unwrap().kind, Kind::Token { look: TokenLook::Round, .. }));
+    h.shot("dark-battle-round-token");
 }

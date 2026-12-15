@@ -840,6 +840,35 @@ pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], 
     best.map(|(_, p)| p)
 }
 
+/// A token's move as it is dragged: a ghost where it was, the path
+/// through its corners, a dot at each, and how far at the end. Green
+/// within its walk, amber within its run, red past it (`reach`: walk and
+/// run; none: the map's accent).
+pub fn move_path(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], token_r: f32, reach: Option<(f64, f64)>) {
+    let th = MapTheme::of(p.ctx());
+    let total: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    let (col, how) = match reach {
+        Some((walk, _)) if total <= walk + 1e-6 => (th.sem(rgb(st::GREEN)), "WALK"),
+        Some((_, run)) if total <= run + 1e-6 => (th.sem(rgb(st::AMBER)), "RUN"),
+        Some(_) => (th.sem(rgb(st::RED)), "TOO FAR"),
+        None => (th.accent, ""),
+    };
+    let screen: Vec<Pos2> = pts.iter().map(|w| cam.to_screen(view, *w)).collect();
+    // Where it was.
+    p.circle_stroke(screen[0], token_r, Stroke::new(1.5_f32, col.gamma_multiply(0.6)));
+    p.circle_filled(screen[0], token_r, col.gamma_multiply(0.08));
+    // The path: a dark edge under it so it reads on any ground.
+    p.add(Shape::line(screen.clone(), Stroke::new(5.0_f32, Color32::from_black_alpha(90))));
+    p.add(Shape::line(screen.clone(), Stroke::new(2.5_f32, col)));
+    for s in &screen[1..screen.len() - 1] {
+        p.circle_filled(*s, 4.0, col);
+    }
+    let end = *screen.last().expect("a path");
+    p.circle_stroke(end, token_r + 3.0, Stroke::new(2.0_f32, col));
+    let text = if how.is_empty() { metres(total) } else { format!("{} · {how}", metres(total)) };
+    label(p, end + Vec2::new(0.0, token_r + 14.0), egui::Align2::CENTER_CENTER, &text, 12.0, col, true);
+}
+
 /// Movement rings: walking (green, faint fill) and running (amber, dashed).
 pub fn movement(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], walk: f64, run: f64) {
     let th = MapTheme::of(p.ctx());

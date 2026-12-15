@@ -195,6 +195,9 @@ pub enum Kind {
         domain: Domain,
         #[serde(default)]
         icon: Icon,
+        /// The tactical symbol, or the picture in a circle or square.
+        #[serde(default)]
+        look: TokenLook,
     },
     /// A point of interest: a marker and its label, the same size on
     /// screen at every zoom.
@@ -412,6 +415,30 @@ impl Domain {
             Domain::Air => "Air",
             Domain::Astral => "Astral",
             Domain::Matrix => "Matrix",
+        }
+    }
+}
+
+/// How a token is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum TokenLook {
+    /// The tactical symbol: side, frame and icon.
+    #[default]
+    Symbol,
+    /// Its picture in a circle, ringed in its side's colour.
+    Round,
+    /// Its picture in a square.
+    Square,
+}
+
+impl TokenLook {
+    pub const ALL: [TokenLook; 3] = [TokenLook::Symbol, TokenLook::Round, TokenLook::Square];
+    /// English; goes through `lang.tr`.
+    pub fn noun(self) -> &'static str {
+        match self {
+            TokenLook::Symbol => "Symbol",
+            TokenLook::Round => "Round picture",
+            TokenLook::Square => "Square picture",
         }
     }
 }
@@ -1137,7 +1164,7 @@ mod tests {
     fn fog_hides_what_lies_wholly_in_the_dark_from_players() {
         let mut s = Scene::new("Warehouse", SceneKind::Battle);
         s.visibility = Visibility::Players;
-        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed });
+        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed, look: Default::default() });
         let (near, far) = (token(0.75), token(30.75));
         let map = Object::new(Layer::Map, 0.0, 0.0, 100.0, 100.0, Kind::Image { image: BlobRef { id: crate::blob::BlobId::of(b"map"), width: 1, height: 1 } });
         for o in [&map, &near, &far] {
@@ -1185,7 +1212,7 @@ mod tests {
     #[test]
     fn scenes_round_trip_through_json() {
         let mut s = Scene::new("Map", SceneKind::Battle);
-        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact }), index: None }, Author::Gm).unwrap();
+        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact, look: Default::default() }), index: None }, Author::Gm).unwrap();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), s);
     }
