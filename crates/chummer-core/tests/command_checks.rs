@@ -668,3 +668,26 @@ fn an_accessory_goes_only_on_a_mount_it_fits() {
     assert!(add(&mut ch, &e, "accessory", "Imaging Scope", Purchase { answer: Some("Top".into()), ..into(&pistol) }).is_err());
 }
 
+#[test]
+fn a_weapon_goes_under_a_weapon_or_into_a_mount_but_not_into_a_vehicle() {
+    use chummer_core::items;
+    let e = engine();
+    let mut ch = mundane(&e);
+    let car = add(&mut ch, &e, "vehicle", "Ford Americar (Sedan)", one()).unwrap();
+    // The data layer itself refuses a vehicle (or any non-weapon) as parent.
+    let store = e.store_for_character(&ch);
+    let doc = store.doc("weapons.xml").unwrap();
+    let rec = chummer_core::data::find(&doc, "weapons", "weapon", "Ares Predator V").unwrap();
+    assert!(items::add("weapon", &mut ch, &store, rec, &into(&car)).is_err());
+    let v = edit::find(&ch, &car).unwrap();
+    assert!(v.child("underbarrel").is_none());
+    let armor = add(&mut ch, &e, "armor", "Armor Jacket", one()).unwrap();
+    assert!(items::add("weapon", &mut ch, &store, rec, &into(&armor)).is_err());
+    // A weapon mount still takes one, in its weapons.
+    run(&mut ch, &e, Command::AddWeaponMount { vehicle: car.clone(), size: "Standard [SR5]".into() }).unwrap();
+    let mount = edit::find(&ch, &car).unwrap().child("weaponmounts").unwrap().elements().next().unwrap().get("guid");
+    let gun = add(&mut ch, &e, "weapon", "Ares Predator V", into(&mount)).unwrap();
+    let m = edit::find(&ch, &mount).unwrap();
+    assert!(m.child("weapons").is_some_and(|w| w.elements().any(|x| x.get("guid") == gun)));
+    assert!(m.child("underbarrel").is_none());
+}

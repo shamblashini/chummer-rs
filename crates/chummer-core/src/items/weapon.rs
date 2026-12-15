@@ -396,7 +396,12 @@ pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p:
         Some(parent) => {
             spec.parentid = parent.to_owned();
             let w = weapon_tree(&doc, rec, spec);
-            let host = super::find_by_guid_mut(&mut ch.doc, parent).ok_or_else(|| format!("no weapon with guid {parent}"))?;
+            // Under a weapon (an underbarrel weapon), or in a vehicle's
+            // weapon mount or mod (`edit::settle_new_item` moves it from
+            // the wrapper into their `<weapons>`); nothing else holds one.
+            let host = super::find_by_guid_mut(&mut ch.doc, parent)
+                .filter(|h| matches!(h.name.as_str(), "weapon" | "weaponmount" | "mod"))
+                .ok_or_else(|| format!("no weapon, weapon mount or vehicle mod with guid {parent}"))?;
             let mut ub = Element::new("underbarrel");
             ub.push(w);
             host.push(ub);
