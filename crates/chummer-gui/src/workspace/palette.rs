@@ -23,6 +23,7 @@ pub enum Cmd {
     NewCharacter,
     NewCritter,
     Open,
+    OpenFile,
     Save,
     SaveAs,
     Print,
@@ -54,10 +55,11 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 31] = [
+    pub const ALL: [Cmd; 32] = [
         Cmd::NewCharacter,
         Cmd::NewCritter,
         Cmd::Open,
+        Cmd::OpenFile,
         Cmd::Save,
         Cmd::SaveAs,
         Cmd::Print,
@@ -94,6 +96,7 @@ impl Cmd {
             Cmd::NewCharacter => "New Character…",
             Cmd::NewCritter => "New Critter…",
             Cmd::Open => "Open…",
+            Cmd::OpenFile => "Open a file…",
             Cmd::Save => "Save",
             Cmd::SaveAs => "Save As…",
             Cmd::Print => "Print…",
@@ -155,6 +158,7 @@ impl Cmd {
             Cmd::NewCharacter => icons::USER_PLUS,
             Cmd::NewCritter => icons::PAW_PRINT,
             Cmd::Open | Cmd::OpenCampaign => icons::FOLDER_OPEN,
+            Cmd::OpenFile => icons::FILE_ARROW_UP,
             Cmd::Save | Cmd::SaveAs => icons::FLOPPY_DISK,
             Cmd::Print => icons::PRINTER,
             Cmd::Export | Cmd::ExportChummer => icons::EXPORT,
@@ -200,6 +204,12 @@ pub enum Target {
     Knowledge(String),
     /// A knowledge-base entry of the user's own: edit it.
     EditKnowledge(String),
+    /// A page of the campaign: a board, a battle map, Activity...
+    Page(crate::gm_screen::drawer::GmPage),
+    /// A campaign member's character, as a tab of its own.
+    Member(chummer_core::campaign::MemberId),
+    /// A file the app opened before.
+    File(std::path::PathBuf),
     /// Career: buy an advance for the open character; `preview` is the
     /// line under the list ("Pistols 7 · karma 14 → 0").
     Raise { raise: Raise, preview: String },
@@ -353,6 +363,9 @@ pub struct Palette {
     pub last_hint: String,
     /// A character is in front: records it can buy open in its catalog.
     pub character: bool,
+    /// The Open dialog: what the app knows to open, and files (no
+    /// commands, game data or definitions).
+    pub opening: bool,
 }
 
 /// The item kind a `data::BROWSABLE` entry is bought as on a page's
@@ -388,11 +401,18 @@ const ROW: f32 = 42.0;
 
 impl Palette {
     pub fn show(&mut self) {
+        self.opening = false;
         self.open = true;
         self.focus = true;
         self.query.clear();
         self.selected = 0;
         self.cache = None;
+    }
+
+    /// The Open dialog: the same window, over what can be opened.
+    pub fn show_open(&mut self) {
+        self.show();
+        self.opening = true;
     }
 
     pub fn close(&mut self) {
@@ -401,13 +421,13 @@ impl Palette {
 
     /// Whether the record index is needed and not built yet.
     pub fn wants_records(&self) -> bool {
-        self.open && self.records.is_none() && self.query.trim().chars().count() >= RECORDS_FROM
+        self.open && !self.opening && self.records.is_none() && self.query.trim().chars().count() >= RECORDS_FROM
     }
 
     /// Whether the record index should be built (the palette is open and
     /// has none yet).
     pub fn needs_records(&self) -> bool {
-        self.open && self.records.is_none()
+        self.open && !self.opening && self.records.is_none()
     }
 
     pub fn set_records(&mut self, records: Vec<Entry>) {
@@ -416,7 +436,7 @@ impl Palette {
     }
 
     fn results(&mut self, entries: &[Entry], lang: &Language) -> Vec<Entry> {
-        let key = (self.query.clone(), entries.len(), crate::knowledge_ui::generation());
+        let key = (format!("{}{}", if self.opening { "open:" } else { "" }, self.query), entries.len(), crate::knowledge_ui::generation());
         if let Some((k, r)) = &self.cache {
             if *k == key {
                 return r.clone();
@@ -424,7 +444,7 @@ impl Palette {
         }
         let _s = crate::trace::span("palette search");
         let mut r = search(entries, &self.query, SHOWN);
-        if self.query.trim().chars().count() >= RECORDS_FROM {
+        if !self.opening && self.query.trim().chars().count() >= RECORDS_FROM {
             if let Some(recs) = &self.records {
                 // Records after everything else that matched.
                 let room = SHOWN.saturating_sub(r.len()).max(12);
@@ -466,7 +486,7 @@ impl Palette {
                         ui.set_height(42.0);
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(icons::icon(icons::MAGNIFYING_GLASS, 15.0, ws.muted));
-                        let field = egui::TextEdit::singleline(&mut self.query).frame(false).font(FontId::proportional(14.0)).hint_text(lang.tr("Search or run a command")).desired_width(width - 90.0).id(egui::Id::new("palette query"));
+                        let field = egui::TextEdit::singleline(&mut self.query).frame(false).font(FontId::proportional(14.0)).hint_text(lang.tr(if self.opening { "Open a board, map, page, character or file" } else { "Search or run a command" })).desired_width(width - 90.0).id(egui::Id::new("palette query"));
                         let r = ui.add(field);
                         // The palette is modal: typing always goes to it.
                         if self.focus || !r.has_focus() {
@@ -569,7 +589,7 @@ impl Palette {
                         widgets::kbd(ui, "Enter");
                         note(ui, lang.tr("run"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            note(ui, lang.tr("Commands, items, definitions, rules and sections"));
+                            note(ui, lang.tr(if self.opening { "Boards, maps, pages, characters and recent files" } else { "Commands, items, definitions, rules and sections" }));
                         });
                     });
                 });
@@ -588,6 +608,7 @@ fn preview(e: &Entry, character: bool, lang: &Language) -> String {
         return lang.tr("Not available now");
     }
     match &e.target {
+        Target::Command(Cmd::OpenFile | Cmd::OpenCampaign) => lang.tr("Choose a file"),
         Target::Command(_) => lang.tr("Run"),
         Target::Section(_) => lang.tr("Go to"),
         Target::Item { .. } => lang.tr("Show in the inspector"),
@@ -597,6 +618,7 @@ fn preview(e: &Entry, character: bool, lang: &Language) -> String {
         Target::Knowledge(_) => lang.tr("Read the definition"),
         Target::EditKnowledge(_) => lang.tr("Edit definition"),
         Target::Raise { preview, .. } => preview.clone(),
+        Target::Page(_) | Target::Member(_) | Target::File(_) => lang.tr("Open"),
     }
 }
 

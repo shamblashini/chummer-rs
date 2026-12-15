@@ -232,6 +232,8 @@ pub struct NavGroup {
 pub const POPOUTS_KEY: &str = "workspace_popouts";
 /// The GM's open page tabs (`GmTabs::to_text`).
 pub const GM_TABS_KEY: &str = "gm_tabs";
+/// The campaign pages shown last, newest first (`GmTabs`' format).
+pub const GM_RECENT_KEY: &str = "gm_recent";
 
 /// The campaign's page tabs that are open, in order. The Table is always
 /// there.
@@ -302,6 +304,9 @@ pub struct Workspace {
     /// The campaign's page tabs that are open, in their order (the
     /// others come back from +); kept between sessions.
     pub gm_tabs: GmTabs,
+    /// The campaign pages shown last, newest first (for the + menu's
+    /// Recent).
+    pub gm_recent: Vec<crate::gm_screen::drawer::GmPage>,
     /// A joined campaign's boards (the player's view).
     pub(crate) boards: player_boards::PlayerBoards,
     /// The tabs' order where it was changed by dragging.

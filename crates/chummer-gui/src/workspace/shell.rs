@@ -423,6 +423,10 @@ impl App {
                     };
                     // Going to a closed page opens its tab again.
                     self.ws.gm_tabs.open(gm.page);
+                    let page = gm.page;
+                    self.ws.gm_recent.retain(|p| *p != page);
+                    self.ws.gm_recent.insert(0, page);
+                    self.ws.gm_recent.truncate(16);
                 }
             }
             DocKey::Joined(_) => {}
@@ -456,6 +460,8 @@ impl App {
         let mut pick = None;
         let mut close = None;
         let mut pop_page = None;
+        // Picked from the + menu's Recent.
+        let mut open_target: Option<Target> = None;
         // A board's or battle map's tab menu: rename, duplicate, delete.
         let mut scene_do: Option<(&str, crate::gm_screen::drawer::GmPage)> = None;
         let mut run = None;
@@ -579,11 +585,11 @@ impl App {
                 ui.add_space(4.0);
                 let r = widgets::icon_button(ui, icons::PLUS, 24.0).on_hover_text(self.lang.tr("Open or create"));
                 egui::Popup::menu(&r).show(|ui| {
-                    // The campaign's closed pages.
+                    use crate::gm_screen::drawer::GmPage;
+                    // New: a board or battle map (in a tab of its own), a
+                    // character, a critter.
                     if space == Space::Gm {
                         use chummer_core::campaign::scene::SceneKind;
-                        use crate::gm_screen::drawer::GmPage;
-                        // A new board or battle map, in a tab of its own.
                         for (kind, label) in [(SceneKind::Board, "New board"), (SceneKind::Battle, "New battle map")] {
                             if ui.button(format!("{}  {}", GmPage::Scene(kind, Default::default()).icon(), self.lang.tr(label))).clicked() {
                                 if let Some(gm) = self.gm.as_mut() {
@@ -592,41 +598,32 @@ impl App {
                                 }
                             }
                         }
-                        // The campaign's boards and maps not open as tabs.
-                        let scenes = self.gm.as_ref().map(|g| g.scene_names()).unwrap_or_default();
-                        let closed: Vec<_> = scenes.iter().map(|(k, id, name)| (GmPage::Scene(*k, *id), name.clone())).filter(|(p, _)| !self.ws.gm_tabs.0.contains(p)).collect();
-                        if !closed.is_empty() {
-                            ui.menu_button(format!("{}  {}", icons::FOLDER_OPEN, self.lang.tr("Open a board or battle map")), |ui| {
-                                for (p, name) in &closed {
-                                    if ui.button(format!("{}  {name}", p.icon())).clicked() {
-                                        pick = Some((DocKey::Campaign, Some(Section::GmPage(*p))));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                        ui.separator();
-                        // The campaign's closed pages.
-                        let closed: Vec<_> = GmPage::ALL.into_iter().filter(|p| !self.ws.gm_tabs.0.contains(p)).collect();
-                        for p in &closed {
-                            if ui.button(format!("{}  {}", p.icon(), self.lang.tr(p.label()))).clicked() {
-                                pick = Some((DocKey::Campaign, Some(Section::GmPage(*p))));
-                            }
-                        }
-                        if !closed.is_empty() {
-                            ui.separator();
-                        }
                     }
                     if let Space::Player(k) = space {
                         if ui.button(format!("{}  {}", icons::USER_PLUS, self.lang.tr("Add a character to this campaign…"))).clicked() {
                             space_do = self.joined_index(k).map(SpaceDo::Bring);
                         }
-                        ui.separator();
                     }
-                    for c in [Cmd::NewCharacter, Cmd::Open, Cmd::NewCritter] {
+                    for c in [Cmd::NewCharacter, Cmd::NewCritter] {
                         if ui.add(egui::Button::new(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).shortcut_text(c.shortcut())).clicked() {
                             run = Some(c);
                         }
+                    }
+                    // Recent: pages and boards shown lately and files
+                    // opened lately, that are not open now.
+                    let recent = self.ws_recent(&space, 8);
+                    if !recent.is_empty() {
+                        ui.separator();
+                        ui.label(widgets::overline(&self.lang.tr("Recent"), &crate::theme::ws(ui)));
+                        for e in &recent {
+                            if ui.button(format!("{}  {}", e.icon, e.title)).on_hover_text(&e.detail).clicked() {
+                                open_target = Some(e.target.clone());
+                            }
+                        }
+                    }
+                    ui.separator();
+                    if ui.add(egui::Button::new(format!("{}  {}", Cmd::Open.icon(), self.lang.tr(Cmd::Open.label()))).shortcut_text(Cmd::Open.shortcut())).on_hover_text(self.lang.tr("Search what the app knows, or open a file")).clicked() {
+                        run = Some(Cmd::Open);
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -692,6 +689,9 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some(t) = open_target {
+            self.ws_target(ctx, t);
         }
         if let Some(p) = pop_page {
             self.ws.gm_tabs.open(p);
@@ -1623,7 +1623,7 @@ impl App {
             let (engine, lang) = (self.engine.clone(), self.lang.clone());
             crate::bg::spawn(ctx, PALETTE_INDEX, self.lang.tr("Indexing game data…"), move || crate::trace::time("palette index build", || palette::record_entries(&engine.store, &lang)));
         }
-        let entries = crate::trace::time("palette entries", || self.ws_entries());
+        let entries = crate::trace::time("palette entries", || if self.ws.palette.opening { self.ws_open_entries() } else { self.ws_entries() });
         self.ws.palette.books = self.ws_palette_books();
         self.ws.palette.character = self.current().is_some();
         let picked = self.ws.palette.ui(ctx, &entries, &self.lang);
@@ -1633,6 +1633,73 @@ impl App {
         if let Some(t) = picked {
             self.ws_target(ctx, t);
         }
+    }
+
+    /// What the Open dialog lists: a file first, then the campaign's
+    /// boards, maps and pages, recent files, and its characters.
+    fn ws_open_entries(&self) -> Vec<Entry> {
+        use crate::gm_screen::drawer::GmPage;
+        let lang = &self.lang;
+        let entry = |kind: Kind, icon: &'static str, title: String, detail: String, target: Target| Entry { kind, icon, title, detail, hint: String::new(), keywords: String::new(), enabled: true, target };
+        let mut out = vec![Entry { hint: String::new(), ..entry(Kind::Command, Cmd::OpenFile.icon(), lang.tr("From a file…"), lang.tr("A character file: .chumrs, .chum5, .chum5lz"), Target::Command(Cmd::OpenFile)) }];
+        if let Some(gm) = &self.gm {
+            let open_now = |p: GmPage| self.ws.gm_tabs.0.contains(&p);
+            let note = |p: GmPage, what: String| if open_now(p) { format!("{what} · {}", lang.tr("open")) } else { what };
+            // Shown lately first.
+            let mut scenes = gm.scene_names();
+            scenes.sort_by_key(|(k, id, _)| self.ws.gm_recent.iter().position(|p| *p == GmPage::Scene(*k, *id)).unwrap_or(usize::MAX));
+            for (k, id, name) in scenes {
+                let p = GmPage::Scene(k, id);
+                out.push(entry(Kind::Navigate, p.icon(), name, note(p, lang.tr(p.label())), Target::Page(p)));
+            }
+            for p in GmPage::ALL {
+                out.push(entry(Kind::Navigate, p.icon(), lang.tr(p.label()), note(p, lang.tr("Campaign page")), Target::Page(p)));
+            }
+            for m in &gm.campaign.members {
+                out.push(entry(Kind::Item, icons::USER, m.name.clone(), lang.tr("Character in the campaign"), Target::Member(m.id)));
+            }
+        }
+        for p in &self.recent {
+            let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+            out.push(entry(Kind::Document, icons::FILE, name, dir, Target::File(p.clone())));
+        }
+        out.push(entry(Kind::Record, Cmd::OpenCampaign.icon(), lang.tr(Cmd::OpenCampaign.label()), lang.tr("A campaign file"), Target::Command(Cmd::OpenCampaign)));
+        out
+    }
+
+    /// The + menu's Recent: in the GM's space, pages and boards shown
+    /// lately whose tabs are closed; everywhere, files opened lately that
+    /// are not open. At most `n`.
+    fn ws_recent(&self, space: &Space, n: usize) -> Vec<Entry> {
+        use crate::gm_screen::drawer::GmPage;
+        let mut out = Vec::new();
+        if *space == Space::Gm {
+            if let Some(gm) = &self.gm {
+                let scenes = gm.scene_names();
+                for &p in &self.ws.gm_recent {
+                    if self.ws.gm_tabs.0.contains(&p) || p == GmPage::Table {
+                        continue;
+                    }
+                    let title = match p {
+                        GmPage::Scene(_, id) => match scenes.iter().find(|s| s.1 == id) {
+                            Some(s) => s.2.clone(),
+                            None => continue,
+                        },
+                        _ => self.lang.tr(p.label()),
+                    };
+                    out.push(Entry { kind: Kind::Navigate, icon: p.icon(), title, detail: String::new(), hint: String::new(), keywords: String::new(), enabled: true, target: Target::Page(p) });
+                }
+            }
+        }
+        // Not what is open: characters, and the campaign.
+        let open: Vec<std::path::PathBuf> = self.views.iter().filter_map(|v| v.path()).chain(self.gm.as_ref().and_then(|g| g.path.clone())).collect();
+        for p in self.recent.iter().filter(|p| !open.contains(p)) {
+            let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            out.push(Entry { kind: Kind::Document, icon: icons::FILE, title: name, detail: p.display().to_string(), hint: String::new(), keywords: String::new(), enabled: true, target: Target::File(p.clone()) });
+        }
+        out.truncate(n);
+        out
     }
 
     /// What the palette searches (besides the game data).
@@ -1707,6 +1774,13 @@ impl App {
                 }
             }
             Target::Document(d) => self.ws_select(d),
+            Target::Page(p) => {
+                self.ws_select(DocKey::Campaign);
+                let s = if p == crate::gm_screen::drawer::GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
+                self.ws_go(DocKey::Campaign, s);
+            }
+            Target::Member(id) => self.gm_action(Some(crate::gm_screen::Action::Open(id))),
+            Target::File(path) => self.open(&path),
             Target::Knowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Show(key)),
             Target::EditKnowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Edit(key)),
             Target::Raise { raise, .. } => {
@@ -1758,7 +1832,8 @@ impl App {
                 _ => self.wizard = Some(crate::wizard::Wizard::new()),
             },
             Cmd::NewCritter => self.critter = Some(crate::gm_ui::CritterWizard::new()),
-            Cmd::Open => self.open_dialog(),
+            Cmd::Open => self.ws.palette.show_open(),
+            Cmd::OpenFile => self.open_dialog(),
             Cmd::Save if has => {
                 self.save(self.active, false);
             }

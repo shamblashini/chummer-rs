@@ -511,3 +511,47 @@ fn gm_board_rename_in_place_duplicate_delete_from_tab() {
     assert!(h.find_text("Runners' leads (copy)").is_none(), "{:?}", h.on_screen());
     h.shot("dark-board-header");
 }
+
+/// The tab bar's + menu: a closed board under Recent opens again; Open…
+/// (Ctrl+O) searches what the app knows, with a file as the first choice.
+#[test]
+fn gm_recent_and_open_dialog() {
+    let mut h = boards_page(ThemeKind::Dark);
+    new_scene(&mut h, SceneKind::Board);
+    h.type_text("Contacts");
+    h.key(Key::Enter, Modifiers::NONE);
+    new_scene(&mut h, SceneKind::Battle);
+    h.type_text("Warehouse");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let page = |h: &Harness| h.app.gm.as_ref().unwrap().page;
+    let contacts = h.app.gm.as_ref().unwrap().campaign.scenes.iter().find(|s| s.name == "Contacts").unwrap().id;
+    // Close the Contacts tab (its ×).
+    let tab = h.texts.iter().filter(|(t, _)| t == "Contacts").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let x = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::X && (r.center().y - tab.center().y).abs() < 8.0 && r.left() > tab.right() - 2.0).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).expect("its close button");
+    h.click_at(x.center());
+    h.frames(3);
+    assert!(!h.app.ws.gm_tabs.0.contains(&crate::gm_screen::drawer::GmPage::Scene(SceneKind::Board, contacts)));
+    // + → Recent → Contacts.
+    let row = h.find_text("Table").unwrap();
+    let plus = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::PLUS && (r.center().y - row.center().y).abs() < 8.0).map(|(_, r)| *r).next().unwrap();
+    h.click_at(plus.center());
+    h.frames(2);
+    assert!(h.find_text("RECENT").is_some(), "{:?}", h.on_screen());
+    h.shot("dark-plus-menu");
+    h.click_where("Contacts under Recent", |t| t.ends_with("Contacts"));
+    h.frames(3);
+    assert_eq!(page(&h), crate::gm_screen::drawer::GmPage::Scene(SceneKind::Board, contacts));
+    // Ctrl+O: the Open dialog; From a file comes first; a search finds the map.
+    h.key(Key::O, Modifiers::COMMAND);
+    h.frames(2);
+    assert!(h.app.ws.palette.open && h.app.ws.palette.opening);
+    assert!(h.find_text("From a file…").is_some() && h.find_text("Activity").is_some(), "{:?}", h.on_screen());
+    h.shot("dark-open-dialog");
+    h.type_text("wareh");
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert!(matches!(page(&h), crate::gm_screen::drawer::GmPage::Scene(SceneKind::Battle, _)), "{:?}", page(&h));
+    assert!(!h.app.ws.palette.open);
+}

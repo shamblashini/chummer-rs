@@ -239,6 +239,9 @@ impl App {
         if let Some(t) = storage.and_then(|s| s.get_string(workspace::GM_TABS_KEY)) {
             app.ws.gm_tabs = workspace::GmTabs::from_text(&t);
         }
+        if let Some(t) = storage.and_then(|s| s.get_string(workspace::GM_RECENT_KEY)) {
+            app.ws.gm_recent = t.split(',').filter_map(gm_screen::drawer::GmPage::from_code).collect();
+        }
         app.io.start_tab = tab;
         app.io.startup = true;
         let asked_files = !files.is_empty();
@@ -768,7 +771,8 @@ impl App {
             )
         });
         if open {
-            self.open_dialog();
+            // The Open dialog: what the app knows, or a file.
+            self.ws.palette.show_open();
         }
         if save && self.current().is_some() {
             self.save(self.active, false);
@@ -981,6 +985,7 @@ impl eframe::App for App {
         storage.set_string(ROSTER_KEY, folders.join("\n"));
         storage.set_string(workspace::POPOUTS_KEY, self.ws_popouts_text());
         storage.set_string(workspace::GM_TABS_KEY, self.ws.gm_tabs.to_text());
+        storage.set_string(workspace::GM_RECENT_KEY, self.ws.gm_recent.iter().map(|p| p.code()).collect::<Vec<_>>().join(","));
         storage.set_string(gm_screen::chat::FOLDS_KEY, gm_screen::chat::folds_text());
         storage.set_string(SPACE_KEY, self.ws_space_saved());
     }
