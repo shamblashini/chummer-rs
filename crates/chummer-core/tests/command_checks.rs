@@ -554,6 +554,37 @@ fn ware_with_a_rating_is_bought_at_rating_1_or_more() {
     }
 }
 
+/// Ware that would take Essence below 0 is refused (Essence 0 itself is
+/// left to the creation issues; SR5 p. 52: at 0 the character dies).
+#[test]
+fn ware_cannot_take_essence_below_zero() {
+    let e = engine();
+    // Career: Wired Reflexes 3 costs 5 Essence; Soma has 6.
+    let mut ch = career(&e);
+    add(&mut ch, &e, "cyberware", "Wired Reflexes", Purchase { rating: 3, ..one() }).unwrap();
+    let (essence, nuyen) = (e.sheet(&ch).essence, ch.nuyen);
+    assert!(essence >= 0.0);
+    assert!(add(&mut ch, &e, "cyberware", "Wired Reflexes", Purchase { rating: 3, ..one() }).is_err());
+    assert_eq!((e.sheet(&ch).essence, ch.nuyen), (essence, nuyen));
+    assert!(add(&mut ch, &e, "bioware", "Synaptic Booster", Purchase { rating: 3, ..one() }).is_err());
+
+    // Creation: neither by adding nor by raising a rating.
+    let mut ch = mundane(&e);
+    let wr = add(&mut ch, &e, "cyberware", "Wired Reflexes", Purchase { rating: 2, ..one() }).unwrap();
+    // 3 + 0.5 + 1.5 Essence: 1 left.
+    add(&mut ch, &e, "cyberware", "Cybereyes Basic System", Purchase { rating: 4, ..one() }).unwrap();
+    add(&mut ch, &e, "bioware", "Synaptic Booster", Purchase { rating: 3, ..one() }).unwrap();
+    assert!(add(&mut ch, &e, "cyberware", "Wired Reflexes", Purchase { rating: 3, ..one() }).is_err());
+    assert!(run(&mut ch, &e, Command::SetItemRating { guid: wr.clone(), rating: 3 }).is_err());
+    assert_eq!(edit::find(&ch, &wr).unwrap().get("rating"), "2");
+    assert!(e.sheet(&ch).essence >= 0.0);
+
+    // Unless the character ignores the rules.
+    ch.set_field("ignorerules", "True".to_owned());
+    add(&mut ch, &e, "cyberware", "Wired Reflexes", Purchase { rating: 3, ..one() }).unwrap();
+    assert!(e.sheet(&ch).essence < 0.0);
+}
+
 // ---------------------------------------------------------------------------
 // New GUIDs
 // ---------------------------------------------------------------------------

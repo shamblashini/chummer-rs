@@ -232,6 +232,32 @@ impl Overflow {
     }
 }
 
+/// Essence before a change of ware, to refuse ware that takes it below 0
+/// (SR5 p. 52: at 0 the character dies; Essence exactly 0 is left to the
+/// creation issues, which want more than 0). Essence already below 0 (an
+/// old save) may stay, but not fall further. Not checked for characters
+/// without Essence or that ignore the rules.
+struct EssenceWatch {
+    before: f64,
+}
+
+impl EssenceWatch {
+    fn watch(ch: &Character, engine: &Engine) -> Option<EssenceWatch> {
+        if ch.flag("ignorerules") || ch.attribute("ESS").is_some_and(|a| a.metatype_max <= 0) {
+            return None;
+        }
+        Some(EssenceWatch { before: engine.sheet(ch).essence })
+    }
+
+    fn check(&self, ch: &Character, engine: &Engine, name: &str) -> Result<(), Rejected> {
+        let after = engine.sheet(ch).essence;
+        if after < -1e-9 && after < self.before - 1e-9 {
+            return Err(Rejected::new(format!("{name} would take Essence below 0 ({})", crate::improvement::fmt_num(after))));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
     use Command::*;
     let store = engine.store_for_character(ch);
@@ -456,8 +482,13 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             // item's own capacity shrinks with it).
             let parent = edit::parent(ch, guid).map(|p| p.get("guid")).unwrap_or_default();
             let watch = Overflow::watch(ch, engine, [parent.as_str(), guid.as_str()]);
+            let ware = edit::find(ch, guid).filter(|e| e.name == "cyberware").map(|e| e.get("name"));
+            let essence = ware.as_ref().and_then(|_| EssenceWatch::watch(ch, engine));
             edit::apply_rating_change(ch, store, guid, *rating).map_err(Rejected::new)?;
             watch.check(ch, guid)?;
+            if let (Some(w), Some(name)) = (essence, ware) {
+                w.check(ch, engine, &name)?;
+            }
             changed()
         }
         SetQualityLevel { guid, level } => set_quality_level(ch, engine, store, guid, *level),
@@ -830,9 +861,13 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
             }
         }
         let watch = Overflow::watch(ch, engine, parent);
+        let essence = matches!(tag, "cyberware" | "bioware").then(|| EssenceWatch::watch(ch, engine)).flatten();
         let guid = items::add(tag, ch, store, rec, purchase).map_err(|e| Rejected::new(format!("Could not add {name}: {e}")))?;
         edit::settle_new_item(ch, &guid);
         watch.check(ch, &guid)?;
+        if let Some(w) = essence {
+            w.check(ch, engine, &name)?;
+        }
         // Into a location: a top-level item of a kind with locations.
         if let Some(loc) = purchase.location.as_deref().filter(|l| !l.is_empty()) {
             if !edit::has_location(ch, &guid) || !edit::locations(ch, &guid).iter().any(|(g, _)| g.eq_ignore_ascii_case(loc)) {
