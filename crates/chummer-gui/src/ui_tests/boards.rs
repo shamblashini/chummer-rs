@@ -162,3 +162,75 @@ fn gm_shares_a_board_with_an_online_player() {
     frames_until(&mut hp, "the note", |hp| hp.find_text("Find the courier").is_some());
     hp.shot("dark-player-board");
 }
+
+/// A battle map: a map picture (the city pipeline's, when on this
+/// machine), a character's token dragged three squares (it lands in the
+/// middle of a square), a measurement, a blast, and fog revealed around
+/// the token.
+#[test]
+fn gm_battle_map_tokens_measure_blast_fog() {
+    use chummer_core::campaign::scene::{Author, Kind, Layer, Object, SceneCmd, TemplateShape};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Battle;
+    h.frames(3);
+    h.click_text("New");
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    assert_eq!(battle(&h).kind, SceneKind::Battle);
+    // The map picture, put in directly (no file dialog in tests).
+    let map = Path::new("/home/shambla/Work/wroclaw-2080-maps/out/rynek_battlemap.png");
+    if let Ok(bytes) = std::fs::read(map) {
+        let img = crate::canvas::images::import_file(&bytes).unwrap();
+        let blob = img.clone();
+        let (w, hh) = (img.width as f64 / 50.0 * 1.5, img.height as f64 / 50.0 * 1.5);
+        let mut o = Object::new(Layer::Map, w / 2.0, hh / 2.0, w, hh, Kind::Image { image: img });
+        o.locked = true;
+        let gm = h.app.gm.as_mut().unwrap();
+        let id = gm.battle.open.unwrap();
+        gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap().apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap();
+        frames_until(&mut h, "the map picture", |h| matches!(crate::canvas::images::Images::of(&h.ctx).lock().unwrap().get(&h.ctx, &blob), crate::canvas::images::Shown::Ready(_)));
+    }
+    // A token for the first member, from the Token menu.
+    let (_, name) = members[0].clone();
+    h.click_where("Token", |t| t.ends_with("Token"));
+    h.frames(2);
+    h.click_text(&name);
+    h.frames(3);
+    let token = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().expect("a token");
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    let at = cam.to_screen(view, [token.x, token.y]);
+    // Three squares right.
+    let to = cam.to_screen(view, [token.x + 4.5 + 0.3, token.y]);
+    drag(&mut h, at, to);
+    let moved = battle(&h).get(token.id).cloned().unwrap();
+    assert!(((moved.x - token.x) - 4.5).abs() < 1e-6, "moved {} m: snapped to the square's middle", moved.x - token.x);
+    // Measure, then a blast 3 squares wide.
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    h.key(Key::M, Modifiers::NONE);
+    drag(&mut h, cam.to_screen(view, [moved.x, moved.y]), cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]));
+    assert!(h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "the measurement: {:?}", h.on_screen());
+    h.key(Key::B, Modifiers::NONE);
+    drag(&mut h, cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]), cam.to_screen(view, [moved.x - 1.5, moved.y + 3.0]));
+    assert!(battle(&h).objects.iter().any(|o| matches!(o.kind, Kind::Template { shape: TemplateShape::Circle, .. })));
+    // Fog on, then the squares around the token revealed.
+    h.click_text("Fog");
+    h.frames(2);
+    assert!(battle(&h).fog.enabled);
+    // Back over the map, F takes the reveal tool.
+    h.frame(vec![Event::PointerMoved(view.center())]);
+    h.key(Key::F, Modifiers::NONE);
+    drag(&mut h, cam.to_screen(view, [moved.x - 6.0, moved.y - 4.0]), cam.to_screen(view, [moved.x + 3.0, moved.y + 4.0]));
+    assert!(battle(&h).fog.revealed.len() >= 30, "{}", battle(&h).fog.revealed.len());
+    h.key(Key::V, Modifiers::NONE);
+    // The squares around the token, not others.
+    let b = battle(&h);
+    let t = b.cell_at([moved.x, moved.y]);
+    assert!(b.fog.revealed.contains(&t) && !b.fog.revealed.contains(&[t[0] + 6, t[1]]));
+    h.shot("dark-battle-map");
+}

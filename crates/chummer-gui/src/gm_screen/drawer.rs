@@ -18,10 +18,12 @@ pub enum GmPage {
     Notes,
     /// Boards: notes, text and pictures, kept or shared.
     Boards,
+    /// Battle maps: a map, tokens, measuring, templates, fog.
+    Battle,
 }
 
 impl GmPage {
-    pub const ALL: [GmPage; 6] = [GmPage::Table, GmPage::Encounter, GmPage::Boards, GmPage::Players, GmPage::Activity, GmPage::Notes];
+    pub const ALL: [GmPage; 7] = [GmPage::Table, GmPage::Encounter, GmPage::Battle, GmPage::Boards, GmPage::Players, GmPage::Activity, GmPage::Notes];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
@@ -32,6 +34,7 @@ impl GmPage {
             GmPage::Activity => "Activity",
             GmPage::Notes => "Notes",
             GmPage::Boards => "Boards",
+            GmPage::Battle => "Battle maps",
         }
     }
 
@@ -44,6 +47,7 @@ impl GmPage {
             GmPage::Activity => icons::CLOCK_COUNTER_CLOCKWISE,
             GmPage::Notes => icons::NOTE_PENCIL,
             GmPage::Boards => icons::CHALKBOARD_SIMPLE,
+            GmPage::Battle => icons::GRID_FOUR,
         }
     }
 }

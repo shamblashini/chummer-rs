@@ -38,10 +38,38 @@ pub enum Tool {
     Ellipse,
     Arrow,
     Pen,
+    /// Measure a distance (seen by this user only).
+    Ruler,
+    /// Area templates.
+    Blast,
+    Cone,
+    Strip,
+    /// Fog of war: show squares to the players, or darken them.
+    Reveal,
+    Darken,
 }
 
 impl Tool {
     pub const BOARD: [Tool; 8] = [Tool::Select, Tool::Hand, Tool::Note, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen];
+    pub const BATTLE: [Tool; 11] = [Tool::Select, Tool::Hand, Tool::Ruler, Tool::Blast, Tool::Cone, Tool::Strip, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Reveal, Tool::Darken];
+
+    /// The tools of a scene of `kind`.
+    pub fn of(kind: SceneKind) -> &'static [Tool] {
+        match kind {
+            SceneKind::Board => &Tool::BOARD,
+            SceneKind::Battle => &Tool::BATTLE,
+        }
+    }
+
+    /// Tools that change nothing (anyone may use them).
+    pub fn reads_only(self) -> bool {
+        matches!(self, Tool::Select | Tool::Hand | Tool::Ruler)
+    }
+
+    /// Tools for the GM only.
+    pub fn gm_only(self) -> bool {
+        matches!(self, Tool::Reveal | Tool::Darken)
+    }
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
@@ -54,6 +82,12 @@ impl Tool {
             Tool::Ellipse => "Ellipse",
             Tool::Arrow => "Arrow",
             Tool::Pen => "Pen",
+            Tool::Ruler => "Measure",
+            Tool::Blast => "Blast (radius)",
+            Tool::Cone => "Cone",
+            Tool::Strip => "Line area",
+            Tool::Reveal => "Reveal to the players",
+            Tool::Darken => "Hide from the players (fog)",
         }
     }
 
@@ -67,6 +101,12 @@ impl Tool {
             Tool::Ellipse => Key::O,
             Tool::Arrow => Key::A,
             Tool::Pen => Key::P,
+            Tool::Ruler => Key::M,
+            Tool::Blast => Key::B,
+            Tool::Cone => Key::C,
+            Tool::Strip => Key::L,
+            Tool::Reveal => Key::F,
+            Tool::Darken => Key::D,
         }
     }
 
@@ -80,6 +120,12 @@ impl Tool {
             Tool::Ellipse => icons::CIRCLE,
             Tool::Arrow => icons::ARROW_UP_RIGHT,
             Tool::Pen => icons::PENCIL_SIMPLE,
+            Tool::Ruler => icons::RULER,
+            Tool::Blast => icons::CIRCLE_DASHED,
+            Tool::Cone => icons::CELL_SIGNAL_HIGH,
+            Tool::Strip => icons::LINE_SEGMENT,
+            Tool::Reveal => icons::EYE,
+            Tool::Darken => icons::CLOUD_FOG,
         }
     }
 }
@@ -95,6 +141,8 @@ enum Drag {
     Marquee { start: Pos2, now: Pos2 },
     Create { tool: Tool, start: World, now: World },
     Pen { points: Vec<World> },
+    Ruler { start: World, now: World },
+    Fog { reveal: bool, start: World, now: World },
 }
 
 struct Edit {
@@ -133,11 +181,19 @@ pub struct Canvas {
     last_click: Option<(f64, Pos2)>,
     pub note_color: Rgba,
     pub ink: Rgba,
+    /// What tokens show, by their character (member id); set by the
+    /// caller each frame.
+    pub token_info: std::collections::HashMap<String, draw::TokenInfo>,
+    /// The last measurement, shown until the next.
+    ruler: Option<(World, World)>,
+    fog_tex: Option<draw::FogTexture>,
+    /// Where the canvas was drawn last frame.
+    pub view: Rect,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::NOTES[0], ink: Rgba::TRANSPARENT, token_info: Default::default(), ruler: None, fog_tex: None, view: Rect::NOTHING }
     }
 }
 
@@ -252,6 +308,7 @@ impl Canvas {
         }
         let ws = theme::ws(ui);
         let view = ui.available_rect_before_wrap();
+        self.view = view;
         let id = ui.id().with("canvas");
         let resp = ui.interact(view, id, Sense::click_and_drag());
         if !self.fitted {
@@ -317,7 +374,7 @@ impl Canvas {
                 Some(Drag::Move { now, .. }) => *now = w,
                 Some(Drag::Resize { handle, orig, now }) => **now = resized(orig, *handle, w, shift),
                 Some(Drag::Marquee { now, .. }) => *now = p,
-                Some(Drag::Create { now, .. }) => *now = w,
+                Some(Drag::Create { now, .. }) | Some(Drag::Ruler { now, .. }) | Some(Drag::Fog { now, .. }) => *now = w,
                 Some(Drag::Pen { points }) => {
                     let last = *points.last().expect("starts with a point");
                     let min = 2.0 / self.cam.zoom;
@@ -387,7 +444,10 @@ impl Canvas {
         }
 
         // Keys.
-        if resp.has_focus() && self.editing.is_none() {
+        // Keys: the canvas has the keyboard, or the pointer is over it and
+        // no text box wants the keys (after clicking a header control).
+        let keyboard = resp.has_focus() || (resp.hovered() && !ui.ctx().wants_keyboard_input() && ui.memory(|m| m.focused().is_none_or(|f| f == id)));
+        if keyboard && self.editing.is_none() {
             self.keys(ui, scene, view, who, u, editable, hover, &mut out);
         }
         // Pictures dropped on the canvas.
@@ -428,10 +488,23 @@ impl Canvas {
         let editing = self.editing.as_ref().map(|e| e.id);
         {
             let mut cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
-            for o in scene.drawing_order() {
+            let order = scene.drawing_order();
+            let split = order.iter().position(|o| o.layer != Layer::Map).unwrap_or(order.len());
+            for (n, o) in order.iter().enumerate() {
+                if n == split {
+                    // The fog lies over the map, under everything else.
+                    draw::fog(&cx, &mut self.fog_tex, scene, who == Author::Gm);
+                }
                 let shown = resizing.as_ref().filter(|r| r.id == o.id).unwrap_or(o);
                 let off = if moving.contains(&o.id) { delta } else { [0.0, 0.0] };
-                draw::object(&mut cx, shown, off, editing == Some(o.id));
+                let info = match &o.kind {
+                    Kind::Token { member: Some(m), .. } => self.token_info.get(m),
+                    _ => None,
+                };
+                draw::object(&mut cx, shown, off, editing == Some(o.id), info);
+            }
+            if split == order.len() {
+                draw::fog(&cx, &mut self.fog_tex, scene, who == Author::Gm);
             }
         }
         // Selection and handles.
@@ -459,6 +532,15 @@ impl Canvas {
                 let r = Rect::from_two_pos(*start, *now);
                 painter.rect(r, 2.0, ws.primary.gamma_multiply(0.12), Stroke::new(1.0_f32, ws.primary), StrokeKind::Middle);
             }
+            Some(Drag::Create { tool: t @ (Tool::Blast | Tool::Cone | Tool::Strip), start, now }) => {
+                let shape = match t {
+                    Tool::Blast => chummer_core::campaign::scene::TemplateShape::Circle,
+                    Tool::Cone => chummer_core::campaign::scene::TemplateShape::Cone { angle: 45.0 },
+                    _ => chummer_core::campaign::scene::TemplateShape::Line { width: scene.grid.size.max(0.5) },
+                };
+                let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u };
+                draw::template(&cx, [0.0, 0.0], shape, &[*start, *now], draw::TEMPLATE);
+            }
             Some(Drag::Create { tool, start, now }) => {
                 let a = self.cam.to_screen(view, *start);
                 let b = self.cam.to_screen(view, *now);
@@ -478,11 +560,22 @@ impl Canvas {
                     _ => {}
                 }
             }
+            Some(Drag::Ruler { start, now }) => ruler(&painter, &self.cam, view, scene, *start, *now),
+            Some(Drag::Fog { reveal, start, now }) => {
+                let r = Rect::from_two_pos(self.cam.to_screen(view, *start), self.cam.to_screen(view, *now));
+                let c = if *reveal { ws.success } else { ws.error };
+                painter.rect(r, 2.0, c.gamma_multiply(0.15), Stroke::new(1.5_f32, c), StrokeKind::Middle);
+            }
             Some(Drag::Pen { points }) => {
                 let pts: Vec<Pos2> = points.iter().map(|p| self.cam.to_screen(view, *p)).collect();
                 painter.add(egui::Shape::line(pts, Stroke::new(self.cam.len(3.0 * u).max(1.5), draw::color(ink(self.ink, &ws)))));
             }
             _ => {}
+        }
+        if self.drag.is_none() {
+            if let Some((a, b)) = self.ruler {
+                ruler(&painter, &self.cam, view, scene, a, b);
+            }
         }
         drop(images);
 
@@ -557,6 +650,12 @@ impl Canvas {
             }
             Tool::Rect | Tool::Ellipse | Tool::Arrow if editable => Some(Drag::Create { tool: self.tool, start: w, now: w }),
             Tool::Pen if editable => Some(Drag::Pen { points: vec![w] }),
+            Tool::Ruler => {
+                self.ruler = None;
+                Some(Drag::Ruler { start: w, now: w })
+            }
+            Tool::Blast | Tool::Cone | Tool::Strip if editable => Some(Drag::Create { tool: self.tool, start: w, now: w }),
+            Tool::Reveal | Tool::Darken => Some(Drag::Fog { reveal: self.tool == Tool::Reveal, start: w, now: w }),
             _ => None,
         }
     }
@@ -565,8 +664,25 @@ impl Canvas {
     fn finish_drag(&mut self, scene: &mut Scene, d: Drag, view: Rect, who: Author, u: f64, ws: &theme::WsPalette, out: &mut Out) {
         match d {
             Drag::Pan => {}
+            Drag::Ruler { start, now } => self.ruler = Some((start, now)),
+            Drag::Fog { reveal, start, now } => {
+                let b = [start[0].min(now[0]), start[1].min(now[1]), start[0].max(now[0]), start[1].max(now[1])];
+                let cells: Vec<[i32; 2]> = scene.cells_in(b).collect();
+                self.exec(scene, SceneCmd::Fog { reveal, cells }, who, out);
+            }
             Drag::Move { ids, start, now } => {
-                let (dx, dy) = (now[0] - start[0], now[1] - start[1]);
+                let (mut dx, mut dy) = (now[0] - start[0], now[1] - start[1]);
+                // Battle maps: the token dragged lands in the middle of a square.
+                if scene.kind == SceneKind::Battle && scene.grid.snap && scene.grid.kind != chummer_core::campaign::scene::GridKind::None {
+                    if let Some(o) = ids.iter().filter_map(|id| scene.get(*id)).find(|o| matches!(o.kind, Kind::Token { .. })) {
+                        let s = scene.grid.size;
+                        let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
+                        let tx = ((o.x + dx - gx) / s).floor() * s + gx + s / 2.0;
+                        let ty = ((o.y + dy - gy) / s).floor() * s + gy + s / 2.0;
+                        dx = tx - o.x;
+                        dy = ty - o.y;
+                    }
+                }
                 if self.cam.len(dx.hypot(dy)) > 0.5 {
                     self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
                 }
@@ -594,6 +710,25 @@ impl Canvas {
                 let ink = self.ink;
                 let _ = ws;
                 let obj = match tool {
+                    Tool::Blast | Tool::Cone | Tool::Strip => {
+                        let e = if tiny { [start[0] + 3.0, start[1]] } else { now };
+                        let shape = match tool {
+                            Tool::Blast => chummer_core::campaign::scene::TemplateShape::Circle,
+                            Tool::Cone => chummer_core::campaign::scene::TemplateShape::Cone { angle: 45.0 },
+                            _ => chummer_core::campaign::scene::TemplateShape::Line { width: scene.grid.size.max(0.5) },
+                        };
+                        let r = (e[0] - start[0]).hypot(e[1] - start[1]);
+                        // Its box: the whole circle, or the reach.
+                        let (c, w, h) = match shape {
+                            chummer_core::campaign::scene::TemplateShape::Circle => (start, 2.0 * r, 2.0 * r),
+                            _ => ([(start[0] + e[0]) / 2.0, (start[1] + e[1]) / 2.0], (e[0] - start[0]).abs().max(r * 0.8), (e[1] - start[1]).abs().max(r * 0.8)),
+                        };
+                        let mut o = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Template { shape, points: [[start[0] - c[0], start[1] - c[1]], [e[0] - c[0], e[1] - c[1]]], color: Rgba::TRANSPARENT });
+                        if who == Author::Gm {
+                            o.layer = Layer::Objects;
+                        }
+                        o
+                    }
                     Tool::Arrow => {
                         let (s, e) = if tiny { (start, [start[0] + 160.0 * u, start[1]]) } else { (start, now) };
                         let c = [(s[0] + e[0]) / 2.0, (s[1] + e[1]) / 2.0];
@@ -805,8 +940,8 @@ impl Canvas {
                         Key::Plus | Key::Equals if !cmd => self.cam.zoom_at(view, view.center(), 1.25),
                         Key::Minus if !cmd => self.cam.zoom_at(view, view.center(), 0.8),
                         k if !cmd && !mods.alt && !modifiers.shift => {
-                            if let Some(t) = Tool::BOARD.into_iter().find(|t| t.key() == k) {
-                                if editable || matches!(t, Tool::Select | Tool::Hand) {
+                            if let Some(&t) = Tool::of(scene.kind).iter().find(|t| t.key() == k) {
+                                if (editable || t.reads_only()) && (!t.gm_only() || who == Author::Gm) {
                                     self.tool = t;
                                 }
                             }
@@ -910,8 +1045,8 @@ impl Canvas {
             widgets::card(&ws, None).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                 ui.vertical(|ui| {
-                    for t in Tool::BOARD {
-                        if !editable && !matches!(t, Tool::Select | Tool::Hand) {
+                    for &t in Tool::of(scene.kind) {
+                        if (!editable && !t.reads_only()) || (t.gm_only() && who != Author::Gm) {
                             continue;
                         }
                         let on = self.tool == t;
@@ -1180,6 +1315,28 @@ impl Canvas {
             }
         }
     }
+}
+
+/// A measurement: the line, its length in metres and in squares.
+fn ruler(p: &egui::Painter, cam: &Camera, view: Rect, scene: &Scene, a: World, b: World) {
+    let (sa, sb) = (cam.to_screen(view, a), cam.to_screen(view, b));
+    let col = Color32::from_rgb(255, 220, 90);
+    p.line_segment([sa, sb], Stroke::new(2.5_f32, Color32::from_black_alpha(160)));
+    p.line_segment([sa, sb], Stroke::new(1.5_f32, col));
+    p.circle_filled(sa, 3.5, col);
+    p.circle_filled(sb, 3.5, col);
+    let d = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let mut text = draw::metres(d);
+    if scene.kind == SceneKind::Battle && scene.grid.size > 0.0 {
+        // Squares the way the table counts them: the longer side.
+        let s = scene.grid.size;
+        let n = ((b[0] - a[0]).abs() / s).round().max(((b[1] - a[1]).abs() / s).round());
+        text = format!("{text} · {n} sq");
+    }
+    let g = draw::galley(p, &text, 13.0, Color32::WHITE, 300.0);
+    let at = draw::keep_in(view, sb + Vec2::new(10.0, -g.size().y - 6.0), g.size(), 6.0);
+    p.rect_filled(Rect::from_min_size(at, g.size()).expand(4.0), 4.0, Color32::from_black_alpha(190));
+    p.galley(at, g, Color32::WHITE);
 }
 
 /// May `who` change `o` at all (ignoring locks)?

@@ -34,7 +34,22 @@ pub struct BoardsState {
     pictures: BlobSync,
 }
 
+/// The kind of scene a GM page lists: its words.
+fn words(kind: SceneKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        SceneKind::Board => ("Boards", "Board {0}", "No boards yet. A board holds notes, text and pictures: clues, leads, a mission briefing. Share one to let the players see it."),
+        SceneKind::Battle => ("Battle maps", "Battle map {0}", "No battle maps yet. Add a map picture (50 px a square, as the city pipeline's battlemaps), tokens for the characters, and measure, plan blasts and hide what the players have not seen with fog."),
+    }
+}
+
 impl GmScreen {
+    fn state(&mut self, kind: SceneKind) -> &mut BoardsState {
+        match kind {
+            SceneKind::Board => &mut self.boards,
+            SceneKind::Battle => &mut self.battle,
+        }
+    }
+
     /// The boards as shown: the server's (online) or the file's.
     fn board_scenes(&self) -> Vec<Scene> {
         match &self.online {
@@ -130,47 +145,57 @@ impl GmScreen {
         self.boards.pictures.tick(ctx, &session, &want, &want);
     }
 
-    /// The Boards tab.
-    pub(crate) fn ws_boards(&mut self, ctx: &egui::Context, env: &mut Env) {
+    /// The Boards tab (and the Battle maps tab, `kind` Battle).
+    pub(crate) fn ws_boards(&mut self, ctx: &egui::Context, env: &mut Env, kind: SceneKind) {
         let ws = theme::current(ctx).ws;
         let lang = env.lang;
+        let (title, new_name, empty) = words(kind);
         self.sync_boards(ctx);
         let scenes = self.board_scenes();
-        let boards: Vec<(SceneId, String, Visibility)> = scenes.iter().filter(|s| s.kind == SceneKind::Board).map(|s| (s.id, s.name.clone(), s.visibility)).collect();
+        let boards: Vec<(SceneId, String, Visibility)> = scenes.iter().filter(|s| s.kind == kind).map(|s| (s.id, s.name.clone(), s.visibility)).collect();
         // Keep the open board one that exists.
-        if self.boards.open.is_none_or(|id| !boards.iter().any(|b| b.0 == id)) {
-            self.boards.open = boards.first().map(|b| b.0);
+        let st = self.state(kind);
+        if st.open.is_none_or(|id| !boards.iter().any(|b| b.0 == id)) {
+            st.open = boards.first().map(|b| b.0);
         }
-        egui::SidePanel::left("ws_gm_boards_list").exact_width(240.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 8 })).show(ctx, |ui| {
+        egui::SidePanel::left(egui::Id::new(("ws_gm_boards_list", kind == SceneKind::Battle))).exact_width(240.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 8 })).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(lang.tr("Boards")).font(widgets::bold(15.0)).color(ws.text));
+                ui.label(RichText::new(lang.tr(title)).font(widgets::bold(15.0)).color(ws.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::button(ui, Some(icons::PLUS), &lang.tr("New"), Look::Secondary, 26.0).on_hover_text(lang.tr("A new board, for the GM until shared")).clicked() {
+                    if widgets::button(ui, Some(icons::PLUS), &lang.tr("New"), Look::Secondary, 26.0).on_hover_text(lang.tr("A new one, for the GM until shared")).clicked() {
                         let n = boards.len() + 1;
-                        let s = Scene::new(lang.tr_fmt("Board {0}", &[&n]), SceneKind::Board);
-                        self.boards.open = Some(s.id);
-                        self.boards.renaming = Some((s.id, s.name.clone()));
+                        let s = Scene::new(lang.tr_fmt(new_name, &[&n]), kind);
+                        let st = self.state(kind);
+                        st.open = Some(s.id);
+                        st.renaming = Some((s.id, s.name.clone()));
                         self.board_new(s);
                     }
                 });
             });
             ui.add_space(8.0);
             if boards.is_empty() {
-                ui.label(widgets::text(lang.tr("No boards yet. A board holds notes, text and pictures: clues, leads, a mission briefing. Share one to let the players see it."), widgets::Role::Caption, ws.muted));
+                ui.label(widgets::text(lang.tr(empty), widgets::Role::Caption, ws.muted));
             }
             for (id, name, vis) in &boards {
-                self.board_row(ui, *id, name, *vis, &scenes, env);
+                self.board_row(ui, kind, *id, name, *vis, &scenes, env);
             }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |ui| {
-            let Some(open) = self.boards.open else {
+            let Some(open) = self.state(kind).open else {
                 ui.add_space(60.0);
-                widgets::empty_state(ui, icons::CHALKBOARD_SIMPLE, &lang.tr("Boards"), &lang.tr("Make a board with New: then add notes (N), text (T), shapes and arrows, or paste and drop pictures."));
+                let hint = match kind {
+                    SceneKind::Board => "Make a board with New: then add notes (N), text (T), shapes and arrows, or paste and drop pictures.",
+                    SceneKind::Battle => "Make a battle map with New: then add a map picture and tokens; measure (M), plan blasts (B), cones (C) and lines (L), and reveal (F) what the players see.",
+                };
+                widgets::empty_state(ui, if kind == SceneKind::Battle { icons::GRID_FOUR } else { icons::CHALKBOARD_SIMPLE }, &lang.tr(title), &lang.tr(hint));
                 return;
             };
             let Some(mut scene) = scenes.iter().find(|s| s.id == open).cloned() else { return };
             self.board_header(ui, &scene, env);
-            let out = self.boards.canvas.ui(ui, &mut scene, Author::Gm, lang);
+            if kind == SceneKind::Battle {
+                self.battle.canvas.token_info = self.token_infos(env);
+            }
+            let out = self.state(kind).canvas.ui(ui, &mut scene, Author::Gm, lang);
             if !out.applied.is_empty() {
                 self.board_cmds(open, out.applied, Some(&scene));
             }
@@ -180,11 +205,12 @@ impl GmScreen {
         });
     }
 
-    fn board_row(&mut self, ui: &mut egui::Ui, id: SceneId, name: &str, vis: Visibility, scenes: &[Scene], env: &mut Env) {
+    #[allow(clippy::too_many_arguments)]
+    fn board_row(&mut self, ui: &mut egui::Ui, kind: SceneKind, id: SceneId, name: &str, vis: Visibility, scenes: &[Scene], env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
-        let on = self.boards.open == Some(id);
-        if let Some((rid, text)) = &mut self.boards.renaming {
+        let on = self.state(kind).open == Some(id);
+        if let Some((rid, text)) = &mut self.state(kind).renaming {
             if *rid == id {
                 let r = widgets::text_field(ui, text, &lang.tr("Board name"), ui.available_width());
                 if !r.has_focus() && !r.lost_focus() {
@@ -193,7 +219,7 @@ impl GmScreen {
                 let done = r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if done {
                     let new = text.trim().to_owned();
-                    self.boards.renaming = None;
+                    self.state(kind).renaming = None;
                     if !new.is_empty() && new != name {
                         self.board_meta(id, Meta { name: Some(new), ..Default::default() });
                     }
@@ -201,18 +227,22 @@ impl GmScreen {
                 return;
             }
         }
-        let glyph = if vis == Visibility::Players { icons::USERS_THREE } else { icons::CHALKBOARD_SIMPLE };
+        let glyph = match (vis, kind) {
+            (Visibility::Players, _) => icons::USERS_THREE,
+            (_, SceneKind::Battle) => icons::GRID_FOUR,
+            _ => icons::CHALKBOARD_SIMPLE,
+        };
         let r = widgets::nav_item(ui, on, glyph, name, None).on_hover_text(lang.tr(if vis == Visibility::Players { "Shared with the players" } else { "The GM's only" }));
         if r.clicked() {
-            self.boards.open = Some(id);
+            self.state(kind).open = Some(id);
         }
         if r.double_clicked() {
-            self.boards.renaming = Some((id, name.to_owned()));
+            self.state(kind).renaming = Some((id, name.to_owned()));
         }
         r.context_menu(|ui| {
             if ui.button(lang.tr("Rename")).clicked() {
                 ui.close();
-                self.boards.renaming = Some((id, name.to_owned()));
+                self.state(kind).renaming = Some((id, name.to_owned()));
             }
             let shared = vis == Visibility::Players;
             if ui.button(lang.tr(if shared { "Keep for the GM only" } else { "Share with the players" })).clicked() {
@@ -226,20 +256,20 @@ impl GmScreen {
                     copy.id = SceneId::random();
                     copy.name = lang.tr_fmt("{0} (copy)", &[&s.name]);
                     copy.visibility = Visibility::Gm;
-                    self.boards.open = Some(copy.id);
+                    self.state(kind).open = Some(copy.id);
                     self.board_new(copy);
                 }
             }
             ui.separator();
-            let asked = self.boards.delete_ask == Some(id);
-            let label = if asked { lang.tr("Click again to delete (no undo)") } else { lang.tr("Delete board…") };
+            let asked = self.state(kind).delete_ask == Some(id);
+            let label = if asked { lang.tr("Click again to delete (no undo)") } else { lang.tr("Delete…") };
             if ui.add(egui::Button::new(RichText::new(label).color(ws.error))).clicked() {
                 if asked {
                     ui.close();
                     self.board_delete(id);
-                    self.boards.delete_ask = None;
+                    self.state(kind).delete_ask = None;
                 } else {
-                    self.boards.delete_ask = Some(id);
+                    self.state(kind).delete_ask = Some(id);
                 }
             }
         });
@@ -266,6 +296,9 @@ impl GmScreen {
                 if self.online.is_some() {
                     ui.label(RichText::new(lang.tr("on the campaign's server")).size(11.5).color(ws.muted));
                 }
+                if s.kind == SceneKind::Battle {
+                    self.battle_controls(ui, s, env);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if vis == Visibility::Players {
                         let mut e = edit;
@@ -283,5 +316,107 @@ impl GmScreen {
                 });
             });
         });
+    }
+
+    /// What the battle map's tokens show: each character's condition and
+    /// place in the current encounter.
+    fn token_infos(&self, env: &Env) -> std::collections::HashMap<String, crate::canvas::draw::TokenInfo> {
+        let mut out = std::collections::HashMap::new();
+        let enc = self.campaign.encounters.get(self.encounter);
+        let current = enc.and_then(|e| e.current());
+        for m in &self.campaign.members {
+            let Some(doc) = super::doc_ref(&self.live, env.views, m.id) else { continue };
+            let Some(sheet) = self.live.get(&m.id).map(|l| &l.sheet) else { continue };
+            let mut info = crate::canvas::draw::TokenInfo { physical: (chummer_core::play::ai::physical_filled(doc), sheet.physical_cm), stun: (chummer_core::play::ai::stun_filled(doc), sheet.stun_cm), ..Default::default() };
+            if let Some(e) = enc {
+                if let Some((i, c)) = e.combatants.iter().enumerate().find(|(_, c)| c.member == Some(m.id)) {
+                    if e.round > 0 {
+                        info.initiative = Some(c.score);
+                        info.acting = current == Some(i);
+                    }
+                }
+            }
+            out.insert(m.id.to_string(), info);
+        }
+        out
+    }
+
+    /// A battle map's own controls: tokens, the map picture, the grid, fog.
+    fn battle_controls(&mut self, ui: &mut egui::Ui, s: &Scene, env: &mut Env) {
+        use chummer_core::campaign::scene::{GridKind, Kind, Layer, Object, Rgba};
+        use chummer_core::campaign::MemberKind;
+        let lang = env.lang;
+        let id = s.id;
+        widgets::divider(ui, Some(18.0));
+        let mut add: Option<Object> = None;
+        let cam_center = self.battle.canvas.cam.center;
+        let size = s.grid.size;
+        let snap = |p: [f64; 2]| [((p[0] - s.grid.origin[0]) / size).floor() * size + s.grid.origin[0] + size / 2.0, ((p[1] - s.grid.origin[1]) / size).floor() * size + s.grid.origin[1] + size / 2.0];
+        ui.menu_button(format!("{} {}", icons::USER_CIRCLE_PLUS, lang.tr("Token")), |ui| {
+            for m in &self.campaign.members {
+                let color = match m.kind {
+                    MemberKind::Player => Rgba::rgb(70, 130, 230),
+                    MemberKind::Npc => Rgba::rgb(220, 170, 60),
+                    MemberKind::Enemy => Rgba::rgb(210, 60, 60),
+                    MemberKind::Critter | MemberKind::Spirit => Rgba::rgb(150, 90, 210),
+                    MemberKind::Drone => Rgba::rgb(130, 140, 150),
+                    MemberKind::Other(_) => Rgba::rgb(120, 120, 120),
+                };
+                let on_map = s.objects.iter().any(|o| matches!(&o.kind, Kind::Token { member: Some(x), .. } if *x == m.id.to_string()));
+                let label = if on_map { format!("{}  ·  {}", m.name, lang.tr("on the map")) } else { m.name.clone() };
+                if ui.button(label).clicked() {
+                    ui.close();
+                    let c = snap(cam_center);
+                    let mut o = Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: m.name.clone(), color, image: None, member: Some(m.id.to_string()) });
+                    // The GM's own until shown: enemies start hidden.
+                    o.hidden = matches!(m.kind, MemberKind::Enemy);
+                    add = Some(o);
+                }
+            }
+            ui.separator();
+            if ui.button(lang.tr("A plain token")).clicked() {
+                ui.close();
+                let c = snap(cam_center);
+                add = Some(Object::new(Layer::Tokens, c[0], c[1], size * 0.92, size * 0.92, Kind::Token { label: lang.tr("Token"), color: Rgba::rgb(120, 120, 120), image: None, member: None }));
+            }
+        });
+        if widgets::button(ui, Some(icons::IMAGE), &lang.tr("Map picture…"), Look::Ghost, 24.0).on_hover_text(lang.tr("A picture under everything, 50 px a square (the city pipeline's battlemaps); locked, so tokens move over it")).clicked() {
+            crate::bg::dialog(ui.ctx(), "battle:map", || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file());
+        }
+        if let Some(Some(path)) = crate::bg::take::<Option<std::path::PathBuf>>("battle:map") {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
+                Ok(img) => {
+                    let (w, h) = (img.width as f64 / 50.0 * size, img.height as f64 / 50.0 * size);
+                    // Its top left on a square's corner.
+                    let mut o = Object::new(Layer::Map, s.grid.origin[0] + w / 2.0, s.grid.origin[1] + h / 2.0, w, h, Kind::Image { image: img });
+                    o.locked = true;
+                    add = Some(o);
+                }
+                Err(e) => *env.status = Some((format!("{}: {e}", path.display()), true)),
+            }
+        }
+        let mut g = s.grid;
+        let mut cm = (g.size * 100.0).round() as i32;
+        ui.label(RichText::new(lang.tr("Square")).size(11.5).color(theme::ws(ui).muted));
+        let changed_size = widgets::num_stepper(ui, ("battle_grid", id), &mut cm, 25, 5000, &lang.tr("Smaller"), &lang.tr("Larger")).on_hover_text(lang.tr("One square, in centimetres (150 = 1.5 m)")).changed();
+        let mut shown = g.kind != GridKind::None;
+        let changed_grid = widgets::check(ui, &mut shown, &lang.tr("Grid")).changed();
+        let mut fog = s.fog.enabled;
+        if widgets::check(ui, &mut fog, &lang.tr("Fog")).on_hover_text(lang.tr("Players see only what you reveal (F); the rest is dark, and tokens in it are not sent to them")).changed() {
+            self.board_meta(id, Meta { fog: Some(fog), ..Default::default() });
+        }
+        if changed_size || changed_grid {
+            g.size = cm as f64 / 100.0;
+            g.kind = if shown { GridKind::Square } else { GridKind::None };
+            self.board_meta(id, Meta { grid: Some(g), ..Default::default() });
+        }
+        if let Some(o) = add {
+            let mut shown = self.board_scenes().into_iter().find(|x| x.id == id);
+            let cmd = SceneCmd::Add { object: o, index: None };
+            if let Some(sc) = &mut shown {
+                let _ = sc.apply(&cmd, Author::Gm);
+            }
+            self.board_cmds(id, vec![cmd], shown.as_ref());
+        }
     }
 }

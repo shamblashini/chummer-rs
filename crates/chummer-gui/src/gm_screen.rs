@@ -227,6 +227,8 @@ pub struct GmScreen {
     adjust_form: crate::init_adjust::AdjustForm,
     /// The Boards tab.
     pub(crate) boards: boards::BoardsState,
+    /// The Battle maps tab.
+    pub(crate) battle: boards::BoardsState,
 }
 
 /// The member's document, wherever it is.
@@ -311,6 +313,7 @@ impl GmScreen {
             save_now: false,
             adjust_form: Default::default(),
             boards: Default::default(),
+            battle: Default::default(),
         }
     }
 

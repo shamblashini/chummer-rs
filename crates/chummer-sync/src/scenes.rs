@@ -86,9 +86,18 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
         visibility: (old.visibility != new.visibility).then_some(new.visibility),
         players_edit: (old.players_edit != new.players_edit).then_some(new.players_edit),
         grid: (old.grid != new.grid).then_some(new.grid),
+        fog: (old.fog.enabled != new.fog.enabled).then_some(new.fog.enabled),
     };
     if meta != Meta::default() {
         ops.push(SceneCmd::SetMeta(meta));
+    }
+    let lit: Vec<[i32; 2]> = new.fog.revealed.difference(&old.fog.revealed).copied().collect();
+    let dark: Vec<[i32; 2]> = old.fog.revealed.difference(&new.fog.revealed).copied().collect();
+    if !lit.is_empty() {
+        ops.push(SceneCmd::Fog { reveal: true, cells: lit });
+    }
+    if !dark.is_empty() {
+        ops.push(SceneCmd::Fog { reveal: false, cells: dark });
     }
     let new_ids: HashSet<ObjectId> = new.objects.iter().map(|o| o.id).collect();
     let old_ids: HashSet<ObjectId> = old.objects.iter().map(|o| o.id).collect();

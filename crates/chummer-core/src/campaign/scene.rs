@@ -175,7 +175,45 @@ pub enum Kind {
     Line { points: Vec<[f64; 2]>, color: Rgba, width: f64, arrow: bool },
     /// A token: a character, NPC, critter or drone.
     Token { label: String, color: Rgba, image: Option<BlobRef>, member: Option<String> },
+    /// An area of effect: `points` are its origin and where it reaches,
+    /// relative to the centre (a blast's centre and edge; a cone's tip and
+    /// the middle of its far side; a line's ends).
+    Template { shape: TemplateShape, points: [[f64; 2]; 2], color: Rgba },
 }
+
+/// The shape of a [`Kind::Template`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum TemplateShape {
+    /// A blast: everything within the radius.
+    Circle,
+    /// A cone, `angle` degrees wide.
+    Cone { angle: f64 },
+    /// A strip `width` wide.
+    Line { width: f64 },
+}
+
+impl TemplateShape {
+    /// English; goes through `lang.tr`.
+    pub fn noun(self) -> &'static str {
+        match self {
+            TemplateShape::Circle => "Blast",
+            TemplateShape::Cone { .. } => "Cone",
+            TemplateShape::Line { .. } => "Line",
+        }
+    }
+}
+
+/// Fog of war: the grid squares players see; everything else is dark to
+/// them, and what lies wholly in the dark (but the map) is not sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Fog {
+    pub enabled: bool,
+    pub revealed: std::collections::BTreeSet<[i32; 2]>,
+}
+
+/// The most revealed squares a scene keeps.
+pub const MAX_FOG: usize = 2_000_000;
 
 impl Kind {
     /// English noun; goes through `lang.tr`.
@@ -189,6 +227,7 @@ impl Kind {
             Kind::Line { arrow: true, .. } => "Arrow",
             Kind::Line { .. } => "Drawing",
             Kind::Token { .. } => "Token",
+            Kind::Template { shape, .. } => shape.noun(),
         }
     }
 
@@ -238,6 +277,14 @@ impl Object {
             Kind::Image { image } => image.id.is_valid(),
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,
+            Kind::Template { shape, points, .. } => {
+                let shape_ok = match shape {
+                    TemplateShape::Circle => true,
+                    TemplateShape::Cone { angle } => angle.is_finite() && *angle > 0.0 && *angle <= 360.0,
+                    TemplateShape::Line { width } => width.is_finite() && *width > 0.0 && *width < MAX_COORD,
+                };
+                shape_ok && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD)
+            }
         };
         let token_ok = !matches!(&self.kind, Kind::Token { image: Some(i), .. } if !i.id.is_valid());
         if ok && token_ok {
@@ -256,6 +303,8 @@ pub struct Meta {
     pub visibility: Option<Visibility>,
     pub players_edit: Option<bool>,
     pub grid: Option<Grid>,
+    /// Fog of war on or off.
+    pub fog: Option<bool>,
 }
 
 /// A change to a scene.
@@ -274,6 +323,8 @@ pub enum SceneCmd {
     Reorder { id: ObjectId, index: usize },
     /// Rename, share, grid: the GM's.
     SetMeta(Meta),
+    /// Show (`reveal`) or darken grid squares for the players: the GM's.
+    Fog { reveal: bool, cells: Vec<[i32; 2]> },
 }
 
 /// Who makes a change.
@@ -314,13 +365,15 @@ pub struct Scene {
     pub grid: Grid,
     /// In drawing order within each layer.
     pub objects: Vec<Object>,
+    /// Fog of war (battle scenes).
+    pub fog: Fog,
     /// Changes applied: a scene's version.
     pub version: u64,
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), version: 0 }
+        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0 }
     }
 }
 
@@ -347,8 +400,36 @@ impl Scene {
     }
 
     /// The scene as a player gets it: `None` when it is the GM's alone.
+    /// With fog on, what lies wholly in the dark is left out (the map
+    /// layer stays: it is drawn darkened).
     pub fn for_players(&self) -> Option<Scene> {
-        (self.visibility == Visibility::Players).then(|| Scene { objects: self.objects.iter().filter(|o| Scene::player_sees(o)).cloned().collect(), ..self.clone() })
+        (self.visibility == Visibility::Players).then(|| Scene { objects: self.objects.iter().filter(|o| Scene::player_sees(o) && (o.layer == Layer::Map || self.lit(o))).cloned().collect(), ..self.clone() })
+    }
+
+    /// The grid square holding world point `p`.
+    pub fn cell_at(&self, p: [f64; 2]) -> [i32; 2] {
+        let s = self.grid.size.max(1.0e-6);
+        [((p[0] - self.grid.origin[0]) / s).floor() as i32, ((p[1] - self.grid.origin[1]) / s).floor() as i32]
+    }
+
+    /// The squares a world rectangle (min x, min y, max x, max y) covers.
+    pub fn cells_in(&self, b: [f64; 4]) -> impl Iterator<Item = [i32; 2]> {
+        let a = self.cell_at([b[0], b[1]]);
+        let z = self.cell_at([b[2], b[3]]);
+        // At most a million squares (a huge object is simply in them all).
+        let (w, h) = ((z[0] - a[0]).clamp(0, 999) + 1, (z[1] - a[1]).clamp(0, 999) + 1);
+        (0..w).flat_map(move |x| (0..h).map(move |y| [a[0] + x, a[1] + y]))
+    }
+
+    /// Whether players see any of `o` through the fog.
+    pub fn lit(&self, o: &Object) -> bool {
+        if !self.fog.enabled {
+            return true;
+        }
+        let b = o.bounds();
+        // Shrunk a little, so touching a lit square's edge is not "in" it.
+        let e = self.grid.size * 0.01;
+        self.cells_in([b[0] + e, b[1] + e, b[2] - e, b[3] - e]).any(|c| self.fog.revealed.contains(&c))
     }
 
     /// The objects in drawing order: by layer, then as listed.
@@ -478,7 +559,11 @@ impl Scene {
                     visibility: m.visibility.map(|_| self.visibility),
                     players_edit: m.players_edit.map(|_| self.players_edit),
                     grid: m.grid.map(|_| self.grid),
+                    fog: m.fog.map(|_| self.fog.enabled),
                 };
+                if let Some(f) = m.fog {
+                    self.fog.enabled = f;
+                }
                 if let Some(n) = &m.name {
                     self.name.clone_from(n);
                 }
@@ -492,6 +577,22 @@ impl Scene {
                     self.grid = g;
                 }
                 Ok(vec![SceneCmd::SetMeta(old)])
+            }
+            SceneCmd::Fog { reveal, cells } => {
+                if who != Author::Gm {
+                    return Err(SceneError::GmOnly);
+                }
+                if cells.len() > 200_000 || (*reveal && self.fog.revealed.len() + cells.len() > MAX_FOG) {
+                    return Err(SceneError::TooBig);
+                }
+                let mut changed = Vec::new();
+                for c in cells {
+                    let did = if *reveal { self.fog.revealed.insert(*c) } else { self.fog.revealed.remove(c) };
+                    if did {
+                        changed.push(*c);
+                    }
+                }
+                Ok(vec![SceneCmd::Fog { reveal: !reveal, cells: changed }])
             }
         }
     }
@@ -579,6 +680,28 @@ mod tests {
         lock.locked = true;
         s.apply(&SceneCmd::Replace { object: lock }, Author::Gm).unwrap();
         assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player), Err(SceneError::Locked));
+    }
+
+    #[test]
+    fn fog_hides_what_lies_wholly_in_the_dark_from_players() {
+        let mut s = Scene::new("Warehouse", SceneKind::Battle);
+        s.visibility = Visibility::Players;
+        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None });
+        let (near, far) = (token(0.75), token(30.75));
+        let map = Object::new(Layer::Map, 0.0, 0.0, 100.0, 100.0, Kind::Image { image: BlobRef { id: crate::blob::BlobId::of(b"map"), width: 1, height: 1 } });
+        for o in [&map, &near, &far] {
+            s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
+        }
+        s.apply(&SceneCmd::SetMeta(Meta { fog: Some(true), ..Default::default() }), Author::Gm).unwrap();
+        let undo = s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[0, 0], [1, 0]] }, Author::Gm).unwrap();
+        let seen: Vec<ObjectId> = s.for_players().unwrap().objects.iter().map(|o| o.id).collect();
+        assert_eq!(seen, vec![map.id, near.id], "the far ganger stays in the dark");
+        assert_eq!(s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[20, 0]] }, Author::Player), Err(SceneError::GmOnly));
+        for u in undo {
+            s.apply(&u, Author::Gm).unwrap();
+        }
+        assert!(s.fog.revealed.is_empty());
+        assert_eq!(s.for_players().unwrap().objects.len(), 1, "only the map");
     }
 
     #[test]

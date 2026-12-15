@@ -8,20 +8,25 @@ use std::sync::{Arc, Mutex};
 use chummer_core::blob::{BlobId, BlobRef, Store};
 use eframe::egui;
 
-/// The largest side of a texture; bigger pictures are scaled down for
+/// The largest side of a picture shown; bigger ones are scaled down for
 /// showing (the stored file keeps its size).
-const MAX_SIDE: u32 = 4096;
+const MAX_SIDE: u32 = 16384;
+
+/// A picture as textures: one per tile, each no larger than the graphics
+/// card allows, with the part of the picture it covers (0..1).
+#[derive(Clone)]
+pub struct Tiles(pub Vec<(egui::TextureHandle, egui::Rect)>);
 
 enum Slot {
     Loading,
-    Ready(egui::TextureHandle),
+    Ready(Tiles),
     /// Not in the store (yet: online, it may still be on its way).
     Missing,
     Failed,
 }
 
-/// A finished load: the picture, or `None` when it could not be read.
-type Loaded = (BlobId, Option<egui::ColorImage>);
+/// A finished load: the picture's tiles, or `None` when it could not be read.
+type Loaded = (BlobId, Option<Vec<(egui::ColorImage, egui::Rect)>>);
 
 /// Textures by blob, shared by every canvas (in the context's data).
 #[derive(Default)]
@@ -34,7 +39,7 @@ pub struct Images {
 
 /// What a picture's slot holds now.
 pub enum Shown {
-    Ready(egui::TextureHandle),
+    Ready(Tiles),
     Loading,
     Missing,
     Failed,
@@ -50,8 +55,9 @@ impl Images {
     pub fn poll(&mut self, ctx: &egui::Context) {
         let Some((_, rx)) = &self.done else { return };
         while let Ok((id, img)) = rx.try_recv() {
+            let opts = egui::TextureOptions { magnification: egui::TextureFilter::Linear, minification: egui::TextureFilter::Linear, wrap_mode: egui::TextureWrapMode::ClampToEdge, mipmap_mode: Some(egui::TextureFilter::Linear) };
             let slot = match img {
-                Some(img) => Slot::Ready(ctx.load_texture(format!("blob-{}", &id.0[..12]), img, egui::TextureOptions { magnification: egui::TextureFilter::Linear, minification: egui::TextureFilter::Linear, wrap_mode: egui::TextureWrapMode::ClampToEdge, mipmap_mode: Some(egui::TextureFilter::Linear) })),
+                Some(tiles) => Slot::Ready(Tiles(tiles.into_iter().enumerate().map(|(n, (img, uv))| (ctx.load_texture(format!("blob-{}-{n}", &id.0[..12]), img, opts), uv)).collect())),
                 None => Slot::Failed,
             };
             self.slots.insert(id, slot);
@@ -86,8 +92,10 @@ impl Images {
         let tx = self.done.get_or_insert_with(mpsc::channel).0.clone();
         let id = image.id.clone();
         let ctx2 = ctx.clone();
+        // Tiles no larger than the graphics card takes.
+        let tile = ctx.input(|i| i.max_texture_side).clamp(256, 4096) as u32;
         std::thread::spawn(move || {
-            let img = store.get(&id).and_then(|b| decode(&b));
+            let img = store.get(&id).and_then(|b| decode_tiles(&b, tile));
             let _ = tx.send((id, img));
             ctx2.request_repaint();
         });
@@ -95,12 +103,28 @@ impl Images {
     }
 }
 
-/// Decode and scale a picture for showing.
-pub fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
+/// Decode a picture into tiles of at most `tile` pixels a side, each with
+/// the part of the picture it covers.
+pub fn decode_tiles(bytes: &[u8], tile: u32) -> Option<Vec<(egui::ColorImage, egui::Rect)>> {
     let img = image::load_from_memory(bytes).ok()?;
     let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE { img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle) } else { img };
     let rgba = img.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    let (w, h) = (rgba.width(), rgba.height());
+    let mut out = Vec::new();
+    let mut y = 0;
+    while y < h {
+        let th = tile.min(h - y);
+        let mut x = 0;
+        while x < w {
+            let tw = tile.min(w - x);
+            let part = image::imageops::crop_imm(&rgba, x, y, tw, th).to_image();
+            let uv = egui::Rect::from_min_max(egui::pos2(x as f32 / w as f32, y as f32 / h as f32), egui::pos2((x + tw) as f32 / w as f32, (y + th) as f32 / h as f32));
+            out.push((egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], part.as_raw()), uv));
+            x += tw;
+        }
+        y += th;
+    }
+    Some(out)
 }
 
 /// Put a picture's file into the image store. Only PNG and JPEG files
