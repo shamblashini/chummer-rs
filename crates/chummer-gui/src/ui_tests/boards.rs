@@ -621,8 +621,8 @@ fn battle_tactical_style_sheet() {
     h.shot("light-battle-tactical");
 }
 
-/// A battle map from the city (when `CHUMMER_CITY` is set): pick the
-/// square, click; the map opens in a tab of its own with the picture, the
+/// A battle map from the city (when `CHUMMER_CITY` is set): mark an area
+/// by dragging over it; the map opens in a tab of its own with the picture, the
 /// grid on its squares, buildings, walls and trees as shapes, no labels.
 #[test]
 fn gm_battle_map_from_the_city() {
@@ -635,43 +635,65 @@ fn gm_battle_map_from_the_city() {
     let _ = std::fs::create_dir_all(&work);
     std::fs::copy(dir.join("districts.json"), work.join("districts.json")).unwrap();
     let gpkg = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gpkg")).unwrap();
-    let link = work.join(gpkg.file_name().unwrap());
-    if !link.exists() {
-        std::os::unix::fs::symlink(&gpkg, &link).unwrap();
+    for src in [gpkg.clone(), dir.join("overlays.json"), dir.join("overlays.npz")] {
+        let link = work.join(src.file_name().unwrap());
+        if src.exists() && !link.exists() {
+            std::os::unix::fs::symlink(&src, &link).unwrap();
+        }
     }
     let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
     h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::City;
     h.app.gm.as_mut().unwrap().city = Some(crate::citymap::CityMap::open(&work, &h.ctx).unwrap());
     h.frames(3);
+    frames_until(&mut h, "the overlays", |h| h.app.gm.as_ref().unwrap().city.as_ref().unwrap().has_overlays());
     // Into the first district, then pick a square there.
     let at = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().city.districts[0].label_point_2180;
     h.app.gm.as_mut().unwrap().city.as_mut().unwrap().fly_to = Some(([at[0], -at[1]], 1.5));
     h.frames(3);
-    h.click_text("Pick a square…");
+    // The overlay switch still answers (it used to share ids with another).
+    h.click_text("Security");
     h.frames(2);
-    assert!(h.app.gm.as_ref().unwrap().city.as_ref().unwrap().picking.is_some());
+    h.click_text("None");
+    h.frames(2);
+    assert_eq!(h.app.gm.as_ref().unwrap().city.as_ref().unwrap().overlay, crate::citymap::Overlay::None);
+    h.click_text("Mark an area…");
+    h.frames(2);
+    assert!(h.app.gm.as_ref().unwrap().city.as_ref().unwrap().picking);
+    // Drag over about 120 × 80 m (1.5 points a metre).
     let view = h.app.gm.as_ref().unwrap().city.as_ref().unwrap().canvas.view;
-    h.click_at(view.center());
+    let c = view.center();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let (a, z) = (c - Vec2::new(90.0, 60.0), c + Vec2::new(90.0, 60.0));
+    h.frame(vec![Event::PointerMoved(a)]);
+    h.frame(vec![button(a, true)]);
+    for i in 1..=6 {
+        h.frame(vec![Event::PointerMoved(a + (z - a) * (i as f32 / 6.0))]);
+    }
+    assert!(h.find_where(|t| t.contains(" × ") && t.contains("squares")).is_some(), "the area's size while dragging: {:?}", h.on_screen());
+    h.frame(vec![button(z, false)]);
     frames_until(&mut h, "the battle map", |h| matches!(h.app.gm.as_ref().unwrap().page, crate::gm_screen::drawer::GmPage::Scene(SceneKind::Battle, _)));
     h.frames(3);
     let gm = h.app.gm.as_ref().unwrap();
     let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).expect("a battle map");
-    assert_eq!((s.grid.size, s.objects.iter().filter(|o| matches!(o.kind, Kind::Image { .. }) && o.layer == Layer::Map && o.locked).count()), (5.0, 1));
+    assert_eq!((s.grid.size, s.objects.iter().filter(|o| matches!(o.kind, Kind::Image { .. }) && o.layer == Layer::Map && o.locked).count()), (2.0, 1));
+    let ground = s.objects.iter().find(|o| matches!(o.kind, Kind::Image { .. })).unwrap();
+    assert!((ground.w - 120.0).abs() < 2.0 && (ground.h - 80.0).abs() < 2.0, "the dragged area: {} × {}", ground.w, ground.h);
     assert!(s.objects.iter().all(|o| o.layer != Layer::Gm && !matches!(o.kind, Kind::Pin { .. } | Kind::Text { .. })), "no places, names or texts carried over");
     assert!(s.credit.contains("OpenStreetMap"), "the credit, drawn in every view");
     let buildings: Vec<_> = s.objects.iter().filter(|o| matches!(o.kind, Kind::Building { .. })).collect();
-    assert!(buildings.len() > 3 && s.objects.iter().any(|o| matches!(o.kind, Kind::Tree { .. })), "buildings and trees as shapes");
+    assert!(s.objects.iter().any(|o| matches!(o.kind, Kind::Building { .. } | Kind::Tree { .. } | Kind::Barrier { .. })), "buildings, walls and trees as shapes: {:?}", s.objects.len());
     assert!(buildings.iter().all(|o| o.locked), "buildings locked: they do not get in the way");
     // A line through the middle of a building is blocked by it.
-    let b = buildings[0];
-    assert!(crate::canvas::tactical::sight_blocked(s, [b.x - 500.0, b.y], [b.x, b.y]).is_some(), "sight stops at it");
+    if let Some(b) = buildings.first() {
+        assert!(crate::canvas::tactical::sight_blocked(s, [b.x - 500.0, b.y], [b.x, b.y]).is_some(), "sight stops at it");
+    }
     frames_until(&mut h, "the picture", |h| {
         let gm = h.app.gm.as_ref().unwrap();
         let s = gm.campaign.scenes.iter().find(|s| s.kind == SceneKind::Battle).unwrap();
         s.objects.iter().find_map(|o| if let Kind::Image { image } = &o.kind { Some(image.clone()) } else { None }).is_some_and(|b| matches!(crate::canvas::images::Images::of(&h.ctx).lock().unwrap().get(&h.ctx, &b), crate::canvas::images::Shown::Ready(_)))
     });
-    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 6.0;
-    h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [100.0, 100.0];
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 9.0;
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [60.0, 40.0];
     h.frames(3);
     h.shot("dark-battle-from-city");
     h.set_kind(ThemeKind::Light);

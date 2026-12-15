@@ -107,17 +107,12 @@ impl GmScreen {
                 ui.add_space(8.0);
                 // A battle map from a square of the city.
                 ui.label(widgets::overline(&lang.tr("Battle map"), &ws));
-                let sizes: Vec<String> = crate::citymap::BATTLE_SIZES.iter().map(|(s, c)| format!("{s} m · {c} m")).collect();
-                let items: Vec<(&str, &str)> = sizes.iter().map(|s| (s.as_str(), "")).collect();
-                if let Some(i) = widgets::segmented(ui, &items, self.city_battle_size, 24.0) {
-                    self.city_battle_size = i;
-                }
                 if map.making() {
                     ui.label(RichText::new(lang.tr("Drawing the battle map…")).size(12.0).color(ws.muted));
-                } else if map.picking.is_some() {
-                    ui.label(widgets::text(lang.tr("Click the middle of the square on the map (Esc: cancel)."), widgets::Role::Caption, ws.accent));
-                } else if widgets::button(ui, Some(icons::GRID_FOUR), &lang.tr("Pick a square…"), Look::Secondary, 26.0).on_hover_text(lang.tr("A battle map of a square of the city: roads, buildings, trees and walls, with street and place names for you only")).clicked() {
-                    map.picking = Some(crate::citymap::BATTLE_SIZES[self.city_battle_size.min(1)]);
+                } else if map.picking {
+                    ui.label(widgets::text(lang.tr("Drag over the area on the map (Esc: cancel)."), widgets::Role::Caption, ws.accent));
+                } else if widgets::button(ui, Some(icons::GRID_FOUR), &lang.tr("Mark an area…"), Look::Secondary, 26.0).on_hover_text(lang.tr("A battle map (2 m squares) of the area you drag over: roads and the ground, with buildings, walls and trees as shapes")).clicked() {
+                    map.picking = true;
                 }
                 ui.add_space(8.0);
                 // The selected district: its numbers and the GM's 2080 profile.

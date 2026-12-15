@@ -324,7 +324,8 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, &str)], selected: usize, height: f
     let ws = theme::ws(ui);
     let (font, widths) = segmented_layout(ui, items, height);
     let total = segmented_width_of(&widths);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, height), Sense::hover());
+    // Its own id: two switches in one place must not share segments.
+    let (rect, own) = ui.allocate_exact_size(egui::vec2(total, height), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(6), ws.well, Stroke::new(1.0_f32, ws.control), StrokeKind::Inside);
     let mut clicked = None;
     // The same inset on every side: the selected segment sits evenly
@@ -332,7 +333,7 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, &str)], selected: usize, height: f
     let mut x = rect.left() + SEG_PAD;
     for (i, (w, (t, tip))) in widths.iter().zip(items).enumerate() {
         let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + SEG_PAD), egui::vec2(*w, height - 2.0 * SEG_PAD));
-        let resp = ui.interact(r, ui.id().with(("segmented", i)), Sense::click()).on_hover_text(*tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = ui.interact(r, own.id.with(("segmented", i)), Sense::click()).on_hover_text(*tip).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = i == selected;
         if on {
             ui.painter().rect_filled(r, CornerRadius::same(4), ws.primary);

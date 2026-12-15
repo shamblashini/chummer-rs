@@ -238,8 +238,6 @@ pub struct GmScreen {
     /// The City map tab: the city, once its folder is known.
     pub(crate) city: Option<crate::citymap::CityMap>,
     pub(crate) city_error: Option<String>,
-    /// The battle map size picked on the city map (`citymap::BATTLE_SIZES`).
-    pub(crate) city_battle_size: usize,
 }
 
 /// The member's document, wherever it is.
@@ -328,7 +326,6 @@ impl GmScreen {
             side_open: true,
             go_page: None,
             city: None,
-            city_battle_size: 0,
             city_error: None,
         }
     }

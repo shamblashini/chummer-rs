@@ -585,14 +585,11 @@ fn closed(pts: &[Pos2]) -> Vec<Pos2> {
     v
 }
 
-/// A building: a shadow, the roof coloured by floors (the city map's
+/// A building: the roof coloured by floors (the city map's
 /// ramp over the ground), its edge, a wall line inside, and "4F".
 pub fn building(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], floors: f64, faint: bool) {
     let th = MapTheme::of(p.ctx());
     let k = if faint { 0.5 } else { 1.0 };
-    let o = (0.6 + 0.45 * floors.max(1.0)).min(6.0);
-    let shadow: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, [q[0] + 0.7 * o, q[1] + o])).collect();
-    fill_poly(p, &shadow, Color32::from_black_alpha((if th.light { 50.0 } else { 90.0 } * k) as u8));
     let scr: Vec<Pos2> = pts.iter().map(|q| cam.to_screen(view, *q)).collect();
     // As the made maps' roofs (the battle ramp over the ground).
     let roof = mix(th.ground, rgb(st::battle_roof(floors)), 0.78);
@@ -684,7 +681,7 @@ pub fn opening(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], width: f64, r
 }
 
 /// A tree or bush: an irregular crown (lobes from its place, so it keeps
-/// its shape), a shadow, a lit spot.
+/// its shape) and a spot in its middle.
 pub fn tree(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], r: f64, bush: bool, faint: bool) {
     let th = MapTheme::of(p.ctx());
     let k = if faint { 0.5 } else { 1.0 };
@@ -703,17 +700,14 @@ pub fn tree(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], r: f64, bush: bo
     }
     let edge = th.sem(rgb(if bush { [42, 143, 85] } else { st::CANOPY_EDGE }));
     let body = th.tint(edge, if th.light { 0.35 } else { 0.45 });
-    if !bush {
-        // One shadow (overlapping lobes would darken where they cross).
-        p.circle_filled(cam.to_screen(view, [c[0] + 1.2, c[1] + 1.5]), cam.len(r * 0.95), Color32::from_black_alpha((if th.light { 30.0 } else { 70.0 } * k) as u8));
-    }
     for (q, rr) in &parts {
         p.circle_filled(cam.to_screen(view, *q), cam.len(*rr) + 1.2, edge.gamma_multiply(k));
     }
     for (q, rr) in &parts {
         p.circle_filled(cam.to_screen(view, *q), cam.len(*rr), body.gamma_multiply(k));
     }
-    p.circle_filled(cam.to_screen(view, [c[0] - r * 0.3, c[1] - r * 0.3]), cam.len(r * 0.35), edge.gamma_multiply(0.3 * k));
+    // Its trunk's place: a spot in the middle.
+    p.circle_filled(cam.to_screen(view, c), cam.len(r * 0.3), edge.gamma_multiply(0.3 * k));
 }
 
 /// A surface: a tint of its hue with an edge; loose ones dotted.

@@ -233,6 +233,8 @@ pub struct Out {
     pub ping: Option<World>,
     /// A click (Select tool) that hit nothing: here.
     pub clicked_empty: Option<World>,
+    /// A selection box was dragged (Select tool): its corners.
+    pub marquee: Option<[World; 2]>,
 }
 
 /// One canvas's view and editing state (the scene itself is the caller's).
@@ -1043,6 +1045,7 @@ impl Canvas {
             Drag::Marquee { start, now } => {
                 let a = self.cam.to_world(view, start);
                 let b = self.cam.to_world(view, now);
+                out.marquee = Some([a, b]);
                 let sel = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])];
                 for o in scene.objects.iter().filter(|o| !o.locked) {
                     let ob = o.bounds();
@@ -1126,6 +1129,14 @@ impl Canvas {
                 let obj = Object::new(Layer::Objects, c[0], c[1], b[2] - b[0], b[3] - b[1], Kind::Line { points: pts, color: self.ink, width: 3.0 * u, arrow: false });
                 self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, out);
             }
+        }
+    }
+
+    /// The selection box being dragged, in the world.
+    pub fn marquee_world(&self) -> Option<[World; 2]> {
+        match &self.drag {
+            Some(Drag::Marquee { start, now }) => Some([self.cam.to_world(self.view, *start), self.cam.to_world(self.view, *now)]),
+            _ => None,
         }
     }
 

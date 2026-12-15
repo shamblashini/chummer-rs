@@ -16,37 +16,47 @@ use crate::geom::En;
 use crate::style;
 
 /// The picture's side at most (pixels), and its sharpness at most
-/// (pixels a metre): a 200 m square is 5000 pixels, an 80 m one 3840.
+/// (pixels a metre): up to about 100 m at 48 a metre, larger areas less.
 pub const MAX_SIDE: f64 = 5000.0;
 pub const MAX_PX_PER_M: f64 = 48.0;
 /// Tiles drawn at a time (pixels).
 const TILE: u32 = 2048;
 
-/// What to draw: the square's centre (metres), its side and the grid's.
+/// The grid square of battle maps (metres): Shadowrun's 2 m.
+pub const CELL: f64 = 2.0;
+/// The largest area a battle map covers (metres a side).
+pub const MAX_AREA_SIDE: f64 = 400.0;
+
+/// What to draw: an area of the city (metres: min e, min n, max e, max n).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Square {
-    pub center: En,
-    pub size: f64,
-    pub cell: f64,
+    pub bounds: [f64; 4],
     /// Where random fill trees go.
     pub seed: u64,
 }
 
 impl Square {
-    /// The square in metres: min e, min n, max e, max n.
+    /// An area from two corners (any order).
+    pub fn from_corners(a: En, b: En, seed: u64) -> Square {
+        Square { bounds: [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])], seed }
+    }
+
+    /// The area in metres: min e, min n, max e, max n.
     pub fn bounds(&self) -> [f64; 4] {
-        let h = self.size / 2.0;
-        [self.center[0] - h, self.center[1] - h, self.center[0] + h, self.center[1] + h]
+        self.bounds
     }
 
-    /// Squares across.
-    pub fn cells(&self) -> u32 {
-        (self.size / self.cell).round().max(1.0) as u32
+    pub fn width(&self) -> f64 {
+        self.bounds[2] - self.bounds[0]
     }
 
-    /// The picture's pixels a metre.
+    pub fn height(&self) -> f64 {
+        self.bounds[3] - self.bounds[1]
+    }
+
+    /// The picture's pixels a metre (at most `MAX_SIDE` pixels a side).
     pub fn px_per_m(&self) -> f64 {
-        (MAX_SIDE / self.size).min(MAX_PX_PER_M)
+        (MAX_SIDE / self.width().max(self.height()).max(1.0)).min(MAX_PX_PER_M)
     }
 }
 
@@ -456,20 +466,20 @@ fn hatch_lines(rings: &[Vec<En>], spacing: f64, angle: f64) -> Vec<[En; 2]> {
 /// Draw the battle map of `sq`: the ground, tile by tile, and the shapes.
 pub fn render(f: &Features, sq: &Square) -> BattleMap {
     let k = sq.px_per_m();
-    let side = (sq.size * k).round().max(1.0) as u32;
+    let (wpx, hpx) = ((sq.width() * k).round().max(1.0) as u32, (sq.height() * k).round().max(1.0) as u32);
     let b = sq.bounds();
-    let mut rgba = vec![0u8; side as usize * side as usize * 4];
+    let mut rgba = vec![0u8; wpx as usize * hpx as usize * 4];
     let mut ty = 0;
-    while ty < side {
+    while ty < hpx {
         let mut tx = 0;
-        while tx < side {
-            let (w, h) = (TILE.min(side - tx), TILE.min(side - ty));
+        while tx < wpx {
+            let (w, h) = (TILE.min(wpx - tx), TILE.min(hpx - ty));
             let fr = Frame { e0: b[0], n1: b[3], k, ox: tx as f64, oy: ty as f64 };
             let mut pix = Pixmap::new(w, h).expect("a tile");
             ground(&mut pix, &fr, f, sq.seed);
             // Into the picture, not premultiplied.
             for (y, row) in pix.pixels().chunks(w as usize).enumerate() {
-                let at = ((ty as usize + y) * side as usize + tx as usize) * 4;
+                let at = ((ty as usize + y) * wpx as usize + tx as usize) * 4;
                 for (x, px) in row.iter().enumerate() {
                     let c = px.demultiply();
                     rgba[at + x * 4..at + x * 4 + 4].copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
@@ -479,7 +489,7 @@ pub fn render(f: &Features, sq: &Square) -> BattleMap {
         }
         ty += TILE;
     }
-    BattleMap { width: side, height: side, rgba, shapes: shapes(f, sq) }
+    BattleMap { width: wpx, height: hpx, rgba, shapes: shapes(f, sq) }
 }
 
 /// One tile of the ground: areas, surfaces, roads, rails.
@@ -937,7 +947,7 @@ mod tests {
     /// tree, a park, a wall; the ground drawn, the rest as shapes.
     #[test]
     fn a_square_from_hand_made_features() {
-        let sq = Square { center: [100.0, 100.0], size: 80.0, cell: 2.0, seed: 7 };
+        let sq = Square::from_corners([60.0, 60.0], [140.0, 140.0], 7);
         let road = feature("residential", "", 0.0, Geom::Line(vec![[60.0, 100.0], [140.0, 100.0]]));
         // Half outside the square: clipped.
         let house = feature("house", "", 4.0, Geom::Polygon(vec![vec![[110.0, 110.0], [150.0, 110.0], [150.0, 125.0], [110.0, 125.0], [110.0, 110.0]]]));
@@ -971,13 +981,15 @@ mod tests {
     }
 
     /// A real city's square, when `CHUMMER_CITY` and `CHUMMER_BATTLE_AT`
-    /// ("lat,lon[,size,cell]") are set: written as PNGs over a dark and a
+    /// ("lat,lon[,width,height]") are set: written as PNGs over a dark and a
     /// light ground to `CHUMMER_BATTLE_OUT` (or the temp folder) to look at.
     #[test]
     fn a_real_square_when_asked() {
         let (Some(dir), Some(at)) = (std::env::var_os("CHUMMER_CITY"), std::env::var("CHUMMER_BATTLE_AT").ok()) else { return };
         let v: Vec<f64> = at.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-        let sq = Square { center: crate::proj::forward([v[1], v[0]]), size: *v.get(2).unwrap_or(&200.0), cell: *v.get(3).unwrap_or(&5.0), seed: 1 };
+        let c = crate::proj::forward([v[1], v[0]]);
+        let (w, h) = (*v.get(2).unwrap_or(&120.0) / 2.0, *v.get(3).unwrap_or(&80.0) / 2.0);
+        let sq = Square::from_corners([c[0] - w, c[1] - h], [c[0] + w, c[1] + h], 1);
         let city = crate::City::open(std::path::Path::new(&dir)).unwrap();
         let t = std::time::Instant::now();
         let m = generate(&city.reader().unwrap(), &sq).unwrap();

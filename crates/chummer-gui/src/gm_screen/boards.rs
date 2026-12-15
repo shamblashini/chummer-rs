@@ -227,10 +227,11 @@ impl GmScreen {
         let name = if m.name.is_empty() { lang.tr("City battle map") } else { lang.tr_fmt("Battle map: {0}", &[&m.name]) };
         let mut s = Scene::new(name, SceneKind::Battle);
         s.grid.kind = GridKind::Square;
-        s.grid.size = m.cell;
+        s.grid.size = chummer_map::battle::CELL;
         s.grid.origin = [0.0, 0.0];
         s.credit = chummer_map::style::CREDIT.to_owned();
-        let mut ground = Object::new(Layer::Map, m.size / 2.0, m.size / 2.0, m.size, m.size, Kind::Image { image: m.image });
+        let [w, h] = m.size;
+        let mut ground = Object::new(Layer::Map, w / 2.0, h / 2.0, w, h, Kind::Image { image: m.image });
         ground.locked = true;
         s.objects.push(ground);
         // Points about their centre, as the drawing tools keep them.
