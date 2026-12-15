@@ -702,11 +702,8 @@ impl GmScreen {
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let r = widgets::button(ui, Some(icons::BOOKS), &current, Look::Secondary, controls::H).on_hover_text(lang.tr("Choose the campaign's settings"));
                 let engine = env.engine.clone();
-                egui::Popup::menu(&r).show(|ui| {
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| self.default_settings_menu(ui, &engine, lang));
-                });
+                crate::combo::Combo::from_id_salt("gm_campaign_rules").selected_text(current).width(340.0).show_ui(ui, |ui| self.default_settings_menu(ui, &engine, lang)).response.on_hover_text(lang.tr("Choose the campaign's settings"));
             });
             ui.add_enabled_ui(!self.campaign.default_settings.is_empty(), |ui| {
                 let mut req = self.campaign.settings_required;
@@ -723,7 +720,7 @@ impl GmScreen {
     fn default_settings_menu(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language) {
         let mut pick = |ui: &mut egui::Ui, key: String, label: String| {
             let on = self.campaign.default_settings == key;
-            if ui.add(egui::Button::selectable(on, label)).clicked() {
+            if crate::combo::selectable_label(ui, on, label).clicked() {
                 ui.close();
                 if !on {
                     self.campaign.default_settings = key;
@@ -987,6 +984,7 @@ impl GmScreen {
 
     /// The encounter: pick one; rename, new, delete and reset in a menu.
     fn ws_encounter_select(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        let ws = theme::ws(ui);
         // The encounter: pick, rename, new, delete, reset.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -998,10 +996,23 @@ impl GmScreen {
                 let r = widgets::icon_button(ui, icons::DOTS_THREE, 26.0).on_hover_text(lang.tr("Encounter"));
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     let e = &mut self.campaign.encounters[self.encounter];
-                    self.dirty |= ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(180.0)).changed();
-                    new = ui.button(lang.tr("New")).clicked();
-                    delete = self.campaign.encounters.len() > 1 && ui.button(lang.tr("Delete")).clicked();
-                    reset = ui.add_enabled(self.campaign.encounters[self.encounter].round > 0, egui::Button::new(lang.tr("Reset"))).clicked();
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(widgets::overline(&lang.tr("Name"), &ws));
+                    self.dirty |= widgets::text_field(ui, &mut e.name, &lang.tr("Encounter name"), 200.0).changed();
+                    ui.add_space(2.0);
+                    new = widgets::wide_button(ui, Some(icons::PLUS), &lang.tr("New encounter"), Look::Ghost, 26.0).clicked();
+                    let round = self.campaign.encounters[self.encounter].round > 0;
+                    reset = ui.add_enabled_ui(round, |ui| widgets::wide_button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Reset to round 1"), Look::Ghost, 26.0)).inner.clicked();
+                    if self.campaign.encounters.len() > 1 {
+                        // Not a command (no undo): a second click confirms.
+                        let cid = egui::Id::new(("ws_gm_delete_encounter", self.encounter));
+                        let armed: bool = ui.data(|d| d.get_temp(cid)).unwrap_or(false);
+                        let label = if armed { lang.tr("Click again to delete") } else { lang.tr("Delete encounter") };
+                        if widgets::wide_button(ui, Some(icons::TRASH), &label, Look::Danger, 26.0).clicked() {
+                            delete = armed;
+                            ui.data_mut(|d| d.insert_temp(cid, !armed));
+                        }
+                    }
                 });
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let w = ui.available_width();
@@ -1122,35 +1133,58 @@ impl GmScreen {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             let r = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add to encounter"), Look::Ghost, 24.0);
-            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                // By kind, each with an All entry.
-                for (kind, ms) in self.campaign.grouped() {
-                    let ms: Vec<_> = ms.into_iter().filter(|m| self.can_join(m.id)).collect();
-                    if ms.is_empty() {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(widgets::overline(&lang.tr(kind.plural()), &ws));
-                        if ms.len() > 1 && ui.small_button(lang.tr_fmt("All {0}", &[&ms.len()])).clicked() {
-                            add_kind = Some(kind.clone());
-                            ui.close();
-                        }
-                    });
-                    for m in ms {
-                        if ui.button(&m.name).clicked() {
-                            add = Some(m.id);
-                            ui.close();
-                        }
-                    }
+            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(300.0).show(|ui| {
+                ui.set_width(300.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                // A search over the roster, then by kind, each with an All entry.
+                let sid = egui::Id::new("ws_gm_add_search");
+                let mut needle: String = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
+                let field = crate::workspace::dialog::search(ui, &mut needle, &lang.tr("Search the roster"), 300.0);
+                if r.clicked() {
+                    field.request_focus();
                 }
-                ui.separator();
+                let pick_first = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let n = needle.trim().to_lowercase();
+                let mut first = true;
+                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (kind, ms) in self.campaign.grouped() {
+                        let ms: Vec<_> = ms.into_iter().filter(|m| self.can_join(m.id) && (n.is_empty() || crate::combo::matches(&m.name, &n))).collect();
+                        if ms.is_empty() {
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(widgets::overline(&lang.tr(kind.plural()), &ws));
+                            if ms.len() > 1 && n.is_empty() && widgets::button(ui, None, &lang.tr_fmt("All {0}", &[&ms.len()]), Look::Ghost, 20.0).clicked() {
+                                add_kind = Some(kind.clone());
+                                ui.close();
+                            }
+                        });
+                        for m in ms {
+                            if crate::combo::selectable_label(ui, false, &m.name).clicked() || (first && pick_first) {
+                                add = Some(m.id);
+                                ui.close();
+                            }
+                            first = false;
+                        }
+                    }
+                    if first {
+                        ui.label(RichText::new(lang.tr("Nobody matches.")).size(11.5).color(ws.muted));
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(sid, if add.is_some() { String::new() } else { needle }));
+                widgets::rule(ui);
                 ui.label(RichText::new(lang.tr("A combatant without a character sheet")).size(11.5).color(ws.muted));
+                widgets::text_field(ui, &mut self.adhoc.0, &lang.tr("Name"), 300.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.adhoc.0).hint_text(lang.tr("Name")).desired_width(110.0));
-                    ui.add(egui::DragValue::new(&mut self.adhoc.1).range(0..=40));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(lang.tr("Initiative")).size(11.5).color(ws.muted));
+                    widgets::num_stepper(ui, "ws_gm_adhoc_init", &mut self.adhoc.1, 0, 40, &lang.tr("Lower"), &lang.tr("Raise"));
                     ui.label("+");
-                    ui.add(egui::DragValue::new(&mut self.adhoc.2).range(1..=5).suffix("d6"));
-                    if ui.add_enabled(!self.adhoc.0.trim().is_empty(), egui::Button::new(lang.tr("Add"))).clicked() {
+                    let mut dice = self.adhoc.2 as i32;
+                    widgets::num_stepper(ui, "ws_gm_adhoc_dice", &mut dice, 1, 5, &lang.tr("Fewer dice"), &lang.tr("More dice"));
+                    self.adhoc.2 = dice as u32;
+                    ui.label("d6");
+                    if ui.add_enabled_ui(!self.adhoc.0.trim().is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0)).inner.clicked() {
                         adhoc = true;
                     }
                 });

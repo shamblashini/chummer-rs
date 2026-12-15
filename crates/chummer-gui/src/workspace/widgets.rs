@@ -71,6 +71,8 @@ pub enum Look {
     Ghost,
     /// Accent text and a primary outline ("Next: Qualities").
     Outline,
+    /// Text only, in the error colour: a destructive action (Delete).
+    Danger,
 }
 
 /// A text button with an optional leading icon, `height` 22–28.
@@ -94,6 +96,7 @@ pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: 
             Look::Secondary => (if hovered { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if hovered { ws.control } else { ws.divider }), ws.text),
             Look::Ghost => (if hovered { ws.hover } else { Color32::TRANSPARENT }, Stroke::NONE, if hovered { ws.text } else { ws.muted }),
             Look::Outline => (if hovered { ws.selection } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, ws.primary), ws.accent),
+            Look::Danger => (if hovered { ws.error.gamma_multiply(0.14) } else { Color32::TRANSPARENT }, Stroke::NONE, ws.error),
         };
         let alpha = 1.0;
         let painter = ui.painter();
@@ -710,6 +713,7 @@ pub fn wide_button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, hei
             Look::Secondary => (if hovered { ws.hover } else { ws.raised }, if hovered { ws.control } else { ws.divider }, ws.text),
             Look::Ghost => (if hovered { ws.hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hovered { ws.text } else { ws.muted }),
             Look::Outline => (if hovered { ws.selection } else { Color32::TRANSPARENT }, ws.primary, ws.accent),
+            Look::Danger => (if hovered { ws.error.gamma_multiply(0.14) } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, ws.error),
         };
         let alpha = 1.0;
         let painter = ui.painter();
