@@ -1306,6 +1306,23 @@ impl CharacterView {
                         ui.label(RichText::new(lang.tr_fmt("Handling {0}", &[&dm])).size(11.0).color(ws.warning));
                     }
                 });
+                // Its Matrix track: a full one bricks it (SR5 p. 270).
+                if matrix::has_matrix(v) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(widgets::overline(&lang.tr("Matrix"), &ws));
+                        let boxes = matrix::condition_monitor(v);
+                        let filled = matrix::filled(v);
+                        let per_row = ((ui.available_width() - 90.0) / 16.0).floor().max(4.0) as i32;
+                        if let Some(f) = widgets::small_track(ui, ("ws_vmcm", &guid), boxes, filled, per_row, 14.0, ws.accent, &lang.tr("Matrix Condition Monitor")) {
+                            changed |= self.doc.set(Command::SetMatrixDamage { device: guid.clone(), filled: f });
+                        }
+                        ui.label(widgets::mono(format!("{filled}/{boxes}"), 11.0, ws.muted));
+                        if filled >= boxes && boxes > 0 {
+                            ui.label(RichText::new(lang.tr("Bricked")).size(11.0).color(ws.error));
+                        }
+                    });
+                }
                 // The tests, as tiles: click to roll; the breakdown on hover.
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
