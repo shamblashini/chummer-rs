@@ -5,7 +5,7 @@
 //! them: changes go to it through the session (shown at once), and the
 //! campaign file keeps a copy, so the boards are there offline too.
 
-use chummer_core::campaign::scene::{Author, Kind, Meta, Object, Scene, SceneCmd, SceneKind, Visibility};
+use chummer_core::campaign::scene::{Author, Kind, Meta, Scene, SceneCmd, SceneKind, Visibility};
 use chummer_core::campaign::SceneId;
 use eframe::egui::{self, RichText};
 
@@ -301,6 +301,18 @@ impl GmScreen {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |_| {});
             return;
         };
+        // A battle map fights its own encounter: shown when it opens.
+        if kind == SceneKind::Battle && !self.campaign.encounters.is_empty() {
+            match self.campaign.battle_encounters.get(&open).and_then(|eid| self.campaign.encounters.iter().position(|e| e.id == *eid)) {
+                Some(i) if self.battle.open != Some(open) => self.encounter = i,
+                Some(_) => {}
+                None => {
+                    let eid = self.campaign.encounters[self.encounter.min(self.campaign.encounters.len() - 1)].id;
+                    self.campaign.battle_encounters.insert(open, eid);
+                    self.dirty = true;
+                }
+            }
+        }
         // Each board keeps its own view and undo while another is shown.
         let st = self.state(kind);
         if st.open != Some(open) {
@@ -317,6 +329,12 @@ impl GmScreen {
             let mut side_open = self.side_open;
             side_panel(ctx, "ws_gm_battle_side", &mut side_open, &lang.tr("Battle map"), lang, |ui| self.battle_side(ui, &scene, env));
             self.side_open = side_open;
+            if let Some(e) = self.campaign.encounters.get(self.encounter) {
+                if self.campaign.battle_encounters.get(&open) != Some(&e.id) {
+                    self.campaign.battle_encounters.insert(open, e.id);
+                    self.dirty = true;
+                }
+            }
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |ui| {
             self.board_header(ui, &scene, env);
@@ -328,14 +346,11 @@ impl GmScreen {
                     crate::canvas::place::Member { id: m.id.to_string(), name: m.name.clone(), side, domain, icon }
                 }).collect();
             }
-            // Characters' tokens are their players' (online): kept in step
-            // with who plays each.
-            if self.online.is_some() && !self.view_players {
-                let fixes: Vec<SceneCmd> = scene.objects.iter().filter_map(|o| {
-                    let Kind::Token { member: Some(mid), .. } = &o.kind else { return None };
-                    let owner = self.campaign.members.iter().find(|m| m.id.to_string() == *mid)?.owner.clone();
-                    (owner != o.owner).then(|| SceneCmd::Replace { object: Object { owner, ..o.clone() } })
-                }).collect();
+            // Kept in step with the campaign: characters' tokens are their
+            // players' (online) and walk their Agility × 2; the map's
+            // combat turn and initiative order are its encounter's.
+            if kind == SceneKind::Battle && !self.view_players {
+                let fixes = self.battle_sync(&scene);
                 if !fixes.is_empty() {
                     for c in &fixes {
                         let _ = scene.apply(c, Author::Gm);
@@ -365,6 +380,7 @@ impl GmScreen {
             }
             let out = st.canvas.ui(ui, &mut scene, Author::Gm, lang);
             let wanted = std::mem::take(&mut st.canvas.portrait_wanted);
+            let joining = std::mem::take(&mut st.canvas.join_wanted);
             if let Some(at) = out.ping {
                 st.pings.push((at, now));
                 if let Some(s) = &session {
@@ -372,6 +388,9 @@ impl GmScreen {
                 }
             }
             let mut out = out;
+            for tid in joining {
+                self.join_token(&scene, tid, env);
+            }
             // Tokens given their character's portrait.
             for (tid, m) in wanted {
                 let shot = self.campaign.members.iter().find(|x| x.id.to_string() == m).and_then(|x| super::doc_ref(&self.live, env.views, x.id)).and_then(|d| chummer_core::contacts::main_mugshot(&d.doc));
@@ -403,16 +422,99 @@ impl GmScreen {
         });
     }
 
+    /// What keeps battle map `s` in step with the campaign: tokens' owners
+    /// and walks, the combat turn and the initiative order.
+    fn battle_sync(&self, s: &Scene) -> Vec<SceneCmd> {
+        let mut out = Vec::new();
+        for o in &s.objects {
+            let Kind::Token { member: Some(mid), walk, .. } = &o.kind else { continue };
+            let Some(m) = self.campaign.members.iter().find(|m| m.id.to_string() == *mid) else { continue };
+            let mut n = o.clone();
+            // Only a player's: what a player placed stays theirs.
+            if m.owner.is_some() && m.owner != o.owner {
+                n.owner = m.owner.clone();
+            }
+            let agi = self.battle.canvas.token_info.get(mid).and_then(|i| i.agility);
+            if let (Some(a), Kind::Token { walk: w, .. }) = (agi, &mut n.kind) {
+                if (*walk - a as f32 * 2.0).abs() > 0.01 {
+                    *w = a as f32 * 2.0;
+                }
+            }
+            if n != *o {
+                out.push(SceneCmd::Replace { object: n });
+            }
+        }
+        let (turn, tracker) = match self.campaign.encounters.get(self.encounter) {
+            Some(e) => {
+                let current = e.current();
+                let rows = e.order().into_iter().map(|i| {
+                    let c = &e.combatants[i];
+                    let token = match c.member {
+                        Some(m) => s.objects.iter().find(|o| matches!(&o.kind, Kind::Token { member: Some(x), .. } if *x == m.to_string())).map(|o| o.id),
+                        None => c.token.map(chummer_core::campaign::scene::ObjectId).filter(|id| s.get(*id).is_some()),
+                    };
+                    chummer_core::campaign::scene::TrackRow { name: c.name.clone(), score: c.score, token, acting: current == Some(i), acted: c.acted }
+                }).collect();
+                (e.round, chummer_core::campaign::scene::Tracker { round: e.round, pass: e.pass, rows })
+            }
+            None => (0, Default::default()),
+        };
+        if turn != s.turn || tracker != s.tracker {
+            out.push(SceneCmd::SetMeta(Meta { turn: (turn != s.turn).then_some(turn), tracker: (tracker != s.tracker).then_some(tracker), ..Default::default() }));
+        }
+        out
+    }
+
+    /// Put token `tid` of battle map `s` in the encounter: its character,
+    /// or a combatant of its own (initiative 8 + 1D6 to start with).
+    fn join_token(&mut self, s: &Scene, tid: chummer_core::campaign::scene::ObjectId, env: &mut Env) {
+        let Some(o) = s.get(tid) else { return };
+        let Kind::Token { member, label, icon, .. } = &o.kind else { return };
+        if let Some(m) = member.as_ref().and_then(|m| m.parse::<chummer_core::campaign::MemberId>().ok()) {
+            if self.can_join(m) {
+                self.add_to_encounter(m, env.views, false);
+            }
+            return;
+        }
+        let Some(e) = self.campaign.encounters.get_mut(self.encounter) else { return };
+        if e.combatants.iter().any(|c| c.token == Some(tid.0)) {
+            return;
+        }
+        let name = if label.trim().is_empty() { env.lang.tr(icon.noun()) } else { label.clone() };
+        let mut c = chummer_core::campaign::Combatant::ad_hoc(name, 8, 1, 10, 10);
+        c.token = Some(tid.0);
+        e.combatants.push(c);
+        if e.round > 0 {
+            let i = e.combatants.len() - 1;
+            e.reroll(i, &mut self.rng, None);
+        }
+        self.dirty = true;
+    }
+
     /// A battle map's side panel: the map's controls and how the tools
     /// work.
     fn battle_side(&mut self, ui: &mut egui::Ui, s: &Scene, env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
+        // The fight on this map: its encounter, the same as on the
+        // Encounter tab.
+        ui.horizontal(|ui| {
+            ui.label(widgets::overline(&lang.tr("Encounter"), &ws));
+            let round = self.campaign.encounters.get(self.encounter).map_or(0, |e| e.round);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr(if round > 0 { "Next turn" } else { "Roll initiative" }), Look::Secondary, 22.0).on_hover_text(lang.tr("Start the next combat round: everyone rolls, and moves count from zero")).clicked() {
+                    self.roll_initiative(env.views);
+                }
+            });
+        });
+        self.ws_encounter_select(ui, lang);
+        self.ws_encounter(ui, env);
+        ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Map"), &ws));
         self.battle_controls(ui, s, env);
         ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Tools"), &ws));
-        ui.label(widgets::text(lang.tr("Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
+        ui.label(widgets::text(lang.tr("Drag a token to move it (Space drops a corner); its rings show how far it may still walk and run this combat turn. Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
     }
 
     /// The board's name in its header: click it to rename it there

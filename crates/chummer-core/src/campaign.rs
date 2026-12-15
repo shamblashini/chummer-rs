@@ -392,6 +392,8 @@ pub struct Campaign {
     pub gm_notes: String,
     pub members: Vec<Member>,
     pub encounters: Vec<Encounter>,
+    /// Which encounter each battle map fights (battle map → encounter).
+    pub battle_encounters: std::collections::BTreeMap<SceneId, CombatantId>,
     /// The activity feed, oldest first.
     pub log: Vec<LogItem>,
     /// Who sees which dice rolls (online campaigns).

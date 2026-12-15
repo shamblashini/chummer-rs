@@ -198,6 +198,19 @@ pub enum Kind {
         /// The tactical symbol, or the picture in a circle or square.
         #[serde(default)]
         look: TokenLook,
+        /// How far it walks in a combat turn, in metres (its character's
+        /// Agility × 2; 0: not known). It runs twice as far.
+        #[serde(default)]
+        walk: f32,
+        /// How far it has moved in combat turn `moved_turn`.
+        #[serde(default)]
+        moved: f32,
+        #[serde(default)]
+        moved_turn: u32,
+        /// Its last move's way, corner by corner (where it went from, then
+        /// on to where it is): others' views follow it.
+        #[serde(default)]
+        path: Vec<[f64; 2]>,
     },
     /// A point of interest: a marker and its label, the same size on
     /// screen at every zoom.
@@ -641,7 +654,8 @@ impl Object {
         let ok = match &self.kind {
             Kind::Text { text, size, .. } => text.chars().count() <= MAX_TEXT && size.is_finite() && *size > 0.0,
             Kind::Note { text, .. } => text.chars().count() <= MAX_TEXT,
-            Kind::Token { label, .. } | Kind::Pin { label, .. } => label.chars().count() <= 200,
+            Kind::Token { label, walk, moved, path, .. } => label.chars().count() <= 200 && walk.is_finite() && moved.is_finite() && path.len() <= 64 && path.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
+            Kind::Pin { label, .. } => label.chars().count() <= 200,
             Kind::Image { image } => image.id.is_valid(),
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,
@@ -679,6 +693,33 @@ pub struct Meta {
     pub grid: Option<Grid>,
     /// Fog of war on or off.
     pub fog: Option<bool>,
+    /// The combat turn (0: no fight on).
+    pub turn: Option<u32>,
+    /// The initiative order, as everyone sees it.
+    pub tracker: Option<Tracker>,
+}
+
+/// A battle map's initiative order, kept in step with its encounter by
+/// the GM so players see it too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Tracker {
+    pub round: u32,
+    pub pass: u32,
+    /// In initiative order.
+    pub rows: Vec<TrackRow>,
+}
+
+/// One combatant in a [`Tracker`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TrackRow {
+    pub name: String,
+    pub score: i32,
+    /// Its token on the map, if it has one.
+    pub token: Option<ObjectId>,
+    pub acting: bool,
+    pub acted: bool,
 }
 
 /// A change to a scene.
@@ -791,6 +832,10 @@ pub struct Scene {
     pub blockers: Vec<Blocker>,
     /// A credit drawn in the corner of every view of it (the map data's).
     pub credit: String,
+    /// The combat turn tokens' moves count in (0: no fight on).
+    pub turn: u32,
+    /// The initiative order (battle maps with an encounter).
+    pub tracker: Tracker,
 }
 
 /// An outline (closed) or a line that blocks sight.
@@ -806,7 +851,7 @@ pub const MAX_BLOCKERS: usize = 20_000;
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new() }
+        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new(), turn: 0, tracker: Tracker::default() }
     }
 }
 
@@ -836,7 +881,13 @@ impl Scene {
     /// With fog on, what lies wholly in the dark is left out (the map
     /// layer stays: it is drawn darkened).
     pub fn for_players(&self) -> Option<Scene> {
-        (self.visibility == Visibility::Players).then(|| Scene { objects: self.objects.iter().filter(|o| Scene::player_sees(o) && (o.layer == Layer::Map || self.lit(o))).cloned().collect(), ..self.clone() })
+        (self.visibility == Visibility::Players).then(|| {
+            let objects: Vec<Object> = self.objects.iter().filter(|o| Scene::player_sees(o) && (o.layer == Layer::Map || self.lit(o))).cloned().collect();
+            // Who is in the fight shows only with a token they see.
+            let mut tracker = self.tracker.clone();
+            tracker.rows.retain(|r| r.token.is_some_and(|t| objects.iter().any(|o| o.id == t)));
+            Scene { objects, tracker, ..self.clone() }
+        })
     }
 
     /// Whether the scene's own fields (not its objects) are within limits.
@@ -1038,7 +1089,18 @@ impl Scene {
                     players_edit: m.players_edit.map(|_| self.players_edit),
                     grid: m.grid.map(|_| self.grid),
                     fog: m.fog.map(|_| self.fog.enabled),
+                    turn: m.turn.map(|_| self.turn),
+                    tracker: m.tracker.as_ref().map(|_| self.tracker.clone()),
                 };
+                if let Some(t) = m.turn {
+                    self.turn = t;
+                }
+                if let Some(t) = &m.tracker {
+                    if t.rows.len() > 500 || t.rows.iter().any(|r| r.name.chars().count() > 200) {
+                        return Err(SceneError::TooBig);
+                    }
+                    self.tracker = t.clone();
+                }
                 if let Some(f) = m.fog {
                     self.fog.enabled = f;
                 }
@@ -1164,7 +1226,7 @@ mod tests {
     fn fog_hides_what_lies_wholly_in_the_dark_from_players() {
         let mut s = Scene::new("Warehouse", SceneKind::Battle);
         s.visibility = Visibility::Players;
-        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed, look: Default::default() });
+        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() });
         let (near, far) = (token(0.75), token(30.75));
         let map = Object::new(Layer::Map, 0.0, 0.0, 100.0, 100.0, Kind::Image { image: BlobRef { id: crate::blob::BlobId::of(b"map"), width: 1, height: 1 } });
         for o in [&map, &near, &far] {
@@ -1212,7 +1274,7 @@ mod tests {
     #[test]
     fn scenes_round_trip_through_json() {
         let mut s = Scene::new("Map", SceneKind::Battle);
-        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact, look: Default::default() }), index: None }, Author::Gm).unwrap();
+        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() }), index: None }, Author::Gm).unwrap();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), s);
     }

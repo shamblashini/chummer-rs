@@ -591,11 +591,11 @@ fn battle_tactical_style_sheet() {
     for (row, side) in Side::ALL.into_iter().enumerate() {
         for (col, icon) in Icon::ALL.into_iter().enumerate() {
             let domain = if icon == Icon::Spirit { Domain::Astral } else { Domain::Ground };
-            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon, look: Default::default() }));
+            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() }));
         }
     }
     for (col, domain) in Domain::ALL.into_iter().enumerate() {
-        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone, look: Default::default() }));
+        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() }));
     }
     let tpl = |x: f64, y: f64, shape: TemplateShape, kind: TemplateKind, reach: [f64; 2], blast: Option<Blast>| {
         Object::new(Layer::Objects, x, y, 1.0, 1.0, Kind::Template { shape, points: [[0.0, 0.0], reach], color: Rgba::TRANSPARENT, blast, kind, label: String::new() })
@@ -1108,4 +1108,72 @@ fn battle_token_move_path_and_picture_look() {
     h.frames(2);
     assert!(matches!(battle(&h).objects.iter().find(|o| o.id == tok.id).unwrap().kind, Kind::Token { look: TokenLook::Round, .. }));
     h.shot("dark-battle-round-token");
+}
+
+/// A battle map fights its encounter: a token joins it from its bar, the
+/// side panel rolls initiative, the map shows the order along the top;
+/// a move counts against the token's walk and run for the combat turn
+/// (the rings show what is left), the token slides there, and the next
+/// turn starts from zero.
+#[test]
+fn battle_map_encounter_and_turn_movement() {
+    use chummer_core::campaign::scene::Kind;
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    assert!(h.find_text("Roll initiative").is_some(), "the encounter in the side panel: {:?}", h.on_screen());
+    let open = battle(&h).id;
+    assert!(h.app.gm.as_ref().unwrap().campaign.battle_encounters.contains_key(&open), "linked to an encounter");
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
+    h.frames(2);
+    let (_, name) = members[0].clone();
+    place_member(&mut h, &name);
+    let tok = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
+    assert!(matches!(tok.kind, Kind::Token { walk, .. } if walk > 0.0), "its walk comes from its Agility");
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    // Join from the token's bar, then roll.
+    h.click_at(cam.to_screen(view, [tok.x, tok.y]));
+    h.frames(2);
+    let sword = crate::workspace::icons::SWORD;
+    h.click_where("Join the encounter", |t| t == sword);
+    h.frames(2);
+    h.click_text("Roll initiative");
+    h.frames(3);
+    let s = battle(&h);
+    assert_eq!(s.turn, 1);
+    assert!(s.tracker.rows.iter().any(|r| r.token == Some(tok.id)), "{:?}", s.tracker);
+    assert!(h.find_where(|t| t.starts_with("Turn 1")).is_some(), "the order along the top: {:?}", h.on_screen());
+    // Move 2 squares (4 m) right.
+    let walk = match tok.kind { Kind::Token { walk, .. } => walk as f64, _ => 0.0 };
+    let from = cam.to_screen(view, [tok.x, tok.y]);
+    drag(&mut h, from, from + Vec2::new(4.0 * 20.0, 0.0));
+    let moved = battle(&h).objects.iter().find(|o| o.id == tok.id).cloned().unwrap();
+    let went = (moved.x - tok.x).hypot(moved.y - tok.y);
+    assert!(went > 3.0);
+    assert!(matches!(moved.kind, Kind::Token { moved, moved_turn: 1, .. } if (moved as f64 - went).abs() < 0.01), "{:?}", moved.kind);
+    // Its movement rings: what is left of this turn.
+    h.click_at(cam.to_screen(view, [moved.x, moved.y]));
+    h.frames(2);
+    let run = crate::workspace::icons::PERSON_SIMPLE_RUN;
+    h.click_where("Movement", |t| t == run);
+    h.frames(2);
+    let left = format!("RUN {} LEFT", crate::canvas::tactical::metres(walk * 2.0 - went));
+    assert!(h.find_text(&left).is_some(), "{left}: {:?}", h.on_screen());
+    h.shot("dark-battle-encounter");
+    // Moves slide.
+    drag(&mut h, cam.to_screen(view, [moved.x, moved.y]), cam.to_screen(view, [moved.x, moved.y]) + Vec2::new(0.0, 2.0 * 20.0));
+    h.frame(vec![]);
+    assert!(h.app.gm.as_ref().unwrap().battle.canvas.sliding(), "the token slides there");
+    // The next turn: moves count from zero.
+    h.click_text("Next turn");
+    h.frames(3);
+    assert_eq!(battle(&h).turn, 2);
+    assert!(h.find_text(&format!("RUN {}", crate::canvas::tactical::metres(walk * 2.0))).is_some(), "{:?}", h.on_screen());
 }

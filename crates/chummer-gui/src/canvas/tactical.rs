@@ -842,14 +842,15 @@ pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], 
 
 /// A token's move as it is dragged: a ghost where it was, the path
 /// through its corners, a dot at each, and how far at the end. Green
-/// within its walk, amber within its run, red past it (`reach`: walk and
-/// run; none: the map's accent).
+/// within its walk, amber within its run, red past it (`reach`: its walk
+/// and how far it moved this turn already; none: the map's accent).
 pub fn move_path(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], token_r: f32, reach: Option<(f64, f64)>) {
     let th = MapTheme::of(p.ctx());
     let total: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    // Counted with what it moved earlier this turn.
     let (col, how) = match reach {
-        Some((walk, _)) if total <= walk + 1e-6 => (th.sem(rgb(st::GREEN)), "WALK"),
-        Some((_, run)) if total <= run + 1e-6 => (th.sem(rgb(st::AMBER)), "RUN"),
+        Some((walk, moved)) if moved + total <= walk + 1e-6 => (th.sem(rgb(st::GREEN)), "WALK"),
+        Some((walk, moved)) if moved + total <= walk * 2.0 + 1e-6 => (th.sem(rgb(st::AMBER)), "RUN"),
         Some(_) => (th.sem(rgb(st::RED)), "TOO FAR"),
         None => (th.accent, ""),
     };
@@ -869,16 +870,39 @@ pub fn move_path(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], token_
     label(p, end + Vec2::new(0.0, token_r + 14.0), egui::Align2::CENTER_CENTER, &text, 12.0, col, true);
 }
 
-/// Movement rings: walking (green, faint fill) and running (amber, dashed).
-pub fn movement(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], walk: f64, run: f64) {
+/// Movement rings round a token at `c`: how far it walks (`walk`) and
+/// runs (twice that) in a combat turn, faint; and, strong, how far it
+/// still may this turn after `moved` metres.
+pub fn movement(p: &Painter, cam: &Camera, view: Rect, c: [f64; 2], walk: f64, moved: f64) {
     let th = MapTheme::of(p.ctx());
     let (g, a) = (th.sem(rgb(st::GREEN)), th.sem(rgb(st::AMBER)));
+    let run = walk * 2.0;
     let sc = cam.to_screen(view, c);
-    let mut ring = circle_poly(sc, cam.len(run));
-    ring.push(ring[0]);
-    p.extend(Shape::dashed_line(&ring, Stroke::new(1.6_f32, a), 8.0, 5.0));
-    p.circle_filled(sc, cam.len(walk), g.gamma_multiply(0.05));
-    p.circle_stroke(sc, cam.len(walk), Stroke::new(1.6_f32, g));
-    label(p, sc - Vec2::new(0.0, cam.len(walk) - 10.0), egui::Align2::CENTER_CENTER, &format!("WALK {}", metres(walk)), 11.0, g, true);
-    label(p, sc - Vec2::new(0.0, cam.len(run) - 10.0), egui::Align2::CENTER_CENTER, &format!("RUN {}", metres(run)), 11.0, a, true);
+    let ring = |r: f64, col: Color32, w: f32, dashed: bool| {
+        let mut pts = circle_poly(sc, cam.len(r));
+        pts.push(pts[0]);
+        if dashed {
+            p.extend(Shape::dashed_line(&pts, Stroke::new(w, col), 8.0, 5.0));
+        } else {
+            p.add(Shape::line(pts, Stroke::new(w, col)));
+        }
+    };
+    // The whole turn's reach: faint.
+    ring(walk, g.gamma_multiply(0.35), 1.0, false);
+    ring(run, a.gamma_multiply(0.35), 1.0, true);
+    let (wl, rl) = ((walk - moved).max(0.0), (run - moved).max(0.0));
+    let left = moved > 0.05;
+    if wl > 0.05 {
+        p.circle_filled(sc, cam.len(wl), g.gamma_multiply(0.05));
+        ring(wl, g, 1.6, false);
+        let t = if left { format!("WALK {} LEFT", metres(wl)) } else { format!("WALK {}", metres(walk)) };
+        label(p, sc - Vec2::new(0.0, cam.len(wl) - 10.0), egui::Align2::CENTER_CENTER, &t, 11.0, g, true);
+    }
+    if rl > 0.05 {
+        ring(rl, a, 1.6, true);
+        let t = if left { format!("RUN {} LEFT", metres(rl)) } else { format!("RUN {}", metres(run)) };
+        label(p, sc - Vec2::new(0.0, cam.len(rl) - 10.0), egui::Align2::CENTER_CENTER, &t, 11.0, a, true);
+    } else {
+        label(p, sc - Vec2::new(0.0, cam.len(run) - 10.0), egui::Align2::CENTER_CENTER, &format!("MOVED {} THIS TURN", metres(moved)), 11.0, th.sem(rgb(st::RED)), true);
+    }
 }

@@ -15,7 +15,7 @@ pub mod tactical;
 
 use chummer_core::campaign::scene::{Author, Kind, Layer, Meta, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind, Visibility};
 use chummer_core::lang::Language;
-use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 use self::camera::{Camera, World};
 use self::images::Images;
@@ -208,6 +208,43 @@ impl Tool {
 /// (transparent = the theme's text colour).
 pub const INKS: [Rgba; 8] = [Rgba::TRANSPARENT, Rgba::rgb(230, 80, 80), Rgba::rgb(240, 160, 60), Rgba::rgb(230, 210, 70), Rgba::rgb(90, 190, 110), Rgba::rgb(80, 160, 240), Rgba::rgb(170, 110, 230), Rgba::rgb(140, 140, 140)];
 
+/// A token sliding to where it now is: through `pts`, from `t0` (seconds)
+/// for `dur`.
+struct Anim {
+    pts: Vec<World>,
+    t0: f64,
+    dur: f64,
+}
+
+impl Anim {
+    /// Where it is at time `t` (eased), and whether it is done.
+    fn at(&self, t: f64) -> (World, bool) {
+        let k = ((t - self.t0) / self.dur).clamp(0.0, 1.0);
+        let e = k * k * (3.0 - 2.0 * k);
+        let lens: Vec<f64> = self.pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).collect();
+        let total: f64 = lens.iter().sum();
+        let mut go = e * total;
+        for (i, l) in lens.iter().enumerate() {
+            if go <= *l || i + 1 == lens.len() {
+                let f = if *l > 0.0 { (go / l).min(1.0) } else { 1.0 };
+                let (a, b) = (self.pts[i], self.pts[i + 1]);
+                return ([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], k >= 1.0);
+            }
+            go -= l;
+        }
+        (*self.pts.last().expect("points"), true)
+    }
+}
+
+/// A token's walk (metres a combat turn; its run is twice that) and how
+/// far it has moved in the scene's turn.
+fn token_reach(scene: &Scene, o: &Object, info: Option<&draw::TokenInfo>) -> Option<(f64, f64)> {
+    let Kind::Token { walk, moved, moved_turn, .. } = &o.kind else { return None };
+    let walk = if *walk > 0.0 { *walk as f64 } else { info.and_then(|i| i.agility).map(|a| a as f64 * 2.0)? };
+    let moved = if scene.turn > 0 && *moved_turn == scene.turn { *moved as f64 } else { 0.0 };
+    Some((walk, moved))
+}
+
 enum Drag {
     Pan,
     /// Moving the selection; `stops`: a token's corners on the way (the
@@ -305,6 +342,12 @@ pub struct Canvas {
     pending_kind: Option<chummer_core::campaign::scene::TemplateKind>,
     /// The token the Token tool places.
     pending_token: Option<place::TokenSpec>,
+    /// Where each token was last drawn, and the moves being shown (a token
+    /// whose place changed slides there, along its path).
+    shown_at: std::collections::HashMap<ObjectId, World>,
+    anims: std::collections::HashMap<ObjectId, Anim>,
+    /// Tokens the GM wants in the encounter (the caller adds them).
+    pub join_wanted: Vec<ObjectId>,
     /// The tokens a picture being chosen is for.
     picture_for: Vec<ObjectId>,
     /// Tokens to give their character's portrait (token, member): the
@@ -337,7 +380,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new() }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
     }
 }
 
@@ -376,6 +419,41 @@ impl Canvas {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// Whether a token is sliding to where it moved.
+    #[cfg(test)]
+    pub fn sliding(&self) -> bool {
+        !self.anims.is_empty()
+    }
+
+    /// Apply `cmds` as one step (one undo), stopping at the first refused.
+    fn exec_all(&mut self, scene: &mut Scene, cmds: Vec<SceneCmd>, who: Author, out: &mut Out) -> bool {
+        let mut undo: Vec<SceneCmd> = Vec::new();
+        for c in cmds {
+            match scene.apply(&c, who) {
+                Ok(u) => {
+                    // Undone last first.
+                    let mut u = u;
+                    u.extend(undo);
+                    undo = u;
+                    out.applied.push(c);
+                }
+                Err(e) => {
+                    out.status = Some((e.to_string(), true));
+                    break;
+                }
+            }
+        }
+        if undo.is_empty() {
+            return false;
+        }
+        self.undo.push(undo);
+        if self.undo.len() > 500 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        true
     }
 
     /// Apply `cmd`, remembering how to undo it.
@@ -769,6 +847,40 @@ impl Canvas {
             Some(Drag::Move { ids, .. }) => ids.clone(),
             _ => Vec::new(),
         };
+        // Tokens whose place changed (here, by someone else, by undo)
+        // slide there, along the way they went when it is known.
+        let t_now = ui.input(|i| i.time);
+        let mut slide: std::collections::HashMap<ObjectId, World> = Default::default();
+        {
+            let mut seen = std::collections::HashSet::new();
+            for o in &scene.objects {
+                let Kind::Token { path, .. } = &o.kind else { continue };
+                seen.insert(o.id);
+                let cur = [o.x, o.y];
+                if let Some(prev) = self.shown_at.insert(o.id, cur) {
+                    let near = |a: World, b: World| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
+                    if !near(prev, cur) {
+                        let pts = if path.len() >= 2 && near(path[0], prev) && near(*path.last().expect("two"), cur) { path.clone() } else { vec![prev, cur] };
+                        let len: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+                        // About 10 m a second, a quarter to one and a half seconds.
+                        self.anims.insert(o.id, Anim { pts, t0: t_now, dur: (len / 10.0).clamp(0.25, 1.5) });
+                    }
+                }
+            }
+            self.shown_at.retain(|id, _| seen.contains(id));
+            self.anims.retain(|id, a| {
+                let Some(o) = scene.get(*id) else { return false };
+                let (p, done) = a.at(t_now);
+                if !done {
+                    slide.insert(*id, [p[0] - o.x, p[1] - o.y]);
+                }
+                !done
+            });
+            if !self.anims.is_empty() {
+                ui.ctx().request_repaint();
+            }
+        }
+        let acting_tokens: Vec<ObjectId> = scene.tracker.rows.iter().filter(|r| r.acting).filter_map(|r| r.token).collect();
         let delta = match &self.drag {
             Some(Drag::Move { ids, start, now, .. }) => move_delta(scene, ids, *start, *now),
             _ => [0.0, 0.0],
@@ -791,12 +903,25 @@ impl Canvas {
                     continue;
                 }
                 let shown = resizing.as_ref().filter(|r| r.id == o.id).unwrap_or(o);
-                let off = if moving.contains(&o.id) { delta } else { [0.0, 0.0] };
-                let info = match &o.kind {
-                    Kind::Token { member: Some(m), .. } => self.token_info.get(m),
+                let is_token = matches!(o.kind, Kind::Token { .. });
+                // A token being dragged stays where it is (its ghost goes
+                // with the pointer); a moved one slides.
+                let off = if moving.contains(&o.id) && !is_token { delta } else { slide.get(&o.id).copied().unwrap_or([0.0, 0.0]) };
+                let mut info = match &o.kind {
+                    Kind::Token { member: Some(m), .. } => self.token_info.get(m).cloned(),
                     _ => None,
                 };
-                draw::object(&mut cx, shown, off, editing == Some(o.id), info);
+                if acting_tokens.contains(&o.id) {
+                    info.get_or_insert_with(Default::default).acting = true;
+                }
+                draw::object(&mut cx, shown, off, editing == Some(o.id), info.as_ref());
+                if moving.contains(&o.id) && is_token && delta != [0.0, 0.0] {
+                    // The ghost where it will land.
+                    let mut ghost = (*cx.painter).clone();
+                    ghost.multiply_opacity(0.55);
+                    let mut gx = draw::Cx { painter: &ghost, ctx: cx.ctx, cam: cx.cam, view: cx.view, images: &mut *cx.images, ws: cx.ws, unit: cx.unit, grid: cx.grid, lang: cx.lang };
+                    draw::object(&mut gx, shown, delta, false, None);
+                }
                 if o.step > 0 {
                     // Its plan step, in a badge at the top left.
                     let b = shown.bounds();
@@ -954,13 +1079,13 @@ impl Canvas {
                 let d = move_delta(scene, ids, *start, *now);
                 let mut pts = vec![[o.x, o.y]];
                 pts.extend(stops.iter().chain(std::iter::once(&d)).map(|s| [o.x + s[0], o.y + s[1]]));
-                let agi = match &o.kind {
-                    Kind::Token { member: Some(m), .. } => self.token_info.get(m).and_then(|i| i.agility),
+                let info = match &o.kind {
+                    Kind::Token { member: Some(m), .. } => self.token_info.get(m),
                     _ => None,
                 };
-                let reach = agi.map(|a| (a as f64 * 2.0, a as f64 * 4.0));
-                if let Some((walk, run)) = reach {
-                    tactical::movement(&painter, &self.cam, view, [o.x, o.y], walk, run);
+                let reach = token_reach(scene, o, info);
+                if let Some((walk, moved)) = reach {
+                    tactical::movement(&painter, &self.cam, view, [o.x, o.y], walk, moved);
                 }
                 if d != [0.0, 0.0] || !stops.is_empty() {
                     tactical::move_path(&painter, &self.cam, view, &pts, self.cam.len(o.w.max(o.h)) / 2.0, reach);
@@ -969,11 +1094,14 @@ impl Canvas {
         }
         // Walk and run rings round a token (its Agility × 2 and × 4).
         if let Some(tid) = self.moves.filter(|_| !matches!(self.drag, Some(Drag::Move { .. }))) {
-            match scene.get(tid).and_then(|o| match &o.kind {
-                Kind::Token { member: Some(m), .. } => self.token_info.get(m).and_then(|i| i.agility).map(|a| ([o.x, o.y], a)),
-                _ => None,
+            match scene.get(tid).and_then(|o| {
+                let info = match &o.kind {
+                    Kind::Token { member: Some(m), .. } => self.token_info.get(m),
+                    _ => None,
+                };
+                token_reach(scene, o, info).map(|r| ([o.x, o.y], r))
             }) {
-                Some((c, agi)) => tactical::movement(&painter, &self.cam, view, c, agi as f64 * 2.0, agi as f64 * 4.0),
+                Some((c, (walk, moved))) => tactical::movement(&painter, &self.cam, view, c, walk, moved),
                 None => self.moves = None,
             }
         }
@@ -1020,6 +1148,9 @@ impl Canvas {
             }
         }
         self.zoom_bar(ui, view, scene, lang);
+        if scene.kind == SceneKind::Battle && !scene.tracker.rows.is_empty() {
+            self.tracker_strip(ui, view, scene, lang);
+        }
         if !self.selection.is_empty() && editable && self.editing.is_none() {
             self.property_bar(ui, view, scene, who, lang, &mut out);
         }
@@ -1114,9 +1245,37 @@ impl Canvas {
                 let cells: Vec<[i32; 2]> = scene.cells_in(b).collect();
                 self.exec(scene, SceneCmd::Fog { reveal, cells }, who, out);
             }
-            Drag::Move { ids, start, now, .. } => {
+            Drag::Move { ids, start, now, stops } => {
                 let [dx, dy] = move_delta(scene, &ids, start, now);
-                if self.cam.len(dx.hypot(dy)) > 0.5 {
+                if self.cam.len(dx.hypot(dy)) > 0.5 && ids.iter().any(|id| scene.get(*id).is_some_and(|o| matches!(o.kind, Kind::Token { .. }))) {
+                    let lead = ids.iter().filter_map(|id| scene.get(*id)).find(|o| matches!(o.kind, Kind::Token { .. })).map(|o| o.id);
+                    let mut cmds = Vec::new();
+                    let others: Vec<ObjectId> = ids.iter().copied().filter(|id| scene.get(*id).is_some_and(|o| !matches!(o.kind, Kind::Token { .. }))).collect();
+                    if !others.is_empty() {
+                        cmds.push(SceneCmd::Translate { ids: others, dx, dy });
+                    }
+                    for id in &ids {
+                        let Some(mut o) = scene.get(*id).cloned() else { continue };
+                        let from = [o.x, o.y];
+                        let corners: Vec<World> = if Some(*id) == lead { stops.iter().map(|s| [from[0] + s[0], from[1] + s[1]]).collect() } else { Vec::new() };
+                        let mut way = vec![from];
+                        way.extend(corners);
+                        way.push([from[0] + dx, from[1] + dy]);
+                        let len: f64 = way.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+                        let turn = scene.turn;
+                        if let Kind::Token { moved, moved_turn, path, .. } = &mut o.kind {
+                            if turn > 0 {
+                                *moved = if *moved_turn == turn { *moved } else { 0.0 } + len as f32;
+                                *moved_turn = turn;
+                            }
+                            *path = way;
+                            o.x += dx;
+                            o.y += dy;
+                            cmds.push(SceneCmd::Replace { object: o });
+                        }
+                    }
+                    self.exec_all(scene, cmds, who, out);
+                } else if self.cam.len(dx.hypot(dy)) > 0.5 {
                     self.exec(scene, SceneCmd::Translate { ids, dx, dy }, who, out);
                 }
             }
@@ -1725,6 +1884,42 @@ impl Canvas {
         }
     }
 
+    /// The fight's initiative order along the bottom of a battle map: who
+    /// acts now, who has acted; a click shows that token.
+    fn tracker_strip(&mut self, ui: &mut egui::Ui, view: Rect, scene: &Scene, lang: &Language) {
+        let ws = theme::ws(ui);
+        let t = &scene.tracker;
+        // Along the bottom: the selection's bar is along the top.
+        let at = egui::pos2(view.center().x, view.bottom() - 12.0);
+        egui::Area::new(ui.id().with("canvas_tracker")).order(egui::Order::Middle).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
+            widgets::card(&ws, None).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                ui.set_max_width(view.width() - 140.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let head = if t.round == 0 { lang.tr("Not rolled yet") } else if t.pass > 1 { lang.tr_fmt("Turn {0} · pass {1}", &[&t.round, &t.pass]) } else { lang.tr_fmt("Turn {0}", &[&t.round]) };
+                    ui.label(RichText::new(head).size(11.5).color(ws.muted));
+                    ui.add_space(4.0);
+                    for r in &t.rows {
+                        let (fill, text) = if r.acting { (ws.accent, ws.on_primary) } else { (ws.well, if r.acted { ws.muted } else { ws.text }) };
+                        let name: String = r.name.chars().take(18).collect();
+                        let label = if t.round > 0 { format!("{} {}", r.score, name) } else { name };
+                        let resp = egui::Frame::new().fill(fill).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+                            let rt = RichText::new(label).size(12.0).color(text);
+                            ui.label(if r.acted && !r.acting { rt.strikethrough() } else { rt });
+                        }).response.interact(Sense::click());
+                        let resp = resp.on_hover_text(if r.acting { lang.tr("Acting now") } else if r.acted { lang.tr("Has acted") } else { lang.tr("Show its token") });
+                        if resp.clicked() {
+                            if let Some(o) = r.token.and_then(|id| scene.get(id)) {
+                                self.selection = vec![o.id];
+                                self.cam.center = [o.x, o.y];
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     fn zoom_bar(&mut self, ui: &mut egui::Ui, view: Rect, scene: &Scene, lang: &Language) {
         let ws = theme::ws(ui);
         // Bottom left: the app's notices come up bottom right.
@@ -1919,6 +2114,11 @@ impl Canvas {
                         }).collect();
                         if !portraits.is_empty() && tool_button(ui, icons::USER_SQUARE, false).on_hover_text(lang.tr("Use the character's portrait")).clicked() {
                             self.portrait_wanted = portraits;
+                        }
+                        // Into the fight: tokens not in the initiative order yet.
+                        let out_of_it: Vec<ObjectId> = objs.iter().map(|o| o.id).filter(|id| !scene.tracker.rows.iter().any(|r| r.token == Some(*id))).collect();
+                        if who.is_gm() && !out_of_it.is_empty() && tool_button(ui, icons::SWORD, false).on_hover_text(lang.tr("Join the encounter")).clicked() {
+                            self.join_wanted = out_of_it;
                         }
                         widgets::divider(ui, Some(20.0));
                     }
@@ -2241,7 +2441,7 @@ fn token_object(scene: &Scene, spec: &place::TokenSpec, w: World) -> Object {
         Some((id, name)) => (Some(id.clone()), name.clone()),
         None => (None, String::new()),
     };
-    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default() })
+    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() })
 }
 
 /// A point snapped to half a grid square on a battle map (Ctrl: free).

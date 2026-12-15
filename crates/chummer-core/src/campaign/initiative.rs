@@ -167,6 +167,9 @@ pub struct Combatant {
     /// Initiative adjustments in effect, in the order added.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adjust: Vec<InitAdjust>,
+    /// Its token on a battle map (an object id), when it has no member
+    /// (a member's tokens are found by the member).
+    pub token: Option<u64>,
 }
 
 impl Combatant {

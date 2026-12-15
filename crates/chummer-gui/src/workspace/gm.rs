@@ -997,7 +997,7 @@ impl GmScreen {
     // ----- encounter -----
 
     /// The encounter: pick one; rename, new, delete and reset in a menu.
-    fn ws_encounter_select(&mut self, ui: &mut egui::Ui, lang: &Language) {
+    pub(crate) fn ws_encounter_select(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         // The encounter: pick, rename, new, delete, reset.
         ui.horizontal(|ui| {
@@ -1055,7 +1055,7 @@ impl GmScreen {
         });
     }
 
-    fn ws_encounter(&mut self, ui: &mut egui::Ui, env: &mut Env) {
+    pub(crate) fn ws_encounter(&mut self, ui: &mut egui::Ui, env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
         ui.spacing_mut().item_spacing.y = 8.0;

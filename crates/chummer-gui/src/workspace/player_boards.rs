@@ -103,8 +103,12 @@ impl App {
             if !out.applied.is_empty() {
                 // Pictures this player brought in are theirs to send.
                 for c in &out.applied {
-                    if let chummer_core::campaign::scene::SceneCmd::Add { object, .. } = c {
-                        b.mine.extend(object.kind.blobs().map(|r| r.id.clone()));
+                    if let chummer_core::campaign::scene::SceneCmd::Add { object, .. } | chummer_core::campaign::scene::SceneCmd::Replace { object } = c {
+                        for r in object.kind.blobs() {
+                            if !b.mine.contains(&r.id) {
+                                b.mine.push(r.id.clone());
+                            }
+                        }
                     }
                 }
                 session.edit_scenes(|s| s.local(id, out.applied));

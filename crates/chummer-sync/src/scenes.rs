@@ -100,6 +100,8 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
         players_edit: (old.players_edit != new.players_edit).then_some(new.players_edit),
         grid: (old.grid != new.grid).then_some(new.grid),
         fog: (old.fog.enabled != new.fog.enabled).then_some(new.fog.enabled),
+        turn: (old.turn != new.turn).then_some(new.turn),
+        tracker: (old.tracker != new.tracker).then(|| new.tracker.clone()),
     };
     if meta != Meta::default() {
         ops.push(SceneCmd::SetMeta(meta));
