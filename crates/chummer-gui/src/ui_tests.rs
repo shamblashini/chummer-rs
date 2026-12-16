@@ -1506,11 +1506,10 @@ fn workspace_inventory_narrow_stacks() {
 }
 
 /// Workspace inventory: selecting an inventory row that takes other
-/// items makes it the catalog's target at once ("Adding into", the
-/// Target chip, its free capacity, the hint in the inventory), whatever
-/// record is selected; what does not fit it is dimmed with the reason
-/// and the bar says why. Add puts the item inside; × adds at the top
-/// level again. The inspector has no "Install in" choice.
+/// items makes it the catalog's target at once (its Target chip),
+/// whatever record is selected; what does not fit it is refused with
+/// the reason. Add puts the item inside; leaving the
+/// target adds at the top level again. The inspector has no "Install in" choice.
 #[test]
 fn workspace_inventory_adds_into_the_target() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -1519,14 +1518,13 @@ fn workspace_inventory_adds_into_the_target() {
     gear_catalog_pick(&mut h, i, "Flashlight");
     assert!(h.find_text(&h.app.lang.tr("Install in")).is_none(), "no Install in choice: {:?}", h.on_screen());
     let glasses = gear_guid(&h, "Glasses");
-    // A click on the glasses: the catalog adds into them, and the
-    // selected flashlight is refused with the reason.
+    // A click on the glasses: the catalog adds into them, listing what
+    // they take.
     let row = inventory_row(&h, "Glasses");
     h.click_at(row.center());
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(glasses.as_str()), "the selected container is the target");
     assert!(h.find_where(|t| t.starts_with("Buying into")).is_none(), "no second line about it in the inventory: {:?}", h.on_screen());
-    assert!(h.find_where(|t| t.contains("only takes")).is_some(), "the bar says why: {:?}", h.on_screen());
     // Munin's glasses (rating 2) are full: a vision enhancement is
     // refused with the reason.
     catalog_search(&mut h, i, "Vision Magnification");
@@ -1541,16 +1539,15 @@ fn workspace_inventory_adds_into_the_target() {
     assert!(h.app.views[i].doc_mut().set(chummer_core::command::Command::SetItemRating { guid: glasses.clone(), rating: 4 }));
     catalog_search(&mut h, i, "Vision Magnification");
     h.frames(1);
-    assert!(h.find_text(&h.app.lang.tr("Adding into")).is_some() && h.find_where(|t| t.contains(&h.app.lang.tr("Target"))).is_some(), "{:?}", h.on_screen());
-    assert!(h.find_where(|t| t.ends_with(" capacity") && t.contains('/')).is_some(), "the target's free capacity: {:?}", h.on_screen());
+    assert!(h.find_text(&h.app.lang.tr("Adding into")).is_none() && h.find_where(|t| t.contains(&h.app.lang.tr("Target"))).is_some(), "{:?}", h.on_screen());
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     assert_eq!(kids(&h), before + 1, "Add puts it into the glasses ({:?})", h.app.status);
     assert!(h.find_text(&h.app.lang.tr("Install in")).is_none());
-    // × (add at the top level instead).
+    // Add at the top level instead.
     clear_target(&mut h);
     h.frames(2);
-    assert!(h.app.views[i].ws_catalog_target_guid().is_none(), "× clears the target: {:?}", h.on_screen());
+    assert!(h.app.views[i].ws_catalog_target_guid().is_none(), "the target is gone: {:?}", h.on_screen());
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["gear"], Some("gear")));
 }
 
@@ -1582,11 +1579,11 @@ fn parent_guid(h: &Harness, i: usize, g: &str) -> Option<String> {
     chummer_core::items::edit::parent(h.app.views[i].ch(), g).map(|p| p.get("guid"))
 }
 
-/// Click the "Adding into" card's kind switch segment `label` (on the
-/// line above "Adding into").
+/// Click the catalog's kind switch segment `label` (right of the filter
+/// chips: the rightmost such text in the catalog's half).
 fn click_into_kind(h: &mut Harness, label: &str) {
-    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let r = h.texts.iter().filter(|(t, r)| t == label && r.bottom() < bar.top() && r.bottom() > bar.top() - 40.0 && r.left() > bar.left() - 60.0).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("{label} in the kind switch: {:?}", h.on_screen()));
+    let mid = h.size.x / 2.0;
+    let r = h.texts.iter().filter(|(t, r)| t == label && r.right() < mid).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("{label} in the kind switch: {:?}", h.on_screen()));
     h.click_at(r.center());
     h.frames(2);
 }
@@ -1610,13 +1607,15 @@ fn workspace_vehicle_selected_adds_into_it() {
     h.click_at(inventory_row(&h, "Ford Americar (Sedan)").center());
     h.frames(2);
     assert!(!catalog_shown(&h));
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
     // Its details under the row offer what it takes.
     h.click_text("Vehicle mod…");
     h.frames(2);
     assert!(catalog_shown(&h));
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["mod", "weaponmount", "gear"], Some("mod")), "mods first");
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(car.as_str()));
-    assert!(h.find_text(&h.app.lang.tr("Adding into")).is_some(), "the catalog's card says where: {:?}", h.on_screen());
+    assert!(h.find_text(&h.app.lang.tr("Mods")).is_some(), "the kind switch: {:?}", h.on_screen());
     h.shot("dark-catalog-adding-into");
     // A weapon mount.
     click_into_kind(&mut h, "Weapon mounts");
@@ -1752,11 +1751,12 @@ fn workspace_weapon_selected_adds_accessories() {
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["weapon", "accessory"], Some("weapon")));
 }
 
-/// The × on the catalog's "Adding into" line: add at the top level.
+/// Stop adding into the selected item (as dropping the selection does):
+/// add at the top level.
 fn clear_target(h: &mut Harness) {
-    let bar = h.find_text(&h.app.lang.tr("Adding into")).expect("the target bar");
-    let x = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::X && (r.center().y - bar.center().y).abs() < 8.0 && r.left() > bar.right()).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the × of the target bar: {:?}", h.on_screen()));
-    h.click_at(x.center());
+    for v in h.app.views.iter_mut() {
+        v.ws_catalog_leave_into();
+    }
 }
 
 /// The inventory's row of `name`: the rightmost text (the catalog's

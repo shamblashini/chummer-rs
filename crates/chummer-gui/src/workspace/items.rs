@@ -456,6 +456,8 @@ impl CharacterView {
             // The states as copies: the details below change the character.
             let st = self.ws_inventory_states(lang, &added);
             let (sel, target, just, scroll) = (st.selected.map(str::to_owned), st.target.map(str::to_owned), st.just_added.map(|(g, t, c)| (g.to_owned(), t, c)), st.scroll_to.map(str::to_owned));
+            // Buying into a location: its group is the target.
+            let target = target.or_else(|| self.ws_gear.catalog.as_ref().and_then(|c| c.location.as_ref()).map(|(g, _)| format!("{}/loc/{g}", sec.container)));
             let drops = self.ws_gear.drops.take();
             let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d) };
             let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().detail_fit().detail_height(180.0).books(pdfs);
@@ -483,6 +485,7 @@ impl CharacterView {
                 self.ws_gear.details = None;
             } else {
                 self.item_editor = None;
+                self.ws_catalog_leave_into();
             }
         }
         let open_now = ui.ctx().is_popup_open();

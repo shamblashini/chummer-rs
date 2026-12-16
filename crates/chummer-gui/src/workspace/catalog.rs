@@ -167,7 +167,7 @@ pub struct Catalog {
     /// Scroll the purchase card into view (a row was clicked).
     scroll_card: bool,
     /// The location a group's "+" adds into: (guid, name).
-    location: Option<(String, String)>,
+    pub(super) location: Option<(String, String)>,
     /// The results as table rows, for the rows' key and the sort.
     table: Option<(u64, Vec<table::Row>)>,
     /// The item being bought into ("Adding into"): the catalog then
@@ -789,7 +789,6 @@ impl CharacterView {
                 });
             });
         }
-        self.ws_catalog_target_bar(&mut bu, lang);
         // Results, then the key hints.
         let hints_h = 30.0;
         let rest = bu.available_rect_before_wrap();
@@ -1151,7 +1150,10 @@ impl CharacterView {
         let ws = theme::ws(ui);
         let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
         let max_avail = self.ws_max_avail();
+        let into = self.ws_catalog_into_kinds(lang);
+        let mut switch: Option<&'static str> = None;
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
+        let shown = c.shown().unwrap_or("");
         let mut chips: Vec<(String, u8)> = Vec::new();
         if c.fit_essence && c.ware() {
             chips.push((lang.tr_fmt("Fits essence {0}", &[&essence]), 0));
@@ -1188,22 +1190,39 @@ impl CharacterView {
             n => chips.push((lang.tr_fmt("{0} categories", &[&n]), 7)),
         }
         let mut drop = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            for (text, id) in &chips {
-                if chip_x(ui, text, &ws) {
-                    drop = Some(*id);
+        let hidden = c.rows.as_ref().map_or(0, |(_, r)| r.hidden);
+        let grade = c.ware().then(|| c.purchase.grade.clone().unwrap_or_else(|| "Standard".into()));
+        if chips.is_empty() && into.is_empty() && grade.is_none() && hidden == 0 {
+            return;
+        }
+        // The chips, and on the right the kinds the item bought into
+        // takes ("Mods | Weapon mounts | Gear").
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if !into.is_empty() {
+                    let items: Vec<(&str, &str)> = into.iter().map(|(_, l)| (l.as_str(), "")).collect();
+                    let cur = into.iter().position(|(t, _)| *t == shown).unwrap_or(0);
+                    if let Some(i) = widgets::segmented(ui, &items, cur, 22.0) {
+                        if i != cur {
+                            switch = Some(into[i].0);
+                        }
+                    }
                 }
-            }
-            if c.ware() {
-                let g = c.purchase.grade.clone().unwrap_or_else(|| "Standard".into());
-                widgets::tag(ui, &lang.tr_fmt("Grade: {0}", &[&g]), ws.muted, ws.divider);
-            }
-            if let Some((_, rows)) = &c.rows {
-                if rows.hidden > 0 {
-                    ui.label(RichText::new(lang.tr_fmt("{0} hidden by filters", &[&rows.hidden])).size(11.0).color(ws.muted));
-                }
-            }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                    for (text, id) in &chips {
+                        if chip_x(ui, text, &ws) {
+                            drop = Some(*id);
+                        }
+                    }
+                    if let Some(g) = &grade {
+                        widgets::tag(ui, &lang.tr_fmt("Grade: {0}", &[g]), ws.muted, ws.divider);
+                    }
+                    if hidden > 0 {
+                        ui.label(RichText::new(lang.tr_fmt("{0} hidden by filters", &[&hidden])).size(11.0).color(ws.muted));
+                    }
+                });
+            });
         });
         match drop {
             Some(0) => c.fit_essence = false,
@@ -1221,111 +1240,22 @@ impl CharacterView {
             }
             _ => {}
         }
-    }
-
-    /// While the catalog has a target container (or a location): the
-    /// switch between the kinds the target takes ("Mods | Weapon mounts |
-    /// Gear"), then "Adding into Hermes Ikon · in Carried" with its
-    /// capacity and ×; "Choose where to install it" when the kind needs
-    /// one (selecting the item in the inventory picks it).
-    fn ws_catalog_target_bar(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        let Some(c) = self.ws_gear.catalog.as_ref() else { return };
-        let page = c.page;
-        let tag = c.shown().unwrap_or("");
-        let needs = c.slots.iter().filter(|s| s.on).all(|s| select::parent_of(s.kind.tag).is_some());
-        let target = c.target().and_then(|g| edit::find(&self.doc, g)).cloned();
-        let location = c.location.clone();
-        let note = c.target_note.as_ref().map(|(m, item, at)| super::ws_inventory::misfit_text(lang, m, item, at));
-        if target.is_none() && location.is_none() && !needs && note.is_none() {
-            return;
-        }
-        // The kinds the anchor takes, for the switch.
-        let into: Vec<(&'static str, String)> = match (&c.anchor, &target) {
-            (Some(a), Some(t)) if t.get_eq_ignore_case("guid", a) => {
-                let ptag = edit::tag_of(t);
-                place::accepts(&self.doc, &self.store, a).into_iter().map(|k| (k.tag, into_label(lang, ptag, k.tag, k.label))).collect()
-            }
-            _ => Vec::new(),
-        };
-        let cap = target.as_ref().and_then(|t| edit::capacity(&self.doc, &t.get("guid")));
-        let sec = super::ws_items::section_of(c.page);
-        let loc_name = target.as_ref().and_then(|t| {
-            let top = top_ancestor(&self.doc, &t.get("guid"));
-            let l = top.get("location");
-            (!l.is_empty()).then(|| edit::locations(&self.doc, &top.get("guid")).into_iter().find(|(g, n)| g.eq_ignore_ascii_case(&l) || *n == l).map_or(l, |(_, n)| n))
-        });
-        let mut clear = false;
-        let mut switch: Option<&'static str> = None;
-        egui::Frame::new().fill(ws.selection).stroke(egui::Stroke::new(1.0_f32, ws.primary)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 10, right: 6, top: 6, bottom: 4 }).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            // First the kinds it takes (the shown one selected)...
-            if !into.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let items: Vec<(&str, &str)> = into.iter().map(|(_, l)| (l.as_str(), "")).collect();
-                    let cur = into.iter().position(|(t, _)| *t == tag).unwrap_or(0);
-                    if let Some(i) = widgets::segmented(ui, &items, cur, 24.0) {
-                        if i != cur {
-                            switch = Some(into[i].0);
-                        }
-                    }
-                });
-            }
-            // ...then where it goes, on a line of its own: × and the
-            // capacity on the right, the name truncated in what is left.
-            ui.horizontal(|ui| {
-                ui.set_min_height(24.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if (target.is_some() || location.is_some()) && widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Add at top level instead")).clicked() {
-                        clear = true;
-                    }
-                    if let (Some(_), Some((used, total))) = (&target, cap) {
-                        let f = chummer_core::improvement::fmt_num;
-                        let full = used >= total - 1e-9;
-                        let text = lang.tr_fmt("{0}/{1} capacity", &[&f(used), &f(total)]);
-                        widgets::tag(ui, &text, if full { ws.warning } else { ws.muted }, if full { ws.warning } else { ws.divider });
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 14.0, ws.accent));
-                        match (&target, &location) {
-                            (Some(t), _) => {
-                                ui.label(RichText::new(lang.tr("Adding into")).size(12.0).color(ws.muted));
-                                ui.label(icons::icon(kind_icon(&t.name), 14.0, ws.text));
-                                let name = super::display_name(&sec, t, lang);
-                                let name = match &loc_name {
-                                    Some(l) => format!("{name}  ·  {}", lang.tr_fmt("in {0}", &[l])),
-                                    None => name,
-                                };
-                                ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(12.5)).color(ws.text)).truncate()).on_hover_text(&name);
-                            }
-                            (None, Some((_, name))) => {
-                                ui.label(RichText::new(lang.tr("Adding into")).size(12.0).color(ws.muted));
-                                ui.label(icons::icon(icons::MAP_PIN, 14.0, ws.text));
-                                ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(12.5)).color(ws.text)).truncate());
-                            }
-                            (None, None) => {
-                                let text = if note.is_some() { lang.tr("Adding at the top level") } else { lang.tr("Choose where to install it: select that item in your list") };
-                                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(ws.text)).truncate());
-                            }
-                        }
-                    });
-                });
-            });
-            if let Some(n) = &note {
-                ui.add(egui::Label::new(RichText::new(n).size(11.0).color(ws.warning)).truncate()).on_hover_text(n);
-            }
-        });
-        if clear {
-            self.ws_catalog_leave_into();
-        }
-        if let (Some(t), Some(a)) = (switch, self.ws_gear.catalog.as_ref().and_then(|c| c.anchor.clone())) {
+        if let (Some(t), Some(a)) = (switch, c.anchor.clone()) {
+            let page = c.page;
             self.ws_remember_into_kind(&a, t);
             self.ws_catalog_into(page, &a, Some(t));
         }
+    }
+
+    /// The kinds the item bought into takes, with their labels (none
+    /// when it takes one only).
+    fn ws_catalog_into_kinds(&self, lang: &Language) -> Vec<(&'static str, String)> {
+        let Some(c) = self.ws_gear.catalog.as_ref() else { return Vec::new() };
+        let Some(a) = c.anchor.as_deref() else { return Vec::new() };
+        let Some(t) = c.target().filter(|t| t.eq_ignore_ascii_case(a)).and_then(|g| edit::find(&self.doc, g)) else { return Vec::new() };
+        let ptag = edit::tag_of(t);
+        let v: Vec<(&'static str, String)> = place::accepts(&self.doc, &self.store, a).into_iter().map(|k| (k.tag, into_label(lang, ptag, k.tag, k.label))).collect();
+        if v.len() > 1 { v } else { Vec::new() }
     }
 
     /// An inventory row was selected: when the item takes other items,
@@ -1624,7 +1554,7 @@ impl CharacterView {
         let row_h = if stacked { 30.0 } else { 36.0 };
         let mut strip_add = false;
         let card_h = c.card_h;
-        let cx = self.ws_catalog_card_ctx(engine);
+        let cx = self.ws_catalog_card_ctx(engine, lang);
         let t = table::Table::new(salt, &cols).height(height).row_height(row_h).flat().empty(empty).detail_height(card_h).draggable().books(pdfs);
         let events = {
             let sheet = &self.sheet;
@@ -1878,7 +1808,7 @@ impl CharacterView {
     }
 
     /// What the purchase card shows besides the catalog's own state.
-    fn ws_catalog_card_ctx(&self, engine: &Engine) -> Option<CardCtx> {
+    fn ws_catalog_card_ctx(&self, engine: &Engine, lang: &Language) -> Option<CardCtx> {
         let c = self.ws_gear.catalog.as_ref()?;
         let (slot, r) = c.record()?;
         let check = Check { ch: &self.doc, sheet: &self.sheet, ignore_quality: None };
@@ -1890,9 +1820,11 @@ impl CharacterView {
         } else {
             Vec::new()
         };
+        let misfit = c.target_note.as_ref().map(|(m, item, at)| super::ws_inventory::misfit_text(lang, m, item, at));
         Some(CardCtx {
             check_failures,
             target_name,
+            misfit,
             mount_opts,
             limit: self.avail_limit.clone(),
             max_avail: self.ws_max_avail(),
@@ -2024,24 +1956,14 @@ fn chip_x(ui: &mut egui::Ui, text: &str, ws: &theme::WsPalette) -> bool {
     resp.on_hover_text(text).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// The top-level item an item is in (itself at the top).
-fn top_ancestor(ch: &Character, guid: &str) -> Element {
-    let mut cur = edit::find(ch, guid).cloned().unwrap_or_else(|| Element::new("none"));
-    for _ in 0..16 {
-        match edit::parent(ch, &cur.get("guid")) {
-            Some(p) => cur = p.clone(),
-            None => break,
-        }
-    }
-    cur
-}
-
 /// What the purchase card needs from the view, worked out before the
 /// results table borrows the catalog.
 struct CardCtx {
     check_failures: Vec<String>,
     /// The item it is bought into.
     target_name: Option<String>,
+    /// Why the record does not go into it.
+    misfit: Option<String>,
     mount_opts: Vec<(&'static str, Vec<items::vehicle::MountOption>)>,
     limit: Option<chummer_core::chargen::issues::AvailLimit>,
     max_avail: Option<i32>,
@@ -2301,6 +2223,9 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     for w in &cx.check_failures {
         problems.push((icons::WARNING, (w).to_string(), ws.warning));
         blocked = true;
+    }
+    if let Some(m) = &cx.misfit {
+        problems.push((icons::X_CIRCLE, m.clone(), ws.error));
     }
     if let (Some(m), Some(a)) = (cx.max_avail, &avail) {
         if !a.add_to_parent && a.value > m {
