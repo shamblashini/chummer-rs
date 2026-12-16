@@ -454,7 +454,7 @@ impl CharacterView {
             let (sel, target, just, scroll) = (st.selected.map(str::to_owned), st.target.map(str::to_owned), st.just_added.map(|(g, t, c)| (g.to_owned(), t, c)), st.scroll_to.map(str::to_owned));
             let drops = self.ws_gear.drops.take();
             let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d) };
-            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().detail_fit().detail_height(180.0);
+            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().detail_fit().detail_height(180.0).books(pdfs);
             let t = t.empty(empty);
             events = t.show(&mut tu, &shown_rows, &states, lang, |ui, key| {
                 if key != DETAIL {

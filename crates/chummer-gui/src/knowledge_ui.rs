@@ -323,10 +323,38 @@ pub fn book_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language,
     let linked = pdfs.is_linked(&r.book);
     let found = lookup(r, find);
     let glyph = if found.is_some() { icons::BOOK_BOOKMARK } else if linked { icons::BOOK_OPEN } else { icons::BOOK };
+    let resp = widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, height);
+    book_menu(lang, r, find, found, linked, resp)
+}
+
+/// A table's book cell: `text` ("SR5 434") as a link that opens what
+/// [`book_button`] opens.
+pub fn book_link(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, text: &str, r: &SourceRef, find: &Find) -> Option<SourceRef> {
+    let ws = crate::theme::ws(ui);
+    let linked = pdfs.is_linked(&r.book);
+    let found = lookup(r, find);
+    let rect = ui.max_rect();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), ws.muted);
+    let hit = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 10.0), egui::vec2(galley.size().x.min(rect.width()), 20.0));
+    let resp = ui.interact(hit, ui.id().with(("book", text)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let live = found.is_some() || linked;
+    let color = if resp.hovered() { ws.accent } else if live { ws.text } else { ws.muted };
+    let pos = egui::pos2(hit.left(), rect.center().y - galley.size().y / 2.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), color);
+    ui.painter().with_clip_rect(rect).galley(pos, galley, color);
+    if resp.hovered() {
+        ui.painter().with_clip_rect(rect).hline(hit.left()..=hit.right(), pos.y + 14.0, egui::Stroke::new(1.0_f32, ws.accent));
+    }
+    book_menu(lang, r, find, found, linked, resp)
+}
+
+/// What a click on a book button or link does: the entry in a popup,
+/// else the PDF; the right-click menu.
+fn book_menu(lang: &Language, r: &SourceRef, find: &Find, found: Option<Found>, linked: bool, resp: egui::Response) -> Option<SourceRef> {
     let mut open = None;
     match found {
         Some(f) => {
-            let resp = widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, height).on_hover_text(lang.tr("Read the entry"));
+            let resp = resp.on_hover_text(lang.tr("Read the entry"));
             egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 if entry_card(ui, lang, &f, linked) == Some(CardAction::Pdf) {
                     open = Some(r.clone());
@@ -336,7 +364,7 @@ pub fn book_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language,
         }
         None => {
             let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
-            let resp = widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, height).on_hover_text(hover);
+            let resp = resp.on_hover_text(hover);
             if resp.clicked() {
                 open = Some(r.clone());
             }

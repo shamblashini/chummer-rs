@@ -46,7 +46,7 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
     let rating = Col::new("rating", t("Rating")).px(64.0).center().mono().prio(70).fold();
     let avail = Col::new("avail", t("Avail")).px(42.0).num().prio(30);
     let cost = Col::new("cost", t("Cost")).px(80.0).num().prio(90).sum();
-    let source = Col::new("source", t("Source")).px(56.0).prio(10);
+    let source = Col::new("source", t("Source")).px(56.0).prio(34);
     let wireless = Col::new("wireless", t("Wireless")).px(22.0).icon(icons::WIFI_HIGH).prio(20).unsorted();
     let equipped = Col::new("equipped", t("Equipped")).px(22.0).icon(icons::CHECK_SQUARE).prio(20).unsorted();
     let mut v = vec![Col::name(t("Name"))];
@@ -84,6 +84,7 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
             wireless,
             cost.px(64.0),
             Col::new("ranges", t("Ranges")).px(130.0).mono().prio(8).unsorted(),
+            source,
         ]),
         "vehicles" => v.extend([
             // Mods, sensors and other gear in a vehicle have ratings.
@@ -351,7 +352,7 @@ impl Ctx<'_> {
                     }
                 }
                 "source" => match SourceRef::of(el) {
-                    Some(r) => Cell::text(format!("{} {}", r.book, r.page)).tone(Tone::Muted).tip(r.to_string()),
+                    Some(r) => Cell::text(format!("{} {}", r.book, r.page)).tone(Tone::Muted).edit(table::Edit::Book { src: r, find: crate::knowledge_ui::Find::item(el) }),
                     None => Cell::default(),
                 },
                 "qty" => {
@@ -492,7 +493,6 @@ impl Ctx<'_> {
                 actions.push(Action::new("sell", icons::COINS, lang.tr("Sell…")).menu_only());
                 let mut more = moves;
                 more.push(("delete".into(), lang.tr("Remove without refund")));
-                more.push(("source".into(), lang.tr("Open the sourcebook at this page")));
                 actions.push(Action::new("more", icons::DOTS_THREE, lang.tr("More")).menu(more));
             } else {
                 actions.push(Action::new("remove", icons::TRASH, lang.tr("Remove…")).menu_only());
@@ -681,11 +681,6 @@ impl CharacterView {
                         let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();
                         self.confirm_remove = Some((String::new(), k, name));
                     }
-                    ("more", Some(c)) if c == "source" => {
-                        if let Some(r) = edit::find(&self.doc, &k).and_then(SourceRef::of) {
-                            pdf_ui::open(pdfs, &r, status);
-                        }
-                    }
                     _ => {}
                 },
                 Event::AddInto(_) if sec.container == "drugs" => self.drug_builder.open = true,
@@ -697,6 +692,7 @@ impl CharacterView {
                     out.buy = Some((tag.to_owned(), loc));
                 }
                 Event::Undo(k) => out.changed |= self.ws_undo_added(sec, &k, status),
+                Event::Source(r) => pdf_ui::open(pdfs, &r, status),
                 Event::Drop(from, onto) => {
                     let Some(to) = drop_dest(&onto, sec.container) else { continue };
                     if from.table == table_id(page) {

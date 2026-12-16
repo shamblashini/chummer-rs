@@ -126,7 +126,7 @@ impl WsItemEditor {
         });
         }
         let _ = &ws;
-        self.facts(ui, ch, lang, pdfs, status, guid, &e, &label, &tag, included, inline, &mut res);
+        self.facts(ui, ch, lang, guid, &e, &label, &tag, included, inline, &mut res);
         if inline && ui.available_width() >= 640.0 {
             // Columns: what can be changed, the values, then the table
             // panels and notes.
@@ -178,7 +178,7 @@ impl WsItemEditor {
     /// Kind, category and grade; the item it is in; included with it; and,
     /// inline, its book.
     #[allow(clippy::too_many_arguments)]
-    fn facts(&mut self, ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, guid: &str, e: &chummer_core::xml::Element, label: &str, tag: &str, included: bool, inline: bool, res: &mut EditorResult) {
+    fn facts(&mut self, ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, guid: &str, e: &chummer_core::xml::Element, label: &str, tag: &str, included: bool, inline: bool, res: &mut EditorResult) {
         let ws = theme::ws(ui);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -199,11 +199,6 @@ impl WsItemEditor {
                 }
                 if included {
                     ui.label(RichText::new(lang.tr("Included with its parent item.")).size(11.5).color(ws.muted));
-                }
-                if let Some(r) = SourceRef::of(e) {
-                    if let Some(r) = crate::knowledge_ui::book_button(ui, pdfs, lang, &r, &crate::knowledge_ui::Find::item(e), 22.0) {
-                        pdf_ui::open(pdfs, &r, status);
-                    }
                 }
             }
         });

@@ -80,6 +80,8 @@ struct Row {
     /// The kind's own columns (damage, armor, handling…).
     extra: Vec<String>,
     source: Option<SourceRef>,
+    /// Its entry in the knowledge base (the source link).
+    find: crate::knowledge_ui::Find,
     /// Why it cannot be added now.
     why: Vec<String>,
     /// Availability above the creation limit.
@@ -678,7 +680,7 @@ impl CharacterView {
                 let owned = owned_line(owned.get(&r.id().to_lowercase()).or_else(|| owned.get(&r.name().to_lowercase())), lang);
                 let sub = if several { [kind_label.clone(), shown_category].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { shown_category };
                 let extra = cols.iter().map(|f| r.get(f)).collect();
-                out.list.push(Row { slot: si, index: i, name, sub, rating, ess, avail, cost, extra, source: SourceRef::of(r.el()), why, over: is_over, rank, owned, fits });
+                out.list.push(Row { slot: si, index: i, name, sub, rating, ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits });
             }
         }
         out.list.sort_by_key(|r| r.rank);
@@ -1526,7 +1528,7 @@ impl CharacterView {
                 let over = r.over || r.avail.as_ref().is_some_and(|a| a.legality == Legality::Forbidden);
                 set("avail", r.avail.as_ref().map_or_else(|| Cell::text("—").tone(Tone::Muted), |a| Cell::num(a.to_string(), Some(a.value as f64)).tone(if over { Tone::Warn } else { Tone::Normal })));
                 set("cost", r.cost.map_or_else(|| Cell::text("—").tone(Tone::Muted), |v| Cell::num(format::nuyen(v), Some(v))));
-                set("source", r.source.as_ref().map_or_else(Cell::default, |s| Cell::text(format!("{} {}", s.book, s.page)).tone(Tone::Muted).tip(s.to_string())));
+                set("source", r.source.as_ref().map_or_else(Cell::default, |s| Cell::text(format!("{} {}", s.book, s.page)).tone(Tone::Muted).edit(table::Edit::Book { src: s.clone(), find: r.find.clone() })));
                 for (k, v) in r.extra.iter().enumerate() {
                     if let Some(i) = cols.iter().position(|c| c.key == EXTRA_KEYS.get(k).copied().unwrap_or("")) {
                         cells[i - 1] = Cell::num(v.clone(), first_num(v));
@@ -1591,7 +1593,7 @@ impl CharacterView {
             }
             cols.push(Col::new("avail", lang.tr("Avail")).px(40.0).num().prio(60));
             cols.push(Col::new("cost", lang.tr("Cost")).px(72.0).num().prio(90));
-            cols.push(Col::new("source", lang.tr("Source")).px(60.0).prio(5));
+            cols.push(Col::new("source", lang.tr("Source")).px(60.0).prio(55));
             cols.push(Col::actions(26.0));
             (cols, ("ws_catalog", c.page.0 as u8, c.page.1, first))
         };
@@ -1623,13 +1625,13 @@ impl CharacterView {
         let mut strip_add = false;
         let card_h = c.card_h;
         let cx = self.ws_catalog_card_ctx(engine);
-        let t = table::Table::new(salt, &cols).height(height).row_height(row_h).flat().empty(empty).detail_height(card_h).draggable();
+        let t = table::Table::new(salt, &cols).height(height).row_height(row_h).flat().empty(empty).detail_height(card_h).draggable().books(pdfs);
         let events = {
             let sheet = &self.sheet;
             let c = self.ws_gear.catalog.as_mut()?;
             let ev = t.show(ui, &rows, &states, lang, |ui, _| {
                 if let Some(cx) = &cx {
-                    strip_add |= purchase_card(ui, c, cx, sheet, lang, pdfs, status);
+                    strip_add |= purchase_card(ui, c, cx, sheet, lang);
                 }
             });
             if (c.card_h - card_h).abs() > 0.5 {
@@ -1664,6 +1666,7 @@ impl CharacterView {
                     }
                 }
                 Event::AddInto(_) => c.clear_filters(),
+                Event::Source(r) => pdf_ui::open(pdfs, &r, status),
                 _ => {}
             }
         }
@@ -2084,7 +2087,7 @@ fn sort_options(options: &mut [String], owned: &[String]) {
 /// options), what it costs and changes, what stands in the way, and
 /// Add. Returns whether Add was clicked.
 #[allow(clippy::too_many_arguments)]
-fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
+fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet, lang: &Language) -> bool {
     let ws = theme::ws(ui);
     let Some((slot_i, index)) = c.selected else { return false };
     let Some(slot) = c.slots.get(slot_i) else { return false };
@@ -2358,11 +2361,6 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         let resp = ui.add_enabled_ui(!full, |ui| widgets::icon_button(ui, icons::SCALES, 28.0)).inner;
         if resp.on_hover_text(lang.tr("Add to comparison")).on_disabled_hover_text(lang.tr_fmt("Up to {0} records", &[&COMPARE_MAX])).clicked() {
             to_compare = true;
-        }
-        if let Some(src) = SourceRef::of(r.el()) {
-            if let Some(src) = crate::knowledge_ui::book_button(ui, pdfs, lang, &src, &crate::knowledge_ui::Find::record("", &r.id(), &r.name()), 26.0) {
-                pdf_ui::open(pdfs, &src, status);
-            }
         }
     });
 

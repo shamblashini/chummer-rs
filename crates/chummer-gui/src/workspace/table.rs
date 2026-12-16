@@ -187,6 +187,9 @@ pub enum Edit {
     Rating { value: i32, min: i32, max: i32 },
     /// A quantity stepper on the hovered or selected row.
     Qty { value: f64, step: f64 },
+    /// The book and page, a link: the definition, else the PDF
+    /// ([`Table::books`]).
+    Book { src: chummer_core::sources::SourceRef, find: crate::knowledge_ui::Find },
     /// An icon toggle (wireless, equipped), always shown.
     Toggle { on: bool, on_icon: &'static str, off_icon: &'static str, tip: String },
     /// A fill bar with "cur/max" and a label (ammunition).
@@ -393,6 +396,8 @@ pub enum Event {
     Rename(String, String),
     /// A dragged row dropped on row `.1` (a valid target).
     Drop(DragRow, String),
+    /// A book cell asks for its PDF at the page.
+    Source(chummer_core::sources::SourceRef),
 }
 
 /// The footer: the left text (count, "Essence left 2.35"), sums of the
@@ -764,6 +769,8 @@ pub struct Table<'a> {
     detail_fit: bool,
     drag: bool,
     row_menu: bool,
+    /// The linked PDFs, for book cells ([`Edit::Book`]).
+    books: Option<&'a chummer_core::sources::SourcebookLibrary>,
 }
 
 /// A row of the flattened tree with what drawing needs.
@@ -777,7 +784,7 @@ struct Line<'n> {
 
 impl<'a> Table<'a> {
     pub fn new(salt: impl std::hash::Hash, cols: &'a [Col]) -> Table<'a> {
-        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, detail_fit: false, drag: false, row_menu: false }
+        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, detail_fit: false, drag: false, row_menu: false, books: None }
     }
 
     /// The whole table's height (header, rows and footer).
@@ -833,6 +840,12 @@ impl<'a> Table<'a> {
             return self.detail_h;
         }
         ctx.data(|d| d.get_temp::<f32>(self.id.with(("detail_h", key)))).unwrap_or(self.detail_h)
+    }
+
+    /// Book cells open the definition or the PDF ([`Event::Source`]).
+    pub fn books(mut self, pdfs: &'a chummer_core::sources::SourcebookLibrary) -> Self {
+        self.books = Some(pdfs);
+        self
     }
 
     /// Item rows can be dragged ([`DragRow`]).
@@ -1105,11 +1118,12 @@ impl<'a> Table<'a> {
                                                 }
                                             }
                                         } else if let Some(cell) = cell {
-                                            if let Some(e) = edit_cell(ui, &ws, inner, c, cell, hovered || selected, v.dim.is_some(), lang) {
+                                            if let Some(e) = edit_cell(ui, &ws, inner, c, cell, hovered || selected, v.dim.is_some(), self.books, lang) {
                                                 events.push(match e {
                                                     CellOut::Rating(r) => Event::SetRating(key.to_owned(), r),
                                                     CellOut::Qty(q) => Event::SetQty(key.to_owned(), q),
                                                     CellOut::Toggle(on) => Event::Toggle(key.to_owned(), c.key, on),
+                                                    CellOut::Book(r) => Event::Source(r),
                                                 });
                                             }
                                         }
@@ -1646,14 +1660,21 @@ enum CellOut {
     Rating(i32),
     Qty(f64),
     Toggle(bool),
+    Book(chummer_core::sources::SourceRef),
 }
 
 /// A value cell: text, or its editor (steppers when `live`, toggles and
 /// meters always).
 #[allow(clippy::too_many_arguments)]
-fn edit_cell(ui: &mut Ui, ws: &WsPalette, inner: Rect, c: &Col, cell: &Cell, live: bool, dim: bool, lang: &Language) -> Option<CellOut> {
+#[allow(clippy::too_many_arguments)]
+fn edit_cell(ui: &mut Ui, ws: &WsPalette, inner: Rect, c: &Col, cell: &Cell, live: bool, dim: bool, books: Option<&chummer_core::sources::SourcebookLibrary>, lang: &Language) -> Option<CellOut> {
     let color = if dim { ws.muted } else { cell.tone.color(ws) };
     match &cell.edit {
+        Some(Edit::Book { src, find }) if books.is_some() => {
+            let pdfs = books?;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            crate::knowledge_ui::book_link(&mut child, pdfs, lang, &cell.text, src, find).map(CellOut::Book)
+        }
         Some(Edit::Rating { value, min, max }) if live && max > min => {
             let mut v = *value;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(stepper_rect(inner, c.align)));
