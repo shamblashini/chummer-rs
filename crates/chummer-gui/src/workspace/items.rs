@@ -66,6 +66,9 @@ pub struct GearState {
     /// The kind last chosen for adding into an item, by the item's kind
     /// ("vehicle" → "weaponmount"), for this session.
     pub(super) into_kinds: std::collections::HashMap<String, &'static str>,
+    /// The item whose details are open under its row (the selected one;
+    /// a double click or its row button opens them).
+    pub(super) details: Option<String>,
 }
 
 /// A visit of an item page: from showing it until another page shows.
@@ -421,11 +424,12 @@ impl CharacterView {
         // The selected item's details, in a row under it (the side panel
         // is not needed on these pages).
         let selected = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::root_container(&self.doc, g) == Some(sec.container));
-        let shown_rows: std::borrow::Cow<'_, [Row]> = match &selected {
+        let opened = selected.clone().filter(|g| self.ws_gear.details.as_deref() == Some(g.as_str()));
+        let shown_rows: std::borrow::Cow<'_, [Row]> = match &opened {
             Some(g) => {
                 let mut v = (*rows).clone();
-                // A row just selected opens, showing its details; its caret
-                // folds them away again.
+                // A row whose details just opened unfolds to show them; its
+                // caret folds them away again.
                 let shown_for = id.with("details_for");
                 if ui.ctx().data(|d| d.get_temp::<String>(shown_for)).as_deref() != Some(g.as_str()) {
                     ui.ctx().data_mut(|d| d.insert_temp(shown_for, g.clone()));
@@ -469,12 +473,17 @@ impl CharacterView {
             drop(states);
             self.ws_gear.drops = drops;
         }
-        // Esc closes the details (when no text box has the keys).
+        // Esc closes the details, then drops the selection (when no
+        // text box has the keys).
         if selected.is_some() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close_details = true;
         }
         if close_details {
-            self.item_editor = None;
+            if opened.is_some() {
+                self.ws_gear.details = None;
+            } else {
+                self.item_editor = None;
+            }
         }
         let open_now = ui.ctx().is_popup_open();
         ui.ctx().data_mut(|d| d.insert_temp(popup_prev, open_now));

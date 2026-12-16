@@ -3,9 +3,10 @@
 
 use super::*;
 
-/// A drone on the Vehicles page: its details under its row (custom name,
-/// cost, mod slots, its monitors), the side panel hidden; a custom name
-/// typed there; Esc closes them. Then a ware item, and the light theme.
+/// A drone on the Vehicles page: a click selects it, Enter (or a double
+/// click) opens its details under its row (custom name, cost, mod slots,
+/// its monitors), the side panel hidden; a custom name typed there; Esc
+/// closes them, a second Esc drops the selection. Then a ware item, and the light theme.
 #[test]
 fn item_details_under_the_row() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -18,6 +19,9 @@ fn item_details_under_the_row() {
     h.click_at(inventory_row(&h, "Ford Americar (Sedan)").center());
     h.frames(4);
     assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
+    assert!(h.find_text("Mod Slots").is_none(), "a click only selects: {:?}", h.on_screen());
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(4);
     assert!(h.find_text("Custom name").is_some() && h.find_text("Mod Slots").is_some(), "the details under the row: {:?}", h.on_screen());
     assert!(h.find_text("Karma Summary").is_none(), "no side panel: {:?}", h.on_screen());
     // Under the row: below it, inside the inventory.
@@ -45,14 +49,18 @@ fn item_details_under_the_row() {
     h.frames(3);
     let name = h.app.views[i].ch().items("vehicles", "vehicle").iter().find(|v| v.get("guid") == car).map(|v| v.get("vehiclename")).unwrap_or_default();
     assert_eq!(name, "Old Faithful");
-    // Esc closes them (the row now shows its custom name).
+    // Esc closes them (the row now shows its custom name), then drops
+    // the selection.
     let row = h.find_where(|t| t.contains("Old Faithful")).unwrap_or_else(|| panic!("the renamed row: {:?}", h.on_screen()));
     h.click_at(row.center());
     h.frames(2);
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(3);
-    assert!(h.app.views[i].item_editor_guid().is_none(), "Esc closed the details");
-    assert!(h.find_text("Mod Slots").is_none());
+    assert!(h.find_text("Mod Slots").is_none(), "Esc closed the details");
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(3);
+    assert!(h.app.views[i].item_editor_guid().is_none(), "a second Esc drops the selection");
     // The side panel comes back with its button (and stays on these pages).
     h.app.ws.inspector_items = Some(true);
     h.frames(3);
@@ -63,7 +71,7 @@ fn item_details_under_the_row() {
     h.app.views[i].ws_go(Section::Page(Tab::Cyberware));
     h.frames(3);
     let ware = h.app.views[i].ch().items("cyberwares", "cyberware").first().map(|c| c.get("guid")).expect("Munin has ware");
-    h.app.views[i].ws_select_item((Tab::Cyberware, 0), &ware);
+    h.app.views[i].ws_open_details(&ware);
     h.frames(4);
     assert!(h.find_text("Cost").is_some() && h.find_text("Essence").is_some(), "{:?}", h.on_screen());
     h.shot("light-item-details-ware");

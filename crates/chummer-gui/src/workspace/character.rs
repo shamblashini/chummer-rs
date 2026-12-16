@@ -516,7 +516,7 @@ impl CharacterView {
         if section == Section::Page(Tab::Relationships) {
             self.relationships.show_contact(guid);
         } else if chummer_core::items::edit::find(&self.doc, guid).is_some_and(chummer_core::items::edit::is_item) {
-            self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor));
+            self.ws_open_details(guid);
         }
     }
 }

@@ -1549,10 +1549,8 @@ fn paint_row_back(ui: &Ui, ws: &WsPalette, full: Rect, kind: Kind, selected: boo
     let p = ui.painter();
     let fill = if selected {
         Some(ws.selection)
-    } else if kind == Kind::Group {
+    } else if kind == Kind::Group || kind == Kind::Detail {
         Some(ws.ground)
-    } else if kind == Kind::Detail {
-        Some(ws.selection)
     } else if added {
         Some(teal_wash(ws))
     } else if hovered && kind == Kind::Item {
@@ -1563,13 +1561,13 @@ fn paint_row_back(ui: &Ui, ws: &WsPalette, full: Rect, kind: Kind, selected: boo
     if let Some(f) = fill {
         p.rect_filled(full, CornerRadius::ZERO, f);
     }
-    if kind == Kind::Group {
+    if kind == Kind::Group || kind == Kind::Detail {
         p.rect_filled(Rect::from_min_size(full.min, egui::vec2(full.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         p.rect_filled(Rect::from_min_size(egui::pos2(full.left(), full.bottom() - 1.0), egui::vec2(full.width(), 1.0)), CornerRadius::ZERO, ws.divider);
     }
     let bar = if added {
         Some(ws.stun)
-    } else if selected || kind == Kind::Detail {
+    } else if selected {
         Some(ws.primary)
     } else {
         None
