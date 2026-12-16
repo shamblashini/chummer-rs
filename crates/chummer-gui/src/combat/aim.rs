@@ -53,11 +53,13 @@ pub(super) struct Aim {
     /// The barrier between, as the attacker says it is (none: as the map
     /// has it).
     pub material: Option<Material>,
+    /// Nothing in the way, whatever the map shows.
+    pub clear: bool,
 }
 
 impl Aim {
     pub fn new(attacker: ObjectId, weapon: String, kind: AimKind) -> Aim {
-        Aim { attacker, weapon, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new(), kind, called: "", maneuver: "", choke: Choke::Narrow, extra: Vec::new(), material: None }
+        Aim { attacker, weapon, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new(), kind, called: "", maneuver: "", choke: Choke::Narrow, extra: Vec::new(), material: None, clear: false }
     }
 }
 
@@ -312,6 +314,30 @@ impl CombatUi {
                             aim.auto_blind = false;
                         }
                         toggle(ui, &mut aim.opts.from_moving_vehicle, &lang.tr("Moving vehicle"), &lang.tr("Firing from a moving vehicle: −2"));
+                        // What is in the way, when the map has it wrong.
+                        let cur = if aim.clear { lang.tr("Nothing in the way") } else { aim.material.map_or(lang.tr("Walls as drawn"), |m| lang.tr(m.short())) };
+                        ui.menu_button(RichText::new(cur).size(12.0).color(if aim.clear || aim.material.is_some() { ws.accent } else { ws.text }), |ui| {
+                            if ui.selectable_label(!aim.clear && aim.material.is_none(), lang.tr("Walls as drawn")).clicked() {
+                                aim.clear = false;
+                                aim.material = None;
+                                ui.close();
+                            }
+                            if ui.selectable_label(aim.clear, lang.tr("Nothing in the way")).clicked() {
+                                aim.clear = true;
+                                aim.material = None;
+                                ui.close();
+                            }
+                            for m in Material::ALL {
+                                let (st, ar) = m.rating();
+                                if ui.selectable_label(aim.material == Some(m), format!("{}  {st}/{ar}", lang.tr(m.label()))).clicked() {
+                                    aim.clear = false;
+                                    aim.material = Some(m);
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(lang.tr("What a shot through the wall between meets (SR5 p. 197)"));
                     }
                     toggle(ui, &mut aim.opts.off_hand, &lang.tr("Off hand"), &lang.tr("−2 dice"));
                     if !throw && aim.mode != Some(Mode::Suppressive) && !aim.extra.is_empty() {
@@ -339,7 +365,7 @@ impl CombatUi {
         let tc = cx.cam.to_screen(cx.view, t.at());
         let ram = aim.kind == AimKind::Ram;
         let melee = ram || w.is_some_and(plan::is_melee);
-        let hit = crate::canvas::tactical::barrier_hit(cx.scene, a.at(), t.at());
+        let hit = crate::canvas::tactical::barrier_hit(cx.scene, a.at(), t.at()).filter(|_| !aim.clear);
         let material = hit.map(|(_, m)| aim.material.unwrap_or(m));
         // A target out of sight: blind fire, unless set by hand.
         let unseen = material.is_some_and(|m| !m.transparent());
@@ -456,6 +482,10 @@ impl CombatUi {
         }
         let mut targets: Vec<ObjectId> = aim.extra.clone();
         if !targets.contains(&t.o.id) {
+            if let Some(sp) = spread.filter(|sp| aim.extra.first().and_then(|f| tok(cx.scene, *f)).is_some_and(|f| dist(f.at(), t.at()) > sp.metres)) {
+                self.say(out, lang.tr_fmt("Not within the spread ({0})", &[&metres(sp.metres)]), true);
+                return false;
+            }
             targets.push(t.o.id);
         }
         targets.truncate(most.max(1));
@@ -481,7 +511,7 @@ impl CombatUi {
             }
             taken.push(e.id);
             // The wall between this one and the shooter.
-            let bh = crate::canvas::tactical::barrier_hit(cx.scene, a.at(), u.at());
+            let bh = crate::canvas::tactical::barrier_hit(cx.scene, a.at(), u.at()).filter(|_| !aim.clear);
             e.attack.barrier = bh.map(|(_, m)| if u.o.id == t.o.id { aim.material.unwrap_or(m) } else { m });
             e.attack.hidden = e.attack.barrier.is_some_and(|m| !m.transparent());
             if n > 1 {

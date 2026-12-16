@@ -1359,5 +1359,43 @@ fn battle_combat_exchange_and_rigger_console() {
     if zone.attack_roll.hits().unwrap_or(0) > 0 && standing {
         assert!(s.combat.iter().any(|e| e.attack.group == zone.id && e.target.token == toks[1].id), "the target in the zone tests");
     }
+    // A zone with hits: the target in it gets its Reaction + Edge card.
+    {
+        use chummer_core::combat::exchange::{Attack, AttackKind, Exchange, Party};
+        let gm = h.app.gm.as_mut().unwrap();
+        let s = gm.battle_scene_mut();
+        s.combat.clear();
+        let a = s.objects.iter().find(|o| o.id == toks[0].id).unwrap().clone();
+        for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
+            if let Kind::Token { state, .. } = &mut o.kind {
+                state.prone = false;
+                state.cover = Default::default();
+            }
+        }
+        let t = s.objects.iter().find(|o| o.id == toks[1].id).unwrap().clone();
+        let now = chummer_core::campaign::now_ms();
+        let roll = chummer_core::dice::RollRecord { at: now, label: "zone".into(), pool: 3, dice: vec![5, 5, 6], ..Default::default() };
+        s.combat.push(Exchange {
+            id: 99,
+            attacker: Party { token: a.id, name: "Munin".into(), ..Default::default() },
+            target: Party { token: a.id, name: "Munin".into(), ..Default::default() },
+            attack: Attack { kind: AttackKind::Suppress, weapon_name: "Ares Alpha".into(), origin: Some([a.x, a.y]), at: Some([t.x + 6.0, t.y]), ..Default::default() },
+            attack_roll: chummer_core::combat::Step { roll: Some(roll), ..Default::default() },
+            dv: chummer_core::combat::Formula::new().with(chummer_core::combat::Term::base("Ares Alpha", 11)),
+            stage: Stage::Done,
+            at: now,
+            ..Default::default()
+        });
+    }
+    h.frames(4);
+    let test = battle(&h).combat.iter().find(|e| e.attack.group == 99 && e.target.token == toks[1].id).cloned().expect("the target in the zone tests");
+    assert_eq!(test.stage, Stage::Defense);
+    assert!(h.find_where(|t| t.contains("Suppressed")).is_some(), "the zone is drawn: {:?}", h.on_screen());
     h.shot("dark-battle-combat-suppression");
+    // Soma's card is the upper one.
+    let button = h.texts.iter().filter(|(t, _)| t == "Test").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Test");
+    h.click_at(button.center());
+    h.frames(3);
+    let test = battle(&h).combat.iter().find(|e| e.id == test.id).cloned().unwrap();
+    assert!(test.defense.roll.is_some() && matches!(test.stage, Stage::Soak | Stage::Done), "{test:?}");
 }

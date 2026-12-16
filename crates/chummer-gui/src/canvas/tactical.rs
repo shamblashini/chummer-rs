@@ -845,7 +845,21 @@ pub fn barrier_hit(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], b:
             _ => {}
         }
     }
-    best.map(|(_, p, m)| (p, m))
+    // Through a door or a window in it: that is what the shot meets.
+    best.map(|(_, p, m)| {
+        let m = scene
+            .objects
+            .iter()
+            .find_map(|o| match &o.kind {
+                Kind::Opening { kind } if ((o.x - p[0]).powi(2) + (o.y - p[1]).powi(2)).sqrt() <= o.w / 2.0 + 0.2 => Some(match kind {
+                    chummer_core::campaign::scene::OpeningKind::Window => Material::Fragile,
+                    chummer_core::campaign::scene::OpeningKind::Door => Material::Cheap,
+                }),
+                _ => None,
+            })
+            .unwrap_or(m);
+        (p, m)
+    })
 }
 
 /// A token's move as it is dragged: a ghost where it was, the path

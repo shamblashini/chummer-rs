@@ -579,11 +579,15 @@ fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, 
             let (turn, offense) = (cx.scene.turn, e.attack.maneuver == "fulloffense");
             let grapple = e.attack.maneuver == "subdue" && hits > 0;
             let target = e.target.token;
+            // A split action's aim and marks hold for all its attacks.
+            let last = e.attack.split <= 1 || e.attack.split_at + 1 >= e.attack.split;
             out.cmds.extend(set_state(cx.scene, a.o.id, |s| {
                 s.recoil += rounds;
-                s.aims = 0;
+                if last {
+                    s.aims = 0;
+                    s.used_action(turn);
+                }
                 s.acted();
-                s.used_action(turn);
                 if !ready.is_empty() {
                     s.ready = ready;
                 }

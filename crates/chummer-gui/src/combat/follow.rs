@@ -51,7 +51,7 @@ pub(super) fn zones(scene: &Scene) -> Vec<Zone<'_>> {
         .combat
         .iter()
         .filter(|e| e.attack.kind == AttackKind::Suppress && e.attack.group == 0 && e.stage == Stage::Done)
-        .filter(|e| if scene.tracker.round > 0 { e.round == scene.tracker.round } else { now - e.at < 180_000 })
+        .filter(|e| if scene.tracker.round > 0 { e.round == scene.tracker.round } else { now - rolled_at(e) < 180_000 })
         .filter_map(|e| {
             let (from, to) = (e.attack.origin?, e.attack.at?);
             let s = tok(scene, e.attacker.token)?;
@@ -78,12 +78,12 @@ impl CombatUi {
         let mut new: Vec<Exchange> = Vec::new();
         for lead in &cx.scene.combat {
             let mine = gm || cx.scene.get(lead.attacker.token).is_some_and(|o| controls(cx.who, o));
-            if !mine || now - lead.at > 600_000 {
+            if !mine || now - rolled_at(lead) > 600_000 {
                 continue;
             }
             match lead.attack.kind {
                 // A grenade landed: everyone in its blast resists (SR5 p. 182).
-                AttackKind::Throw if lead.stage == Stage::Done && now - lead.at < 120_000 => {
+                AttackKind::Throw if lead.stage == Stage::Done && now - rolled_at(lead) < 120_000 => {
                     let (Some(at), Some(b)) = (lead.attack.at, &lead.attack.blast) else { continue };
                     let (_, physical, element) = chummer_core::combat::plan::parse_damage(&format!("{}{}", b.dv, b.kind));
                     for u in cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)) {
@@ -273,10 +273,10 @@ impl CombatUi {
             p.text(mid, egui::Align2::CENTER_CENTER, cx.lang.tr_fmt("Suppressed \u{2212}{0}", &[&z.hits]), font.clone(), ws.warning);
         }
         let now = chummer_core::campaign::now_ms();
-        for e in cx.scene.combat.iter().filter(|e| e.attack.kind == AttackKind::Throw && e.stage == Stage::Done && now - e.at < 30_000) {
+        for e in cx.scene.combat.iter().filter(|e| e.attack.kind == AttackKind::Throw && e.stage == Stage::Done && now - rolled_at(e) < 30_000) {
             let (Some(at), Some(b)) = (e.attack.at, &e.attack.blast) else { continue };
             let c = cx.cam.to_screen(cx.view, at);
-            let fade = 1.0 - ((now - e.at) as f32 / 30_000.0).clamp(0.0, 1.0);
+            let fade = 1.0 - ((now - rolled_at(e)) as f32 / 30_000.0).clamp(0.0, 1.0);
             p.circle(c, cx.cam.len(b.reach()), ws.error.gamma_multiply(0.10 * fade), Stroke::new(1.5_f32, ws.error.gamma_multiply(0.8 * fade)));
             p.text(c, egui::Align2::CENTER_CENTER, &b.name, font.clone(), ws.error.gamma_multiply(fade));
         }
@@ -296,6 +296,11 @@ impl CombatUi {
             p.galley(r.min + Vec2::new(4.0, 1.0), g, ws.warning);
         }
     }
+}
+
+/// When an exchange's attack was rolled (else when it began).
+fn rolled_at(e: &Exchange) -> i64 {
+    e.attack_roll.roll.as_ref().map_or(e.at, |r| r.at)
 }
 
 /// The distance from `p` to the segment `a`–`b`.

@@ -803,7 +803,9 @@ impl GmScreen {
     /// marked.
     fn combat_initiative(&mut self, scene: &Scene) -> Vec<SceneCmd> {
         let mut out = Vec::new();
+        let mut charged: Vec<u64> = Vec::new();
         for e in scene.combat.iter().filter(|e| !e.init_applied && e.defense.roll.is_some()) {
+            charged.push(e.id);
             let cost = chummer_core::combat::plan::Choice::from_key(&e.defense.choice).initiative();
             if cost > 0 {
                 let member = e.target.member.as_ref().and_then(|m| m.parse::<chummer_core::campaign::MemberId>().ok());
@@ -869,6 +871,8 @@ impl GmScreen {
             }
             let mut x = e.clone();
             x.gm_done = true;
+            // The same frame's defense cost stays charged (not twice).
+            x.init_applied |= charged.contains(&e.id);
             out.push(SceneCmd::PutExchange(Box::new(x)));
         }
         if chase != scene.chase {
