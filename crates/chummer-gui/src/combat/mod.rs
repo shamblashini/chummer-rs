@@ -50,6 +50,8 @@ pub enum Effect {
     Reload { member: String, weapon: String },
     /// A roll for the table's roll log: who, the roll.
     Roll { who: String, member: Option<String>, rec: RollRecord },
+    /// One of a thrown weapon used up (a grenade).
+    UseUp { member: String, weapon: String },
     /// A vehicle's rigging field (its control mode, slaved).
     SetVehicleField { member: String, vehicle: String, field: &'static str, value: String },
 }
@@ -58,7 +60,7 @@ impl Effect {
     /// The member whose character it changes (none for a roll).
     pub fn member(&self) -> Option<&str> {
         match self {
-            Effect::Fire { member, .. } | Effect::Damage { member, .. } | Effect::SpendEdge { member } | Effect::Reload { member, .. } | Effect::SetVehicleField { member, .. } => Some(member),
+            Effect::Fire { member, .. } | Effect::Damage { member, .. } | Effect::SpendEdge { member } | Effect::Reload { member, .. } | Effect::UseUp { member, .. } | Effect::SetVehicleField { member, .. } => Some(member),
             Effect::Roll { .. } => None,
         }
     }
@@ -121,12 +123,14 @@ pub struct CombatUi {
     pub form: (String, i32, chummer_core::combat::Applies),
     /// What the follow-ups watch ([`follow`]).
     watch: follow::Watch,
+    /// The metres the token ramming moved this turn (the aim bar's default).
+    ram_moved: f32,
 }
 
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default() }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default(), ram_moved: 0.0 }
     }
 }
 
@@ -656,6 +660,14 @@ pub fn apply_to(doc: &mut crate::doc::Doc, sheet: &Sheet, e: &Effect, status: &m
                 return;
             }
             doc.run(Command::Reload { weapon: weapon.clone(), ammo, count }, status);
+        }
+        Effect::UseUp { weapon, .. } => {
+            let qty = chummer_core::play::find(&doc.ch().doc, weapon).and_then(|w| w.get_f64("qty")).unwrap_or(1.0);
+            if qty > 1.0 {
+                doc.run(Command::SetItemQuantity { guid: weapon.clone(), qty: qty - 1.0 }, status);
+            } else {
+                doc.run(Command::RemoveItem { container: "weapons".into(), guid: weapon.clone() }, status);
+            }
         }
         Effect::SetVehicleField { vehicle, field, value, .. } => {
             doc.run(Command::SetItemText { guid: vehicle.clone(), field: (*field).to_owned(), value: value.clone() }, status);

@@ -992,8 +992,9 @@ impl GmScreen {
             });
             let mut drop = None;
             for (k, leg) in c.legs.iter_mut().enumerate() {
+                let text = format!("{} \u{2192} {}", name(leg.pursuer).unwrap_or_default(), name(leg.target).unwrap_or_default());
+                ui.add(egui::Label::new(egui::RichText::new(&text).size(12.0).color(ws.text)).truncate()).on_hover_text(&text);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} \u{2192} {}", name(leg.pursuer).unwrap_or_default(), name(leg.target).unwrap_or_default())).size(12.0).color(ws.text));
                     crate::combo::Combo::from_id_salt(("battle_chase_range", k)).selected_text(lang.tr(range_label(leg.range))).width(90.0).show_ui(ui, |ui| {
                         for r in 0..=4u8 {
                             if crate::combo::selectable_label(ui, leg.range == r, lang.tr(range_label(r))).clicked() {
@@ -1017,9 +1018,10 @@ impl GmScreen {
             let id = egui::Id::new(("battle_chase_new", s.id));
             let (mut p, mut t): (u64, u64) = ui.data(|d| d.get_temp(id).unwrap_or_default());
             ui.horizontal(|ui| {
+                let w = ((ui.available_width() - 40.0) / 2.0).clamp(60.0, 140.0);
                 for (salt, v, hint) in [("p", &mut p, "Pursuer"), ("t", &mut t, "Chases")] {
                     let cur = vehicles.iter().find(|(o, _)| o.0 == *v).map_or(lang.tr(hint), |(_, n)| n.clone());
-                    crate::combo::Combo::from_id_salt(("battle_chase_pick", salt)).selected_text(cur).width(110.0).show_ui(ui, |ui| {
+                    crate::combo::Combo::from_id_salt(("battle_chase_pick", salt)).selected_text(cur).width(w).show_ui(ui, |ui| {
                         for (o, n) in &vehicles {
                             if crate::combo::selectable_label(ui, o.0 == *v, n).clicked() {
                                 *v = o.0;
@@ -1028,7 +1030,7 @@ impl GmScreen {
                     });
                 }
                 let ok = p != 0 && t != 0 && p != t && !c.legs.iter().any(|l| l.pursuer.0 == p && l.target.0 == t);
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 22.0)).inner.clicked() {
+                if ui.add_enabled_ui(ok, |ui| widgets::icon_button(ui, icons::PLUS, 22.0)).inner.on_hover_text(lang.tr("Add this pursuer to the chase")).clicked() {
                     c.legs.push(Leg { pursuer: ObjectId(p), target: ObjectId(t), range: 1 });
                 }
             });

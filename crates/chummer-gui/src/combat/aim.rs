@@ -55,11 +55,13 @@ pub(super) struct Aim {
     pub material: Option<Material>,
     /// Nothing in the way, whatever the map shows.
     pub clear: bool,
+    /// A ram's speed set by hand, metres a combat turn (none: as moved).
+    pub speed: Option<f32>,
 }
 
 impl Aim {
     pub fn new(attacker: ObjectId, weapon: String, kind: AimKind) -> Aim {
-        Aim { attacker, weapon, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new(), kind, called: "", maneuver: "", choke: Choke::Narrow, extra: Vec::new(), material: None, clear: false }
+        Aim { attacker, weapon, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new(), kind, called: "", maneuver: "", choke: Choke::Narrow, extra: Vec::new(), material: None, clear: false, speed: None }
     }
 }
 
@@ -118,6 +120,7 @@ impl CombatUi {
         let ram = aim.kind == AimKind::Ram;
         let melee = ram || w.is_some_and(plan::is_melee);
         let st = w.map(|w| chummer_core::items::weapon::stats(ch, sheet, w));
+        self.ram_moved = speed_of(cx.scene, &a) as f32;
         let shotgun = w.is_some_and(|w| tactics::is_shotgun(&w.get("category")));
         let p = ui.painter_at(cx.view);
         let c = cx.cam.to_screen(cx.view, a.at());
@@ -212,6 +215,12 @@ impl CombatUi {
                     ui.label(icons::icon(glyph, 15.0, ws.accent));
                     ui.label(RichText::new(title).font(widgets::bold(13.0)).color(ws.text));
                     if ram {
+                        // Its speed: as moved this turn, or set by hand (SR5 p. 203 table).
+                        let mut v = aim.speed.unwrap_or(self.ram_moved);
+                        ui.label(RichText::new(lang.tr("Speed")).size(11.5).color(ws.muted));
+                        if ui.add(egui::DragValue::new(&mut v).range(0.0..=2000.0).speed(1.0).suffix(" m/turn")).on_hover_text(lang.tr("Metres a combat turn: the ram's DV is Body ½, ×1, ×2, ×3, ×5 or ×10 by speed")).changed() {
+                            aim.speed = Some(v);
+                        }
                         ui.label(RichText::new(lang.tr("Click a token to drive into it")).size(12.0).color(ws.muted));
                     }
                     let Some(w) = w else {
@@ -380,7 +389,7 @@ impl CombatUi {
         }
         let plan = match (w, ram) {
             (_, true) => match a.vehicle {
-                Some(v) => plan::ram(ch, sheet, v, speed_of(cx.scene, a), a.running(cx.scene.turn), &cx.scene.mods),
+                Some(v) => plan::ram(ch, sheet, v, aim.speed.map_or(speed_of(cx.scene, a), f64::from), a.running(cx.scene.turn), &cx.scene.mods),
                 None => plan::AttackPlan { problems: vec![lang.tr("Only a vehicle can ram")], ..Default::default() },
             },
             (Some(w), false) => {
@@ -493,7 +502,7 @@ impl CombatUi {
             // The ram.
             let mut e = self.begin(cx, a, t, None, &plan, aim);
             e.attack.kind = AttackKind::Ram;
-            e.attack.speed = speed_of(cx.scene, a) as f32;
+            e.attack.speed = aim.speed.unwrap_or(speed_of(cx.scene, a) as f32);
             out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
             return true;
         };

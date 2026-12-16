@@ -57,7 +57,8 @@ impl CombatUi {
             return;
         };
         let lang = cx.lang;
-        let title = lang.tr_fmt("Rigger console: {0}", &[&ch.doc.get("name")]);
+        let who = [ch.doc.get("alias"), ch.doc.get("name"), tok(cx.scene, rigger).map(|t| t.name()).unwrap_or_default()].into_iter().find(|n| !n.trim().is_empty()).unwrap_or_else(|| lang.tr("Rigger"));
+        let title = lang.tr_fmt("Rigger console: {0}", &[&who]);
         let builder = egui::ViewportBuilder::default().with_title(format!("{title} — {}", chummer_brand::DISPLAY)).with_inner_size([560.0, 640.0]).with_min_inner_size([360.0, 260.0]);
         let mut close = false;
         let mut draw = |this: &mut CombatUi, ui: &mut egui::Ui| {
@@ -67,7 +68,7 @@ impl CombatUi {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.label(icons::icon(icons::ROBOT, 16.0, ws.accent));
-                ui.label(RichText::new(ch.doc.get("name")).font(widgets::bold(14.0)).color(ws.text));
+                ui.label(RichText::new(&who).font(widgets::bold(14.0)).color(ws.text));
                 let cr = if rig.control_rig > 0 { lang.tr_fmt("Control rig {0}", &[&rig.control_rig]) } else { lang.tr("No control rig") };
                 ui.label(RichText::new(cr).size(12.0).color(ws.muted));
                 if let Some(rcc) = &rig.rcc {

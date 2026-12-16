@@ -1289,7 +1289,7 @@ fn battle_combat_exchange_and_rigger_console() {
         let gm = gm.as_mut().unwrap();
         let d = gm.member_doc_mut(views, members[0].0).unwrap();
         let p = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
-        for name in ["Grenade: Fragmentation", "Ares Alpha"] {
+        for name in ["Grenade: Fragmentation", "Ares Alpha", "Defiance T-250"] {
             d.apply(Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: name.into() }, purchase: p.clone() }).unwrap();
         }
         // The rifle loaded.
@@ -1297,6 +1297,11 @@ fn battle_combat_exchange_and_rigger_console() {
         let rifle = d.ch().items("weapons", "weapon").into_iter().find(|w| w.get("name") == "Ares Alpha").unwrap().get("guid");
         let ammo = chummer_core::play::ammo::reloadable(d.ch(), None, &rifle).into_iter().next().map(|(g, _, _)| g);
         d.apply(Command::Reload { weapon: rifle, ammo, count: 42 }).unwrap();
+        let shotgun = d.ch().items("weapons", "weapon").into_iter().find(|w| w.get("name") == "Defiance T-250").unwrap().get("guid");
+        let ammo = chummer_core::play::ammo::reloadable(d.ch(), None, &shotgun).into_iter().next().map(|(g, _, _)| g);
+        if ammo.is_some() {
+            d.apply(Command::Reload { weapon: shotgun, ammo, count: 5 }).unwrap();
+        }
     }
     h.frames(3);
     // The grenade is aimed at a spot: its blast and the scatter it may take.
@@ -1329,6 +1334,11 @@ fn battle_combat_exchange_and_rigger_console() {
         }
     }
     h.shot("dark-battle-combat-blast");
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let d = gm.as_mut().unwrap().member_doc_mut(views, members[0].0).unwrap();
+        assert!(!d.ch().items("weapons", "weapon").iter().any(|w| w.get("name") == "Grenade: Fragmentation"), "the grenade was thrown");
+    }
     // Suppressive fire: a zone out to a spot past the target.
     // (The cards cleared off the tray, so the fan is in the open.)
     h.app.gm.as_mut().unwrap().battle_scene_mut().combat.clear();
@@ -1398,4 +1408,152 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frames(3);
     let test = battle(&h).combat.iter().find(|e| e.id == test.id).cloned().unwrap();
     assert!(test.defense.roll.is_some() && matches!(test.stage, Stage::Soak | Stage::Done), "{test:?}");
+    let drone = drone.unwrap().id;
+    let clear = |h: &mut Harness| {
+        h.app.gm.as_mut().unwrap().battle_scene_mut().combat.clear();
+        h.frames(2);
+    };
+    let at = |h: &Harness, id| {
+        let o = battle(h).objects.iter().find(|o| o.id == id).unwrap().clone();
+        cam.to_screen(view, [o.x, o.y])
+    };
+    // A shotgun's wide spread: Shift-click one, click the other; one roll for both.
+    clear(&mut h);
+    {
+        // The drone beside Soma, not on it.
+        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
+        let soma = s.objects.iter().find(|o| o.id == toks[1].id).map(|o| (o.x, o.y)).unwrap();
+        for o in s.objects.iter_mut().filter(|o| o.id == drone) {
+            o.x = soma.0;
+            o.y = soma.1 + 2.0;
+        }
+        for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
+            if let Kind::Token { state, .. } = &mut o.kind {
+                state.aboard = None;
+            }
+        }
+    }
+    h.frames(2);
+    h.click_at(at(&h, toks[0].id));
+    h.frames(3);
+    h.click_where("the wheel's Attack", |t| t == cross);
+    h.frames(3);
+    h.click_where("the shotgun", |t| t.contains("Defiance T-250"));
+    h.frames(2);
+    h.click_where("wide choke", |t| t == "Wide");
+    h.frames(2);
+    let st = at(&h, toks[1].id);
+    h.frame(vec![egui::Event::PointerMoved(st)]);
+    h.frames(1);
+    h.mods = Modifiers::SHIFT;
+    h.click_at(st);
+    h.mods = Modifiers::NONE;
+    h.frames(2);
+    assert!(h.find_where(|t| t == "Targets 1").is_some(), "Soma picked: {:?}", h.on_screen().iter().rev().take(60).collect::<Vec<_>>());
+    h.shot("dark-battle-combat-spread-aim");
+    h.click_at(at(&h, drone));
+    h.frames(3);
+    let shots: Vec<_> = battle(&h).combat.clone();
+    assert_eq!(shots.len(), 2, "two targets: {:?}", shots.iter().map(|e| (e.id, e.attack.group, e.target.name.clone(), e.attack.choke)).collect::<Vec<_>>());
+    let lead = shots.iter().find(|e| e.attack.group == 0).expect("the lead").id;
+    assert!(shots.iter().any(|e| e.attack.group == lead), "one shares the lead's roll");
+    h.click_where("Attack", |t| t == "Attack");
+    h.frames(3);
+    assert!(battle(&h).combat.iter().all(|e| e.attack_roll.roll.is_some()), "one roll for both");
+    h.shot("dark-battle-combat-spread");
+    // A grapple: unarmed with the Grapple maneuver, Soma within reach.
+    clear(&mut h);
+    {
+        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
+        let m = s.objects.iter().find(|o| o.id == toks[0].id).map(|o| (o.x, o.y)).unwrap();
+        for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
+            o.x = m.0 + 1.5;
+            o.y = m.1;
+        }
+    }
+    h.frames(2);
+    h.click_at(at(&h, toks[0].id));
+    h.frames(3);
+    h.click_where("the wheel's Attack", |t| t == cross);
+    h.frames(3);
+    h.click_where("unarmed", |t| t.contains("Unarmed Attack"));
+    h.frames(2);
+    h.click_where("the maneuvers", |t| t == "Maneuver");
+    h.frames(2);
+    h.click_where("grapple", |t| t == "Grapple");
+    h.frames(2);
+    let st = at(&h, toks[1].id);
+    h.frame(vec![egui::Event::PointerMoved(st)]);
+    h.frames(1);
+    h.click_at(st);
+    h.frames(3);
+    let g = battle(&h).combat.first().cloned().expect("a grapple");
+    assert_eq!(g.attack.maneuver, "subdue");
+    for _ in 0..3 {
+        let e = battle(&h).combat[0].clone();
+        let b = match e.stage {
+            Stage::Attack => "Attack",
+            Stage::Defense => "Defend",
+            _ => break,
+        };
+        h.click_where(b, |t| t == b);
+        h.frames(3);
+    }
+    assert_eq!(battle(&h).combat[0].stage, Stage::Done, "no damage roll for a grapple");
+    // A ram: the bike moved this turn, drives into Soma.
+    clear(&mut h);
+    {
+        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
+        s.turn = 1;
+        for o in s.objects.iter_mut().filter(|o| o.id == drone) {
+            if let Kind::Token { moved, moved_turn, .. } = &mut o.kind {
+                *moved = 30.0;
+                *moved_turn = 1;
+            }
+        }
+    }
+    h.frames(2);
+    h.click_at(at(&h, drone));
+    h.frames(3);
+    let truck = crate::workspace::icons::TRUCK;
+    h.click_where("the wheel's Ram", |t| t == truck);
+    h.frames(2);
+    let st = at(&h, toks[1].id);
+    // No fight on: the speed is set by hand.
+    let dv = h.find_where(|t| t.ends_with("m/turn")).expect("the ram's speed");
+    h.click_at(dv.center());
+    h.frames(1);
+    h.key(Key::A, Modifiers::CTRL);
+    h.type_text("40");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    h.frame(vec![egui::Event::PointerMoved(st)]);
+    h.frames(2);
+    h.shot("dark-battle-combat-ram");
+    h.click_at(st);
+    h.frames(3);
+    let ram = battle(&h).combat.first().cloned().expect(&format!("a ram: {:?}", h.on_screen()));
+    assert_eq!(ram.attack.kind, chummer_core::combat::exchange::AttackKind::Ram);
+    // A chase: the bike chases Soma; catching up moves the range on the GM's app.
+    clear(&mut h);
+    {
+        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
+        s.chase = chummer_core::combat::tactics::Chase { on: true, handling: false, terrain: 0, legs: vec![chummer_core::combat::tactics::Leg { pursuer: drone, target: toks[1].id, range: 2 }] };
+    }
+    h.frames(2);
+    h.click_at(at(&h, toks[0].id));
+    h.frames(3);
+    h.click_where("the wheel's rigger console", |t| t == robot);
+    h.frames(4);
+    h.click_where("Catch up", |t| t == "Catch up");
+    h.frames(3);
+    let c = battle(&h).combat.first().cloned().expect(&format!("a chase action: {:?}", h.on_screen()));
+    assert_eq!(c.attack.chase, "catchup");
+    h.shot("dark-battle-combat-chase");
+    let roll = h.texts.iter().filter(|(t, _)| t == "Catch up").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the card's roll button");
+    h.click_at(roll.center());
+    h.frames(4);
+    let c = battle(&h).combat.iter().find(|e| e.id == c.id).cloned().unwrap();
+    assert!(c.attack_roll.roll.is_some(), "rolled: {:?}", h.on_screen());
+    assert!(c.gm_done, "the GM's app applied it");
 }

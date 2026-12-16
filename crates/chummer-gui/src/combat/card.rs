@@ -224,7 +224,11 @@ fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &m
     };
     ui.horizontal(|ui| {
         ui.label(icons::icon(glyph, 14.0, ws.accent));
-        ui.label(RichText::new(title).font(widgets::bold(13.0)).color(ws.text));
+        // The title takes what the close button leaves, cut short with an ellipsis.
+        let room = (ui.available_width() - 26.0).max(40.0);
+        ui.allocate_ui(Vec2::new(room, 18.0), |ui| {
+            ui.add(egui::Label::new(RichText::new(&title).font(widgets::bold(13.0)).color(ws.text)).truncate()).on_hover_text(&title);
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let may_drop = match cx.who {
                 Author::Gm => true,
@@ -447,7 +451,7 @@ fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, 
         let mine = tactics::share(all, e.attack.split, e.attack.split_at);
         fresh.push(Term::rule(format!("Split {} ways", e.attack.split), mine - all, "SR5 p. 196"));
     }
-    if let Some(th) = threshold {
+    if let Some(th) = threshold.filter(|t| *t > 0) {
         ui.label(RichText::new(lang.tr_fmt("Threshold {0}", &[&th])).font(widgets::bold(13.0)).color(ws.text));
     }
     let mut f = edited(c, key, fresh);
@@ -564,6 +568,14 @@ fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, 
             out.cmds.push(SceneCmd::PutExchange(Box::new(x)));
             if let (Some(m), Some(w)) = (Mode::from_key(&e.attack.mode), weapon) {
                 if !plan::is_melee(w) && chummer_core::play::ammo::uses_ammo(w) && e.attack.kind != AttackKind::Throw {
+                    out.effects.push(Effect::Fire { member: member.to_owned(), weapon: e.attack.weapon.clone(), mode: m });
+                }
+            }
+            // A thrown grenade is gone (a launcher's is its ammunition).
+            if let (AttackKind::Throw, Some(w)) = (e.attack.kind, weapon) {
+                if tactics::Launch::of(&w.get("name"), &w.get("category")).thrown() {
+                    out.effects.push(Effect::UseUp { member: member.to_owned(), weapon: e.attack.weapon.clone() });
+                } else if let Some(m) = Mode::from_key(&e.attack.mode).filter(|_| chummer_core::play::ammo::uses_ammo(w)) {
                     out.effects.push(Effect::Fire { member: member.to_owned(), weapon: e.attack.weapon.clone(), mode: m });
                 }
             }
