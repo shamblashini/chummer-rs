@@ -1,0 +1,225 @@
+//! The rigger console: a window of its own with every vehicle and drone
+//! of a character, how each is controlled (and so who rolls what), its
+//! condition, its weapons and ammunition, the pools it rolls now, and
+//! what can be done with it on the map: deploy it, aim one of its
+//! weapons, or send a group of drones at one target.
+
+use std::collections::BTreeSet;
+
+use chummer_core::campaign::scene::{Domain, Icon, Kind, Layer, Object, ObjectId, Rgba, SceneCmd};
+use chummer_core::play::rigging::{self, Mode, Test};
+use eframe::egui::{self, RichText, Stroke, Vec2};
+
+use super::{tok, weapons_of, Aim, CombatUi, Ctx, Effect, Out};
+use crate::theme;
+use crate::workspace::{icons, widgets};
+
+/// The console's state: whose it is, and the drones picked for a group
+/// action.
+#[derive(Default)]
+pub(super) struct Console {
+    /// The rigger's member and token.
+    pub(super) open: Option<(String, ObjectId)>,
+    picked: BTreeSet<String>,
+}
+
+/// The token of vehicle `guid` on the map, if it is deployed.
+fn deployed(cx: &Ctx<'_>, member: &str, guid: &str) -> Option<ObjectId> {
+    cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).find(|t| t.member == Some(member) && t.vehicle == Some(guid)).map(|t| t.o.id)
+}
+
+/// Boxes as a bar: `filled` of `max`.
+fn track(ui: &mut egui::Ui, label: &str, filled: i32, max: i32, color: egui::Color32) {
+    let ws = theme::ws(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.label(RichText::new(label).size(10.5).color(ws.muted));
+        ui.add_space(4.0);
+        for k in 0..max.clamp(0, 30) {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(7.0, 10.0), egui::Sense::hover());
+            ui.painter().rect(r, egui::CornerRadius::same(1), if k < filled { color } else { ws.well }, Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
+        }
+        ui.label(RichText::new(format!(" {filled}/{max}")).size(10.5).color(if filled >= max { ws.error } else { ws.muted }));
+    });
+}
+
+impl CombatUi {
+    /// Opens the console of `member` (its token `token`).
+    pub(super) fn open_console(&mut self, member: &str, token: ObjectId) {
+        self.console.open = Some((member.to_owned(), token));
+    }
+
+    /// The console's window, while it is open.
+    pub(super) fn console(&mut self, ctx: &egui::Context, cx: &Ctx<'_>, out: &mut Out) {
+        let Some((member, rigger)) = self.console.open.clone() else { return };
+        let Some((ch, sheet)) = cx.sheets.sheet(&member) else {
+            self.console.open = None;
+            return;
+        };
+        let lang = cx.lang;
+        let title = lang.tr_fmt("Rigger console: {0}", &[&ch.doc.get("name")]);
+        let builder = egui::ViewportBuilder::default().with_title(format!("{title} — {}", chummer_brand::DISPLAY)).with_inner_size([560.0, 640.0]).with_min_inner_size([360.0, 260.0]);
+        let mut close = false;
+        let mut draw = |this: &mut CombatUi, ui: &mut egui::Ui| {
+            let ws = theme::ws(ui);
+            let rig = rigging::rig(ch);
+            // The rigger: control rig, RCC and what it shares.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(icons::icon(icons::ROBOT, 16.0, ws.accent));
+                ui.label(RichText::new(ch.doc.get("name")).font(widgets::bold(14.0)).color(ws.text));
+                let cr = if rig.control_rig > 0 { lang.tr_fmt("Control rig {0}", &[&rig.control_rig]) } else { lang.tr("No control rig") };
+                ui.label(RichText::new(cr).size(12.0).color(ws.muted));
+                if let Some(rcc) = &rig.rcc {
+                    let soft: Vec<String> = rcc.autosofts.iter().map(|a| if a.target.is_empty() { format!("{} {}", a.kind.label(), a.rating) } else { format!("{} ({}) {}", a.kind.label(), a.target, a.rating) }).collect();
+                    let tip = if soft.is_empty() { lang.tr("Shares no autosofts") } else { lang.tr_fmt("Shares: {0}", &[&soft.join(", ")]) };
+                    ui.label(RichText::new(format!("{} DR {}", rcc.name, rcc.device_rating)).size(12.0).color(ws.muted)).on_hover_text(tip);
+                }
+            });
+            ui.separator();
+            let vehicles: Vec<_> = ch.items("vehicles", "vehicle");
+            if vehicles.is_empty() {
+                ui.label(RichText::new(lang.tr("No vehicles or drones.")).color(ws.muted));
+                return;
+            }
+            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
+                for v in vehicles {
+                    let guid = v.get("guid");
+                    let mode = rigging::mode_of(v);
+                    egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let mut on = this.console.picked.contains(&guid);
+                            if ui.checkbox(&mut on, "").on_hover_text(lang.tr("Pick for a group action")).changed() {
+                                if on {
+                                    this.console.picked.insert(guid.clone());
+                                } else {
+                                    this.console.picked.remove(&guid);
+                                }
+                            }
+                            let drone = chummer_core::items::vehicle::is_drone(v);
+                            ui.label(icons::icon(if drone { icons::ROBOT } else { icons::CAR }, 15.0, ws.accent));
+                            ui.label(RichText::new(v.get("name")).font(widgets::bold(13.0)).color(ws.text));
+                            ui.label(RichText::new(v.get("category")).size(11.0).color(ws.muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                match deployed(cx, &member, &guid) {
+                                    Some(id) => {
+                                        if widgets::button(ui, Some(icons::MAP_PIN), &lang.tr("On the map"), widgets::Look::Ghost, 22.0).on_hover_text(lang.tr("It is on the map")).clicked() {
+                                            this.focus = Some(id);
+                                        }
+                                    }
+                                    None => {
+                                        if widgets::button(ui, Some(icons::PLUS), &lang.tr("Deploy"), widgets::Look::Secondary, 22.0).on_hover_text(lang.tr("Put its token next to the rigger")).clicked() {
+                                            if let Some(r) = tok(cx.scene, rigger) {
+                                                let s = cx.scene.grid.size.max(0.5);
+                                                let n = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|t| t.member == Some(member.as_str()) && t.vehicle.is_some()).count() as f64;
+                                                let at = [r.o.x + s * (1.0 + n), r.o.y + s];
+                                                let air = v.get("category").contains("Air") || v.get("category").contains("Aircraft") || v.get("category").contains("Drones: Micro") || v.get("category").contains("Drones: Mini");
+                                                let mut o = Object::new(Layer::Tokens, at[0], at[1], s * 0.8, s * 0.8, Kind::Token { label: v.get("name"), color: Rgba::TRANSPARENT, image: None, member: Some(member.clone()), side: r.side, domain: if air { Domain::Air } else { Domain::Ground }, icon: if drone { Icon::Drone } else { Icon::Vehicle }, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: Some(guid.clone()) });
+                                                o.owner = r.o.owner.clone();
+                                                out.cmds.push(SceneCmd::Add { object: o, index: None });
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        // How it is controlled: who rolls, with what.
+                        ui.horizontal_wrapped(|ui| {
+                            let items: Vec<(&str, &str)> = Mode::ALL.iter().map(|m| (m.short(), m.label())).collect();
+                            let at = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+                            if let Some(k) = widgets::segmented(ui, &items, at, 22.0) {
+                                out.effects.push(Effect::SetVehicleField { member: member.clone(), vehicle: guid.clone(), field: rigging::MODE_FIELD, value: Mode::ALL[k].key().to_owned() });
+                            }
+                            if rig.rcc.is_some() {
+                                let mut slaved = rigging::slaved(v);
+                                if ui.checkbox(&mut slaved, lang.tr("Slaved to the RCC")).on_hover_text(lang.tr("Slaved drones run the RCC's shared autosofts and use its Firewall")).changed() {
+                                    out.effects.push(Effect::SetVehicleField { member: member.clone(), vehicle: guid.clone(), field: rigging::SLAVED_FIELD, value: if slaved { "True" } else { "False" }.into() });
+                                }
+                            }
+                        });
+                        let max = chummer_core::play::vehicle::condition_monitor(v, &sheet.vehicle_rules);
+                        track(ui, &lang.tr("Damage"), chummer_core::play::vehicle::filled(v), max, ws.physical);
+                        track(ui, &lang.tr("Matrix"), chummer_core::play::matrix::filled(v), chummer_core::play::matrix::condition_monitor(v), ws.accent);
+                        // The pools it rolls now, with why one cannot be rolled.
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            for d in sheet.drones.iter().filter(|d| d.vehicle == guid && d.test != Test::Attack) {
+                                let text = if d.test == Test::Initiative { format!("{} {}+{}d6", lang.tr(d.test.short()), d.dice, d.init_dice) } else { format!("{} {}", lang.tr(d.test.short()), d.dice) };
+                                let color = if d.blocked.is_some() { ws.warning } else { ws.text };
+                                let mut tip: Vec<String> = d.parts.iter().map(|p| format!("{} {}", p.label, p.value)).collect();
+                                if let Some(l) = d.limit {
+                                    tip.push(format!("[{l}]"));
+                                }
+                                tip.extend(d.notes.iter().cloned());
+                                if let Some(b) = &d.blocked {
+                                    tip.push(b.clone());
+                                }
+                                egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(9)).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| {
+                                    ui.label(RichText::new(text).size(11.5).color(color));
+                                }).response.on_hover_text(tip.join("\n"));
+                            }
+                        });
+                        // Its weapons: ammunition, reload, aim.
+                        for w in weapons_of(ch, Some(&guid)) {
+                            let wg = w.get("guid");
+                            let atk = sheet.drones.iter().find(|d| d.vehicle == guid && d.test == Test::Attack && d.weapon.as_ref().is_some_and(|(g, _)| *g == wg));
+                            ui.horizontal(|ui| {
+                                ui.label(icons::icon(icons::CROSSHAIR, 13.0, ws.muted));
+                                ui.label(RichText::new(w.get("name")).size(12.0).color(ws.text));
+                                if let Some(d) = atk {
+                                    let c = if d.blocked.is_some() { ws.warning } else { ws.accent };
+                                    ui.label(RichText::new(format!("{} {}", lang.tr("Attack"), d.dice)).size(11.5).color(c)).on_hover_text(d.parts.iter().map(|p| format!("{} {}", p.label, p.value)).chain(d.blocked.clone()).collect::<Vec<_>>().join("\n"));
+                                }
+                                if chummer_core::play::ammo::uses_ammo(w) {
+                                    let left = chummer_core::play::ammo::remaining(w);
+                                    let cap = chummer_core::play::ammo::capacity(ch, w);
+                                    ui.label(RichText::new(format!("{left}/{cap}")).size(11.5).color(if left == 0 { ws.error } else { ws.muted }));
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let token = deployed(cx, &member, &guid);
+                                    if ui.add_enabled_ui(token.is_some(), |ui| widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Aim"), widgets::Look::Secondary, 22.0)).inner.on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
+                                        if let Some(id) = token {
+                                            this.aim = Some(Aim { attacker: id, weapon: wg.clone(), mode: None, opts: Default::default(), melee: Default::default(), auto_blind: false, also: Vec::new() });
+                                        }
+                                    }
+                                    if chummer_core::play::ammo::uses_ammo(w) && widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Reload"), widgets::Look::Ghost, 22.0).clicked() {
+                                        out.effects.push(Effect::Reload { member: member.clone(), weapon: wg.clone() });
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+            // A group: one target for every picked drone that is on the map.
+            ui.horizontal(|ui| {
+                let group: Vec<(ObjectId, String)> = this.console.picked.iter().filter_map(|g| {
+                    let id = deployed(cx, &member, g)?;
+                    let w = weapons_of(ch, Some(g)).into_iter().next()?;
+                    Some((id, w.get("guid")))
+                }).collect();
+                let label = lang.tr_fmt("Group attack ({0})", &[&group.len()]);
+                if ui.add_enabled_ui(group.len() >= 2, |ui| widgets::button(ui, Some(icons::CROSSHAIR), &label, widgets::Look::Primary, 26.0)).inner.on_hover_text(lang.tr("Every picked drone on the map fires its first weapon at the target you click (the RCC's group command)")).on_disabled_hover_text(lang.tr("Pick two or more deployed drones")).clicked() {
+                    let (first, rest) = group.split_first().map(|(f, r)| (f.clone(), r.to_vec())).unwrap_or_default();
+                    this.aim = Some(Aim { attacker: first.0, weapon: first.1, mode: None, opts: Default::default(), melee: Default::default(), auto_blind: false, also: rest });
+                }
+            });
+        };
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("rigger console", &member)), builder, |vctx, class| {
+            if class == egui::ViewportClass::Embedded {
+                let mut open = true;
+                egui::Window::new(&title).id(egui::Id::new(("rigger console window", &member))).open(&mut open).default_size([520.0, 560.0]).show(vctx, |ui| draw(self, ui));
+                close = !open;
+            } else {
+                let ws = theme::current(vctx).ws;
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin::same(10))).show(vctx, |ui| draw(self, ui));
+                close = vctx.input(|i| i.viewport().close_requested());
+            }
+        });
+        if close {
+            self.console.open = None;
+        }
+    }
+}

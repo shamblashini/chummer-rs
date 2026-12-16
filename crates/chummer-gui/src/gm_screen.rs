@@ -252,6 +252,14 @@ fn doc_mut<'a>(live: &'a mut BTreeMap<MemberId, Live>, views: &'a mut [Character
     views.iter_mut().find(|v| v.campaign_member == Some(id)).map(CharacterView::doc_mut)
 }
 
+impl GmScreen {
+    /// A member's document (tests).
+    #[cfg(test)]
+    pub(crate) fn member_doc_mut<'a>(&'a mut self, views: &'a mut [CharacterView], id: MemberId) -> Option<&'a mut Doc> {
+        doc_mut(&mut self.live, views, id)
+    }
+}
+
 fn doc_ref<'a>(live: &'a BTreeMap<MemberId, Live>, views: &'a [CharacterView], id: MemberId) -> Option<&'a Doc> {
     live.get(&id).and_then(|l| l.doc.as_ref()).or_else(|| views.iter().find(|v| v.campaign_member == Some(id)).map(CharacterView::doc))
 }

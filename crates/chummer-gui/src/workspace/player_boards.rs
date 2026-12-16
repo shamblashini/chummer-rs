@@ -116,6 +116,9 @@ impl App {
                 if let Some(bl) = co.arm.take() {
                     b.canvas.arm(bl);
                 }
+                if let Some(id) = co.focus.take() {
+                    b.canvas.selection = vec![id];
+                }
                 if co.status.is_some() {
                     status = co.status.clone();
                 }
@@ -149,10 +152,7 @@ impl App {
         });
         // Effects on this player's own characters.
         for e in effects {
-            let member = match &e {
-                crate::combat::Effect::Fire { member, .. } | crate::combat::Effect::Damage { member, .. } | crate::combat::Effect::SpendEdge { member } | crate::combat::Effect::Reload { member, .. } => member.clone(),
-                crate::combat::Effect::Roll { .. } => continue,
-            };
+            let Some(member) = e.member().map(str::to_owned) else { continue };
             if let Some(v) = self.views.iter_mut().find(|v| v.doc().player_key().is_some_and(|(_, c)| c.0 == member)) {
                 let sheet = v.sheet.clone();
                 crate::combat::apply_to(v.doc_mut(), &sheet, &e, &mut self.status);

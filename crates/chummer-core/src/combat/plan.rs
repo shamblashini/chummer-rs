@@ -424,3 +424,100 @@ mod tests {
         assert_eq!(parse_ap("-"), 0);
     }
 }
+
+// ----- vehicles and drones -----
+
+use crate::play::rigging::{self, DronePool, Test};
+
+/// The pool of test `test` of `vehicle` (its weapon `weapon` for an
+/// attack), as the sheet has it in the vehicle's control mode.
+pub fn drone<'a>(sheet: &'a Sheet, vehicle: &str, test: Test, weapon: Option<&str>) -> Option<&'a DronePool> {
+    sheet.drones.iter().find(|d| d.vehicle == vehicle && d.test == test && (weapon.is_none() || d.weapon.as_ref().is_some_and(|(g, _)| Some(g.as_str()) == weapon)))
+}
+
+fn from_parts(parts: &[rigging::Part]) -> Formula {
+    let mut f = Formula::new();
+    for p in parts {
+        f.terms.push(Term::base(p.label.clone(), p.value));
+    }
+    f
+}
+
+/// A vehicle's Body and Armor.
+fn body_armor(ch: &Character, sheet: &Sheet, vehicle: &str) -> (i32, i32) {
+    crate::play::find(&ch.doc, vehicle).map_or((0, 0), |v| {
+        let s = crate::items::vehicle::stats_with(v, &sheet.vehicle_rules);
+        (s.body, s.armor)
+    })
+}
+
+/// An attack by a vehicle or drone with its weapon `w`: its pool in its
+/// control mode (rigger, remote, autopilot with autosofts), and the
+/// ranged situation. Recoil is compensated by the vehicle's Body (SR5
+/// p. 176).
+pub fn vehicle_attack(ch: &Character, sheet: &Sheet, vehicle: &str, w: &Element, ctx: &AttackCtx) -> AttackPlan {
+    let mut p = attack(ch, sheet, w, ctx);
+    let Some(d) = drone(sheet, vehicle, Test::Attack, Some(&w.get("guid"))) else {
+        p.problems.push("No attack pool for this weapon".into());
+        return p;
+    };
+    let mut pool = from_parts(&d.parts);
+    // The situation from the character's attack, without the
+    // character's own terms.
+    let own = ["Wounds", "Specialization", "Gear & bonuses", "Recoil"];
+    pool.terms.extend(p.pool.terms.iter().filter(|t| t.source != super::Source::Base && !own.contains(&t.label.as_str()) && !t.label.ends_with("(defaulting)")).cloned());
+    if let (Some(mode), Some(_)) = (p.mode, p.band) {
+        let st = weapon::stats(ch, sheet, w);
+        let (body, _) = body_armor(ch, sheet, vehicle);
+        let rc = body + ranged::weapon_rc(&st.rc);
+        pool.push(Term::rule("Recoil", ranged::recoil(rc, ctx.state.recoil, p.rounds.max(1), mode), "SR5 p. 176"));
+    }
+    if let Some(b) = &d.blocked {
+        p.problems.push(b.clone());
+    }
+    p.pool = pool;
+    if let Some(l) = d.limit {
+        p.limit = if d.limit_parts.is_empty() { Formula::new().with(Term::base("Limit", l)) } else { from_parts(&d.limit_parts) };
+    }
+    p
+}
+
+/// A vehicle's defense in its control mode (SR5 p. 205; Rigger 5.0).
+pub fn vehicle_defense(sheet: &Sheet, vehicle: &str, ctx: &DefenseCtx, attack_mods: &Formula) -> Formula {
+    let mut f = drone(sheet, vehicle, Test::Defense, None).map(|d| from_parts(&d.parts)).unwrap_or_default();
+    f.push(Term::rule(format!("Defended {} times already", ctx.state.defenses), -(ctx.state.defenses as i32), "SR5 p. 189"));
+    f.extend(attack_mods.terms.iter().cloned());
+    scene_terms(&mut f, &ctx.mods, &[Applies::Defense]);
+    f
+}
+
+/// A vehicle's damage resistance: Body + Armor modified by AP; returns
+/// it with the modified armor.
+pub fn vehicle_soak(ch: &Character, sheet: &Sheet, vehicle: &str, ap: i32, mods: &[SceneMod]) -> (Formula, i32) {
+    let (body, armor) = body_armor(ch, sheet, vehicle);
+    let mut f = match drone(sheet, vehicle, Test::Soak, None) {
+        Some(d) => from_parts(&d.parts),
+        None => Formula::new().with(Term::base("Body", body)).with(Term::base("Armor", armor)),
+    };
+    let ap_term = if ap < 0 { ap.max(-armor) } else if armor > 0 { ap } else { 0 };
+    f.push(Term::rule("AP", ap_term, "SR5 p. 199"));
+    scene_terms(&mut f, mods, &[Applies::DamageResistance]);
+    (f, (armor + ap).max(0))
+}
+
+/// Damage to a vehicle (SR5 p. 199): no Stun (all of it Physical), and
+/// nothing gets through unless the DV exceeds its modified armor.
+pub fn vehicle_damage(dv: i32, modified_armor: i32, soak_hits: u32) -> super::exchange::Applied {
+    if dv <= modified_armor {
+        return super::exchange::Applied { boxes: 0, physical: true, note: "Stopped by its armor".into(), ..Default::default() };
+    }
+    let boxes = (dv - soak_hits as i32).max(0);
+    let note = if boxes > 0 { format!("{boxes} boxes") } else { "No damage".into() };
+    super::exchange::Applied { boxes, physical: true, note, ..Default::default() }
+}
+
+/// The biofeedback pool of a rigger jumped into a damaged vehicle:
+/// Willpower + Firewall (SR5 p. 229).
+pub fn feedback_pool(ch: &Character, sheet: &Sheet) -> Formula {
+    from_parts(&rigging::biofeedback_pool(sheet, &rigging::rig(ch)))
+}

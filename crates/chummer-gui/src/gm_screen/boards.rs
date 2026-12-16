@@ -414,6 +414,9 @@ impl GmScreen {
                 if let Some(b) = co.arm.take() {
                     self.battle.canvas.arm(b);
                 }
+                if let Some(id) = co.focus.take() {
+                    self.battle.canvas.selection = vec![id];
+                }
                 // Defense choices that cost initiative: taken off the encounter.
                 co.cmds.extend(self.combat_initiative(&scene));
                 for c in co.cmds {
@@ -777,14 +780,12 @@ impl GmScreen {
     /// rolls.
     fn combat_effects(&mut self, effects: Vec<crate::combat::Effect>, env: &mut Env) {
         for e in effects {
-            let member = match &e {
-                crate::combat::Effect::Fire { member, .. } | crate::combat::Effect::Damage { member, .. } | crate::combat::Effect::SpendEdge { member } | crate::combat::Effect::Reload { member, .. } => member.parse::<chummer_core::campaign::MemberId>().ok(),
-                crate::combat::Effect::Roll { who, member, rec } => {
-                    let m = member.as_ref().and_then(|m| m.parse().ok());
-                    self.add_roll(super::rolls::GmRoll::new(who, m, rec.clone()));
-                    continue;
-                }
-            };
+            if let crate::combat::Effect::Roll { who, member, rec } = &e {
+                let m = member.as_ref().and_then(|m| m.parse().ok());
+                self.add_roll(super::rolls::GmRoll::new(who, m, rec.clone()));
+                continue;
+            }
+            let member = e.member().and_then(|m| m.parse::<chummer_core::campaign::MemberId>().ok());
             let Some(id) = member else { continue };
             let sheet = self.live.get(&id).map(|l| l.sheet.clone()).or_else(|| env.views.iter().find(|v| v.campaign_member == Some(id)).map(|v| v.sheet.clone()));
             let Some(sheet) = sheet else { continue };

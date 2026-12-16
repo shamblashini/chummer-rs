@@ -226,10 +226,15 @@ fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &m
         ui.label(widgets::overline(&lang.tr("Damage resistance"), &ws));
         dice_row(ui, r);
     }
+    if let Some(r) = &e.feedback_roll.roll {
+        ui.label(widgets::overline(&lang.tr("Biofeedback"), &ws));
+        dice_row(ui, r);
+    }
     match e.stage {
         Stage::Attack => step_attack(c, ui, cx, e, out),
         Stage::Defense => step_defense(c, ui, cx, e, out),
         Stage::Soak => step_soak(c, ui, cx, e, out),
+        Stage::Feedback => step_feedback(c, ui, cx, e, out),
         Stage::Done | Stage::Cancelled => {
             let text = match &e.applied {
                 Some(a) => a.note.clone(),
@@ -344,7 +349,7 @@ fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, 
     let has = |k: &str| e.attack.options.iter().any(|x| x == k);
     let melee = plan::MeleeOpts { charging: has("charge"), superior_position: has("superior"), friends_in_melee: has("friends"), target_prone: false };
     let ac = attack_ctx(cx.scene, &a, &t, Mode::from_key(&e.attack.mode), opts, melee);
-    let p = plan::attack(ch, sheet, w, &ac);
+    let p = super::plan_attack(ch, sheet, a.vehicle, w, &ac);
     let mut f = edited(c, key, p.pool.clone());
     formula(c, ui, key, &mut f, lang);
     ui.horizontal(|ui| {
@@ -411,12 +416,14 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
     let (Some(a), Some(t)) = (tok(cx.scene, e.attacker.token), tok(cx.scene, e.target.token)) else { return };
     let melee = e.attack.kind == AttackKind::Melee;
     let sheet = t.member.and_then(|m| cx.sheets.sheet(m)).map(|(_, s)| s);
+    let vehicle = t.vehicle;
     // Net reach: the attacker's weapon against the one in the defender's hand.
     let own_reach = t.member.and_then(|m| cx.sheets.sheet(m)).and_then(|(ch, s)| weapons_of(ch, t.vehicle).into_iter().find(|w| w.get("guid") == t.state.ready && plan::is_melee(w)).map(|w| chummer_core::items::weapon::stats(ch, s, w).reach)).unwrap_or(0);
     let dc = defense_ctx(cx.scene, &a, &t, melee, e.attack.reach - own_reach);
     let mut choice = *c.cards.choice.get(&e.id).unwrap_or(&Choice::Normal);
     let fresh = |ch: Choice| -> (Formula, Option<Formula>) {
         match sheet {
+            Some(s) if vehicle.is_some() => (plan::vehicle_defense(s, vehicle.unwrap_or_default(), &dc, &e.defense_mods), None),
             Some(s) => plan::defense(s, &dc, ch, &e.defense_mods),
             None => {
                 let mut f = by_hand("Defense dice");
@@ -428,7 +435,7 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
     // The choices, each with its pool.
     // The choices that add something (a skill the defender has).
     let base = fresh(Choice::Normal).0.dice();
-    let opts: Vec<Choice> = plan::choices(melee).into_iter().filter(|o| matches!(o, Choice::Normal | Choice::FullDefense) || fresh(*o).0.dice() > base).collect();
+    let opts: Vec<Choice> = plan::choices(melee && vehicle.is_none()).into_iter().filter(|o| vehicle.is_none() || *o == Choice::Normal).filter(|o| matches!(o, Choice::Normal | Choice::FullDefense) || fresh(*o).0.dice() > base).collect();
     if sheet.is_some() && opts.len() > 1 {
         let labels: Vec<(String, String)> = opts
             .iter()
@@ -491,10 +498,12 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
         return;
     }
     let Some(t) = tok(cx.scene, e.target.token) else { return };
-    let sheet = t.member.and_then(|m| cx.sheets.sheet(m)).map(|(_, s)| s);
-    let (pool, armor) = match sheet {
-        Some(s) => plan::soak(s, ap, &cx.scene.mods),
-        None => (by_hand("Soak dice"), 0),
+    let found = t.member.and_then(|m| cx.sheets.sheet(m));
+    let sheet = found.map(|(_, s)| s);
+    let (pool, armor) = match (found, t.vehicle) {
+        (Some((ch, s)), Some(v)) => plan::vehicle_soak(ch, s, v, ap, &cx.scene.mods),
+        (Some((_, s)), None) => plan::soak(s, ap, &cx.scene.mods),
+        (None, _) => (by_hand("Soak dice"), 0),
     };
     let mut f = edited(c, key, pool);
     formula(c, ui, key, &mut f, lang);
@@ -506,10 +515,18 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
                 let rec = roll(&mut c.rng, &f, None, push, &format!("{} \u{b7} {}", lang.tr("Soak"), e.target.name));
                 let limit = sheet.map_or(6, |s| s.limit_physical);
                 let gel = e.attack.options.iter().any(|o| o == "gel");
-                let applied = plan::damage(dv, e.physical, armor, rec.outcome().hits, limit, gel);
+                let applied = if t.vehicle.is_some() { plan::vehicle_damage(dv, armor, rec.outcome().hits) } else { plan::damage(dv, e.physical, armor, rec.outcome().hits, limit, gel) };
                 let mut x = e.clone();
                 x.soak = Step { pool: f.clone(), limit: None, choice: String::new(), roll: Some(rec.clone()) };
                 x.stage = Stage::Done;
+                // A rigger jumped into it takes biofeedback (SR5 p. 266).
+                if let (Some((ch, _)), Some(v)) = (found, t.vehicle) {
+                    let mode = chummer_core::play::find(&ch.doc, v).map_or(chummer_core::play::rigging::Mode::Autopilot, chummer_core::play::rigging::mode_of);
+                    if let Some(fb) = chummer_core::play::rigging::biofeedback(mode, applied.boxes) {
+                        x.feedback = Some(fb);
+                        x.stage = Stage::Feedback;
+                    }
+                }
                 if let Some(m) = t.member {
                     if applied.boxes > 0 {
                         out.effects.push(Effect::Damage { member: m.to_owned(), vehicle: t.vehicle.map(str::to_owned), boxes: applied.boxes, physical: applied.physical });
@@ -536,6 +553,47 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
                 c.cards.push.remove(&key);
             }
             edit_switch(c, ui, key, lang);
+        });
+    });
+}
+
+fn step_feedback(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &mut Out) {
+    let ws = theme::ws(ui);
+    let lang = cx.lang;
+    let key = (e.id, Which::Soak);
+    let Some((dv, physical)) = e.feedback else { return };
+    if let Some(a) = &e.applied {
+        ui.label(RichText::new(a.note.clone()).size(12.5).color(ws.physical));
+    }
+    ui.label(RichText::new(lang.tr_fmt("Biofeedback to the rigger: {0}{1}", &[&dv, &if physical { "P" } else { "S" }])).font(widgets::bold(14.0)).color(if physical { ws.physical } else { ws.stun }));
+    if !rolls_here(c, ui, cx, e.target.token, &e.target.name, key) {
+        return;
+    }
+    let Some(t) = tok(cx.scene, e.target.token) else { return };
+    let Some(member) = t.member else { return };
+    let Some((ch, sheet)) = cx.sheets.sheet(member) else { return };
+    let mut f = edited(c, key, plan::feedback_pool(ch, sheet));
+    formula(c, ui, key, &mut f, lang);
+    ui.horizontal(|ui| {
+        total(ui, &f, None, &lang.tr("dice"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(push) = roll_button(c, ui, key, sheet.attr("EDG"), &lang.tr("Resist"), lang) {
+                let rec = roll(&mut c.rng, &f, None, push, &format!("{} \u{b7} {}", lang.tr("Biofeedback"), e.target.name));
+                let boxes = (dv - rec.outcome().hits as i32).max(0);
+                let mut x = e.clone();
+                x.feedback_roll = Step { pool: f.clone(), limit: None, choice: String::new(), roll: Some(rec.clone()) };
+                x.stage = Stage::Done;
+                x.log.push(lang.tr_fmt("Rigger took {0}{1} biofeedback", &[&boxes, &if physical { "P" } else { "S" }]));
+                out.cmds.push(SceneCmd::PutExchange(Box::new(x)));
+                if boxes > 0 {
+                    out.effects.push(Effect::Damage { member: member.to_owned(), vehicle: None, boxes, physical });
+                }
+                if push.is_some() {
+                    out.effects.push(Effect::SpendEdge { member: member.to_owned() });
+                }
+                out.effects.push(Effect::Roll { who: e.target.name.clone(), member: Some(member.to_owned()), rec });
+                c.cards.edits.remove(&key);
+            }
         });
     });
 }

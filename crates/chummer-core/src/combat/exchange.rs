@@ -91,6 +91,8 @@ pub enum Stage {
     Defense,
     /// The defender resists the damage.
     Soak,
+    /// The rigger jumped into the vehicle hit resists the biofeedback.
+    Feedback,
     /// Damage applied (or none to apply).
     Done,
     /// Called off before it was resolved.
@@ -99,7 +101,7 @@ pub enum Stage {
 
 impl Stage {
     pub fn open(self) -> bool {
-        matches!(self, Stage::Attack | Stage::Defense | Stage::Soak)
+        matches!(self, Stage::Attack | Stage::Defense | Stage::Soak | Stage::Feedback)
     }
 }
 
@@ -150,6 +152,10 @@ pub struct Exchange {
     pub init_applied: bool,
     /// What happened, line by line ("Munin spent Edge").
     pub log: Vec<String>,
+    /// Biofeedback to the rigger jumped into the vehicle hit: its DV,
+    /// whether Physical (hot-sim), and the resistance roll.
+    pub feedback: Option<(i32, bool)>,
+    pub feedback_roll: Step,
 }
 
 impl Exchange {
@@ -193,7 +199,7 @@ pub fn may_put(scene: &Scene, old: Option<&Exchange>, new: &Exchange, who: Autho
         return Err(Refused::NotYours);
     }
     let attacker_part = |e: &Exchange| (e.attacker.clone(), e.target.clone(), e.attack.clone(), e.attack_roll.clone(), e.defense_mods.clone(), e.dv.clone(), e.ap.clone(), e.physical);
-    let target_part = |e: &Exchange| (e.defense.clone(), e.soak.clone(), e.applied.clone());
+    let target_part = |e: &Exchange| (e.defense.clone(), e.soak.clone(), e.applied.clone(), e.feedback, e.feedback_roll.clone());
     if !atk && attacker_part(old) != attacker_part(new) {
         return Err(Refused::OtherSide);
     }

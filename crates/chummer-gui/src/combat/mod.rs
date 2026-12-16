@@ -7,6 +7,7 @@
 //! the caller applies to characters (ammunition, damage, Edge).
 
 mod card;
+mod console;
 
 use std::collections::HashMap;
 
@@ -45,6 +46,18 @@ pub enum Effect {
     Reload { member: String, weapon: String },
     /// A roll for the table's roll log: who, the roll.
     Roll { who: String, member: Option<String>, rec: RollRecord },
+    /// A vehicle's rigging field (its control mode, slaved).
+    SetVehicleField { member: String, vehicle: String, field: &'static str, value: String },
+}
+
+impl Effect {
+    /// The member whose character it changes (none for a roll).
+    pub fn member(&self) -> Option<&str> {
+        match self {
+            Effect::Fire { member, .. } | Effect::Damage { member, .. } | Effect::SpendEdge { member } | Effect::Reload { member, .. } | Effect::SetVehicleField { member, .. } => Some(member),
+            Effect::Roll { .. } => None,
+        }
+    }
 }
 
 /// What the combat UI did this frame.
@@ -54,6 +67,8 @@ pub struct Out {
     /// A grenade or rocket picked: the canvas places its blast where
     /// the next click is.
     pub arm: Option<chummer_core::campaign::scene::Blast>,
+    /// Select this token (the console's "On the map").
+    pub focus: Option<ObjectId>,
     pub effects: Vec<Effect>,
     pub status: Option<(String, bool)>,
 }
@@ -81,6 +96,9 @@ struct Aim {
     melee: MeleeOpts,
     /// Blind fire was set by the line of fire (not by hand).
     auto_blind: bool,
+    /// More attackers at the same target (a group of drones): token,
+    /// weapon.
+    also: Vec<(ObjectId, String)>,
 }
 
 /// What the wheel shows.
@@ -109,12 +127,15 @@ pub struct CombatUi {
     rng: Rng,
     /// Card state: edits and choices before a roll ([`card`]).
     cards: card::Cards,
+    console: console::Console,
+    /// A token to select (from the console).
+    focus: Option<ObjectId>,
 }
 
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default() }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None }
     }
 }
 
@@ -194,6 +215,14 @@ pub(crate) fn weapons_of<'a>(ch: &'a Character, vehicle: Option<&str>) -> Vec<&'
     }
 }
 
+/// An attack by a character, or by its vehicle `vehicle`.
+pub(crate) fn plan_attack(ch: &Character, sheet: &Sheet, vehicle: Option<&str>, w: &Element, ctx: &AttackCtx) -> plan::AttackPlan {
+    match vehicle {
+        Some(v) => plan::vehicle_attack(ch, sheet, v, w, ctx),
+        None => plan::attack(ch, sheet, w, ctx),
+    }
+}
+
 /// The attack context for `a` firing at `t` on `scene`.
 pub(crate) fn attack_ctx(scene: &Scene, a: &Tok<'_>, t: &Tok<'_>, mode: Option<Mode>, opts: Options, melee: MeleeOpts) -> AttackCtx {
     let mut melee = melee;
@@ -230,6 +259,8 @@ impl CombatUi {
         } else {
             self.wheel(ui, cx, &mut out);
         }
+        self.console(ui.ctx(), cx, &mut out);
+        out.focus = self.focus.take();
         out
     }
 
@@ -325,7 +356,10 @@ impl CombatUi {
             B { glyph: if st.prone { icons::ARROW_LINE_UP } else { icons::ARROW_LINE_DOWN }, tip: if st.prone { lang.tr("Stand up (Simple Action)") } else { lang.tr("Drop prone (Free Action)") }, on: st.prone },
             B { glyph: icons::SHIELD_CHECKERED, tip: lang.tr("Full defense: +Willpower to every defense this turn (−10 initiative)"), on: st.full_defense_turn == turn && turn > 0 },
             B { glyph: icons::ARROWS_CLOCKWISE, tip: lang.tr("Reload the weapon in hand"), on: false },
+            B { glyph: icons::ROBOT, tip: lang.tr("Rigger console: drones and vehicles"), on: self.console.open.as_ref().is_some_and(|(m, _)| m == member) },
         ];
+        let has_vehicles = t.vehicle.is_none() && !ch.items("vehicles", "vehicle").is_empty();
+        let buttons = &buttons[..if has_vehicles { buttons.len() } else { buttons.len() - 1 }];
         let n = buttons.len();
         let mut clicked = None;
         for (k, b) in buttons.iter().enumerate() {
@@ -376,6 +410,13 @@ impl CombatUi {
                     out.cmds.extend(cmd(&|s| s.other_action()));
                 }
             }
+            Some(6) => {
+                if self.console.open.as_ref().is_some_and(|(m, _)| m == member) {
+                    self.console.open = None;
+                } else {
+                    self.open_console(member, *id);
+                }
+            }
             _ => {}
         }
         if self.wheel == Wheel::Weapons {
@@ -417,7 +458,7 @@ impl CombatUi {
                 // A grenade or rocket goes where the next click is (its blast).
                 match chummer_core::campaign::scene::Blast::parse(&w.get("name"), &st.damage) {
                     Some(b) => *arm = Some(b),
-                    None => self.aim = Some(Aim { attacker: t.o.id, weapon: guid, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false }),
+                    None => self.aim = Some(Aim { attacker: t.o.id, weapon: guid, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new() }),
                 }
                 self.wheel = Wheel::Actions;
             }
@@ -543,7 +584,7 @@ impl CombatUi {
             }
             let mut ac = attack_ctx(cx.scene, &a, t, aim.mode, aim.opts, aim.melee);
             ac.opts.in_melee = !melee && in_melee(cx.scene, &a);
-            let plan = plan::attack(ch, sheet, w, &ac);
+            let plan = plan_attack(ch, sheet, a.vehicle, w, &ac);
             let ok = plan.problems.is_empty();
             let line = if ok { ws.accent } else { ws.error };
             match blocked {
@@ -575,7 +616,10 @@ impl CombatUi {
                 // The defense, when this side can see the target's sheet.
                 if let Some((_, tsheet)) = t.member.and_then(|m| cx.sheets.sheet(m)) {
                     let dc = card::defense_ctx(cx.scene, &a, t, plan.melee, plan.reach);
-                    let (df, _) = plan::defense(tsheet, &dc, plan::Choice::Normal, &plan.defense_mods);
+                    let df = match t.vehicle {
+                        Some(v) => plan::vehicle_defense(tsheet, v, &dc, &plan.defense_mods),
+                        None => plan::defense(tsheet, &dc, plan::Choice::Normal, &plan.defense_mods).0,
+                    };
                     lines.push((lang.tr_fmt("vs {0} defense dice", &[&df.dice()]), ws.muted));
                 }
                 let dv = plan.dv.total();
@@ -596,7 +640,23 @@ impl CombatUi {
             let click = ui.input(|i| i.pointer.primary_clicked());
             if click && ok {
                 let e = self.begin(cx, &a, t, w, &plan, &aim);
+                let mut taken: Vec<u64> = vec![e.id];
                 out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
+                // The rest of a group, each with its own weapon.
+                for (id, wg) in &aim.also {
+                    let Some(b) = tok(cx.scene, *id) else { continue };
+                    let Some(bw) = weapons_of(ch, b.vehicle).into_iter().find(|w| w.get("guid") == *wg) else { continue };
+                    let bc = attack_ctx(cx.scene, &b, t, aim.mode, aim.opts, aim.melee);
+                    let bp = plan_attack(ch, sheet, b.vehicle, bw, &bc);
+                    if bp.problems.is_empty() {
+                        let mut be = self.begin(cx, &b, t, bw, &bp, &aim);
+                        while taken.contains(&be.id) {
+                            be.id = self.rng.next_u64() >> 11;
+                        }
+                        taken.push(be.id);
+                        out.cmds.push(SceneCmd::PutExchange(Box::new(be)));
+                    }
+                }
                 self.aim = None;
                 return;
             }
@@ -687,6 +747,9 @@ pub fn apply_to(doc: &mut crate::doc::Doc, sheet: &Sheet, e: &Effect, status: &m
                 return;
             }
             doc.run(Command::Reload { weapon: weapon.clone(), ammo, count }, status);
+        }
+        Effect::SetVehicleField { vehicle, field, value, .. } => {
+            doc.run(Command::SetItemText { guid: vehicle.clone(), field: (*field).to_owned(), value: value.clone() }, status);
         }
         Effect::Roll { .. } => {}
     }
