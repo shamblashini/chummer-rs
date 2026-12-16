@@ -130,9 +130,11 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let width = 10.0 * 2.0 + 20.0 + galley.size().x;
     let part_w = height + 2.0;
-    let old = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = 0.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
+    // The whole control in one piece, laid out left to right inside it
+    // (in a right-to-left row, separate pieces would land reversed).
+    let (whole, own) = ui.allocate_exact_size(egui::vec2(width + part_w * parts.len() as f32, height), Sense::hover());
+    let rect = egui::Rect::from_min_size(whole.min, egui::vec2(width, height));
+    let resp = ui.interact(rect, own.id.with("split_main"), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && resp.hovered();
     let (fill, color) = if enabled { (if hovered { ws.primary.gamma_multiply(0.9) } else { ws.primary }, ws.on_primary) } else { (ws.raised, ws.muted) };
     let left = if parts.is_empty() { CornerRadius::same(r) } else { CornerRadius { nw: r, sw: r, ne: 0, se: 0 } };
@@ -142,7 +144,8 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
     p.galley(egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, color);
     let n = parts.len();
     for (k, t) in parts.iter_mut().enumerate() {
-        let (pr, presp) = ui.allocate_exact_size(egui::vec2(part_w, height), if t.usable { Sense::click() } else { Sense::hover() });
+        let pr = egui::Rect::from_min_size(egui::pos2(rect.right() + part_w * k as f32, rect.top()), egui::vec2(part_w, height));
+        let presp = ui.interact(pr, own.id.with(("split_part", k)), if t.usable { Sense::click() } else { Sense::hover() });
         let ph = t.usable && presp.hovered();
         let on = *t.on && t.usable;
         let fill = if on { ws.selection } else if ph { ws.hover } else { ws.raised };
@@ -160,7 +163,6 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
             presp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
     }
-    ui.spacing_mut().item_spacing.x = old;
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
