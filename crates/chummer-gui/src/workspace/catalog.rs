@@ -1,8 +1,8 @@
 //! The Workspace's inline catalog: "Add …" on an item page opens the
 //! game data inside the page instead of Classic's selection dialog
-//! (`select`). Filters on the left (kind, category, grade, the rating the
-//! table shows, what fits the build, legality, books), the results with
-//! a search field and sorting, and the selected record's purchase card
+//! (`select`). The results with a search field, a kind switch and
+//! sorting; the filters (what fits the build, legality, the rating the
+//! table shows, grade, category, books) behind the Filters button, and the selected record's purchase card
 //! right under its row: its choices (rating, grade, quantity, a bonus
 //! selection such as an autosoft's model, a mount's options), how it is
 //! paid (free, ignoring availability) and a preview: the purchase is
@@ -94,6 +94,141 @@ struct Row {
     fits: bool,
 }
 
+/// What the catalog hides. One place for every filter: the rows' key
+/// hashes all of it, and the chips, the Filters count and Clear come from
+/// [`Filters::active`].
+#[derive(Debug, Clone, Default, Hash, PartialEq, Eq)]
+struct Filters {
+    /// Categories shown; empty = all.
+    categories: BTreeSet<String>,
+    /// Books shown (codes); empty = all.
+    books: BTreeSet<String>,
+    /// Legal, restricted, forbidden shown; none chosen = all, stored as
+    /// all three on.
+    legality: [bool; 3],
+    fit_avail: bool,
+    fit_essence: bool,
+    affordable: bool,
+    requirements_met: bool,
+    /// The rating the table shows (0 = each record's lowest).
+    rating: i32,
+    /// Vehicles: the least each stat must be (field -> minimum).
+    at_least: BTreeMap<&'static str, i32>,
+}
+
+/// One active filter, to turn off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Off {
+    Essence,
+    Avail,
+    Affordable,
+    Requirements,
+    Legality,
+    Rating,
+    Books,
+    Categories,
+    AtLeast(&'static str),
+}
+
+/// What the filters' words need from the character.
+struct FilterCx<'a> {
+    essence: String,
+    max_avail: Option<i32>,
+    ware: bool,
+    vehicles: bool,
+    /// The data file the categories' names come from.
+    file: &'a str,
+}
+
+const LEGALITY: [&str; 3] = ["Legal", "Restricted", "Forbidden"];
+
+impl Filters {
+    /// Nothing hidden.
+    fn none() -> Filters {
+        Filters { legality: [true; 3], ..Filters::default() }
+    }
+
+    /// The filters that hide something now, in words.
+    fn active(&self, cx: &FilterCx<'_>, lang: &Language) -> Vec<(String, Off)> {
+        let mut out = Vec::new();
+        if let (true, Some(m)) = (self.fit_avail, cx.max_avail) {
+            out.push((lang.tr_fmt("Avail ≤ {0}", &[&m]), Off::Avail));
+        }
+        if self.fit_essence && cx.ware {
+            out.push((lang.tr_fmt("Fits essence {0}", &[&cx.essence]), Off::Essence));
+        }
+        if self.affordable {
+            out.push((lang.tr("Affordable"), Off::Affordable));
+        }
+        if self.requirements_met {
+            out.push((lang.tr("Requirements met"), Off::Requirements));
+        }
+        if self.legality != [true; 3] {
+            let shown: Vec<String> = LEGALITY.iter().zip(self.legality).filter(|(_, on)| *on).map(|(l, _)| lang.tr(l)).collect();
+            out.push((shown.join(" + "), Off::Legality));
+        }
+        if self.rating > 0 {
+            out.push((lang.tr_fmt("Rating {0}", &[&self.rating]), Off::Rating));
+        }
+        if cx.vehicles {
+            for (f, label) in VEHICLE_STATS {
+                if let Some(m) = self.at_least.get(f) {
+                    out.push((format!("{} ≥ {m}", lang.tr(label)), Off::AtLeast(f)));
+                }
+            }
+        }
+        // Categories and books as one chip each: the name when one.
+        match self.categories.len() {
+            0 => {}
+            1 => out.push((lang.data_name(cx.file, "", self.categories.iter().next().expect("one")), Off::Categories)),
+            n => out.push((lang.tr_fmt("{0} categories", &[&n]), Off::Categories)),
+        }
+        match self.books.len() {
+            0 => {}
+            1 => out.push((self.books.iter().next().expect("one").clone(), Off::Books)),
+            n => out.push((lang.tr_fmt("{0} books", &[&n]), Off::Books)),
+        }
+        out
+    }
+
+    fn turn_off(&mut self, off: Off) {
+        match off {
+            Off::Essence => self.fit_essence = false,
+            Off::Avail => self.fit_avail = false,
+            Off::Affordable => self.affordable = false,
+            Off::Requirements => self.requirements_met = false,
+            Off::Legality => self.legality = [true; 3],
+            Off::Rating => self.rating = 0,
+            Off::Books => self.books.clear(),
+            Off::Categories => self.categories.clear(),
+            Off::AtLeast(f) => {
+                self.at_least.remove(f);
+            }
+        }
+    }
+
+    /// Legality option `i` clicked: none chosen (all shown) picks it
+    /// alone; otherwise it toggles, and none or all left means all.
+    fn pick_legality(&mut self, i: usize) {
+        if self.legality == [true; 3] {
+            self.legality = [false; 3];
+            self.legality[i] = true;
+        } else {
+            self.legality[i] = !self.legality[i];
+            if self.legality == [false; 3] {
+                self.legality = [true; 3];
+            }
+        }
+    }
+}
+
+/// Toggle `v` in a "shown; empty = all" set.
+fn pick(set: &mut BTreeSet<String>, v: &str) {
+    if !set.remove(v) {
+        set.insert(v.to_owned());
+    }
+}
+
 /// The rows for the current filters.
 #[derive(Default)]
 struct Rows {
@@ -102,9 +237,9 @@ struct Rows {
     total: usize,
     /// Matching the search but hidden by a filter.
     hidden: usize,
+    /// Matching every other filter, by category and by book.
     categories: BTreeMap<String, usize>,
     books: BTreeMap<String, usize>,
-    kinds: Vec<usize>,
 }
 
 /// The selected record with the current choices, applied to a copy.
@@ -134,23 +269,11 @@ pub struct Catalog {
     pub(super) page: Page,
     slots: Vec<Slot>,
     search: String,
-    /// Categories shown; empty = all.
-    categories: BTreeSet<String>,
-    books_off: BTreeSet<String>,
-    /// Legal, restricted, forbidden shown.
-    legality: [bool; 3],
-    fit_avail: bool,
-    fit_essence: bool,
-    affordable: bool,
-    requirements_met: bool,
-    /// The rating the table shows (0 = each record's lowest).
-    rating: i32,
+    filters: Filters,
     selected: Option<(usize, usize)>,
     purchase: Purchase,
     /// Add whatever the availability (paid as usual); the item is marked.
     ignore_avail: bool,
-    /// Vehicles: the least each stat must be (field -> minimum).
-    at_least: BTreeMap<&'static str, i32>,
     /// The bonus selections the selected record asks (the card asks the
     /// first), keyed by what they were worked out for.
     choices: Option<(u64, Vec<Choice>)>,
@@ -197,18 +320,10 @@ impl Catalog {
             page,
             slots,
             search: String::new(),
-            categories: BTreeSet::new(),
-            books_off: BTreeSet::new(),
-            legality: [true; 3],
-            fit_avail: true,
-            fit_essence: false,
-            affordable: false,
-            requirements_met: false,
-            rating: 0,
+            filters: Filters { fit_avail: true, ..Filters::none() },
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
-            at_least: BTreeMap::new(),
             choices: None,
             card_h: 160.0,
             preview: None,
@@ -223,18 +338,6 @@ impl Catalog {
             target_note: None,
             retarget_key: 0,
         })
-    }
-
-    /// How many filters are on (the Filters button's count).
-    fn active_filters(&self) -> usize {
-        usize::from(self.fit_essence && self.ware())
-            + usize::from(self.fit_avail)
-            + usize::from(self.affordable)
-            + usize::from(self.requirements_met)
-            + usize::from(self.legality != [true; 3])
-            + usize::from(self.rating > 0)
-            + self.books_off.len().min(1)
-            + self.categories.len()
     }
 
     /// The container it adds into.
@@ -285,13 +388,25 @@ impl Catalog {
 
     fn kind_changed(&mut self) {
         self.selected = None;
-        self.categories.clear();
+        self.filters.categories.clear();
         self.preview = None;
         self.rows = None;
         self.table = None;
         self.choices = None;
         self.purchase.answer = None;
         self.purchase.rating = 0;
+    }
+
+    /// What the filters' words need, with the character's `essence`
+    /// (formatted) and availability limit.
+    fn filter_cx(&self, essence: String, max_avail: Option<i32>) -> FilterCx<'static> {
+        FilterCx {
+            essence,
+            max_avail,
+            ware: self.ware(),
+            vehicles: self.slots.iter().any(|s| s.on && s.kind.tag == "vehicle"),
+            file: self.slots.iter().find(|s| s.on).map_or("", |s| s.kind.file),
+        }
     }
 
     fn ware(&self) -> bool {
@@ -312,16 +427,6 @@ impl Catalog {
         }
         let want = self.purchase.grade.as_deref().unwrap_or("Standard");
         slot.grades.iter().find(|g| g.name == want).or_else(|| slot.grades.iter().find(|g| g.name == "Standard")).cloned()
-    }
-
-    fn clear_filters(&mut self) {
-        self.categories.clear();
-        self.books_off.clear();
-        self.legality = [true; 3];
-        self.fit_essence = false;
-        self.affordable = false;
-        self.requirements_met = false;
-        self.rating = 0;
     }
 
     fn select(&mut self, slot: usize, index: usize, rating: i32) {
@@ -362,23 +467,6 @@ fn grades(doc: &Element) -> Vec<Grade> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// `text` shortened with "…" to `width` points at the check box's size.
-fn fit_text(ui: &egui::Ui, text: &str, width: f32) -> String {
-    let w = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), FontId::proportional(12.5), Color32::PLACEHOLDER).size().x;
-    if w(text) <= width {
-        return text.to_owned();
-    }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let t: String = chars.iter().collect::<String>() + "…";
-        if w(&t) <= width {
-            return t;
-        }
-    }
-    "…".into()
 }
 
 /// A data expression ("Rating * 0.1") at `rating`.
@@ -541,7 +629,7 @@ impl CharacterView {
         c.rows = None;
         let found = c.slots.iter().enumerate().find(|(_, s)| s.kind.tag == tag).and_then(|(si, s)| {
             let recs = data::records(&s.doc, s.kind.data_container, s.kind.data_item);
-            recs.iter().position(|r| r.id().eq_ignore_ascii_case(id)).map(|i| (si, i, rating_for(recs[i], c.rating)))
+            recs.iter().position(|r| r.id().eq_ignore_ascii_case(id)).map(|i| (si, i, rating_for(recs[i], c.filters.rating)))
         });
         if let Some((si, i, rating)) = found {
             c.select(si, i, rating);
@@ -577,11 +665,7 @@ impl CharacterView {
         let Some(c) = self.ws_gear.catalog.as_ref() else { return };
         let key = hash_of((
             &c.search,
-            &c.categories,
-            &c.books_off,
-            c.legality,
-            ((c.fit_avail, c.fit_essence, c.affordable, c.requirements_met), &c.at_least),
-            c.rating,
+            &c.filters,
             c.slots.iter().map(|s| (s.kind.tag, s.on)).collect::<Vec<_>>(),
             &c.purchase.grade,
             &c.purchase.parent,
@@ -604,7 +688,8 @@ impl CharacterView {
         let host = c.purchase.parent.as_ref().and_then(|g| place::Host::of(&self.doc, &self.store, g));
         let target_name = host.as_ref().map(|h| super::display_name(&super::ws_items::section_of(c.page), &h.el, lang)).unwrap_or_default();
         let enforce = self.settings.as_ref().is_none_or(|s| s.flag("enforcecapacity"));
-        let mut out = Rows { kinds: vec![0; c.slots.len()], ..Default::default() };
+        let f = &c.filters;
+        let mut out = Rows::default();
         for (si, slot) in c.slots.iter().enumerate() {
             let grade = c.grade(slot);
             let cols: Vec<&str> = select::columns(slot.kind.tag).iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
@@ -613,7 +698,6 @@ impl CharacterView {
                 if r.hidden() || (!books.is_empty() && !r.source().is_empty() && !books.contains(&r.source())) || !listed(slot.kind.tag, r) {
                     continue;
                 }
-                out.kinds[si] += 1;
                 if !slot.on {
                     continue;
                 }
@@ -635,7 +719,7 @@ impl CharacterView {
                         continue;
                     }
                 };
-                let rating = rating_for(r, c.rating);
+                let rating = rating_for(r, f.rating);
                 let min = r.el().get_i32("minrating").unwrap_or(0);
                 let avail = avail_at(r, rating, grade.as_ref());
                 let cost = select::preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost));
@@ -646,21 +730,25 @@ impl CharacterView {
                     _ => None,
                 };
                 // Filters (counted as hidden).
-                let mut hide = !c.legality[legality_index(avail.as_ref())];
-                hide |= c.fit_avail && over.is_some();
-                hide |= c.fit_essence && ess.is_some_and(|e| e > essence);
-                hide |= c.affordable && cost.is_some_and(|v| v > nuyen);
-                hide |= c.requirements_met && !why.is_empty();
-                hide |= c.books_off.contains(&r.source());
+                let mut hide = !f.legality[legality_index(avail.as_ref())];
+                hide |= f.fit_avail && over.is_some();
+                hide |= f.fit_essence && ess.is_some_and(|e| e > essence);
+                hide |= f.affordable && cost.is_some_and(|v| v > nuyen);
+                hide |= f.requirements_met && !why.is_empty();
                 // Vehicle stats at least (a stat it lacks counts as 0).
-                hide |= slot.kind.tag == "vehicle" && c.at_least.iter().any(|(f, m)| first_num(&r.get(f)).unwrap_or(0.0) < f64::from(*m));
-                if hide {
-                    out.hidden += 1;
-                    continue;
+                hide |= slot.kind.tag == "vehicle" && f.at_least.iter().any(|(k, m)| first_num(&r.get(k)).unwrap_or(0.0) < f64::from(*m));
+                // Each category counts what every other filter lets
+                // through, and so does each book.
+                let source = r.source();
+                let book_ok = f.books.is_empty() || f.books.contains(&source);
+                let cat_ok = f.categories.is_empty() || f.categories.contains(&category);
+                if !hide && book_ok {
+                    *out.categories.entry(category.clone()).or_default() += 1;
                 }
-                *out.categories.entry(category.clone()).or_default() += 1;
-                *out.books.entry(r.source()).or_default() += 1;
-                if !c.categories.is_empty() && !c.categories.contains(&category) {
+                if !hide && cat_ok {
+                    *out.books.entry(source).or_default() += 1;
+                }
+                if hide || !book_ok || !cat_ok {
                     out.hidden += 1;
                     continue;
                 }
@@ -745,6 +833,11 @@ impl CharacterView {
         }
         // Head.
         let mut filters_button: Option<egui::Response> = None;
+        let n_filters = {
+            let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
+            let max_avail = self.ws_max_avail();
+            self.ws_gear.catalog.as_ref().map_or(0, |c| c.filters.active(&c.filter_cx(essence, max_avail), lang).len())
+        };
         let into_mark: Option<(String, String)> = self.ws_gear.catalog.as_ref().and_then(|c| c.target()).and_then(|g| edit::find(&self.doc, g)).map(|e| (e.name.clone(), e.get("name")));
         let head = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 36.0));
         ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(head.left(), head.bottom() - 1.0), egui::vec2(head.width(), 1.0)), CornerRadius::ZERO, ws.divider);
@@ -769,7 +862,7 @@ impl CharacterView {
                 if widgets::icon_button(ui, glyph, 22.0).on_hover_text(lang.tr("Close the catalog (Esc)")).clicked() {
                     close = true;
                 }
-                let n = c.active_filters();
+                let n = n_filters;
                 let label = if n > 0 { format!("{} {n}", lang.tr("Filters")) } else { lang.tr("Filters") };
                 let r = widgets::button(ui, Some(icons::FUNNEL_SIMPLE), &label, if n > 0 { Look::Secondary } else { Look::Ghost }, 24.0);
                 filters_button = Some(r.on_hover_text(lang.tr("Every filter")));
@@ -786,7 +879,7 @@ impl CharacterView {
         // The filters: a popup over the page, as wide as there is room.
         if let Some(r) = &filters_button {
             let screen = ui.ctx().content_rect();
-            let width = (screen.width() - 48.0).clamp(420.0, 900.0);
+            let width = (screen.width() - 48.0).clamp(420.0, 720.0);
             // As tall as the content, up to most of the window (a popup
             // otherwise keeps a menu's short height and scrolls).
             let max_h = (screen.height() - r.rect.bottom() - 24.0).max(240.0);
@@ -862,215 +955,250 @@ impl CharacterView {
         c.scroll = true;
     }
 
-    /// The filters, in a popup over the catalog: the kinds and the
-    /// categories (in as many columns as fit) on the left, grade, rating,
-    /// what fits the build, legality and books on the right. Nothing moves
-    /// under the pointer while you tick boxes.
+    /// The filters, in a popup over the catalog, one section under the
+    /// other: what fits the build, legality, rating (and grade, or a
+    /// vehicle's sort and least stats), then the categories and the books.
+    /// Every option is a pill; a lit pill is on. In a group with "All",
+    /// none chosen shows all and each pill picked narrows to it. Pills
+    /// keep their size when toggled, so nothing moves under the pointer.
     fn ws_catalog_filters(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
         let max_avail = self.ws_max_avail();
         let avail_limit = self.avail_limit.clone();
+        let book_names: BTreeMap<String, String> = chummer_core::sources::book_list(&self.store).into_iter().map(|b| (b.code, b.name)).collect();
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
-        // Out while the filters change `c`; back at the end.
+        // Out while the filters change `c`; back at the end (no early
+        // return in between).
         let Some((key, rows)) = c.rows.take() else { return };
-        ui.spacing_mut().item_spacing.y = 2.0;
+        let cx = c.filter_cx(essence.clone(), max_avail);
+        let any = !c.filters.active(&cx, lang).is_empty();
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         ui.horizontal(|ui| {
             ui.label(icons::icon(icons::FUNNEL, 14.0, ws.muted));
             ui.label(widgets::title(&lang.tr("Filters"), &ws));
-            ui.label(RichText::new(lang.tr_fmt("{0} of {1} shown", &[&rows.list.len(), &rows.total])).size(11.5).color(ws.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 22.0).clicked() {
-                    c.clear_filters();
+                let r = ui.add_enabled_ui(any, |ui| widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 22.0)).inner;
+                if r.on_hover_text(lang.tr("Show everything")).clicked() {
+                    c.filters = Filters::none();
                 }
             });
         });
         let heading = |ui: &mut egui::Ui, t: &str| {
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             ui.label(widgets::overline(t, &ws));
-            ui.add_space(2.0);
         };
-        let count_check = |ui: &mut egui::Ui, on: &mut bool, label: &str, count: Option<usize>, width: f32| -> bool {
-            let mut changed = false;
-            ui.allocate_ui_with_layout(egui::vec2(width, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_width(width);
-                let room = width - 14.0 - 7.0 - if count.is_some() { 30.0 } else { 0.0 };
-                changed = widgets::check(ui, on, &fit_text(ui, label, room)).on_hover_text(label).changed();
-                if let Some(n) = count {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(n.to_string()).size(11.0).color(ws.muted));
-                    });
+        let f = &mut c.filters;
+
+        heading(ui, &lang.tr("Fits this build"));
+        ui.horizontal_wrapped(|ui| {
+            if let Some(m) = max_avail {
+                let tip = match avail_limit.as_ref() {
+                    Some(l) => avail_sources(l, lang).join("\n"),
+                    None => String::new(),
+                };
+                let r = pill(ui, f.fit_avail, &lang.tr_fmt("Availability ≤ {0}", &[&m]), None);
+                let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+                if r.clicked() {
+                    f.fit_avail = !f.fit_avail;
                 }
-            });
-            changed
-        };
-        let total = ui.available_width();
-        let right_w = 220.0;
-        let left_w = (total - right_w - 24.0).max(200.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
-            // Left: kinds and categories, in columns.
-            ui.allocate_ui_with_layout(egui::vec2(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(left_w);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if c.slots.len() > 1 && c.anchor.is_none() {
-                    heading(ui, &lang.tr("Kind"));
-                    for i in 0..c.slots.len() {
-                        let mut on = c.slots[i].on;
-                        let label = lang.tr(c.slots[i].kind.label);
-                        if count_check(ui, &mut on, &label, rows.kinds.get(i).copied(), left_w.min(200.0)) && (on || c.slots.iter().filter(|s| s.on).count() > 1) {
-                            c.slots[i].on = on;
-                            c.selected = None;
-                        }
-                    }
-                }
-                if !rows.categories.is_empty() {
-                    heading(ui, &lang.tr("Category"));
-                    let file = c.slots.iter().find(|s| s.on).map_or("", |s| s.kind.file);
-                    let cols = ((left_w + 12.0) / 190.0).floor().max(1.0) as usize;
-                    let col_w = (left_w - 12.0 * (cols as f32 - 1.0)) / cols as f32;
-                    let per = rows.categories.len().div_ceil(cols);
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let cats: Vec<(&String, &usize)> = rows.categories.iter().collect();
-                        for chunk in cats.chunks(per.max(1)) {
-                            ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                for (cat, n) in chunk {
-                                    let (cat, n) = (*cat, *n);
-                                    let mut on = c.categories.contains(cat);
-                                    let label = if cat.is_empty() { lang.tr("Other") } else { lang.data_name(file, "", cat) };
-                                    if count_check(ui, &mut on, &label, Some(*n), col_w) {
-                                        if on {
-                                            c.categories.insert(cat.clone());
-                                        } else {
-                                            c.categories.remove(cat);
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    });
-                }
-            });
-            // Right: the rest.
-            ui.allocate_ui_with_layout(egui::vec2(right_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(right_w);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if c.ware() {
-                    heading(ui, &lang.tr("Grade"));
-                    let names: Vec<(String, f64, i32)> = {
-                        let mut seen = Vec::new();
-                        for s in c.slots.iter().filter(|s| s.on) {
-                            for g in &s.grades {
-                                if !seen.iter().any(|(n, _, _): &(String, f64, i32)| *n == g.name) {
-                                    seen.push((g.name.clone(), g.ess, g.avail));
-                                }
-                            }
-                        }
-                        seen
-                    };
-                    // Choices in place (a dropdown's own popup would close the
-                    // filters when clicked).
-                    let cur = c.purchase.grade.clone().unwrap_or_else(|| "Standard".into());
-                    for (g, ess, _) in &names {
-                        let label = format!("{g}  ×{}", chummer_core::improvement::fmt_num(*ess));
-                        if ui.add(egui::Button::selectable(cur == *g, RichText::new(label).size(12.0)).min_size(egui::vec2(right_w, 22.0))).clicked() {
-                            c.purchase.grade = Some(g.clone());
-                        }
-                    }
-                    if let Some((_, _, a)) = names.iter().find(|(n, _, _)| *n == cur).filter(|(_, _, a)| *a != 0) {
-                        ui.label(RichText::new(lang.tr_fmt("Availability {0}", &[&format!("{a:+}")])).size(11.0).color(ws.muted));
-                    }
-                }
-                heading(ui, &lang.tr("Rating"));
-                // A stepper in place: 0 is each item's lowest rating.
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    widgets::num_stepper(ui, "ws_catalog_rating", &mut c.rating, 0, 12, &lang.tr("Lower"), &lang.tr("Higher"));
-                    let shown = if c.rating == 0 { lang.tr("each item's lowest") } else { lang.tr_fmt("rating {0}", &[&c.rating]) };
-                    ui.label(RichText::new(shown).size(12.0).color(ws.muted));
-                });
-                ui.label(RichText::new(lang.tr("Values in the table are at this rating.")).size(11.0).color(ws.muted));
-                // Vehicles: sort by any stat (its column may not fit), best
-                // first; then the least each stat must be.
-                if c.slots.iter().any(|s| s.on && s.kind.tag == "vehicle") {
-                    heading(ui, &lang.tr("Sort by"));
-                    let first = c.slots.iter().find(|s| s.on).map(|s| s.kind.tag).unwrap_or("gear");
-                    let id = table::table_id(("ws_catalog", c.page.0 as u8, c.page.1, first));
-                    let now = table::sort_of(ui.ctx(), id);
-                    let fields: Vec<&str> = select::columns("vehicle").iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
-                    let mut opts: Vec<(Option<(String, bool)>, String)> = vec![(None, lang.tr("Best match"))];
-                    for (f, label) in VEHICLE_STATS {
-                        if let Some(k) = fields.iter().position(|x| *x == f) {
-                            opts.push((Some((EXTRA_KEYS[k].to_owned(), false)), lang.tr(label)));
-                        }
-                    }
-                    opts.push((Some(("cost".to_owned(), true)), lang.tr("Cost (lowest first)")));
-                    ui.label(RichText::new(lang.tr("Stats: highest first")).size(11.0).color(ws.muted));
-                    for (s, label) in opts {
-                        if ui.add(egui::Button::selectable(now == s, RichText::new(label).size(12.0)).min_size(egui::vec2(right_w, 22.0))).clicked() {
-                            table::set_sort(ui.ctx(), id, s);
-                        }
-                    }
-                    heading(ui, &lang.tr("At least"));
-                    for (f, label) in VEHICLE_STATS {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 22.0), egui::Sense::hover());
-                            ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, lang.tr(label), egui::FontId::proportional(12.5), ws.text);
-                            let mut v = c.at_least.get(f).copied().unwrap_or(0);
-                            widgets::num_stepper(ui, ("ws_catalog_at_least", f), &mut v, 0, 50, &lang.tr("Lower"), &lang.tr("Higher"));
-                            if v > 0 {
-                                c.at_least.insert(f, v);
-                            } else {
-                                c.at_least.remove(f);
-                            }
-                        });
-                    }
-                }
-                heading(ui, &lang.tr("Fits this build"));
-                if let Some(m) = max_avail {
-                    count_check(ui, &mut c.fit_avail, &lang.tr_fmt("Availability ≤ {0}", &[&m]), None, right_w);
-                    // Where the limit comes from.
-                    if let Some(l) = avail_limit.as_ref() {
-                        let lines = avail_sources(l, lang);
-                        ui.add(egui::Label::new(RichText::new(lines.join("\n")).size(11.0).color(ws.muted)).wrap());
-                    }
-                }
-                if c.ware() {
-                    count_check(ui, &mut c.fit_essence, &lang.tr_fmt("Fits Essence {0}", &[&essence]), None, right_w);
-                }
-                count_check(ui, &mut c.affordable, &lang.tr("Affordable"), None, right_w);
-                count_check(ui, &mut c.requirements_met, &lang.tr("Requirements met"), None, right_w);
-                // Legality: what to hide (everything shows until you do).
-                heading(ui, &lang.tr("Hide"));
-                for (i, l) in ["Legal", "Restricted", "Forbidden"].into_iter().enumerate() {
-                    let mut hide = !c.legality[i];
-                    if count_check(ui, &mut hide, &lang.tr(l), None, right_w) {
-                        c.legality[i] = !hide;
-                    }
-                }
-                if rows.books.len() > 1 || !c.books_off.is_empty() {
-                    heading(ui, &lang.tr("Books"));
-                    let mut books: Vec<(&String, &usize)> = rows.books.iter().collect();
-                    books.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-                    let off: Vec<String> = c.books_off.iter().filter(|b| !rows.books.contains_key(*b)).cloned().collect();
-                    for (b, n) in books.into_iter().map(|(b, n)| (b.clone(), Some(*n))).chain(off.into_iter().map(|b| (b, None))) {
-                        let mut on = !c.books_off.contains(&b);
-                        if count_check(ui, &mut on, &b, n, right_w) {
-                            if on {
-                                c.books_off.remove(&b);
-                            } else {
-                                c.books_off.insert(b);
-                            }
-                        }
-                    }
-                }
-            });
+            }
+            if cx.ware && pill(ui, f.fit_essence, &lang.tr_fmt("Fits Essence {0}", &[&essence]), None).clicked() {
+                f.fit_essence = !f.fit_essence;
+            }
+            if pill(ui, f.affordable, &lang.tr("Affordable"), None).clicked() {
+                f.affordable = !f.affordable;
+            }
+            if pill(ui, f.requirements_met, &lang.tr("Requirements met"), None).clicked() {
+                f.requirements_met = !f.requirements_met;
+            }
         });
+
+        heading(ui, &lang.tr("Legality"));
+        ui.horizontal_wrapped(|ui| {
+            let all = f.legality == [true; 3];
+            if pill(ui, all, &lang.tr("All"), None).clicked() {
+                f.legality = [true; 3];
+            }
+            for (i, l) in LEGALITY.into_iter().enumerate() {
+                if pill(ui, !all && f.legality[i], &lang.tr(l), None).clicked() {
+                    f.pick_legality(i);
+                }
+            }
+        });
+
+        heading(ui, &lang.tr("Rating"));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            widgets::num_stepper(ui, "ws_catalog_rating", &mut f.rating, 0, 12, &lang.tr("Lower"), &lang.tr("Higher"));
+            let shown = if f.rating == 0 { lang.tr("Each item at its lowest rating") } else { lang.tr_fmt("Prices and stats at rating {0}", &[&f.rating]) };
+            ui.label(RichText::new(shown).size(12.0).color(ws.muted));
+        });
+
+        if cx.ware {
+            heading(ui, &lang.tr("Grade"));
+            let mut names: Vec<(String, f64, i32)> = Vec::new();
+            for g in c.slots.iter().filter(|s| s.on).flat_map(|s| &s.grades) {
+                if !names.iter().any(|(n, _, _)| *n == g.name) {
+                    names.push((g.name.clone(), g.ess, g.avail));
+                }
+            }
+            let cur = c.purchase.grade.clone().unwrap_or_else(|| "Standard".into());
+            ui.horizontal_wrapped(|ui| {
+                for (g, ess, a) in &names {
+                    let label = format!("{g}  ×{}", chummer_core::improvement::fmt_num(*ess));
+                    let r = pill(ui, cur == *g, &label, None);
+                    let r = if *a != 0 { r.on_hover_text(lang.tr_fmt("Availability {0}", &[&format!("{a:+}")])) } else { r };
+                    if r.clicked() {
+                        c.purchase.grade = Some(g.clone());
+                    }
+                }
+            });
+        }
+        let f = &mut c.filters;
+
+        // Vehicles: sort by any stat (its column may not fit), best
+        // first; then the least each stat must be.
+        if cx.vehicles {
+            heading(ui, &lang.tr("Sort by"));
+            let id = table::table_id(("ws_catalog", c.page.0 as u8, c.page.1, "vehicle"));
+            let now = table::sort_of(ui.ctx(), id);
+            let fields: Vec<&str> = select::columns("vehicle").iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
+            let mut opts: Vec<(Option<(String, bool)>, String, String)> = vec![(None, lang.tr("Best match"), String::new())];
+            for (field, label) in VEHICLE_STATS {
+                if let Some(k) = fields.iter().position(|x| *x == field) {
+                    opts.push((Some((EXTRA_KEYS[k].to_owned(), false)), lang.tr(label), lang.tr("Highest first")));
+                }
+            }
+            opts.push((Some(("cost".to_owned(), true)), lang.tr("Cost"), lang.tr("Lowest first")));
+            ui.horizontal_wrapped(|ui| {
+                for (s, label, tip) in opts {
+                    let r = pill(ui, now == s, &label, None);
+                    let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+                    if r.clicked() {
+                        table::set_sort(ui.ctx(), id, s);
+                    }
+                }
+            });
+            heading(ui, &lang.tr("At least"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for (field, label) in VEHICLE_STATS {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(lang.tr(label)).size(12.5).color(ws.text));
+                        let mut v = f.at_least.get(field).copied().unwrap_or(0);
+                        widgets::num_stepper(ui, ("ws_catalog_at_least", field), &mut v, 0, 50, &lang.tr("Lower"), &lang.tr("Higher"));
+                        if v > 0 {
+                            f.at_least.insert(field, v);
+                        } else {
+                            f.at_least.remove(field);
+                        }
+                    });
+                }
+            });
+        }
+
+        // Categories: every one that matches the other filters, and the
+        // chosen ones even when nothing in them does (so they can be
+        // turned off here).
+        let mut cats: Vec<(String, usize)> = rows.categories.iter().map(|(k, n)| (k.clone(), *n)).collect();
+        for k in &f.categories {
+            if !rows.categories.contains_key(k) {
+                cats.push((k.clone(), 0));
+            }
+        }
+        if !cats.is_empty() {
+            let named: Vec<(String, String, usize)> = cats.into_iter().map(|(k, n)| (if k.is_empty() { lang.tr("Other") } else { lang.data_name(cx.file, "", &k) }, k, n)).collect();
+            let find_id = egui::Id::new("ws_catalog_category_find");
+            let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(widgets::overline(&lang.tr("Category"), &ws));
+                if named.len() > 20 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        widgets::text_field(ui, &mut find, &lang.tr("Find a category"), 200.0);
+                    });
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(find_id, find.clone()));
+            let needle = find.trim().to_lowercase();
+            let mut named = named;
+            named.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            ui.horizontal_wrapped(|ui| {
+                if pill(ui, f.categories.is_empty(), &lang.tr("All"), None).clicked() {
+                    f.categories.clear();
+                }
+                let mut shown = 0;
+                for (label, k, n) in &named {
+                    let on = f.categories.contains(k);
+                    if !on && !needle.is_empty() && !label.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    shown += 1;
+                    if pill(ui, on, label, Some(*n)).clicked() {
+                        pick(&mut f.categories, k);
+                    }
+                }
+                if shown == 0 {
+                    ui.label(RichText::new(lang.tr("No category matches")).size(12.0).color(ws.muted));
+                }
+            });
+        }
+
+        // Books, most items first; the code on the pill, the title in its
+        // tooltip.
+        if rows.books.len() > 1 || !f.books.is_empty() {
+            heading(ui, &lang.tr("Books"));
+            let mut books: Vec<(String, usize)> = rows.books.iter().map(|(k, n)| (k.clone(), *n)).collect();
+            for k in &f.books {
+                if !rows.books.contains_key(k) {
+                    books.push((k.clone(), 0));
+                }
+            }
+            books.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            ui.horizontal_wrapped(|ui| {
+                if pill(ui, f.books.is_empty(), &lang.tr("All"), None).clicked() {
+                    f.books.clear();
+                }
+                for (b, n) in &books {
+                    let r = pill(ui, f.books.contains(b), b, Some(*n));
+                    let r = match book_names.get(b) {
+                        Some(name) => r.on_hover_text(name),
+                        None => r,
+                    };
+                    if r.clicked() {
+                        pick(&mut f.books, b);
+                    }
+                }
+            });
+        }
         c.rows = Some((key, rows));
     }
+}
+
+/// A filter option: a rounded pill, filled when on, with an optional
+/// count. Its size does not change when toggled.
+fn pill(ui: &mut egui::Ui, on: bool, text: &str, count: Option<usize>) -> egui::Response {
+    let ws = theme::ws(ui);
+    let ink = if on { ws.on_primary } else { ws.text };
+    let label = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(12.0), ink);
+    let num = count.map(|n| ui.painter().layout_no_wrap(n.to_string(), FontId::proportional(11.0), if on { ws.on_primary.gamma_multiply(0.75) } else { ws.muted }));
+    let w = 10.0 + label.size().x + num.as_ref().map_or(0.0, |g| 6.0 + g.size().x) + 10.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let border = if on || resp.hovered() { ws.primary } else { ws.control };
+        ui.painter().rect(rect, CornerRadius::same(12), if on { ws.primary } else { ws.well }, egui::Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+        let y = rect.center().y;
+        let x = rect.left() + 10.0;
+        let lw = label.size().x;
+        ui.painter().galley(egui::pos2(x, y - label.size().y / 2.0), label, ink);
+        if let Some(g) = num {
+            ui.painter().galley(egui::pos2(x + lw + 6.0, y - g.size().y / 2.0), g, ws.muted);
+        }
+    }
+    resp
 }
 
 /// Apply the purchase to a copy of the character and compute its sheet
@@ -1177,41 +1305,7 @@ impl CharacterView {
         let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
         let max_avail = self.ws_max_avail();
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
-        let mut chips: Vec<(String, u8)> = Vec::new();
-        if c.fit_essence && c.ware() {
-            chips.push((lang.tr_fmt("Fits essence {0}", &[&essence]), 0));
-        }
-        if let (true, Some(m)) = (c.fit_avail, max_avail) {
-            chips.push((lang.tr_fmt("Avail ≤ {0}", &[&m]), 1));
-        }
-        if c.affordable {
-            chips.push((lang.tr("Affordable"), 2));
-        }
-        if c.requirements_met {
-            chips.push((lang.tr("Requirements met"), 3));
-        }
-        if c.legality != [true; 3] {
-            let hidden: Vec<String> = ["Legal", "Restricted", "Forbidden"].iter().enumerate().filter(|(i, _)| !c.legality[*i]).map(|(_, l)| lang.tr(l).to_lowercase()).collect();
-            chips.push((lang.tr_fmt("Hiding {0}", &[&hidden.join(", ")]), 4));
-        }
-        if c.rating > 0 {
-            chips.push((lang.tr_fmt("Rating {0}", &[&c.rating]), 5));
-        }
-        if !c.books_off.is_empty() {
-            chips.push((lang.tr_fmt("{0} books off", &[&c.books_off.len()]), 6));
-        }
-        for (k, (f, label)) in VEHICLE_STATS.iter().enumerate() {
-            if let Some(m) = c.at_least.get(f) {
-                chips.push((format!("{} ≥ {m}", lang.tr(label)), 20 + k as u8));
-            }
-        }
-        // The categories as one chip: its name when one, else how many.
-        let file = c.slots.iter().find(|s| s.on).map_or("", |s| s.kind.file);
-        match c.categories.len() {
-            0 => {}
-            1 => chips.push((lang.data_name(file, "", c.categories.iter().next().expect("one")), 7)),
-            n => chips.push((lang.tr_fmt("{0} categories", &[&n]), 7)),
-        }
+        let chips = c.filters.active(&c.filter_cx(essence, max_avail), lang);
         let mut drop = None;
         let hidden = c.rows.as_ref().map_or(0, |(_, r)| r.hidden);
         let grade = c.ware().then(|| c.purchase.grade.clone().unwrap_or_else(|| "Standard".into()));
@@ -1220,9 +1314,9 @@ impl CharacterView {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            for (text, id) in &chips {
+            for (text, off) in &chips {
                 if chip_x(ui, text, &ws) {
-                    drop = Some(*id);
+                    drop = Some(*off);
                 }
             }
             if let Some(g) = &grade {
@@ -1232,21 +1326,8 @@ impl CharacterView {
                 ui.label(RichText::new(lang.tr_fmt("{0} hidden by filters", &[&hidden])).size(11.0).color(ws.muted));
             }
         });
-        match drop {
-            Some(0) => c.fit_essence = false,
-            Some(1) => c.fit_avail = false,
-            Some(2) => c.affordable = false,
-            Some(3) => c.requirements_met = false,
-            Some(4) => c.legality = [true; 3],
-            Some(5) => c.rating = 0,
-            Some(6) => c.books_off.clear(),
-            Some(7) => c.categories.clear(),
-            Some(k) if k >= 20 => {
-                if let Some((f, _)) = VEHICLE_STATS.get(usize::from(k - 20)) {
-                    c.at_least.remove(f);
-                }
-            }
-            _ => {}
+        if let Some(off) = drop {
+            c.filters.turn_off(off);
         }
     }
 
@@ -1297,12 +1378,12 @@ impl CharacterView {
         c.set_kinds(&tags, Some(want), &store);
         if fresh {
             // The categories it takes, as the data spells them.
-            c.categories.clear();
+            c.filters.categories.clear();
             if let Some(slot) = c.slots.iter().find(|s| s.on) {
                 let recs = data::records(&slot.doc, slot.kind.data_container, slot.kind.data_item);
                 for w in &cats {
                     if let Some(r) = recs.iter().find(|r| r.category().eq_ignore_ascii_case(w)) {
-                        c.categories.insert(r.category());
+                        c.filters.categories.insert(r.category());
                     }
                 }
             }
@@ -1322,7 +1403,7 @@ impl CharacterView {
         let tags = page_kinds(super::ws_items::page_container(c.page));
         if c.anchor.take().is_some() && !tags.is_empty() {
             c.set_kinds(tags, None, &store);
-            c.categories.clear();
+            c.filters.categories.clear();
         } else if c.slots.iter().all(|s| !s.on || select::parent_of(s.kind.tag).is_some()) {
             // A kind that needs a container: back to the page's own kind.
             for (i, s) in c.slots.iter_mut().enumerate() {
@@ -1595,7 +1676,7 @@ impl CharacterView {
                         out = Some(false);
                     }
                 }
-                Event::AddInto(_) => c.clear_filters(),
+                Event::AddInto(_) => c.filters = Filters::none(),
                 Event::Source(r) => pdf_ui::open(pdfs, &r, status),
                 _ => {}
             }

@@ -160,6 +160,34 @@ fn shots_catalog() {
 
 #[test]
 #[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_filters() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        for (section, page, what, w) in [
+            (Section::Gear(0), (Tab::StreetGear, 0), "gear", 1600.0),
+            (Section::Gear(0), (Tab::StreetGear, 0), "gear-narrow", 700.0),
+            (Section::Page(Tab::Cyberware), (Tab::Cyberware, 0), "cyberware", 1600.0),
+            (Section::Page(Tab::Vehicles), (Tab::Vehicles, 0), "vehicle", 1600.0),
+        ] {
+            h.size = Vec2::new(w, 1000.0);
+            egui::Popup::close_all(&h.ctx);
+            h.app.views[i].ws_go(section);
+            let kind = if what.starts_with("gear") { "gear" } else { what };
+            h.app.views[i].ws_open_catalog(page, kind);
+            h.frames(4);
+            h.click_where("the Filters button", |t| t.starts_with("Filters"));
+            h.frames(4);
+            h.shot(&format!("{tag}-filters-{what}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
 fn shots_rigging() {
     let mut h = Harness::new(ThemeKind::Dark);
     h.size = Vec2::new(1600.0, 1400.0);
