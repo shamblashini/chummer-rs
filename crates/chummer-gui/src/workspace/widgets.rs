@@ -111,6 +111,59 @@ pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// One on/off part of a [`split_button`]: its state, icon and tooltip;
+/// `usable` false greys it out.
+pub struct SplitToggle<'a> {
+    pub on: &'a mut bool,
+    pub glyph: &'static str,
+    pub tip: String,
+    pub usable: bool,
+}
+
+/// A primary button with on/off parts on its right, as one control: the
+/// parts set how the action is done before it is clicked (they stay
+/// usable while the action is disabled). Returns the action's response.
+pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: &mut [SplitToggle<'_>], height: f32) -> Response {
+    let ws = theme::ws(ui);
+    let r = 5;
+    let font = bold(12.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    let width = 10.0 * 2.0 + 20.0 + galley.size().x;
+    let part_w = height + 2.0;
+    let old = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = enabled && resp.hovered();
+    let (fill, color) = if enabled { (if hovered { ws.primary.gamma_multiply(0.9) } else { ws.primary }, ws.on_primary) } else { (ws.raised, ws.muted) };
+    let left = if parts.is_empty() { CornerRadius::same(r) } else { CornerRadius { nw: r, sw: r, ne: 0, se: 0 } };
+    let p = ui.painter();
+    p.rect(rect, left, fill, Stroke::new(1.0_f32, if enabled { ws.primary } else { ws.divider }), StrokeKind::Inside);
+    icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 14.0, color);
+    p.galley(egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    let n = parts.len();
+    for (k, t) in parts.iter_mut().enumerate() {
+        let (pr, presp) = ui.allocate_exact_size(egui::vec2(part_w, height), if t.usable { Sense::click() } else { Sense::hover() });
+        let ph = t.usable && presp.hovered();
+        let on = *t.on && t.usable;
+        let fill = if on { ws.selection } else if ph { ws.hover } else { ws.raised };
+        let stroke = if on { ws.primary } else { ws.divider };
+        let corner = if k + 1 == n { CornerRadius { nw: 0, sw: 0, ne: r, se: r } } else { CornerRadius::ZERO };
+        let p = ui.painter();
+        p.rect(pr, corner, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+        let ic = if !t.usable { ws.divider } else if on { ws.accent } else if ph { ws.text } else { ws.muted };
+        icons::paint(p, pr, t.glyph, 14.0, ic);
+        let presp = presp.on_hover_text(&t.tip);
+        if presp.clicked() {
+            *t.on = !*t.on;
+        }
+        if t.usable {
+            presp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+    }
+    ui.spacing_mut().item_spacing.x = old;
+    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+}
+
 /// An issue count pill: warning or error colour.
 pub fn badge(ui: &mut Ui, b: Badge) -> Response {
     let ws = theme::ws(ui);

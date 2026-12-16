@@ -41,7 +41,7 @@ use crate::pdf_ui::{self, Status};
 use crate::select;
 use crate::theme;
 use crate::workspace::{icons, pool_diff};
-use crate::workspace::table::{self, Action, Cell, Col, Event, Kind as RowKind, RowData, States, Tag, Tone};
+use crate::workspace::table::{self, Cell, Col, Event, Kind as RowKind, RowData, States, Tag, Tone};
 use crate::workspace::widgets::{self, Look};
 
 /// Records kept for comparison.
@@ -1434,7 +1434,7 @@ impl CharacterView {
     }
 
     /// The results as table rows (kept until the rows or the sort change).
-    fn ws_catalog_table_rows(&mut self, cols: &[Col], sort: Option<(String, bool)>, stacked: bool, lang: &Language) {
+    fn ws_catalog_table_rows(&mut self, cols: &[Col], sort: Option<(String, bool)>, stacked: bool) {
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         let Some((rows_key, rows)) = &c.rows else { return };
         let key = hash_of((rows_key, &sort, stacked, cols.len()));
@@ -1469,7 +1469,6 @@ impl CharacterView {
                     None => Tag::text(r.sub.clone(), Tone::Muted),
                 };
                 let (sub, tags) = if stacked { (None, if sub.text.is_empty() { vec![] } else { vec![sub] }) } else { (Some(sub), vec![]) };
-                let add = Action::new("add", icons::PLUS, lang.tr_fmt("Add {0}", &[&r.name])).primary();
                 table::Row::new(
                     format!("{}:{}", r.slot, r.index),
                     RowData {
@@ -1482,7 +1481,6 @@ impl CharacterView {
                         dim: r.why.first().cloned(),
                         hover: if r.why.len() > 1 { r.why.join("\n") } else { String::new() },
                         selectable: true,
-                        actions: if r.why.is_empty() { vec![add] } else { vec![] },
                         ..Default::default()
                     },
                 )
@@ -1524,12 +1522,11 @@ impl CharacterView {
             cols.push(Col::new("avail", lang.tr("Avail")).px(40.0).num().prio(60));
             cols.push(Col::new("cost", lang.tr("Cost")).px(72.0).num().prio(90));
             cols.push(Col::new("source", lang.tr("Source")).px(60.0).prio(55));
-            cols.push(Col::actions(26.0));
             (cols, ("ws_catalog", c.page.0 as u8, c.page.1, first))
         };
         let id = table::table_id(salt);
         let sort = table::sort_of(ui.ctx(), id);
-        self.ws_catalog_table_rows(&cols, sort, stacked, lang);
+        self.ws_catalog_table_rows(&cols, sort, stacked);
         let c = self.ws_gear.catalog.as_mut()?;
         let (key, mut rows) = c.table.take()?;
         let selected = c.selected.map(|(s, i)| format!("{s}:{i}"));
@@ -1665,6 +1662,9 @@ impl CharacterView {
                         c.purchase.answer = None;
                     }
                     c.choices = None;
+                    // Free and Ignore availability were for this one.
+                    c.purchase.free = false;
+                    c.ignore_avail = false;
                 }
                 // The new item: the one added whose parent is not new too.
                 let after = super::ws_items::section_guids(&self.doc, &sec);
@@ -2232,7 +2232,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             if c.purchase.free || c.ignore_avail {
                 problems.push((icons::INFO, lang.tr_fmt("Availability {0} is above the limit of {1}: allowed.", &[&a.to_string(), &m]), ws.accent));
             } else {
-                problems.push((icons::WARNING, lang.tr_fmt("Availability {0} is above the limit of {1}. Tick Ignore availability to add it anyway.", &[&a.to_string(), &m]), ws.warning));
+                problems.push((icons::WARNING, lang.tr_fmt("Availability {0} is above the limit of {1}. Turn on Ignore availability by Add to add it anyway.", &[&a.to_string(), &m]), ws.warning));
                 blocked = true;
             }
         }
@@ -2257,31 +2257,41 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         problems.push((icons::INFO, lang.tr("Choose where to install it: select an item in your list."), ws.muted));
     }
 
-    // How it is paid, then Add.
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        // Free: added at no cost, whatever its price or availability.
-        widgets::check(ui, &mut c.purchase.free, &lang.tr("Free")).on_hover_text(lang.tr("Add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."));
-        // Paid, but whatever its availability (the GM allowed it).
-        if !c.purchase.free {
-            widgets::check(ui, &mut c.ignore_avail, &lang.tr("Ignore availability")).on_hover_text(lang.tr("Add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error."));
-        }
-    });
+    // Add, with how it is paid: free (whatever its price or
+    // availability), or paid whatever its availability. Both are for
+    // this purchase only.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let can = !blocked && !needs_parent && missing_choice.is_none();
-        let label = match &cx.target_name {
-            Some(t) => lang.tr_fmt("Add to {0}", &[t]),
-            None => lang.tr("Add"),
-        };
         let why = match &missing_choice {
             Some(m) => lang.tr_fmt("Choose the {0} first", &[&m.to_lowercase()]),
             None => lang.tr("Fix the problems above first"),
         };
-        let resp = ui.add_enabled_ui(can, |ui| widgets::button(ui, Some(icons::PLUS), &label, Look::Primary, 28.0)).inner;
-        if resp.on_hover_text(lang.tr_fmt("Add {0} (Enter)", &[&name])).on_disabled_hover_text(why).clicked() {
+        let free = c.purchase.free;
+        let mut parts = [
+            widgets::SplitToggle {
+                on: &mut c.purchase.free,
+                glyph: icons::GIFT,
+                tip: lang.tr("Free: add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."),
+                usable: true,
+            },
+            widgets::SplitToggle {
+                on: &mut c.ignore_avail,
+                glyph: icons::PROHIBIT,
+                tip: if free { lang.tr("Free things ignore availability anyway") } else { lang.tr("Ignore availability: add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error.") },
+                usable: !free,
+            },
+        ];
+        let resp = widgets::split_button(ui, icons::PLUS, &lang.tr("Add"), can, &mut parts, 28.0);
+        let tip = match &cx.target_name {
+            Some(t) => lang.tr_fmt("Add {0} to {1} (Enter)", &[&name, t]),
+            None => lang.tr_fmt("Add {0} (Enter)", &[&name]),
+        };
+        let resp = if can { resp.on_hover_text(tip) } else { resp.on_hover_text(why) };
+        if can && resp.clicked() {
             add = true;
         }
+        ui.add_space(6.0);
         let full = c.compare.len() >= COMPARE_MAX;
         let resp = ui.add_enabled_ui(!full, |ui| widgets::icon_button(ui, icons::SCALES, 28.0)).inner;
         if resp.on_hover_text(lang.tr("Add to comparison")).on_disabled_hover_text(lang.tr_fmt("Up to {0} records", &[&COMPARE_MAX])).clicked() {

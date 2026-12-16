@@ -293,10 +293,6 @@ impl Action {
         self.menu = entries;
         self
     }
-    pub fn primary(mut self) -> Action {
-        self.primary = true;
-        self
-    }
 }
 
 /// One row.
