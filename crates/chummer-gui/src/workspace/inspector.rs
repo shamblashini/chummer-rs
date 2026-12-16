@@ -171,8 +171,10 @@ impl WsItemEditor {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                 self.contents(ui, ch, store, lang, guid, &mut res, true);
             });
+            all_data(ui, &e, lang);
         } else {
             self.contents(ui, ch, store, lang, guid, &mut res, false);
+            all_data(ui, &e, lang);
             widgets::rule(ui);
             self.remove(ui, ch, store, lang, guid, &tag, included, &mut res);
         }
@@ -345,6 +347,16 @@ impl WsItemEditor {
         if tag == "lifestyle" {
             widgets::value_row(ui, &lang.tr("Months"), &e.get("months"), ws.text, "");
         }
+        // A weapon mount's size, flexibility, control and visibility.
+        if tag == "weaponmount" {
+            for o in e.child("weaponmountoptions").into_iter().flat_map(|x| x.children_named("weaponmountoption")) {
+                let cat = o.get("category");
+                widgets::value_row(ui, &lang.tr(&cat), &o.get("name"), ws.text, "");
+            }
+            if let Some(sl) = e.child_text("slots").filter(|v| !v.is_empty()) {
+                widgets::value_row(ui, &lang.tr("Slots"), &sl, ws.text, "");
+            }
+        }
         if tag == "weapon" && !e.get("weaponslots").is_empty() {
             let free = edit::free_mounts(ch, guid);
             widgets::value_row(ui, &lang.tr("Free mounts"), &if free.is_empty() { lang.tr("none") } else { free.join(", ") }, ws.text, "");
@@ -472,4 +484,29 @@ impl WsItemEditor {
             }
         }
     }
+}
+
+/// The rest of what the item holds, folded: its own values (not the
+/// bookkeeping, nor the items inside it, which have rows of their own).
+fn all_data(ui: &mut egui::Ui, e: &chummer_core::xml::Element, lang: &Language) {
+    const SKIP: &[&str] = &[
+        "guid", "sourceid", "id", "name", "source", "page", "notes", "notesColor", "location", "parentid", "extra", "discountedcost", "includedinparent",
+        "wirelesson", "equipped", "active", "homenode", "sortorder", "stolen", "vehiclename", "weaponname", "gearname", "canswapattributes", "attributearray",
+        "mods", "gears", "weapons", "weaponmounts", "weaponmountoptions", "cyberwares", "children", "accessories", "armormods", "underbarrel", "focusbindings",
+        "conditionmonitor", "matrixcmfilled", "physicalcmfilled", "ammoloaded", "clips", "locations", "improvementsource",
+    ];
+    let mut shown = chummer_core::xml::Element::new(e.name.clone());
+    for c in e.elements() {
+        let empty = c.elements().next().is_none() && c.text().trim().is_empty() && c.attrs.is_empty();
+        if !SKIP.contains(&c.name.as_str()) && !empty {
+            shown.push(c.clone());
+        }
+    }
+    if shown.elements().next().is_none() {
+        return;
+    }
+    let ws = theme::ws(ui);
+    egui::CollapsingHeader::new(RichText::new(lang.tr("All data")).size(11.5).color(ws.muted)).id_salt(("ws_item_all_data", e.get("guid"))).show(ui, |ui| {
+        crate::browser::record_fields(ui, &shown, 1);
+    });
 }

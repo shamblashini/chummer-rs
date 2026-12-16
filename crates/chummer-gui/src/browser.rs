@@ -132,35 +132,113 @@ impl DataBrowser {
     }
 }
 
-/// Show a record's fields as a nested key/value grid: readable field
-/// names, Yes/No for booleans, and a list (one name over its values) for
-/// repeated children such as `<specs><spec>…`.
+/// Show a record's fields: its plain values in a two-column grid
+/// (readable names, Yes/No for booleans), then each group under its
+/// name, a list (`<gears><gear>…`, `<mods><name>…`) one entry per line
+/// ("Sensor Array · Rating 1").
 pub fn record_fields(ui: &mut egui::Ui, el: &Element, depth: usize) {
     let ws = crate::theme::ws(ui);
-    egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-        for c in el.elements() {
-            if depth == 0 && matches!(c.name.as_str(), "id" | "name" | "source" | "page") {
-                continue;
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    let skip = |c: &Element| depth == 0 && matches!(c.name.as_str(), "id" | "name" | "source" | "page");
+    let leaves: Vec<&Element> = el.elements().filter(|c| c.elements().next().is_none() && !skip(c)).collect();
+    if !leaves.is_empty() {
+        egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([16.0, 4.0]).min_row_height(16.0).show(ui, |ui| {
+            for c in leaves {
+                ui.add(egui::Label::new(egui::RichText::new(field_label(&c.name)).size(12.0).color(ws.muted)).extend());
+                ui.add(egui::Label::new(egui::RichText::new(value_text(c)).size(12.5).color(ws.text)).wrap());
+                ui.end_row();
             }
-            ui.label(egui::RichText::new(crate::workspace::widgets::humanize(&c.name)).size(12.0).color(ws.muted));
-            let kids: Vec<&Element> = c.elements().collect();
-            let leaves = !kids.is_empty() && kids.iter().all(|k| k.elements().next().is_none()) && kids.iter().all(|k| k.name == kids[0].name);
-            if leaves {
-                // <specs><spec>A</spec><spec>B</spec></specs>: the values.
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for k in kids {
-                        ui.label(value_text(k));
-                    }
-                });
-            } else if !kids.is_empty() {
-                ui.vertical(|ui| record_fields(ui, c, depth + 1));
+        });
+    }
+    for c in el.elements().filter(|c| c.elements().next().is_some() && !skip(c)) {
+        ui.add_space(4.0);
+        ui.label(crate::workspace::widgets::overline(&field_label(&c.name), &ws));
+        let kids: Vec<&Element> = c.elements().collect();
+        let list = kids.iter().all(|k| k.name == kids[0].name) || kids.iter().all(|k| k.elements().next().is_none());
+        ui.indent(ui.next_auto_id(), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if list {
+                for k in kids {
+                    ui.add(egui::Label::new(egui::RichText::new(entry_line(k)).size(12.5).color(ws.text)).wrap());
+                }
             } else {
-                ui.label(value_text(c));
+                record_fields(ui, c, depth + 1);
             }
-            ui.end_row();
+        });
+    }
+}
+
+/// One entry of a list on a line: its name (or value), then its other
+/// values ("Grenade: Flash-Pak · Qty 200"); nested groups in brackets.
+pub fn entry_line(e: &Element) -> String {
+    if e.elements().next().is_none() {
+        let v = value_text(e);
+        return if matches!(e.name.as_str(), "name" | "spec" | "category") || e.name.ends_with("name") { v } else { format!("{} {v}", field_label(&e.name)) };
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(n) = e.child_text("name") {
+        parts.push(n);
+    }
+    // A weapon mount reads best as its values: "Standard · Fixed · Remote".
+    if e.name == "weaponmount" {
+        let mut v: Vec<String> = ["size", "flexibility", "control", "visibility"].iter().filter_map(|k| e.child_text(k)).collect();
+        if let Some(w) = e.child_text("allowedweapons") {
+            v.push(format!("{} {w}", field_label("allowedweapons")));
         }
-    });
+        return v.join("  ·  ");
+    }
+    for c in e.elements().filter(|c| c.name != "name") {
+        if c.elements().next().is_none() {
+            parts.push(format!("{} {}", field_label(&c.name), value_text(c)));
+        } else {
+            let inner: Vec<String> = c.elements().map(entry_line).collect();
+            parts.push(format!("{}: {}", field_label(&c.name), inner.join(", ")));
+        }
+    }
+    parts.join("  ·  ")
+}
+
+/// A data field's name for people: Chummer's tags ("modslots",
+/// "maxrating") spelled out, others with spaces and a capital.
+pub fn field_label(tag: &str) -> String {
+    const NAMES: &[(&str, &str)] = &[
+        ("accel", "Acceleration"),
+        ("avail", "Availability"),
+        ("modslots", "Mod slots"),
+        ("maxrating", "Max rating"),
+        ("minrating", "Min rating"),
+        ("ratinglabel", "Rating label"),
+        ("costfor", "Cost for"),
+        ("weaponmounts", "Weapon mounts"),
+        ("weaponmount", "Weapon mount"),
+        ("allowedweapons", "Allowed weapons"),
+        ("allowgear", "Takes gear"),
+        ("addweapon", "Comes with weapon"),
+        ("armorcapacity", "Armor capacity"),
+        ("devicerating", "Device rating"),
+        ("ess", "Essence"),
+        ("rc", "Recoil comp."),
+        ("ap", "AP"),
+        ("dv", "DV"),
+        ("useskill", "Skill"),
+        ("ammocategory", "Ammo category"),
+        ("hide", "Hidden"),
+        ("qty", "Qty"),
+        ("weaponmountcategories", "Takes weapons"),
+        ("freecost", "Free cost"),
+        ("included", "Included"),
+        ("allowsubsystems", "Takes subsystems"),
+        ("bonus", "Bonus"),
+        ("wirelessbonus", "Wireless bonus"),
+        ("required", "Requires"),
+        ("forbidden", "Not with"),
+    ];
+    if let Some((_, n)) = NAMES.iter().find(|(t, _)| t.eq_ignore_ascii_case(tag)) {
+        return (*n).to_owned();
+    }
+    let h = crate::workspace::widgets::humanize(tag);
+    let mut c = h.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// A leaf's value: Yes / No for booleans, ✓ for an empty flag.

@@ -1908,26 +1908,91 @@ fn first_num(v: &str) -> Option<f64> {
     s[..end].parse().ok()
 }
 
-/// A vehicle's stats as tiles (four to a row): what the table's columns
-/// show, readable at once.
-fn vehicle_tiles(ui: &mut egui::Ui, r: Record<'_>, lang: &Language) {
+/// The values that matter most for a kind, as tiles: a vehicle's
+/// stats with its mod slots and weapon mounts, a weapon's damage, AP,
+/// accuracy, modes, recoil and ammunition, armor's rating and capacity.
+fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, lang: &Language) {
     let ws = theme::ws(ui);
+    let get = |f: &str| r.get(f).trim().to_owned();
+    let mut tiles: Vec<(String, String)> = Vec::new();
+    match tag {
+        "vehicle" => {
+            for (f, label) in VEHICLE_STATS {
+                tiles.push((lang.tr(label), get(f)));
+            }
+            let slots = r.el().get_i32("modslots").filter(|s| *s > 0).or_else(|| r.el().get_i32("body")).unwrap_or(0);
+            tiles.push((lang.tr("Mod Slots"), slots.to_string()));
+            let mounts = r.el().child("weaponmounts").map_or(0, |m| m.children_named("weaponmount").count());
+            tiles.push((lang.tr("Weapon mounts"), mounts.to_string()));
+        }
+        "weapon" => {
+            for (f, label) in [("damage", "DV"), ("ap", "AP"), ("accuracy", "Accuracy"), ("mode", "Mode"), ("rc", "RC"), ("ammo", "Ammo"), ("reach", "Reach"), ("conceal", "Conceal")] {
+                let v = get(f);
+                if !v.is_empty() && !(f == "reach" && v == "0") {
+                    tiles.push((lang.tr(label), v));
+                }
+            }
+        }
+        "armor" => {
+            for (f, label) in [("armor", "Armor"), ("armorcapacity", "Capacity")] {
+                let v = get(f);
+                if !v.is_empty() {
+                    tiles.push((lang.tr(label), v));
+                }
+            }
+        }
+        "weaponmount" => {
+            let v = get("slots");
+            if !v.is_empty() {
+                tiles.push((lang.tr("Slots"), v));
+            }
+        }
+        _ => {}
+    }
+    if tiles.is_empty() {
+        return;
+    }
     let gap = 6.0;
-    let w = ((ui.available_width() - 3.0 * gap) / 4.0).floor();
+    let per = if ui.available_width() >= 420.0 { 5 } else { 4 };
+    let w = ((ui.available_width() - (per - 1) as f32 * gap) / per as f32).floor();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-        for row in VEHICLE_STATS.chunks(4) {
+        for row in tiles.chunks(per) {
             ui.horizontal(|ui| {
-                for (f, label) in row {
-                    let v = r.get(f);
-                    let v = if v.trim().is_empty() { "—".to_owned() } else { v };
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 40.0), egui::Sense::hover());
+                for (label, v) in row {
+                    let v = if v.is_empty() { "—".to_owned() } else { v.clone() };
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 40.0), egui::Sense::hover());
                     let p = ui.painter();
                     p.rect(rect, egui::CornerRadius::same(6), ws.well, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
-                    p.text(egui::pos2(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, lang.tr(label), egui::FontId::proportional(10.5), ws.muted);
-                    p.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0), egui::Align2::LEFT_BOTTOM, v, egui::FontId::monospace(14.0), ws.text);
+                    let clip = p.with_clip_rect(rect.shrink(2.0));
+                    clip.text(egui::pos2(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(10.5), ws.muted);
+                    clip.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0), egui::Align2::LEFT_BOTTOM, &v, egui::FontId::monospace(14.0), ws.text);
+                    resp.on_hover_text(format!("{label}: {v}"));
                 }
             });
+        }
+    });
+}
+
+/// What the record comes with (weapon mounts, mods, gear, accessories),
+/// one entry a line under each heading.
+fn comes_with(ui: &mut egui::Ui, r: Record<'_>, lang: &Language) {
+    let ws = theme::ws(ui);
+    let groups: Vec<(&str, &Element)> = ["weaponmounts", "mods", "gears", "accessories", "cyberwares"].iter().filter_map(|k| r.el().child(k).filter(|c| c.elements().next().is_some()).map(|c| (*k, c))).collect();
+    if groups.is_empty() {
+        return;
+    }
+    ui.label(widgets::overline(&lang.tr("Comes with"), &ws));
+    egui::Grid::new("ws_catalog_comes_with").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
+        for (k, g) in groups {
+            ui.add(egui::Label::new(RichText::new(crate::browser::field_label(k)).size(11.5).color(ws.muted)).extend());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for e in g.elements() {
+                    ui.add(egui::Label::new(RichText::new(crate::browser::entry_line(e)).size(12.0).color(ws.text)).wrap());
+                }
+            });
+            ui.end_row();
         }
     });
 }
@@ -2030,9 +2095,10 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         ui.label(RichText::new(t).size(11.5).color(ws.muted));
     };
 
-    if tag == "vehicle" {
-        vehicle_tiles(ui, r, lang);
-    }
+    // Labels wrap (the table's cells truncate).
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    key_tiles(ui, tag, r, lang);
+    comes_with(ui, r, lang);
 
     // The choices, on as few lines as fit.
     let max_rating = select::rating_max(r);
