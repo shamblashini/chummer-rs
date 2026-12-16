@@ -870,7 +870,7 @@ fn changes(ui: &mut egui::Ui, old: &str, new: &str) {
         let (text, fmt) = match &c {
             Change::Same(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.text, ..Default::default() }),
             Change::Removed(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.error, strikethrough: egui::Stroke::new(1.0_f32, ws.error), ..Default::default() }),
-            Change::Added(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.text, background: ws.selection, underline: egui::Stroke::new(1.0_f32, ws.accent), ..Default::default() }),
+            Change::Added(t) => (t, egui::TextFormat { font_id: font.clone(), color: ws.text, background: ws.well, underline: egui::Stroke::new(1.0_f32, ws.accent), ..Default::default() }),
         };
         job.append(text, 0.0, fmt);
     }

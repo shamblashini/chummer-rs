@@ -20,7 +20,7 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke}
 
 use super::palette::Cmd;
 use super::widgets::{self, Look};
-use super::{icons, DocKey, Section};
+use super::icons;
 use crate::theme;
 use crate::App;
 
@@ -143,14 +143,12 @@ enum Do {
     Open(PathBuf),
     Player(usize, chummer_sync::CharacterId),
     Run(Cmd),
-    Section(Section),
     Campaign,
     AddFolder,
     Refresh,
     RemoveFolder(usize),
     Join(String),
     Leave(usize),
-    Sources,
     Initiative,
 }
 
@@ -597,7 +595,6 @@ impl App {
                 Do::Open(p) => self.open(&p),
                 Do::Player(c, id) => self.open_player(c, id),
                 Do::Run(c) => self.ws_run(ctx, c),
-                Do::Section(s) => self.ws_go(DocKey::Home, s),
                 Do::Campaign => self.home = Some(crate::Home::Campaign),
                 Do::AddFolder => self.add_roster_folder(),
                 Do::Refresh => self.rescan_roster(),
@@ -609,7 +606,6 @@ impl App {
                 }
                 Do::Join(link) => self.online.join = Some((link, self.online.display_name())),
                 Do::Leave(i) => self.online.leave(i),
-                Do::Sources => self.show_sources = true,
                 Do::Initiative => self.show_initiative = true,
             }
         }
@@ -660,7 +656,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 9.0;
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), ws.selection);
+                            ui.painter().rect_filled(rect, CornerRadius::same(6), ws.well);
                             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials(&e.display_name()), widgets::bold(11.5), ws.accent);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -812,15 +808,12 @@ impl App {
 
         // Tools.
         heading(ui, &lang.tr("Tools"), "");
-        let linked = self.pdfs.linked_count();
-        let tools: [(&str, String, String, Do); 4] = [
-            (icons::DATABASE, lang.tr("Master Index"), lang.tr("Search every item, quality and spell"), Do::Section(Section::DataBrowser)),
-            (icons::BOOK_OPEN, lang.tr("Sourcebooks"), lang.tr_fmt("{0} PDFs linked", &[&linked]), Do::Sources),
+        // (The Master Index and Sourcebooks are in the sidebar.)
+        let tools: [(&str, String, String, Do); 2] = [
             (icons::DICE_FIVE, lang.tr("Dice Roller"), lang.tr("Quick pools, glitches and Edge"), Do::Run(Cmd::DiceRoller)),
             (icons::TIMER, lang.tr("Initiative tracker"), lang.tr("Combat turns and passes"), Do::Initiative),
         ];
-        // Four to a row when there is room, else two.
-        let per_row = if ui.available_width() >= 4.0 * 190.0 { 4.0 } else { 2.0 };
+        let per_row = 2.0;
         let w = ((ui.available_width() - (per_row - 1.0) * 8.0) / per_row).floor() - 1.0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);

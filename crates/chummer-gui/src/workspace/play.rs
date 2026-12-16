@@ -349,7 +349,6 @@ impl CharacterView {
             _ => None,
         };
         let mono = (p == Panel::Initiative).then(|| format!("{} + {}d6", s.initiative, s.initiative_dice));
-        let active = p == Panel::Matrix && self.play_device().is_some_and(|d| d.get_bool("active").unwrap_or(false));
         let has_log = !self.play.roller.history().is_empty();
         let mut ask = None;
         let mut asked = None;
@@ -379,9 +378,6 @@ impl CharacterView {
                         } else if armed && !r.hovered() && ui.input(|i| i.pointer.any_click()) {
                             ui.data_mut(|d| d.insert_temp(cid, false));
                         }
-                    }
-                    Panel::Matrix if active => {
-                        widgets::tag(ui, &lang.tr("Active Commlink"), ws.accent, ws.primary);
                     }
                     _ => {}
                 }
@@ -1472,6 +1468,8 @@ impl CharacterView {
         let label = lang.tr_fmt("Roll {0} dice", &[&roller.pool]);
         if widgets::wide_button(ui, Some(icons::DICE_FIVE), &label, Look::Primary, 28.0).clicked() {
             roller.roll();
+            // Edge is spent on one roll.
+            roller.rule_of_six = false;
         }
     }
 

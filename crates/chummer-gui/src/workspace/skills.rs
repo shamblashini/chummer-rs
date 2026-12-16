@@ -57,7 +57,7 @@ impl CharacterView {
             widgets::check(ui, &mut self.only_rated, &lang.tr("Only skills with a rating"));
         });
         let note = if career_mode {
-            format!("{} · {} {}", lang.tr("career · every button shows its karma cost"), lang.tr("Karma value of skills:"), self.sheet.skill_karma_spent)
+            format!("{} {}", lang.tr("Karma value of skills:"), self.sheet.skill_karma_spent)
         } else {
             // The same numbers as the budget strip; knowledge points over
             // their allowance are paid from skill points, so say so.
@@ -105,6 +105,8 @@ impl CharacterView {
                 edits.push(Edit::Set(Command::AddKnowledgeSkill { name, kind: self.new_kno.1.clone(), native }));
             }
             self.new_kno.0.clear();
+            // Native was for that language.
+            self.new_kno.2 = false;
         }
         let kno: Vec<SkillValues> = self.sheet.knowledge_skills.iter().filter(|s| crate::view::skill_matches(&self.skill_filter, self.only_rated, &s.name, s.rating)).cloned().collect();
         if kno.is_empty() {

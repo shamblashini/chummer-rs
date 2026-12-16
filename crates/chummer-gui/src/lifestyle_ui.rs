@@ -176,10 +176,11 @@ impl LifestyleEditor {
         let quals: Vec<Element> = l.child("lifestylequalities").map(|q| q.children_named("lifestylequality").cloned().collect()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.strong(format!("{} ({})", lang.tr("Lifestyle qualities"), quals.len()));
-            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Quality…"), widgets::Look::Secondary, 24.0).clicked() {
+            // Free is a part of the button, for the next quality only.
+            let mut parts = [widgets::SplitToggle { on: &mut self.free_quality, glyph: icons::GIFT, tip: lang.tr("Free: the next quality costs nothing"), usable: true }];
+            if widgets::split_button(ui, icons::PLUS, &lang.tr("Add Quality…"), true, &mut parts, 24.0).clicked() {
                 self.picker = Some((guid.clone(), Picker::new(lang.tr("Add lifestyle quality"), "lifestyles.xml", "qualities", "quality", cx.books())));
             }
-            widgets::check(ui, &mut self.free_quality, &lang.tr("Free"));
         });
         if !quals.is_empty() {
             egui::Grid::new(("lifestyle_quals", &guid)).striped(true).num_columns(5).spacing([14.0, 3.0]).show(ui, |ui| {
@@ -241,6 +242,7 @@ impl LifestyleEditor {
                         *status = Some((format!("Added {name}"), false));
                         changed = true;
                     }
+                    self.free_quality = false;
                     self.picker = None;
                 }
             }

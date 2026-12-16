@@ -2079,9 +2079,13 @@ fn encounter_row(ui: &mut egui::Ui, c: &chummer_core::campaign::Combatant, kind:
         out = Some(RowDo::Select);
     }
     let dim = (pass > 0 && !c.in_pass()) || c.acted;
-    let fill = if current { ws.selection } else if resp.hovered() { ws.hover } else { ws.raised };
-    let edge = if current || selected { ws.primary } else { ws.divider };
+    // The selected row has the selection colour; whose turn it is, a bar.
+    let fill = if selected { ws.selection } else if resp.hovered() { ws.hover } else { ws.raised };
+    let edge = if selected { ws.primary } else { ws.divider };
     ui.painter().rect(rect, egui::CornerRadius::same(5), fill, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+    if current {
+        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left() + 1.0, rect.top() + 4.0), egui::pos2(rect.left() + 4.0, rect.bottom() - 4.0)), egui::CornerRadius::same(2), ws.accent);
+    }
     if selected {
         // Where the card beside comes from (`ws_ui` draws the link).
         let clip = ui.clip_rect();

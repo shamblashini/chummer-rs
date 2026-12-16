@@ -424,7 +424,7 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
     let initiative = r.rec.initiative.is_some();
     let mut frame = widgets::card(&ws, None);
     if newest {
-        frame = frame.stroke(Stroke::new(1.5_f32, ws.primary));
+        frame = frame.stroke(Stroke::new(1.0_f32, ws.control));
     }
     // The notation: 9d6, 9 + 2d6, with a limit that cut the hits.
     let raw_hits = r.rec.dice.iter().filter(|d| **d >= 5).count() as u32;

@@ -412,7 +412,7 @@ impl CharacterView {
         let priority = chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod"));
         let attrs = self.shown_attributes();
         let marks: Vec<(String, bool)> = self.issues.iter().filter(|i| matches!(i.area, Area::Attributes | Area::SpecialAttributes) && i.severity != Severity::Info).map(|i| (message(lang, i), i.is_error())).collect();
-        let note = if career_mode { lang.tr("career · every button shows its karma cost") } else { String::new() };
+        let note = String::new();
         widgets::heading(ui, &lang.tr("Attributes"), &note, 13.0, |ui| {
             for (msg, err) in &marks {
                 widgets::issue_mark(ui, *err, msg);

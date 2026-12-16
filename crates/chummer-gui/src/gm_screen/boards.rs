@@ -591,19 +591,6 @@ impl GmScreen {
                     ui.label(RichText::new(lang.tr("on the campaign's server")).size(11.5).color(ws.muted));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if vis == Visibility::Players {
-                        let cam = self.state(s.kind).canvas.cam;
-                        if let Some(o) = &self.online {
-                            if widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Pull players here"), Look::Ghost, 24.0).on_hover_text(lang.tr("Every player's view jumps to what you see now (Alt+click pings a spot)")).clicked() {
-                                o.session.ping(chummer_sync::scenes::Ping { scene: id, at: cam.center, pull: Some(cam.zoom), who: String::new() });
-                                *env.status = Some((lang.tr("Pulled the players' view here"), false));
-                            }
-                        }
-                        let mut e = edit;
-                        if widgets::check(ui, &mut e, &lang.tr("Players can edit")).on_hover_text(lang.tr("Players may change anything that is not locked or hidden; without this, only their own things (what they placed, their characters' tokens)")).changed() {
-                            self.board_meta(id, Meta { players_edit: Some(e), ..Default::default() });
-                        }
-                    }
                     let items = [(lang.tr("GM only"), lang.tr("Only you see this board")), (lang.tr("Players"), lang.tr("Every player of the campaign sees it (hidden objects stay yours)"))];
                     let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
                     let at = if vis == Visibility::Players { 1 } else { 0 };
@@ -618,6 +605,22 @@ impl GmScreen {
                         self.view_players = n == 1;
                     }
                     ui.label(RichText::new(lang.tr("View as")).size(11.5).color(ws.muted));
+                    // Players' boards only: left of the switches, so those
+                    // stay put when "Seen by" changes.
+                    ui.add_space(8.0);
+                    if vis == Visibility::Players {
+                        let cam = self.state(s.kind).canvas.cam;
+                        if let Some(o) = &self.online {
+                            if widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Pull players here"), Look::Ghost, 24.0).on_hover_text(lang.tr("Every player's view jumps to what you see now (Alt+click pings a spot)")).clicked() {
+                                o.session.ping(chummer_sync::scenes::Ping { scene: id, at: cam.center, pull: Some(cam.zoom), who: String::new() });
+                                *env.status = Some((lang.tr("Pulled the players' view here"), false));
+                            }
+                        }
+                        let mut e = edit;
+                        if widgets::check(ui, &mut e, &lang.tr("Players can edit")).on_hover_text(lang.tr("Players may change anything that is not locked or hidden; without this, only their own things (what they placed, their characters' tokens)")).changed() {
+                            self.board_meta(id, Meta { players_edit: Some(e), ..Default::default() });
+                        }
+                    }
                 });
             });
         });

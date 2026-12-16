@@ -983,7 +983,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::hover());
-                ui.painter().rect_filled(rect, CornerRadius::same(6), ws.selection);
+                ui.painter().rect_filled(rect, CornerRadius::same(6), ws.well);
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &avatar, widgets::bold(12.0), ws.accent);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;

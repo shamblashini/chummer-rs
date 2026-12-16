@@ -184,6 +184,8 @@ impl CharacterView {
                         let tip = lang.tr_fmt("Grade {0} for {1} karma", &[&(grade + 1), &cost]);
                         if widgets::cost_button(ui, &label, self.doc.karma >= cost, &tip, &lang.tr("Not enough karma")).clicked() {
                             self.action = Some(CareerAction::Initiate(self.initiation));
+                            // Group, ordeal and schooling were for this grade.
+                            self.initiation = Default::default();
                         }
                     });
                 }

@@ -798,8 +798,7 @@ impl CharacterView {
     fn life_module_picker(&mut self, ui: &mut egui::Ui, _engine: &Engine, lang: &Language, status: &mut Status) -> bool {
         let (stages, modules) = chargen::life_modules(&self.store);
         let mut added = false;
-        ui.group(|ui| {
-            ui.label(RichText::new(lang.tr("Life Modules")).strong());
+        ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 if self.life.0.is_empty() {
                     self.life.0 = stages.first().cloned().unwrap_or_default();

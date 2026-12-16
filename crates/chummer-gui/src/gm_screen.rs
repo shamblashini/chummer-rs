@@ -860,15 +860,15 @@ impl GmScreen {
     }
 
     /// The encounter board (`body`) as the target of a roster member
-    /// being dragged: highlighted, with a line saying what
-    /// a drop does; a drop adds the member, as Add to encounter does.
+    /// being dragged: outlined (no extra space, the layout stays), with a
+    /// label over its foot saying what a drop does; a drop adds the member, as Add to encounter does.
     pub(crate) fn encounter_drop_zone(&mut self, ui: &mut egui::Ui, lang: &Language, views: &mut [CharacterView], body: impl FnOnce(&mut GmScreen, &mut egui::Ui, &mut [CharacterView])) {
         let Some(DragMember(id)) = egui::DragAndDrop::payload::<DragMember>(ui.ctx()).map(|p| *p) else {
             body(self, ui, views);
             return;
         };
         let th = crate::theme::current(ui.ctx());
-        let (fill, edge, bad, text) = (th.ws.selection, th.ws.primary, th.ws.error, th.ws.text);
+        let (fill, edge, bad, text, chip) = (th.ws.well, th.ws.primary, th.ws.error, th.ws.text, th.ws.raised);
         let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
         let hint: Result<String, String> = if self.can_join(id) {
             Ok(lang.tr_fmt("Add {0} to the encounter", &[&name]))
@@ -878,21 +878,23 @@ impl GmScreen {
             Err(lang.tr_fmt("{0} is in the encounter already", &[&name]))
         };
         let back = ui.painter().add(egui::Shape::Noop);
-        let inner = ui.scope(|ui| {
-            body(self, ui, views);
-            ui.add_space(4.0);
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover()).0
-        });
+        let inner = ui.scope(|ui| body(self, ui, views));
         let zone = inner.response.rect.expand(4.0);
         let over = ui.rect_contains_pointer(zone);
-        let color = if hint.is_ok() { edge } else { bad };
-        ui.painter().set(back, egui::Shape::rect_filled(zone, egui::CornerRadius::same(6), if over { fill } else { fill.gamma_multiply(0.4) }));
+        let color = if !over { th.ws.divider } else if hint.is_ok() { edge } else { bad };
+        ui.painter().set(back, egui::Shape::rect_filled(zone, egui::CornerRadius::same(6), fill));
         ui.painter().rect_stroke(zone, egui::CornerRadius::same(6), egui::Stroke::new(if over { 2.0_f32 } else { 1.0 }, color), egui::StrokeKind::Inside);
         let line = match &hint {
             Ok(t) => format!("{}  {t}", crate::workspace::icons::ARROW_BEND_DOWN_RIGHT),
             Err(t) => format!("{}  {t}", crate::workspace::icons::PROHIBIT),
         };
-        ui.painter().text(inner.inner.center(), egui::Align2::CENTER_CENTER, line, egui::FontId::proportional(12.5), if hint.is_ok() { text } else { bad });
+        // Over the zone's foot, on a chip of its own.
+        let tc = if hint.is_ok() { text } else { bad };
+        let g = ui.painter().layout_no_wrap(line, egui::FontId::proportional(12.5), tc);
+        let pill = egui::Rect::from_center_size(egui::pos2(zone.center().x, zone.bottom() - 18.0), g.size() + egui::vec2(20.0, 10.0));
+        let p = ui.painter().with_clip_rect(zone);
+        p.rect(pill, egui::CornerRadius::same(5), chip, egui::Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
+        p.galley(pill.center() - g.size() / 2.0, g, tc);
         if over {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(DROP_HINT), hint.clone()));
             if hint.is_ok() && ui.input(|i| i.pointer.any_released()) {
