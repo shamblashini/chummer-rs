@@ -211,6 +211,12 @@ pub enum Kind {
         /// on to where it is): others' views follow it.
         #[serde(default)]
         path: Vec<[f64; 2]>,
+        /// Its state in a fight (aim, cover, recoil...).
+        #[serde(default)]
+        state: crate::combat::TokenState,
+        /// The vehicle or drone it is (a guid on its character's sheet).
+        #[serde(default)]
+        vehicle: Option<String>,
     },
     /// A point of interest: a marker and its label, the same size on
     /// screen at every zoom.
@@ -697,6 +703,10 @@ pub struct Meta {
     pub turn: Option<u32>,
     /// The initiative order, as everyone sees it.
     pub tracker: Option<Tracker>,
+    /// The standing combat modifiers.
+    pub mods: Option<Vec<crate::combat::SceneMod>>,
+    /// Visibility, light, wind.
+    pub conditions: Option<crate::combat::Conditions>,
 }
 
 /// A battle map's initiative order, kept in step with its encounter by
@@ -740,6 +750,10 @@ pub enum SceneCmd {
     SetMeta(Meta),
     /// Show (`reveal`) or darken grid squares for the players: the GM's.
     Fog { reveal: bool, cells: Vec<[i32; 2]> },
+    /// Start or update an attack ([`crate::combat::exchange::may_put`]).
+    PutExchange(Box<crate::combat::Exchange>),
+    /// Take an attack off the map.
+    DropExchange(u64),
 }
 
 /// Who makes a change.
@@ -807,6 +821,8 @@ pub enum SceneError {
     BadNumber,
     #[error("Too large")]
     TooBig,
+    #[error("That part is not yours to change")]
+    NotYours,
 }
 
 /// A board or battle scene.
@@ -836,6 +852,12 @@ pub struct Scene {
     pub turn: u32,
     /// The initiative order (battle maps with an encounter).
     pub tracker: Tracker,
+    /// The attacks on this map, oldest first ([`crate::combat::exchange::KEPT`]).
+    pub combat: Vec<crate::combat::Exchange>,
+    /// Standing combat modifiers.
+    pub mods: Vec<crate::combat::SceneMod>,
+    /// Visibility, light and wind on the map.
+    pub conditions: crate::combat::Conditions,
 }
 
 /// An outline (closed) or a line that blocks sight.
@@ -851,7 +873,7 @@ pub const MAX_BLOCKERS: usize = 20_000;
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new(), turn: 0, tracker: Tracker::default() }
+        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new(), turn: 0, tracker: Tracker::default(), combat: Vec::new(), mods: Vec::new(), conditions: Default::default() }
     }
 }
 
@@ -1091,7 +1113,21 @@ impl Scene {
                     fog: m.fog.map(|_| self.fog.enabled),
                     turn: m.turn.map(|_| self.turn),
                     tracker: m.tracker.as_ref().map(|_| self.tracker.clone()),
+                    mods: m.mods.as_ref().map(|_| self.mods.clone()),
+                    conditions: m.conditions.map(|_| self.conditions),
                 };
+                if let Some(c) = m.conditions {
+                    if [c.visibility, c.light, c.wind, c.glare].iter().any(|v| *v > 3) {
+                        return Err(SceneError::BadNumber);
+                    }
+                    self.conditions = c;
+                }
+                if let Some(v) = &m.mods {
+                    if v.len() > 100 || v.iter().any(|x| x.label.chars().count() > 200) {
+                        return Err(SceneError::TooBig);
+                    }
+                    self.mods = v.clone();
+                }
                 if let Some(t) = m.turn {
                     self.turn = t;
                 }
@@ -1133,6 +1169,48 @@ impl Scene {
                     }
                 }
                 Ok(vec![SceneCmd::Fog { reveal: !reveal, cells: changed }])
+            }
+            SceneCmd::PutExchange(x) => {
+                let at = self.combat.iter().position(|e| e.id == x.id);
+                crate::combat::exchange::may_put(self, at.map(|i| &self.combat[i]), x, who).map_err(|_| SceneError::NotYours)?;
+                if x.id == 0 || x.attack.options.len() > 30 || [&x.attack_roll, &x.defense, &x.soak].iter().any(|s| s.pool.terms.len() > 60 || s.roll.as_ref().is_some_and(|r| r.dice.len() > 200)) {
+                    return Err(SceneError::TooBig);
+                }
+                match at {
+                    Some(i) => {
+                        let old = std::mem::replace(&mut self.combat[i], (**x).clone());
+                        Ok(vec![SceneCmd::PutExchange(Box::new(old))])
+                    }
+                    None => {
+                        self.combat.push((**x).clone());
+                        // The oldest finished ones make room.
+                        while self.combat.len() > crate::combat::exchange::KEPT {
+                            match self.combat.iter().position(|e| !e.stage.open()) {
+                                Some(i) => {
+                                    self.combat.remove(i);
+                                }
+                                None => {
+                                    self.combat.remove(0);
+                                }
+                            }
+                        }
+                        Ok(vec![SceneCmd::DropExchange(x.id)])
+                    }
+                }
+            }
+            SceneCmd::DropExchange(id) => {
+                let i = self.combat.iter().position(|e| e.id == *id).ok_or(SceneError::Missing)?;
+                let e = &self.combat[i];
+                // The GM's, or the attacker's before anything was rolled.
+                let mine = match who {
+                    Author::Gm => true,
+                    Author::Player(me) => e.attack_roll.roll.is_none() && self.get(e.attacker.token).is_some_and(|o| me.owns(o)),
+                };
+                if !mine {
+                    return Err(SceneError::NotYours);
+                }
+                let old = self.combat.remove(i);
+                Ok(vec![SceneCmd::PutExchange(Box::new(old))])
             }
         }
     }
@@ -1226,7 +1304,7 @@ mod tests {
     fn fog_hides_what_lies_wholly_in_the_dark_from_players() {
         let mut s = Scene::new("Warehouse", SceneKind::Battle);
         s.visibility = Visibility::Players;
-        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() });
+        let token = |x: f64| Object::new(Layer::Tokens, x, 0.75, 1.4, 1.4, Kind::Token { label: "Ganger".into(), color: Rgba::rgb(200, 0, 0), image: None, member: None, side: Side::Hostile, domain: Domain::Ground, icon: Icon::Armed, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None });
         let (near, far) = (token(0.75), token(30.75));
         let map = Object::new(Layer::Map, 0.0, 0.0, 100.0, 100.0, Kind::Image { image: BlobRef { id: crate::blob::BlobId::of(b"map"), width: 1, height: 1 } });
         for o in [&map, &near, &far] {
@@ -1274,7 +1352,7 @@ mod tests {
     #[test]
     fn scenes_round_trip_through_json() {
         let mut s = Scene::new("Map", SceneKind::Battle);
-        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() }), index: None }, Author::Gm).unwrap();
+        s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None }), index: None }, Author::Gm).unwrap();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), s);
     }

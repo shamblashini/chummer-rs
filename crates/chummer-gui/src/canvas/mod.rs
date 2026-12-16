@@ -2452,7 +2452,7 @@ fn token_object(scene: &Scene, spec: &place::TokenSpec, w: World) -> Object {
         Some((id, name)) => (Some(id.clone()), name.clone()),
         None => (None, String::new()),
     };
-    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() })
+    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None })
 }
 
 /// A point snapped to half a grid square on a battle map (Ctrl: free).

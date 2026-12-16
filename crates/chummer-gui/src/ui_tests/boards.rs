@@ -591,11 +591,11 @@ fn battle_tactical_style_sheet() {
     for (row, side) in Side::ALL.into_iter().enumerate() {
         for (col, icon) in Icon::ALL.into_iter().enumerate() {
             let domain = if icon == Icon::Spirit { Domain::Astral } else { Domain::Ground };
-            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() }));
+            objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 3.0, 1.5 + row as f64 * 2.4, 1.38, 1.38, Kind::Token { label: String::new(), color: Rgba::TRANSPARENT, image: None, member: None, side, domain, icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None }));
         }
     }
     for (col, domain) in Domain::ALL.into_iter().enumerate() {
-        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new() }));
+        objs.push(Object::new(Layer::Tokens, 1.5 + col as f64 * 6.0, 12.0, 1.38, 1.38, Kind::Token { label: format!("K{}", col + 1), color: Rgba::TRANSPARENT, image: None, member: None, side: Side::Hostile, domain, icon: Icon::Drone, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None }));
     }
     let tpl = |x: f64, y: f64, shape: TemplateShape, kind: TemplateKind, reach: [f64; 2], blast: Option<Blast>| {
         Object::new(Layer::Objects, x, y, 1.0, 1.0, Kind::Template { shape, points: [[0.0, 0.0], reach], color: Rgba::TRANSPARENT, blast, kind, label: String::new() })

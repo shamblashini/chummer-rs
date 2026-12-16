@@ -102,6 +102,8 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
         fog: (old.fog.enabled != new.fog.enabled).then_some(new.fog.enabled),
         turn: (old.turn != new.turn).then_some(new.turn),
         tracker: (old.tracker != new.tracker).then(|| new.tracker.clone()),
+        mods: (old.mods != new.mods).then(|| new.mods.clone()),
+        conditions: (old.conditions != new.conditions).then_some(new.conditions),
     };
     if meta != Meta::default() {
         ops.push(SceneCmd::SetMeta(meta));
@@ -124,6 +126,15 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
     let kept_new: Vec<ObjectId> = new.objects.iter().map(|o| o.id).filter(|id| old_ids.contains(id)).collect();
     if kept_old != kept_new {
         return None;
+    }
+    // The attacks: those gone, then the new and changed ones.
+    for e in old.combat.iter().filter(|e| !new.combat.iter().any(|n| n.id == e.id)) {
+        ops.push(SceneCmd::DropExchange(e.id));
+    }
+    for e in &new.combat {
+        if old.combat.iter().find(|o| o.id == e.id) != Some(e) {
+            ops.push(SceneCmd::PutExchange(Box::new(e.clone())));
+        }
     }
     for (i, o) in new.objects.iter().enumerate() {
         if !old_ids.contains(&o.id) {
