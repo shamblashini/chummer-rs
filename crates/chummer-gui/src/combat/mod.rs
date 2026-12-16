@@ -130,12 +130,15 @@ pub struct CombatUi {
     console: console::Console,
     /// A token to select (from the console).
     focus: Option<ObjectId>,
+    /// The GM's new standing modifier being typed: label, value, what
+    /// it applies to.
+    pub form: (String, i32, chummer_core::combat::Applies),
 }
 
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default() }
     }
 }
 
@@ -227,6 +230,8 @@ pub(crate) fn plan_attack(ch: &Character, sheet: &Sheet, vehicle: Option<&str>, 
 pub(crate) fn attack_ctx(scene: &Scene, a: &Tok<'_>, t: &Tok<'_>, mode: Option<Mode>, opts: Options, melee: MeleeOpts) -> AttackCtx {
     let mut melee = melee;
     melee.target_prone |= t.state.prone;
+    let mut opts = opts;
+    opts.from_moving_vehicle |= a.state.aboard.and_then(|v| tok(scene, v)).is_some_and(|v| v.moved_turn == scene.turn && v.moved > 0.0 && scene.turn > 0);
     AttackCtx {
         mode,
         distance: dist(a.at(), t.at()),
@@ -254,6 +259,7 @@ impl CombatUi {
         let now = ui.input(|i| i.time);
         self.note_results(cx, now);
         self.draw_floats(ui, cx, now);
+        self.pending_rings(ui, cx, now);
         if let Some(aim) = self.aim.clone() {
             self.targeting(ui, cx, aim, &mut out);
         } else {
@@ -261,6 +267,7 @@ impl CombatUi {
         }
         self.console(ui.ctx(), cx, &mut out);
         out.focus = self.focus.take();
+        self.follow(cx, &mut out);
         out
     }
 
@@ -269,6 +276,52 @@ impl CombatUi {
         let mut out = Out::default();
         card::tray(self, ui, cx, &mut out);
         out
+    }
+
+    /// A pulsing ring on each token whose roll an exchange waits for.
+    fn pending_rings(&self, ui: &egui::Ui, cx: &Ctx<'_>, now: f64) {
+        let ws = theme::ws(ui);
+        let p = ui.painter_at(cx.view);
+        let mut any = false;
+        for e in cx.scene.combat.iter().filter(|e| e.stage.open()) {
+            let who = if e.stage == Stage::Attack { e.attacker.token } else { e.target.token };
+            let Some(t) = tok(cx.scene, who) else { continue };
+            let c = cx.cam.to_screen(cx.view, t.at());
+            let pulse = ((now * 3.0).sin() * 0.5 + 0.5) as f32;
+            let r = cx.cam.len(t.o.w / 2.0) + 6.0 + pulse * 5.0;
+            let mine = controls(cx.who, t.o);
+            p.circle_stroke(c, r, Stroke::new(2.0_f32, (if mine { ws.warning } else { ws.muted }).gamma_multiply(0.5 + 0.5 * pulse)));
+            any = true;
+        }
+        if any {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// The exchanges waiting for a roll by this side (for a notice when
+    /// the map is not shown): (exchange, what to say).
+    pub fn waiting_for(scene: &Scene, who: Author) -> Vec<(u64, String)> {
+        scene
+            .combat
+            .iter()
+            .filter(|e| e.stage.open() && e.stage != Stage::Attack)
+            .filter(|e| scene.get(e.target.token).is_some_and(|o| matches!(who, Author::Player(me) if me.owns(o))))
+            .map(|e| (e.id, format!("{} attacks {}: roll on the battle map \u{201c}{}\u{201d}", e.attacker.name, e.target.name, scene.name)))
+            .collect()
+    }
+
+    /// Passengers this side controls go where their vehicle went.
+    fn follow(&self, cx: &Ctx<'_>, out: &mut Out) {
+        for t in cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)) {
+            let Some(v) = t.state.aboard.and_then(|v| tok(cx.scene, v)) else { continue };
+            if !controls(cx.who, t.o) {
+                continue;
+            }
+            let (dx, dy) = (v.o.x - t.o.x, v.o.y - t.o.y);
+            if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                out.cmds.push(SceneCmd::Translate { ids: vec![t.o.id], dx, dy });
+            }
+        }
     }
 
     /// Floats a result once for each exchange that just ended.
@@ -356,14 +409,24 @@ impl CombatUi {
             B { glyph: if st.prone { icons::ARROW_LINE_UP } else { icons::ARROW_LINE_DOWN }, tip: if st.prone { lang.tr("Stand up (Simple Action)") } else { lang.tr("Drop prone (Free Action)") }, on: st.prone },
             B { glyph: icons::SHIELD_CHECKERED, tip: lang.tr("Full defense: +Willpower to every defense this turn (−10 initiative)"), on: st.full_defense_turn == turn && turn > 0 },
             B { glyph: icons::ARROWS_CLOCKWISE, tip: lang.tr("Reload the weapon in hand"), on: false },
+            B { glyph: icons::PERSON_SIMPLE_RUN, tip: if st.sprint_turn == turn && turn > 0 { lang.tr_fmt("Sprinted: +{0} m this turn", &[&st.sprint_metres]) } else { lang.tr("Sprint: Running + Strength, more metres this turn (Complex Action)") }, on: st.sprint_turn == turn && turn > 0 },
+            B { glyph: icons::CAR, tip: match st.aboard.and_then(|v| tok(cx.scene, v)) { Some(v) => lang.tr_fmt("Get out of {0}", &[&v.name()]), None => lang.tr("Get into the vehicle next to it") }, on: st.aboard.is_some() },
             B { glyph: icons::ROBOT, tip: lang.tr("Rigger console: drones and vehicles"), on: self.console.open.as_ref().is_some_and(|(m, _)| m == member) },
         ];
+        // A vehicle near enough to get in (or the one it is in).
+        let near_vehicle = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|v| v.vehicle.is_some() && v.o.id != *id && dist(v.at(), t.at()) <= 3.0 + v.o.w / 2.0).map(|v| v.o.id).next();
         let has_vehicles = t.vehicle.is_none() && !ch.items("vehicles", "vehicle").is_empty();
-        let buttons = &buttons[..if has_vehicles { buttons.len() } else { buttons.len() - 1 }];
-        let n = buttons.len();
+        let shown: Vec<usize> = (0..buttons.len()).filter(|k| match k {
+            6 => t.vehicle.is_none(),
+            7 => t.vehicle.is_none() && (st.aboard.is_some() || near_vehicle.is_some()),
+            8 => has_vehicles,
+            _ => true,
+        }).collect();
+        let n = shown.len();
         let mut clicked = None;
-        for (k, b) in buttons.iter().enumerate() {
-            let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / n as f32;
+        for (slot, &k) in shown.iter().enumerate() {
+            let b = &buttons[k];
+            let a = -std::f32::consts::FRAC_PI_2 + slot as f32 * std::f32::consts::TAU / n as f32;
             let at = c + Vec2::angled(a) * r;
             let resp = egui::Area::new(egui::Id::new(("combat_wheel", k))).order(egui::Order::Foreground).fixed_pos(at - Vec2::splat(15.0)).show(ui.ctx(), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
@@ -411,6 +474,38 @@ impl CombatUi {
                 }
             }
             Some(6) => {
+                // Sprint (SR5 p. 162): Running + Strength [Physical], +2 m a hit
+                // (dwarfs and trolls +1).
+                let sheet = cx.sheets.sheet(member).map(|(_, s)| s);
+                if let Some(sh) = sheet {
+                    let running = sh.skills.iter().find(|s| s.name == "Running").map_or(-1, |s| if s.rating > 0 { s.rating } else { -1 });
+                    let pool = (running + sh.attr("STR") + sh.wound_modifier.min(0)).max(0) as u32;
+                    let r = chummer_core::dice::roll(&mut self.rng, pool, false, Some(sh.limit_physical.max(0) as u32));
+                    let meta = ch.doc.get("metatype").to_lowercase();
+                    let per = if meta.contains("dwarf") || meta.contains("troll") { 1 } else { 2 };
+                    let metres = r.hits * per;
+                    let rec = RollRecord { at: chummer_core::campaign::now_ms(), label: format!("{} \u{b7} {}", lang.tr("Sprint"), t.name()), pool, limit: Some(sh.limit_physical.max(0) as u32), dice: r.dice, ..Default::default() };
+                    out.effects.push(Effect::Roll { who: t.name(), member: Some(member.to_owned()), rec });
+                    out.cmds.extend(cmd(&|s| {
+                        s.sprint_turn = turn.max(1);
+                        s.sprint_metres += metres;
+                        s.other_action();
+                    }));
+                    self.floats.push(Float { token: *id, text: format!("+{metres} m"), color: ws.accent, at: ui.input(|i| i.time) });
+                }
+            }
+            Some(7) => {
+                let to = if st.aboard.is_some() { None } else { near_vehicle };
+                if let Some(v) = to.and_then(|v| tok(cx.scene, v)) {
+                    // In: onto the vehicle (it moves with it).
+                    out.cmds.push(SceneCmd::Translate { ids: vec![*id], dx: v.o.x - t.o.x, dy: v.o.y - t.o.y });
+                }
+                out.cmds.extend(cmd(&|s| {
+                    s.aboard = to;
+                    s.other_action();
+                }));
+            }
+            Some(8) => {
                 if self.console.open.as_ref().is_some_and(|(m, _)| m == member) {
                     self.console.open = None;
                 } else {

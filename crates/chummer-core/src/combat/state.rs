@@ -60,6 +60,11 @@ pub struct TokenState {
     pub shocked_until: u32,
     /// Its weapon in hand ready (the last one used), a guid.
     pub ready: String,
+    /// Riding in this vehicle's token (a passenger): it moves with it,
+    /// has good cover in it, and fires from it.
+    pub aboard: Option<crate::campaign::scene::ObjectId>,
+    /// Extra metres a sprint gave in `sprint_turn`.
+    pub sprint_metres: u32,
 }
 
 impl TokenState {

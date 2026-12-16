@@ -30,6 +30,8 @@ pub(crate) struct PlayerBoards {
     folded: bool,
     /// Combat on the battle maps.
     combat: crate::combat::CombatUi,
+    /// Exchanges this player was told about (waiting for their roll).
+    told: std::collections::HashSet<u64>,
 }
 
 impl App {
@@ -57,6 +59,16 @@ impl App {
                 }
             });
         });
+        // An attack waiting for this player's roll: say so, once.
+        let me = session.try_replica().and_then(|r| r.me()).map_or(chummer_core::campaign::scene::PlayerKey::NONE, |k| chummer_core::campaign::scene::PlayerKey(*k.as_bytes()));
+        for s in &scenes {
+            for (id, text) in crate::combat::CombatUi::waiting_for(s, Author::Player(me)) {
+                if self.ws.boards.told.insert(id) {
+                    self.status = Some((text, true));
+                    ctx.request_repaint();
+                }
+            }
+        }
         if !self.ws.boards.on {
             return false;
         }

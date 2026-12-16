@@ -41,15 +41,21 @@ pub(super) struct Cards {
 /// The defense context of `t` against `a`.
 pub(super) fn defense_ctx(scene: &chummer_core::campaign::scene::Scene, a: &Tok<'_>, t: &Tok<'_>, melee: bool, attacker_reach: i32) -> DefenseCtx {
     let near = |u: &Tok<'_>| scene.objects.iter().filter_map(|o| tok(scene, o.id)).any(|v| v.o.id != u.o.id && v.side != u.side && dist(v.at(), u.at()) <= 2.0);
+    // A passenger: good cover in the vehicle, +3 while it moves (SR5 p. 189).
+    let vehicle = t.state.aboard.and_then(|v| tok(scene, v));
+    let mut state = t.state.clone();
+    if vehicle.is_some() {
+        state.cover = state.cover.max_by(chummer_core::combat::Cover::Good);
+    }
     DefenseCtx {
+        in_moving_vehicle: vehicle.as_ref().is_some_and(|v| v.moved_turn == scene.turn && v.moved > 0.0 && scene.turn > 0),
         melee,
         distance: dist(a.at(), t.at()),
-        state: t.state.clone(),
+        state,
         turn: scene.turn,
         running: t.running(scene.turn),
         sprinted: t.state.sprint_turn == scene.turn && scene.turn > 0,
         in_melee: !melee && near(t),
-        in_moving_vehicle: false,
         reach: if melee { attacker_reach } else { 0 },
         mods: scene.mods.clone(),
     }

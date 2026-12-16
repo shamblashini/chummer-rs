@@ -554,6 +554,9 @@ impl GmScreen {
         ui.label(widgets::overline(&lang.tr("Map"), &ws));
         self.battle_controls(ui, s, env);
         ui.add_space(12.0);
+        ui.label(widgets::overline(&lang.tr("Combat"), &ws));
+        self.battle_combat(ui, s, lang);
+        ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Tools"), &ws));
         ui.label(widgets::text(lang.tr("Drag a token to move it (Space drops a corner); its rings show how far it may still walk and run this combat turn. Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
     }
@@ -816,5 +819,83 @@ impl GmScreen {
             out.push(SceneCmd::PutExchange(Box::new(x)));
         }
         out
+    }
+}
+
+impl GmScreen {
+    /// The map's conditions (visibility, light, wind, glare) and its
+    /// standing modifiers, switched on and off.
+    fn battle_combat(&mut self, ui: &mut egui::Ui, s: &Scene, lang: &chummer_core::lang::Language) {
+        use chummer_core::combat::{Applies, SceneMod};
+        let ws = theme::ws(ui);
+        let mut c = s.conditions;
+        let before = c;
+        egui::Grid::new("battle_conditions").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            let rows: [(&str, [&str; 4], &mut u8); 4] = [
+                ("Visibility", ["Clear", "Light", "Moderate", "Heavy"], &mut c.visibility),
+                ("Light", ["Full", "Partial", "Dim", "Dark"], &mut c.light),
+                ("Wind", ["None", "Light", "Moderate", "Strong"], &mut c.wind),
+                ("Glare", ["None", "Weak", "Moderate", "Blinding"], &mut c.glare),
+            ];
+            for (name, levels, v) in rows {
+                ui.label(egui::RichText::new(lang.tr(name)).size(11.5).color(ws.muted));
+                let labels: Vec<String> = levels.iter().map(|l| lang.tr(l)).collect();
+                let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
+                if let Some(k) = ui.push_id(name, |ui| widgets::segmented(ui, &items, *v as usize, 20.0)).inner {
+                    *v = k as u8;
+                }
+                ui.end_row();
+            }
+        });
+        if c != before {
+            self.board_meta(s.id, Meta { conditions: Some(c), ..Default::default() });
+        }
+        ui.label(widgets::text(lang.tr("Attacks take the worst condition, range included (SR5 p. 173); vision gear and smartlinks are counted for each shooter."), widgets::Role::Caption, ws.muted));
+        // Standing modifiers: on every matching roll on this map.
+        let mut mods = s.mods.clone();
+        let mut changed = false;
+        let applies = [(Applies::Attacks, "Attacks"), (Applies::RangedAttacks, "Ranged attacks"), (Applies::MeleeAttacks, "Melee attacks"), (Applies::Defense, "Defense"), (Applies::DamageResistance, "Damage resistance"), (Applies::Every, "Every roll")];
+        let name = |a: Applies| applies.iter().find(|(x, _)| *x == a).map_or("", |(_, n)| n);
+        let mut remove = None;
+        for (i, m) in mods.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut m.on, "").changed();
+                ui.label(egui::RichText::new(format!("{} {:+}", m.label, m.value)).size(12.0).color(if m.on { ws.text } else { ws.muted }));
+                ui.label(egui::RichText::new(lang.tr(name(m.applies))).size(11.0).color(ws.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Remove")).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            mods.remove(i);
+            changed = true;
+        }
+        let form = &mut self.combat.form;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::text_field(ui, &mut form.0, &lang.tr("Modifier (e.g. Acid rain)"), 150.0);
+            let sign = if form.1 >= 0 { "+" } else { "" };
+            ui.add(egui::DragValue::new(&mut form.1).range(-20..=20).prefix(sign));
+            crate::combo::Combo::from_id_salt("battle_mod_applies").selected_text(lang.tr(name(form.2))).width(130.0).show_ui(ui, |ui| {
+                for (a, n) in applies {
+                    if crate::combo::selectable_label(ui, form.2 == a, lang.tr(n)).clicked() {
+                        form.2 = a;
+                    }
+                }
+            });
+            let ok = !form.0.trim().is_empty() && form.1 != 0;
+            if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 22.0)).inner.on_hover_text(lang.tr("Added to every matching roll on this map; switch it off here")).clicked() {
+                mods.push(SceneMod { label: form.0.trim().to_owned(), value: form.1, applies: form.2, on: true });
+                form.0.clear();
+                form.1 = 0;
+                changed = true;
+            }
+        });
+        if changed {
+            self.board_meta(s.id, Meta { mods: Some(mods), ..Default::default() });
+        }
     }
 }

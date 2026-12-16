@@ -59,7 +59,7 @@ use serde::{Deserialize, Serialize};
 /// administration, history. 9: boards and battle scenes
 /// ([`ClientMessage::Scenes`]), picture downloads ([`ClientMessage::BlobToken`]),
 /// the campaign's knowledge base ([`ClientMessage::Knowledge`]).
-pub const SYNC_VERSION: u8 = 9;
+pub const SYNC_VERSION: u8 = 10;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
