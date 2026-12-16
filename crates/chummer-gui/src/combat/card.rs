@@ -8,7 +8,7 @@ use chummer_core::campaign::scene::{Author, SceneCmd};
 use chummer_core::combat::exchange::{AttackKind, Exchange, Stage, Step};
 use chummer_core::combat::plan::{self, Choice, DefenseCtx};
 use chummer_core::combat::ranged::{Mode, Options};
-use chummer_core::combat::{Formula, Source, Term};
+use chummer_core::combat::{tactics, Formula, Source, Term};
 use chummer_core::dice::{self, RollRecord};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
@@ -58,6 +58,7 @@ pub(super) fn defense_ctx(scene: &chummer_core::campaign::scene::Scene, a: &Tok<
         in_melee: !melee && near(t),
         reach: if melee { attacker_reach } else { 0 },
         mods: scene.mods.clone(),
+        held: t.state.held_by(scene, t.o.id).is_some(),
     }
 }
 
@@ -203,10 +204,27 @@ fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &m
     let lang = cx.lang;
     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
     // Who, whom, with what.
-    let melee = e.attack.kind == AttackKind::Melee;
+    let glyph = match e.attack.kind {
+        AttackKind::Melee | AttackKind::Escape => icons::SWORD,
+        AttackKind::Ram | AttackKind::Crash | AttackKind::Chase => icons::CAR,
+        AttackKind::Throw | AttackKind::Blast => icons::LIGHTNING,
+        _ => icons::CROSSHAIR,
+    };
+    let selfish = e.attacker.token == e.target.token;
+    let title = match e.attack.kind {
+        AttackKind::Throw => lang.tr_fmt("{0} throws {1}", &[&e.attacker.name, &e.attack.weapon_name]),
+        AttackKind::Suppress if selfish => lang.tr_fmt("{0}: suppressive fire", &[&e.attacker.name]),
+        AttackKind::Suppress => lang.tr_fmt("{0} in {1}'s fire", &[&e.target.name, &e.attacker.name]),
+        AttackKind::Escape => lang.tr_fmt("{0} breaks free of {1}", &[&e.attacker.name, &e.target.name]),
+        AttackKind::Crash if selfish => lang.tr_fmt("{0}: {1}", &[&e.target.name, &lang.tr(&e.attack.weapon_name)]),
+        AttackKind::Crash => lang.tr_fmt("{0} in {1}'s crash", &[&e.target.name, &e.attacker.name]),
+        AttackKind::Blast => lang.tr_fmt("{0} in the blast", &[&e.target.name]),
+        AttackKind::Chase => format!("{} \u{2192} {} \u{b7} {}", e.attacker.name, e.target.name, lang.tr(tactics::ChaseAction::from_key(&e.attack.chase).map_or("Chase", |a| a.label()))),
+        _ => format!("{} \u{2192} {}", e.attacker.name, e.target.name),
+    };
     ui.horizontal(|ui| {
-        ui.label(icons::icon(if melee { icons::SWORD } else { icons::CROSSHAIR }, 14.0, ws.accent));
-        ui.label(RichText::new(format!("{} \u{2192} {}", e.attacker.name, e.target.name)).font(widgets::bold(13.0)).color(ws.text));
+        ui.label(icons::icon(glyph, 14.0, ws.accent));
+        ui.label(RichText::new(title).font(widgets::bold(13.0)).color(ws.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let may_drop = match cx.who {
                 Author::Gm => true,
@@ -218,7 +236,23 @@ fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &m
         });
     });
     let mode = Mode::from_key(&e.attack.mode).map(|m| format!(" \u{b7} {}", lang.tr(m.label()))).unwrap_or_default();
-    ui.label(RichText::new(format!("{}{mode} \u{b7} {}", e.attack.weapon_name, crate::canvas::tactical::metres(e.attack.distance as f64))).size(11.5).color(ws.muted));
+    let mut extra = String::new();
+    if let Some(c) = e.called() {
+        extra.push_str(&format!(" \u{b7} {}", lang.tr(c.label)));
+    }
+    if let Some(m) = tactics::maneuver(&e.attack.maneuver) {
+        extra.push_str(&format!(" \u{b7} {}", lang.tr(m.label)));
+    }
+    if e.attack.split > 1 {
+        extra.push_str(&format!(" \u{b7} {}/{}", e.attack.split_at + 1, e.attack.split));
+    }
+    if let Some(m) = e.attack.barrier.filter(|_| e.attack.kind == AttackKind::Ranged) {
+        extra.push_str(&format!(" \u{b7} {} {}", lang.tr("through"), lang.tr(m.short())));
+    }
+    ui.label(RichText::new(format!("{}{mode} \u{b7} {}{extra}", e.attack.weapon_name, crate::canvas::tactical::metres(e.attack.distance as f64))).size(11.5).color(ws.muted));
+    for l in e.log.iter().rev().take(2).rev() {
+        ui.label(RichText::new(l).size(11.5).color(ws.warning));
+    }
     // The rolls made so far, a line each.
     if let Some(r) = &e.attack_roll.roll {
         ui.label(widgets::overline(&lang.tr("Attack"), &ws));
@@ -244,6 +278,8 @@ fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &m
         Stage::Done | Stage::Cancelled => {
             let text = match &e.applied {
                 Some(a) => a.note.clone(),
+                None if e.attack.kind == AttackKind::Throw && e.attack_roll.roll.is_some() => lang.tr("Landed"),
+                None if e.attack.kind == AttackKind::Suppress && selfish && e.attack_roll.hits().is_some_and(|h| h > 0) => lang.tr_fmt("Zone on: \u{2212}{0}", &[&e.attack_roll.hits().unwrap_or(0)]),
                 None if e.attack_roll.hits().is_some_and(|h| h > 0) && e.net() == 0 => lang.tr("Grazed: no damage"),
                 None => lang.tr("Missed"),
             };
@@ -332,41 +368,110 @@ fn waiting(ui: &mut egui::Ui, cx: &Ctx<'_>, who: &str, gm_may: bool) -> bool {
 }
 
 fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &mut Out) {
+    let ws = theme::ws(ui);
     let lang = cx.lang;
     let key = (e.id, Which::Attack);
+    // A spread's other targets share the first one's roll.
+    if e.attack.group != 0 && matches!(e.attack.kind, AttackKind::Ranged | AttackKind::Melee) {
+        let lead = cx.scene.combat.iter().find(|x| x.id == e.attack.group).map(|x| x.target.name.clone()).unwrap_or_default();
+        ui.label(RichText::new(lang.tr_fmt("One roll with the shot at {0}", &[&lead])).size(12.0).color(ws.muted));
+        return;
+    }
     if !rolls_here(c, ui, cx, e.attacker.token, &e.attacker.name, key) {
         return;
     }
-    let (Some(a), Some(t)) = (tok(cx.scene, e.attacker.token), tok(cx.scene, e.target.token)) else { return };
+    let Some(a) = tok(cx.scene, e.attacker.token) else { return };
+    let t = tok(cx.scene, e.target.token);
     let Some(member) = a.member else { return };
     let Some((ch, sheet)) = cx.sheets.sheet(member) else {
         waiting(ui, cx, &e.attacker.name, false);
         return;
     };
-    let Some(w) = weapons_of(ch, a.vehicle).into_iter().find(|w| w.get("guid") == e.attack.weapon) else {
-        ui.label(lang.tr("The weapon is gone"));
-        return;
+    // The pool and limit, and the plan of a weapon's attack.
+    let mut threshold: Option<i32> = None;
+    let mut weapon = None;
+    let (pool, limit, p) = match e.attack.kind {
+        AttackKind::Escape => {
+            let (f, l) = plan::escape(sheet);
+            threshold = Some(a.state.held.map_or(1, |h| h.1));
+            (f, l, None)
+        }
+        AttackKind::Chase => {
+            let Some(v) = a.vehicle else { return };
+            let Some((f, l, terrain)) = plan::vehicle_test(sheet, v, cx.scene.chase.handling, cx.scene.chase.terrain) else {
+                ui.label(lang.tr("No Vehicle test for it"));
+                return;
+            };
+            let act = tactics::ChaseAction::from_key(&e.attack.chase);
+            if !act.is_some_and(|x| x.opposed()) {
+                // A stunt is an Average maneuver (2) in its terrain.
+                threshold = Some(terrain + if act == Some(tactics::ChaseAction::Stunt) { 2 } else { 0 });
+            }
+            (f, l, None)
+        }
+        AttackKind::Ram => {
+            let Some(v) = a.vehicle else { return };
+            let p = plan::ram(ch, sheet, v, e.attack.speed as f64, a.running(cx.scene.turn), &cx.scene.mods);
+            (p.pool.clone(), p.limit.clone(), Some(p))
+        }
+        _ => {
+            let Some(w) = weapons_of(ch, a.vehicle).into_iter().find(|w| w.get("guid") == e.attack.weapon) else {
+                ui.label(lang.tr("The weapon is gone"));
+                return;
+            };
+            weapon = Some(w);
+            let mut opts = Options::from_keys(&e.attack.options);
+            opts.in_melee = e.attack.kind == AttackKind::Ranged && cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).any(|v| v.o.id != a.o.id && v.side != a.side && dist(v.at(), a.at()) <= 2.0);
+            let has = |k: &str| e.attack.options.iter().any(|x| x == k);
+            let melee = plan::MeleeOpts { charging: has("charge"), superior_position: has("superior"), friends_in_melee: has("friends"), target_prone: false };
+            let tt = t.as_ref().unwrap_or(&a);
+            let mut ac = attack_ctx(cx.scene, &a, tt, Mode::from_key(&e.attack.mode), opts, melee);
+            if let Some(at) = e.attack.at {
+                ac.distance = dist(a.at(), at);
+            }
+            if t.as_ref().is_some_and(|t| t.state.held_by(cx.scene, t.o.id).is_some()) {
+                ac.melee.target_prone = true;
+            }
+            super::aim::picks(&mut ac, &e.attack.called, &e.attack.maneuver, e.attack.choke);
+            // A split attack counts every round the action fires (SR5 p. 196).
+            if let Some(r) = e.attack.recoil_before {
+                ac.state.recoil = r + e.attack.rounds * e.attack.split.saturating_sub(1);
+            }
+            let p = super::plan_attack(ch, sheet, a.vehicle, w, &ac);
+            (p.pool.clone(), p.limit.clone(), Some(p))
+        }
     };
-    let mut opts = Options::from_keys(&e.attack.options);
-    opts.in_melee = e.attack.kind == AttackKind::Ranged && {
-        let near = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).any(|v| v.o.id != a.o.id && v.side != a.side && dist(v.at(), a.at()) <= 2.0);
-        near
-    };
-    let has = |k: &str| e.attack.options.iter().any(|x| x == k);
-    let melee = plan::MeleeOpts { charging: has("charge"), superior_position: has("superior"), friends_in_melee: has("friends"), target_prone: false };
-    let ac = attack_ctx(cx.scene, &a, &t, Mode::from_key(&e.attack.mode), opts, melee);
-    let p = super::plan_attack(ch, sheet, a.vehicle, w, &ac);
-    let mut f = edited(c, key, p.pool.clone());
+    let mut fresh = pool;
+    if e.attack.split > 1 {
+        let all = fresh.dice() as i32;
+        let mine = tactics::share(all, e.attack.split, e.attack.split_at);
+        fresh.push(Term::rule(format!("Split {} ways", e.attack.split), mine - all, "SR5 p. 196"));
+    }
+    if let Some(th) = threshold {
+        ui.label(RichText::new(lang.tr_fmt("Threshold {0}", &[&th])).font(widgets::bold(13.0)).color(ws.text));
+    }
+    let mut f = edited(c, key, fresh);
     formula(c, ui, key, &mut f, lang);
     ui.horizontal(|ui| {
-        total(ui, &f, Some(&p.limit), &lang.tr("dice"));
+        total(ui, &f, Some(&limit), &lang.tr("dice"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let edge = sheet.attr("EDG");
-            if let Some(push) = roll_button(c, ui, key, edge, &lang.tr("Attack"), lang) {
-                let label = format!("{} \u{b7} {}", e.attack.weapon_name, e.target.name);
-                let rec = roll(&mut c.rng, &f, Some(&p.limit), push, &label);
-                let mut x = e.clone();
-                x.attack_roll = Step { pool: f.clone(), limit: Some(p.limit.clone()), choice: String::new(), roll: Some(rec.clone()) };
+            let label = match e.attack.kind {
+                AttackKind::Escape => lang.tr("Break free"),
+                AttackKind::Throw => lang.tr("Throw"),
+                AttackKind::Chase => lang.tr(tactics::ChaseAction::from_key(&e.attack.chase).map_or("Drive", |x| x.label())),
+                AttackKind::Ram => lang.tr("Ram"),
+                _ => lang.tr("Attack"),
+            };
+            let Some(push) = roll_button(c, ui, key, edge, &label, lang) else {
+                edit_switch(c, ui, key, lang);
+                return;
+            };
+            let rec = roll(&mut c.rng, &f, Some(&limit), push, &format!("{} \u{b7} {}", e.attack.weapon_name, e.target.name));
+            let hits = rec.outcome().hits as i32;
+            let mut x = e.clone();
+            x.attack_roll = Step { pool: f.clone(), limit: Some(limit.clone()), choice: String::new(), roll: Some(rec.clone()) };
+            if let Some(p) = &p {
                 x.dv = p.dv.clone();
                 x.ap = p.ap.clone();
                 x.physical = p.physical;
@@ -374,35 +479,131 @@ fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, 
                 x.defense_mods = p.defense_mods.clone();
                 x.attack.rounds = p.rounds;
                 x.attack.reach = p.reach;
-                // No hits: a miss, nothing to defend against.
-                x.stage = if rec.outcome().hits == 0 { Stage::Done } else { Stage::Defense };
-                if rec.outcome().glitch == dice::Glitch::Critical {
-                    x.log.push(lang.tr("Critical glitch on the attack"));
+            }
+            // What does no damage carries the attacker's Strength (a grapple, a knockdown).
+            let harmless = tactics::maneuver(&e.attack.maneuver).is_some_and(|m| m.harmless) || e.called().is_some_and(|c| matches!(c.does, tactics::Does::DirtyTrick(_) | tactics::Does::BlastOutOfHands | tactics::Does::KnockDown));
+            if harmless {
+                x.dv = Formula::new().with(Term::base("Strength", sheet.attr("STR")));
+            }
+            let crit = rec.outcome().glitch == dice::Glitch::Critical;
+            if crit {
+                x.log.push(lang.tr("Critical glitch"));
+            }
+            x.stage = if hits == 0 { Stage::Done } else { Stage::Defense };
+            match e.attack.kind {
+                AttackKind::Throw => {
+                    // Where it lands (SR5 p. 182): 3 hits on the spot, else it scatters.
+                    let aimed = e.attack.at.unwrap_or(a.at());
+                    let from = e.attack.origin.unwrap_or(a.at());
+                    let launch = weapon.map_or(tactics::Launch::Thrown, |w| tactics::Launch::of(&w.get("name"), &w.get("category")));
+                    let airburst = weapon.is_some_and(|w| w.child("accessories").is_some_and(|ac| ac.children_named("accessory").any(|x| x.get("name").to_lowercase().contains("airburst"))));
+                    let landed = if hits >= tactics::ON_THE_SPOT as i32 {
+                        x.log.push(lang.tr("On the spot"));
+                        aimed
+                    } else {
+                        let dir = c.rng.d6() as u32 + c.rng.d6() as u32;
+                        let far: i32 = (0..launch.dice()).map(|_| c.rng.d6() as i32).sum();
+                        let m = (far - hits * if airburst { 2 } else { 1 }).max(0);
+                        if m == 0 {
+                            x.log.push(lang.tr("On the spot"));
+                            aimed
+                        } else {
+                            x.log.push(lang.tr_fmt("Scattered {0} m ({1} on the diagram, {2} on {3}D6)", &[&m, &dir, &far, &launch.dice()]));
+                            tactics::scattered(from, aimed, tactics::scatter_angle(dir), m as f64)
+                        }
+                    };
+                    x.attack.at = Some(landed);
+                    x.stage = Stage::Done;
                 }
-                out.cmds.push(SceneCmd::PutExchange(Box::new(x)));
-                if let (Some(m), false) = (Mode::from_key(&e.attack.mode), p.melee) {
-                    if chummer_core::play::ammo::uses_ammo(w) {
-                        out.effects.push(Effect::Fire { member: member.to_owned(), weapon: e.attack.weapon.clone(), mode: m });
+                AttackKind::Suppress => {
+                    x.stage = Stage::Done;
+                    x.log.push(if hits > 0 { lang.tr_fmt("The zone is on: \u{2212}{0} to everyone in it", &[&hits]) } else { lang.tr("No hits: nobody is pinned down") });
+                }
+                AttackKind::Escape => {
+                    let grip = threshold.unwrap_or(1);
+                    let free = hits >= grip;
+                    x.stage = Stage::Done;
+                    x.applied = Some(chummer_core::combat::exchange::Applied { note: if free { lang.tr("Broke free") } else { lang.tr("Still held") }, ..Default::default() });
+                    if free {
+                        out.cmds.extend(set_state(cx.scene, a.o.id, |s| s.held = None));
                     }
                 }
-                if push.is_some() {
-                    out.effects.push(Effect::SpendEdge { member: member.to_owned() });
+                AttackKind::Chase => {
+                    let act = tactics::ChaseAction::from_key(&e.attack.chase);
+                    if act.is_some_and(|x| x.opposed()) {
+                        x.dv = Formula::new().with(Term::base("Body", chase_body(ch, sheet, a.vehicle)));
+                        x.physical = true;
+                    } else {
+                        let th = threshold.unwrap_or(0);
+                        let over = hits - th;
+                        x.stage = Stage::Done;
+                        let note = match act {
+                            Some(tactics::ChaseAction::Stunt) if over >= 0 => lang.tr_fmt("Pulled it off: pursuers must make a Vehicle test ({0}) or fall back", &[&th]),
+                            Some(tactics::ChaseAction::Stunt) => lang.tr("Failed: out of control"),
+                            _ if over > 0 => lang.tr_fmt("{0} over the terrain: the range moves", &[&over]),
+                            _ => lang.tr("No ground gained"),
+                        };
+                        x.applied = Some(chummer_core::combat::exchange::Applied { note, ..Default::default() });
+                    }
                 }
-                out.effects.push(Effect::Roll { who: e.attacker.name.clone(), member: Some(member.to_owned()), rec });
-                let rounds = if Mode::from_key(&e.attack.mode) == Some(Mode::SingleShot) { 0 } else { p.rounds };
-                let weapon = e.attack.weapon.clone();
-                out.cmds.extend(set_state(cx.scene, a.o.id, |s| {
-                    s.recoil += rounds;
-                    s.aims = 0;
-                    s.acted();
-                    s.ready = weapon;
-                }));
-                c.cards.edits.remove(&key);
-                c.cards.push.remove(&key);
+                _ => {}
             }
+            // The spread's other targets get the same roll.
+            for f2 in cx.scene.combat.iter().filter(|o| o.attack.group == e.id && o.stage == Stage::Attack && matches!(o.attack.kind, AttackKind::Ranged | AttackKind::Melee)) {
+                let mut y = f2.clone();
+                y.attack_roll = x.attack_roll.clone();
+                y.dv = x.dv.clone();
+                y.ap = x.ap.clone();
+                y.physical = x.physical;
+                y.element = x.element.clone();
+                y.defense_mods = x.defense_mods.clone();
+                y.attack.rounds = 0;
+                y.stage = if hits == 0 { Stage::Done } else { Stage::Defense };
+                out.cmds.push(SceneCmd::PutExchange(Box::new(y)));
+            }
+            out.cmds.push(SceneCmd::PutExchange(Box::new(x)));
+            if let (Some(m), Some(w)) = (Mode::from_key(&e.attack.mode), weapon) {
+                if !plan::is_melee(w) && chummer_core::play::ammo::uses_ammo(w) && e.attack.kind != AttackKind::Throw {
+                    out.effects.push(Effect::Fire { member: member.to_owned(), weapon: e.attack.weapon.clone(), mode: m });
+                }
+            }
+            if push.is_some() {
+                out.effects.push(Effect::SpendEdge { member: member.to_owned() });
+            }
+            out.effects.push(Effect::Roll { who: e.attacker.name.clone(), member: Some(member.to_owned()), rec });
+            let rounds = match (Mode::from_key(&e.attack.mode), p.as_ref()) {
+                (Some(Mode::SingleShot) | Some(Mode::Suppressive), _) | (_, None) => 0,
+                (_, Some(p)) => p.rounds,
+            };
+            let ready = e.attack.weapon.clone();
+            let (turn, offense) = (cx.scene.turn, e.attack.maneuver == "fulloffense");
+            let grapple = e.attack.maneuver == "subdue" && hits > 0;
+            let target = e.target.token;
+            out.cmds.extend(set_state(cx.scene, a.o.id, |s| {
+                s.recoil += rounds;
+                s.aims = 0;
+                s.acted();
+                s.used_action(turn);
+                if !ready.is_empty() {
+                    s.ready = ready;
+                }
+                if offense {
+                    s.full_offense_turn = turn.max(1);
+                }
+                if grapple {
+                    s.holding = Some(target);
+                }
+            }));
+            c.cards.edits.remove(&key);
+            c.cards.push.remove(&key);
             edit_switch(c, ui, key, lang);
         });
     });
+}
+
+/// A chase ram's DV: the rammer's Body (SR5 p. 204).
+fn chase_body(ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet, vehicle: Option<&str>) -> i32 {
+    vehicle.and_then(|v| chummer_core::play::find(&ch.doc, v)).map_or(0, |v| chummer_core::items::vehicle::stats_with(v, &sheet.vehicle_rules).body)
 }
 
 /// A pool for a party with no sheet: one term the GM sets by hand.
@@ -415,20 +616,33 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
     let lang = cx.lang;
     let key = (e.id, Which::Defense);
     let hits = e.attack_roll.hits().unwrap_or(0);
-    ui.label(RichText::new(lang.tr_fmt("{0} hits to beat", &[&hits])).font(widgets::bold(14.0)).color(ws.text));
+    let suppress = e.attack.kind == AttackKind::Suppress;
+    let head = if suppress { lang.tr_fmt("Suppressive fire: {0} hits to match", &[&hits]) } else { lang.tr_fmt("{0} hits to beat", &[&hits]) };
+    ui.label(RichText::new(head).font(widgets::bold(14.0)).color(ws.text));
     if !rolls_here(c, ui, cx, e.target.token, &e.target.name, key) {
         return;
     }
     let (Some(a), Some(t)) = (tok(cx.scene, e.attacker.token), tok(cx.scene, e.target.token)) else { return };
-    let melee = e.attack.kind == AttackKind::Melee;
+    let melee = matches!(e.attack.kind, AttackKind::Melee | AttackKind::Ram);
     let sheet = t.member.and_then(|m| cx.sheets.sheet(m)).map(|(_, s)| s);
     let vehicle = t.vehicle;
     // Net reach: the attacker's weapon against the one in the defender's hand.
     let own_reach = t.member.and_then(|m| cx.sheets.sheet(m)).and_then(|(ch, s)| weapons_of(ch, t.vehicle).into_iter().find(|w| w.get("guid") == t.state.ready && plan::is_melee(w)).map(|w| chummer_core::items::weapon::stats(ch, s, w).reach)).unwrap_or(0);
     let dc = defense_ctx(cx.scene, &a, &t, melee, e.attack.reach - own_reach);
     let mut choice = *c.cards.choice.get(&e.id).unwrap_or(&Choice::Normal);
+    let chase = e.attack.kind == AttackKind::Chase;
     let fresh = |ch: Choice| -> (Formula, Option<Formula>) {
+        // Hidden behind a wall: it cannot see it coming, only its cover counts (SR5 p. 189).
+        if e.attack.hidden {
+            let cover = dc.state.cover.max_by(chummer_core::combat::Cover::Good);
+            return (Formula::new().with(Term::rule(lang.tr_fmt("Unaware behind {0}: cover only", &[&lang.tr(e.attack.barrier.map_or("a wall", |m| m.short()))]), cover.bonus(), "SR5 p. 189")), None);
+        }
         match sheet {
+            Some(s) if chase => match vehicle.and_then(|v| plan::vehicle_test(s, v, cx.scene.chase.handling, cx.scene.chase.terrain)) {
+                Some((f, l, _)) => (f, Some(l)),
+                None => (by_hand("Vehicle test dice"), None),
+            },
+            Some(s) if suppress && vehicle.is_none() => (plan::suppression_test(s, &dc), None),
             Some(s) if vehicle.is_some() => (plan::vehicle_defense(s, vehicle.unwrap_or_default(), &dc, &e.defense_mods), None),
             Some(s) => plan::defense(s, &dc, ch, &e.defense_mods),
             None => {
@@ -438,10 +652,17 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
             }
         }
     };
-    // The choices, each with its pool.
-    // The choices that add something (a skill the defender has).
+    // The choices that add something (a skill the defender has); none on
+    // Full Offense, none against a ram but dodging (SR5 p. 203).
+    let offense = t.state.full_offense_turn == cx.scene.turn && cx.scene.turn > 0;
     let base = fresh(Choice::Normal).0.dice();
-    let opts: Vec<Choice> = plan::choices(melee && vehicle.is_none()).into_iter().filter(|o| vehicle.is_none() || *o == Choice::Normal).filter(|o| matches!(o, Choice::Normal | Choice::FullDefense) || fresh(*o).0.dice() > base).collect();
+    let opts: Vec<Choice> = plan::choices(melee && vehicle.is_none())
+        .into_iter()
+        .filter(|o| vehicle.is_none() || *o == Choice::Normal)
+        .filter(|o| !(offense || suppress || chase || e.attack.hidden) || *o == Choice::Normal)
+        .filter(|o| e.attack.kind != AttackKind::Ram || matches!(o, Choice::Normal | Choice::FullDefense | Choice::Dodge))
+        .filter(|o| matches!(o, Choice::Normal | Choice::FullDefense) || fresh(*o).0.dice() > base)
+        .collect();
     if sheet.is_some() && opts.len() > 1 {
         let labels: Vec<(String, String)> = opts
             .iter()
@@ -465,30 +686,107 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
         total(ui, &f, limit.as_ref(), &lang.tr("dice"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let edge = sheet.map_or(0, |s| s.attr("EDG"));
-            if let Some(push) = roll_button(c, ui, key, edge, &lang.tr("Defend"), lang) {
-                let rec = roll(&mut c.rng, &f, limit.as_ref(), push, &format!("{} \u{b7} {}", lang.tr("Defense"), e.target.name));
+            let label = if suppress { lang.tr("Test") } else if chase { lang.tr("Drive") } else { lang.tr("Defend") };
+            let clicked = roll_button(c, ui, key, edge, &label, lang);
+            // In a suppression zone: go prone instead of testing (SR5 p. 180).
+            if suppress && widgets::button(ui, Some(icons::ARROW_LINE_DOWN), &lang.tr("Hit the dirt"), widgets::Look::Ghost, 24.0).on_hover_text(lang.tr("Drop prone instead of testing (a Free Action, or −5 initiative)")).clicked() {
                 let mut x = e.clone();
-                x.defense = Step { pool: f.clone(), limit: limit.clone(), choice: choice.key().to_owned(), roll: Some(rec.clone()) };
-                x.stage = if x.hit() { Stage::Soak } else { Stage::Done };
+                x.stage = Stage::Done;
+                x.applied = Some(chummer_core::combat::exchange::Applied { note: lang.tr("Hit the dirt"), ..Default::default() });
                 out.cmds.push(SceneCmd::PutExchange(Box::new(x)));
-                let turn = cx.scene.turn;
-                out.cmds.extend(set_state(cx.scene, t.o.id, |s| {
-                    s.defenses += 1;
-                    if choice == Choice::FullDefense {
-                        s.full_defense_turn = turn.max(1);
-                    }
-                }));
-                if let Some(m) = t.member {
-                    if push.is_some() {
-                        out.effects.push(Effect::SpendEdge { member: m.to_owned() });
-                    }
-                }
-                out.effects.push(Effect::Roll { who: e.target.name.clone(), member: t.member.map(str::to_owned), rec });
-                c.cards.edits.remove(&key);
-                c.cards.push.remove(&key);
-                c.cards.choice.remove(&e.id);
+                out.cmds.extend(set_state(cx.scene, t.o.id, |s| s.prone = true));
+                return;
             }
             edit_switch(c, ui, key, lang);
+            let Some(push) = clicked else { return };
+            let rec = roll(&mut c.rng, &f, limit.as_ref(), push, &format!("{} \u{b7} {}", lang.tr(if suppress { "Suppression" } else { "Defense" }), e.target.name));
+            let mut x = e.clone();
+            x.defense = Step { pool: f.clone(), limit: limit.clone(), choice: choice.key().to_owned(), roll: Some(rec.clone()) };
+            let hit = x.hit();
+            let net = x.net();
+            x.stage = if hit { Stage::Soak } else { Stage::Done };
+            let mut state_change: Vec<Box<dyn FnOnce(&mut chummer_core::combat::TokenState)>> = Vec::new();
+            let turn = cx.scene.turn;
+            let note = |text: String| Some(chummer_core::combat::exchange::Applied { note: text, ..Default::default() });
+            let strength = e.dv.total();
+            let limit_phys = sheet.map_or(0, |s| s.limit_physical);
+            if suppress && !hit {
+                x.applied = note(lang.tr("Kept clear of it"));
+            }
+            if chase && e.attack.chase == "cutoff" {
+                x.stage = Stage::Done;
+                x.applied = note(if hit { lang.tr_fmt("Cut off: a Vehicle test ({0}) or it crashes", &[&net]) } else { lang.tr("Got past") });
+            }
+            // What does no damage does its thing instead.
+            let maneuver = tactics::maneuver(&e.attack.maneuver);
+            let called = e.called();
+            let held = t.state.held_by(cx.scene, t.o.id).filter(|(by, _)| *by == a.o.id);
+            if maneuver.is_some_and(|m| m.harmless) || called.is_some_and(|c| matches!(c.does, tactics::Does::DirtyTrick(_) | tactics::Does::BlastOutOfHands | tactics::Does::KnockDown)) {
+                x.stage = Stage::Done;
+                let by = a.o.id;
+                match (maneuver.map(|m| m.key), called.map(|c| c.does)) {
+                    (Some("subdue"), _) => match held {
+                        // Tightening the grip: its net hits add, or the defender's come off.
+                        Some((_, grip)) => {
+                            let g = grip + net;
+                            x.applied = note(if g > 0 { lang.tr_fmt("The grip is {0}", &[&g]) } else { lang.tr("Slipped the hold") });
+                            state_change.push(Box::new(move |s| s.held = (g > 0).then_some((by, g))));
+                        }
+                        None if hit && strength + net > limit_phys => {
+                            x.applied = note(lang.tr_fmt("Held (grip {0})", &[&net]));
+                            state_change.push(Box::new(move |s| s.held = Some((by, net))));
+                        }
+                        None => x.applied = note(if hit { lang.tr("Not strong enough to hold it") } else { lang.tr("Slipped away") }),
+                    },
+                    (Some("touch"), _) => x.applied = note(if hit { lang.tr("Touched") } else { lang.tr("Missed") }),
+                    (Some("push"), _) if hit => {
+                        // Out of reach, where the pusher wants: straight away from it.
+                        let (dx, dy) = (t.o.x - a.o.x, t.o.y - a.o.y);
+                        let len = (dx * dx + dy * dy).sqrt().max(0.01);
+                        let step = 2.5 - len.min(2.5);
+                        if step > 0.0 {
+                            out.cmds.push(SceneCmd::Translate { ids: vec![t.o.id], dx: dx / len * step, dy: dy / len * step });
+                        }
+                        x.applied = note(lang.tr("Pushed out of reach"));
+                    }
+                    (_, Some(tactics::Does::DirtyTrick(n))) if hit => {
+                        x.applied = note(lang.tr_fmt("Dirty trick: −{0} on its next action", &[&n]));
+                        let label = lang.tr("Dirty trick");
+                        state_change.push(Box::new(move |s| s.marks.push(chummer_core::combat::Mark { label, dice: -n, next: true, until: turn.max(1) + 1, cite: "SR5 p. 195".into() })));
+                    }
+                    (_, Some(tactics::Does::BlastOutOfHands)) if hit => x.applied = note(lang.tr_fmt("Its weapon flies {0} m away", &[&(net - 1).max(0)])),
+                    (_, Some(tactics::Does::KnockDown)) if hit && strength + net > limit_phys => {
+                        x.applied = note(lang.tr("Knocked down"));
+                        state_change.push(Box::new(|s| s.prone = true));
+                    }
+                    (_, Some(tactics::Does::KnockDown)) if hit => x.applied = note(lang.tr("It kept its feet")),
+                    _ => {}
+                }
+            } else if hit {
+                if let Some(tactics::Does::ShakeUp(n)) = called.map(|c| c.does) {
+                    x.target_init = n;
+                    x.log.push(lang.tr_fmt("Shaken up: −{0} initiative", &[&n]));
+                }
+            }
+            out.cmds.push(SceneCmd::PutExchange(Box::new(x)));
+            out.cmds.extend(set_state(cx.scene, t.o.id, |s| {
+                s.defenses += 1;
+                if choice == Choice::FullDefense {
+                    s.full_defense_turn = turn.max(1);
+                }
+                for f in state_change {
+                    f(s);
+                }
+            }));
+            if let Some(m) = t.member {
+                if push.is_some() {
+                    out.effects.push(Effect::SpendEdge { member: m.to_owned() });
+                }
+            }
+            out.effects.push(Effect::Roll { who: e.target.name.clone(), member: t.member.map(str::to_owned), rec });
+            c.cards.edits.remove(&key);
+            c.cards.push.remove(&key);
+            c.cards.choice.remove(&e.id);
         });
     });
 }
@@ -499,7 +797,7 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
     let key = (e.id, Which::Soak);
     let dv = e.dv_after();
     let ap = e.ap.total();
-    ui.label(RichText::new(format!("{dv}{} AP {ap}", if e.physical { "P" } else { "S" })).font(widgets::bold(16.0)).color(if e.physical { ws.physical } else { ws.stun })).on_hover_text(lang.tr_fmt("{0} DV + {1} net hits", &[&e.dv.total(), &e.net()]));
+    ui.label(RichText::new(format!("{dv}{} AP {ap:+}", if e.physical { "P" } else { "S" })).font(widgets::bold(16.0)).color(if e.physical { ws.physical } else { ws.stun })).on_hover_text(lang.tr_fmt("{0} DV + {1} net hits", &[&e.dv.total(), &e.net()]));
     if !rolls_here(c, ui, cx, e.target.token, &e.target.name, key) {
         return;
     }
@@ -521,7 +819,40 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
                 let rec = roll(&mut c.rng, &f, None, push, &format!("{} \u{b7} {}", lang.tr("Soak"), e.target.name));
                 let limit = sheet.map_or(6, |s| s.limit_physical);
                 let gel = e.attack.options.iter().any(|o| o == "gel");
-                let applied = if t.vehicle.is_some() { plan::vehicle_damage(dv, armor, rec.outcome().hits) } else { plan::damage(dv, e.physical, armor, rec.outcome().hits, limit, gel) };
+                let mut applied = if t.vehicle.is_some() { plan::vehicle_damage(dv, armor, rec.outcome().hits) } else { plan::damage(dv, e.physical, armor, rec.outcome().hits, limit, gel) };
+                // What a called shot does on top (SR5 p. 195; Run & Gun p. 112-115).
+                let mut marks: Vec<chummer_core::combat::Mark> = Vec::new();
+                let mut stun_too = 0;
+                let net = e.net();
+                if let Some(cs) = e.called().filter(|_| applied.boxes > 0) {
+                    match cs.does {
+                        tactics::Does::Splitting if applied.physical => {
+                            // Half Stun, half Physical; the odd box Stun.
+                            stun_too = (applied.boxes + 1) / 2;
+                            applied.boxes -= stun_too;
+                            applied.note = lang.tr_fmt("{0}P and {1}S (split)", &[&applied.boxes, &stun_too]);
+                        }
+                        tactics::Does::Location | tactics::Does::Component => {
+                            // One effect a net hit after the first (vehicle parts: all).
+                            let n = if cs.does == tactics::Does::Component { cs.effects.len() } else { (net - 1).max(0) as usize };
+                            let took: Vec<&str> = cs.effects.iter().take(n).copied().collect();
+                            for fx in &took {
+                                if *fx == "Knockdown" {
+                                    applied.knockdown = true;
+                                }
+                                marks.push(chummer_core::combat::Mark { label: format!("{}: {}", lang.tr(cs.label), lang.tr(fx)), dice: 0, next: false, until: 0, cite: cs.cite.into() });
+                            }
+                            if !took.is_empty() {
+                                applied.note.push_str(&format!(" \u{b7} {}", took.iter().map(|x| lang.tr(x)).collect::<Vec<_>>().join(", ")));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Intercepted: stopped when the damage reaches its Body (SR5 p. 194).
+                if e.attack.options.iter().any(|o| o == "intercept") && applied.boxes >= sheet.map_or(i32::MAX, |s| s.attr("BOD")) {
+                    applied.note.push_str(&format!(" \u{b7} {}", lang.tr("stopped")));
+                }
                 let mut x = e.clone();
                 x.soak = Step { pool: f.clone(), limit: None, choice: String::new(), roll: Some(rec.clone()) };
                 x.stage = Stage::Done;
@@ -537,6 +868,9 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
                     if applied.boxes > 0 {
                         out.effects.push(Effect::Damage { member: m.to_owned(), vehicle: t.vehicle.map(str::to_owned), boxes: applied.boxes, physical: applied.physical });
                     }
+                    if stun_too > 0 {
+                        out.effects.push(Effect::Damage { member: m.to_owned(), vehicle: None, boxes: stun_too, physical: false });
+                    }
                     if push.is_some() {
                         out.effects.push(Effect::SpendEdge { member: m.to_owned() });
                     }
@@ -548,6 +882,7 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
                     if knocked {
                         s.prone = true;
                     }
+                    s.marks.extend(marks);
                     if shocked {
                         s.shocked_until = turn.max(1);
                     }

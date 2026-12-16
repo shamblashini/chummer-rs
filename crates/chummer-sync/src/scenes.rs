@@ -104,6 +104,7 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
         tracker: (old.tracker != new.tracker).then(|| new.tracker.clone()),
         mods: (old.mods != new.mods).then(|| new.mods.clone()),
         conditions: (old.conditions != new.conditions).then_some(new.conditions),
+        chase: (old.chase != new.chase).then(|| new.chase.clone()),
     };
     if meta != Meta::default() {
         ops.push(SceneCmd::SetMeta(meta));

@@ -160,7 +160,7 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
             let pts: Vec<[f64; 2]> = points.iter().map(|q| [o.x + offset[0] + q[0], o.y + offset[1] + q[1]]).collect();
             super::tactical::building(cx.painter, &cx.cam, cx.view, &pts, *floors, o.hidden);
         }
-        Kind::Barrier { points, kind, thick } => {
+        Kind::Barrier { points, kind, thick, .. } => {
             let pts: Vec<[f64; 2]> = points.iter().map(|q| [o.x + offset[0] + q[0], o.y + offset[1] + q[1]]).collect();
             super::tactical::barrier(cx.painter, &cx.cam, cx.view, &pts, *kind, *thick, o.hidden);
         }

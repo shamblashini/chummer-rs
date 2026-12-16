@@ -1,4 +1,4 @@
 protocol 10
 sync 10
-types 226
-fingerprint d52ee00e4a571eba7224bc848fd951408ef77c8c9c6b6d3bb9e9d69fb65420da
+types 230
+fingerprint df5e64bb5f98a3ef5bce67d7b37d8d422ba91a5ddb66fdc6cb7f4cb4dec602d7

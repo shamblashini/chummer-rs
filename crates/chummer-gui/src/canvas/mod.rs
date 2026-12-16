@@ -1428,11 +1428,13 @@ impl Canvas {
         self.route_tool = self.tool;
     }
 
-    /// The next Blast click places `b` (a grenade picked elsewhere).
+    /// The next Blast click places `b` (tests: a grenade picked elsewhere).
+    #[cfg(test)]
     pub fn arm(&mut self, b: chummer_core::campaign::scene::Blast) {
         self.armed = Some(b);
         self.tool = Tool::Blast;
     }
+
 
     /// The clicked points become a route, a building, a wall, a fence, a
     /// hedge or a surface (by the tool).
@@ -1453,9 +1455,9 @@ impl Canvas {
                 o.layer = Layer::Map;
                 o
             }
-            Tool::Wall => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Wall, thick: 0.3 }),
-            Tool::Fence => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Fence, thick: 0.1 }),
-            Tool::Hedge => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Hedge, thick: 1.2 }),
+            Tool::Wall => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Wall, thick: 0.3, material: None }),
+            Tool::Fence => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Fence, thick: 0.1, material: None }),
+            Tool::Hedge => feature_object(Layer::Objects, &pts, |p| Kind::Barrier { points: p, kind: BarrierKind::Hedge, thick: 1.2, material: None }),
             _ => feature_object(Layer::Objects, &pts, |p| Kind::Path { points: p, color: Rgba::TRANSPARENT }),
         };
         let id = obj.id;
@@ -2139,7 +2141,7 @@ impl Canvas {
                                 }
                                 widgets::divider(ui, Some(20.0));
                             }
-                            Kind::Barrier { kind, thick, .. } => {
+                            Kind::Barrier { kind, thick, material, .. } => {
                                 let cur = *kind;
                                 ui.menu_button(lang.tr(cur.noun()), |ui| {
                                     for b in BarrierKind::ALL {
@@ -2150,6 +2152,21 @@ impl Canvas {
                                         }
                                     }
                                 });
+                                // What shots meet in it (SR5 p. 197).
+                                let m = material.unwrap_or(cur.material());
+                                let (st, ar) = m.rating();
+                                ui.menu_button(lang.tr(m.short()), |ui| {
+                                    for x in chummer_core::combat::tactics::Material::ALL {
+                                        let (s2, a2) = x.rating();
+                                        if ui.selectable_label(x == m, format!("{}  {s2}/{a2}", lang.tr(x.label()))).clicked() {
+                                            ui.close();
+                                            *material = (x != cur.material()).then_some(x);
+                                            changed = true;
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(lang.tr_fmt("Structure {0}, Armor {1}: what a shot through it meets", &[&st, &ar]));
                                 if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("Thinner")).clicked() && *thick > 0.15 {
                                     *thick = ((*thick - 0.1) * 10.0).round() / 10.0;
                                     changed = true;

@@ -7,10 +7,11 @@ pub mod formula;
 pub mod plan;
 pub mod ranged;
 pub mod state;
+pub mod tactics;
 
 pub use exchange::{Exchange, Party, Stage, Step};
 pub use formula::{Formula, Source, Term};
-pub use state::{Conditions, Cover, TokenState};
+pub use state::{Conditions, Cover, Mark, TokenState};
 
 use serde::{Deserialize, Serialize};
 

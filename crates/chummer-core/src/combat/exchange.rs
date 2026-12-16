@@ -14,7 +14,7 @@ use crate::campaign::scene::{Author, ObjectId, Scene};
 use crate::dice::RollRecord;
 
 /// Exchanges a map keeps (the oldest done ones go first).
-pub const KEPT: usize = 40;
+pub const KEPT: usize = 60;
 
 /// Someone in an exchange: a token, and what it stands for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -49,6 +49,38 @@ pub struct Attack {
     pub options: Vec<String>,
     /// The melee weapon's reach.
     pub reach: i32,
+    /// The exchange whose attack roll this one shares (a shotgun's spread,
+    /// a suppression zone's tests, a blast's victims); 0: its own.
+    pub group: u64,
+    /// One of `split` attacks made with one action, its pool split
+    /// (SR5 p. 196); this is attack `split_at` (from 0). 0: not split.
+    pub split: u32,
+    pub split_at: u32,
+    /// The attacker's recoil when the action began (a split attack's
+    /// later rolls do not count the earlier ones twice).
+    pub recoil_before: Option<u32>,
+    /// The point aimed at (a grenade, a suppression zone's far end), and
+    /// where it landed once rolled.
+    pub at: Option<[f64; 2]>,
+    /// Where the attacker stood.
+    pub origin: Option<[f64; 2]>,
+    /// The barrier the shot goes through, if any.
+    pub barrier: Option<super::tactics::Material>,
+    /// The target cannot be seen behind it: no defense test, only cover
+    /// (SR5 p. 189, 197).
+    pub hidden: bool,
+    /// The blast of a thrown or launched grenade or rocket.
+    pub blast: Option<crate::campaign::scene::Blast>,
+    /// A ram's speed, metres this combat turn.
+    pub speed: f32,
+    /// The called shot ([`super::tactics::CALLED`]), empty: none.
+    pub called: String,
+    /// The combat maneuver ([`super::tactics::MANEUVERS`]), empty: none.
+    pub maneuver: String,
+    /// A shotgun's choke ([`super::tactics::Choke::key`]).
+    pub choke: u8,
+    /// A chase action's key ([`super::tactics::ChaseAction`]).
+    pub chase: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -60,6 +92,27 @@ pub enum AttackKind {
     Ram,
     /// Caught in a blast (grenade, rocket): damage resistance only.
     Blast,
+    /// A grenade thrown or a rocket fired at a spot: the roll that says
+    /// where it lands (the blast's victims follow).
+    Throw,
+    /// Suppressive fire: the zone (attacker and target the shooter), then
+    /// a Reaction + Edge test for each token in it (SR5 p. 179).
+    Suppress,
+    /// Breaking free of a hold: Unarmed Combat + Strength against the
+    /// grip (SR5 p. 195).
+    Escape,
+    /// A crash: the vehicle and those aboard resist its Body (SR5 p. 201).
+    Crash,
+    /// A chase action between two vehicles (SR5 p. 204).
+    Chase,
+}
+
+impl AttackKind {
+    /// It has no defense roll of its own kind (the damage or the test
+    /// comes straight).
+    pub fn soak_only(self) -> bool {
+        matches!(self, AttackKind::Blast | AttackKind::Crash)
+    }
 }
 
 /// One roll of the exchange.
@@ -158,6 +211,13 @@ pub struct Exchange {
     /// whether Physical (hot-sim), and the resistance roll.
     pub feedback: Option<(i32, bool)>,
     pub feedback_roll: Step,
+    /// Initiative the attack costs the attacker (Full Offense, Intercept).
+    pub attacker_init: i32,
+    /// Initiative it cost the target beyond its defense (Shake Up).
+    pub target_init: i32,
+    /// The GM's app applied what only the GM may (initiative, chase
+    /// ranges, the targets a player cannot see).
+    pub gm_done: bool,
 }
 
 impl Exchange {
@@ -166,15 +226,56 @@ impl Exchange {
         self.attack_roll.hits().unwrap_or(0) as i32 - self.defense.hits().unwrap_or(0) as i32
     }
 
-    /// The attack hit: more attack hits than defense hits.
+    /// The attack hit: more attack hits than defense hits (a suppression
+    /// test failed: fewer hits than the zone's; a touch: a tie will do).
     pub fn hit(&self) -> bool {
-        self.attack_roll.hits().is_some() && self.defense.hits().is_some() && self.net() > 0
+        if self.attack_roll.hits().is_none() || self.defense.hits().is_none() {
+            return false;
+        }
+        self.net() > 0 || self.net() == 0 && self.attack.maneuver == "touch"
     }
 
-    /// The damage value after net hits.
-    pub fn dv_after(&self) -> i32 {
-        self.dv.total() + self.net().max(0)
+    /// The called shot, if one was made.
+    pub fn called(&self) -> Option<&'static super::tactics::Called> {
+        super::tactics::called(&self.attack.called)
     }
+
+    /// The damage value the target resists: the weapon's and the net
+    /// hits, as the kind of attack has it (SR5 p. 173-205): suppression,
+    /// blasts, crashes and tactical rams add no net hits; a called shot
+    /// at a spot is capped; a barrier between takes its share.
+    pub fn dv_after(&self) -> i32 {
+        let base = self.dv.total();
+        let adds = match self.attack.kind {
+            AttackKind::Suppress | AttackKind::Blast | AttackKind::Crash | AttackKind::Throw => false,
+            AttackKind::Ram => false,
+            _ => self.called().is_none_or(|c| c.does != super::tactics::Does::Location),
+        };
+        let mut dv = base + if adds { self.net().max(0) } else { 0 };
+        if let Some(l) = self.called().and_then(|c| c.dv_limit) {
+            dv = dv.min(l);
+        }
+        if let (Some(m), AttackKind::Ranged) = (self.attack.barrier, self.attack.kind) {
+            dv = super::tactics::through_barrier(m, dv, self.ap.total(), self.attack.rounds);
+        }
+        dv
+    }
+
+    /// A deterministic id for the exchange that follows this one for
+    /// `token` (`salt` tells several apart): every app that makes it
+    /// makes the same one, so it is never made twice.
+    pub fn follow_id(&self, token: ObjectId, salt: u64) -> u64 {
+        follow_id(self.id, token, salt)
+    }
+}
+
+/// See [`Exchange::follow_id`].
+pub fn follow_id(lead: u64, token: ObjectId, salt: u64) -> u64 {
+    // SplitMix64 over the three: stable across builds and machines.
+    let mut x = lead ^ token.0.rotate_left(21) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (x ^ (x >> 31)) >> 11 | 1
 }
 
 /// Why a change to an exchange was refused.
@@ -200,8 +301,8 @@ pub fn may_put(scene: &Scene, old: Option<&Exchange>, new: &Exchange, who: Autho
     if !atk && !tgt {
         return Err(Refused::NotYours);
     }
-    let attacker_part = |e: &Exchange| (e.attacker.clone(), e.target.clone(), e.attack.clone(), e.attack_roll.clone(), e.defense_mods.clone(), e.dv.clone(), e.ap.clone(), e.physical);
-    let target_part = |e: &Exchange| (e.defense.clone(), e.soak.clone(), e.applied.clone(), e.feedback, e.feedback_roll.clone());
+    let attacker_part = |e: &Exchange| (e.attacker.clone(), e.target.clone(), e.attack.clone(), e.attack_roll.clone(), e.defense_mods.clone(), e.dv.clone(), e.ap.clone(), e.physical, e.attacker_init);
+    let target_part = |e: &Exchange| (e.defense.clone(), e.soak.clone(), e.applied.clone(), e.feedback, e.feedback_roll.clone(), e.target_init);
     if !atk && attacker_part(old) != attacker_part(new) {
         return Err(Refused::OtherSide);
     }

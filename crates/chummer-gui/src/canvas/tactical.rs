@@ -798,9 +798,17 @@ pub fn sight(p: &Painter, cam: &Camera, view: Rect, a: [f64; 2], b: [f64; 2], bl
 /// Where a line from `a` to `b` first hits a building's outline or a wall
 /// or hedge (fences do not block sight).
 pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    barrier_hit(scene, a, b).map(|(p, _)| p)
+}
+
+/// The first thing a line from `a` to `b` hits that blocks sight, and
+/// what it is made of (a wall's own material, else its kind's; a
+/// building's or a city map's walls are brick, SR5 p. 197).
+pub fn barrier_hit(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], b: [f64; 2]) -> Option<([f64; 2], chummer_core::combat::tactics::Material)> {
     use chummer_core::campaign::scene::Kind;
-    let mut best: Option<(f64, [f64; 2])> = None;
-    let mut hit = |p: [f64; 2], q: [f64; 2]| {
+    use chummer_core::combat::tactics::Material;
+    let mut best: Option<(f64, [f64; 2], Material)> = None;
+    let mut hit = |p: [f64; 2], q: [f64; 2], m: Material| {
         let (r, s) = ([b[0] - a[0], b[1] - a[1]], [q[0] - p[0], q[1] - p[1]]);
         let den = r[0] * s[1] - r[1] * s[0];
         if den.abs() < 1e-12 {
@@ -808,17 +816,17 @@ pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], 
         }
         let t = ((p[0] - a[0]) * s[1] - (p[1] - a[1]) * s[0]) / den;
         let u = ((p[0] - a[0]) * r[1] - (p[1] - a[1]) * r[0]) / den;
-        if (1e-6..=1.0).contains(&t) && (0.0..=1.0).contains(&u) && best.is_none_or(|(bt, _)| t < bt) {
-            best = Some((t, [a[0] + r[0] * t, a[1] + r[1] * t]));
+        if (1e-6..=1.0).contains(&t) && (0.0..=1.0).contains(&u) && best.is_none_or(|(bt, _, _)| t < bt) {
+            best = Some((t, [a[0] + r[0] * t, a[1] + r[1] * t], m));
         }
     };
     // A made map's buildings, walls and hedges.
     for b in &scene.blockers {
         for w in b.points.windows(2) {
-            hit(w[0], w[1]);
+            hit(w[0], w[1], Material::Structural);
         }
         if let (true, Some(f), Some(l)) = (b.closed, b.points.first(), b.points.last()) {
-            hit(*l, *f);
+            hit(*l, *f, Material::Structural);
         }
     }
     for o in &scene.objects {
@@ -826,18 +834,18 @@ pub fn sight_blocked(scene: &chummer_core::campaign::scene::Scene, a: [f64; 2], 
         match &o.kind {
             Kind::Building { points, .. } => {
                 for i in 0..points.len() {
-                    hit(at(&points[i]), at(&points[(i + 1) % points.len()]));
+                    hit(at(&points[i]), at(&points[(i + 1) % points.len()]), Material::Structural);
                 }
             }
-            Kind::Barrier { points, kind, .. } if kind.blocks_sight() => {
+            Kind::Barrier { points, kind, material, .. } if kind.blocks_sight() => {
                 for w in points.windows(2) {
-                    hit(at(&w[0]), at(&w[1]));
+                    hit(at(&w[0]), at(&w[1]), material.unwrap_or(kind.material()));
                 }
             }
             _ => {}
         }
     }
-    best.map(|(_, p)| p)
+    best.map(|(_, p, m)| (p, m))
 }
 
 /// A token's move as it is dragged: a ghost where it was, the path

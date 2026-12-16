@@ -3,7 +3,7 @@
 
 use super::ranged::{self, Band, Mode, Options, Vision};
 use super::state::{Conditions, TokenState};
-use super::{Applies, Formula, SceneMod, Term};
+use super::{tactics, Applies, Formula, SceneMod, Term};
 use crate::calc::Sheet;
 use crate::character::Character;
 use crate::items::weapon;
@@ -24,6 +24,14 @@ pub struct AttackCtx {
     pub melee: MeleeOpts,
     pub turn: u32,
     pub mods: Vec<SceneMod>,
+    /// A called shot ([`tactics::CALLED`]).
+    pub called: Option<&'static tactics::Called>,
+    /// A combat maneuver ([`tactics::MANEUVERS`]).
+    pub maneuver: Option<&'static tactics::Maneuver>,
+    /// A shotgun's choke.
+    pub choke: tactics::Choke,
+    /// The target is a vehicle or drone.
+    pub target_vehicle: bool,
 }
 
 /// Melee options (SR5 p. 186-187).
@@ -191,7 +199,7 @@ pub fn attack(ch: &Character, sheet: &Sheet, w: &Element, ctx: &AttackCtx) -> At
         if m.target_prone && !ctx.state.prone {
             pool.push(Term::rule("Opponent prone", 1, "SR5 p. 187"));
         }
-        if ctx.opts.called || ctx.opts.vitals {
+        if (ctx.opts.called || ctx.opts.vitals) && ctx.called.is_none() {
             pool.push(Term::rule("Called shot", -4, "SR5 p. 195"));
         }
         if ctx.opts.off_hand {
@@ -215,7 +223,9 @@ pub fn attack(ch: &Character, sheet: &Sheet, w: &Element, ctx: &AttackCtx) -> At
         let mode = ctx.mode.filter(|m| modes.contains(m)).unwrap_or(modes[0]);
         p.mode = Some(mode);
         let left = crate::play::ammo::remaining(w);
-        let needs = crate::play::ammo::uses_ammo(w);
+        // A thrown grenade is the ammunition itself.
+        let thrown = tactics::Launch::of(&w.get("name"), &w.get("category")).thrown() && crate::campaign::scene::Blast::parse(&w.get("name"), &st.damage).is_some();
+        let needs = crate::play::ammo::uses_ammo(w) && !thrown;
         p.rounds = if needs { mode.rounds().min(left.max(0) as u32) } else { mode.rounds() };
         if needs && left <= 0 {
             p.problems.push("Out of ammunition".into());
@@ -227,18 +237,152 @@ pub fn attack(ch: &Character, sheet: &Sheet, w: &Element, ctx: &AttackCtx) -> At
             p.pool = pool;
             return p;
         };
+        // A maneuver fires its own rounds (Double-tap 2, Aimed burst 3...).
+        if let Some(m) = ctx.maneuver.filter(|m| m.rounds > 0) {
+            p.rounds = if needs { m.rounds.min(left.max(0) as u32) } else { m.rounds };
+        }
         let rc = ranged::recoil_compensation(sheet.attr("STR"), ranged::weapon_rc(&st.rc));
         let recoil = ranged::recoil(rc, ctx.state.recoil, p.rounds.max(1), mode);
         let env = ranged::environment(ctx.conditions, b, vision(ch, w), ctx.state.aims > 0);
-        ranged::situation(&mut pool, env, b, recoil, &ctx.state, ctx.running, ctx.sprinting, ctx.opts, shocked);
+        let mut opts = ctx.opts;
+        if ctx.called.is_some() {
+            opts.called = false;
+            opts.vitals = false;
+        }
+        ranged::situation(&mut pool, env, b, recoil, &ctx.state, ctx.running, ctx.sprinting, opts, shocked);
         scene_terms(&mut pool, &ctx.mods, &[Applies::Attacks, Applies::RangedAttacks]);
-        p.defense_mods.push(Term::rule(mode.label(), mode.defense(p.rounds), "SR5 p. 180"));
+        if !ctx.maneuver.is_some_and(|m| m.no_mode_defense) {
+            p.defense_mods.push(Term::rule(mode.label(), mode.defense(p.rounds), "SR5 p. 180"));
+        }
+        // A shotgun's choke (SR5 p. 180).
+        if tactics::is_shotgun(&w.get("category")) {
+            let sp = ctx.choke.spread(b);
+            let label = format!("{} choke", ctx.choke.label());
+            p.dv.push(Term::rule(label.clone(), sp.dv, "SR5 p. 180"));
+            p.limit.push(Term::rule(label.clone(), sp.accuracy, "SR5 p. 180"));
+            p.defense_mods.push(Term::rule(label, sp.defense, "SR5 p. 180"));
+            if ctx.choke != tactics::Choke::Narrow && ctx.called.is_some() {
+                p.problems.push("No called shot with a spread choke".into());
+            }
+        }
     }
-    if ctx.opts.vitals {
+    if ctx.opts.vitals && ctx.called.is_none() {
         p.dv.push(Term::rule("Vitals", 2, "SR5 p. 195"));
+    }
+    // A called shot (SR5 p. 195; Run & Gun p. 111-115).
+    if let Some(c) = ctx.called {
+        let sharp = names(ch).iter().any(|n| n.contains("sharpshooter"));
+        pool.push(Term::rule(format!("Called shot: {}", c.label), tactics::called_modifier(c, sharp && !melee), c.cite));
+        let ok = match c.scope {
+            tactics::Scope::Any => true,
+            tactics::Scope::Melee => melee,
+            tactics::Scope::Ranged => !melee,
+            tactics::Scope::Stun => !p.physical,
+            tactics::Scope::Vehicle => ctx.target_vehicle,
+            tactics::Scope::Person => !ctx.target_vehicle,
+        };
+        if !ok {
+            p.problems.push(format!("{} cannot be called here", c.label));
+        }
+        match c.does {
+            tactics::Does::Vitals => p.dv.push(Term::rule("Vitals", 2, c.cite)),
+            tactics::Does::HarderKnock => p.physical = true,
+            _ => {}
+        }
+    }
+    // A combat maneuver (Run & Gun p. 119-124).
+    if let Some(m) = ctx.maneuver {
+        let modes = Mode::of_weapon(&w.get("mode"));
+        let ok = match m.needs {
+            tactics::Needs::SemiAuto => !melee && modes.contains(&Mode::SemiAuto),
+            tactics::Needs::BurstFire => !melee && modes.contains(&Mode::BurstFire),
+            tactics::Needs::FullAuto => !melee && modes.contains(&Mode::FullAutoSimple),
+            tactics::Needs::Melee => melee,
+            tactics::Needs::Unarmed => melee && st.skill == "Unarmed Combat",
+        };
+        if !ok {
+            p.problems.push(format!("{} needs another weapon", m.label));
+        }
+        pool.push(Term::rule(m.label, m.dice, m.cite));
+        p.dv.push(Term::rule(m.label, m.dv, m.cite));
+        p.defense_mods.push(Term::rule(m.label, m.defense, m.cite));
+    }
+    // What hurts or hinders the attacker (a dirty trick, a wound's effect).
+    for (label, dice) in ctx.state.mark_dice(ctx.turn) {
+        pool.push(Term::rule(label, dice, ""));
     }
     p.pool = pool;
     p
+}
+
+/// A vehicle driven into a token (SR5 p. 203): the driver's Vehicle
+/// test, −3 when running; the DV by its Body and speed.
+pub fn ram(ch: &Character, sheet: &Sheet, vehicle: &str, metres: f64, running: bool, mods: &[SceneMod]) -> AttackPlan {
+    let mut p = AttackPlan { melee: true, weapon_name: "Ram".into(), ..Default::default() };
+    let Some(d) = drone(sheet, vehicle, Test::Vehicle, None) else {
+        p.problems.push("No Vehicle test for it".into());
+        return p;
+    };
+    let mut pool = from_parts(&d.parts);
+    if running {
+        pool.push(Term::rule("Running", -3, "SR5 p. 203"));
+    }
+    scene_terms(&mut pool, mods, &[Applies::Attacks, Applies::MeleeAttacks]);
+    p.pool = pool;
+    p.limit = if d.limit_parts.is_empty() { Formula::new().with(Term::base("Handling", d.limit.unwrap_or(0))) } else { from_parts(&d.limit_parts) };
+    let (body, _) = body_armor(ch, sheet, vehicle);
+    p.dv = Formula::new().with(Term::base(format!("Body {body} at {metres:.0} m/turn"), tactics::ram_dv(body, metres)));
+    p.ap = Formula::new().with(Term::rule("Ram", tactics::CRASH_AP, "SR5 p. 203"));
+    p.physical = true;
+    if metres < 1.0 {
+        p.problems.push("It has not moved this turn".into());
+    }
+    if let Some(b) = &d.blocked {
+        p.problems.push(b.clone());
+    }
+    p
+}
+
+/// A Vehicle test of `vehicle` (a chase action, a crash avoided): its
+/// pool and limit, and the threshold the terrain adds.
+pub fn vehicle_test(sheet: &Sheet, vehicle: &str, handling_env: bool, terrain: u8) -> Option<(Formula, Formula, i32)> {
+    let d = drone(sheet, vehicle, Test::Vehicle, None)?;
+    let pool = from_parts(&d.parts);
+    let label = if handling_env { "Handling" } else { "Speed" };
+    let limit = if d.limit_parts.is_empty() { Formula::new().with(Term::base(label, d.limit.unwrap_or(0))) } else { from_parts(&d.limit_parts) };
+    Some((pool, limit, terrain as i32))
+}
+
+/// The Reaction + Edge test of a token in a suppression zone (SR5
+/// p. 180): Willpower too on Full Defense; the full Edge rating.
+pub fn suppression_test(sheet: &Sheet, ctx: &DefenseCtx) -> Formula {
+    let mut f = Formula::new().with(Term::base("Reaction", sheet.attr("REA"))).with(Term::base("Edge", sheet.attr("EDG")));
+    if ctx.state.full_defense_turn == ctx.turn && ctx.turn > 0 {
+        f.push(Term::rule("Full defense: Willpower", sheet.attr("WIL"), "SR5 p. 180"));
+    }
+    wounds(&mut f, sheet);
+    f.push(Term::rule(format!("Defended {} times already", ctx.state.defenses), -(ctx.state.defenses as i32), "SR5 p. 180"));
+    scene_terms(&mut f, &ctx.mods, &[Applies::Defense]);
+    f
+}
+
+/// Breaking a hold: Unarmed Combat + Strength [Physical] against the
+/// grip (SR5 p. 195).
+pub fn escape(sheet: &Sheet) -> (Formula, Formula) {
+    let mut f = Formula::new();
+    let s = sheet.skills.iter().find(|s| s.name == "Unarmed Combat");
+    match s.map(|s| s.rating).filter(|r| *r > 0) {
+        Some(r) => f.push(Term::base("Unarmed Combat", r)),
+        None => f.push(Term::rule("Unarmed Combat (defaulting)", -1, "SR5 p. 130")),
+    }
+    f.push(Term::base("Strength", sheet.attr("STR")));
+    wounds(&mut f, sheet);
+    (f, Formula::new().with(Term::base("Physical limit", sheet.limit_physical)))
+}
+
+/// Whether a token's character has the Sharpshooter quality.
+pub fn sharpshooter(ch: &Character) -> bool {
+    names(ch).iter().any(|n| n.contains("sharpshooter"))
 }
 
 /// How a defender meets an attack (SR5 p. 190-192).
@@ -302,6 +446,8 @@ pub struct DefenseCtx {
     /// Attacker's reach minus the defender's.
     pub reach: i32,
     pub mods: Vec<SceneMod>,
+    /// Held in a grapple: it counts as prone (SR5 p. 195).
+    pub held: bool,
 }
 
 /// The skill a defender parries with: its best melee weapon skill.
@@ -347,7 +493,7 @@ pub fn defense(sheet: &Sheet, ctx: &DefenseCtx, choice: Choice, attack_mods: &Fo
     }
     f.push(Term::rule(format!("Defended {} times already", ctx.state.defenses), -(ctx.state.defenses as i32), "SR5 p. 189"));
     let close = ctx.melee || ctx.distance <= 5.0;
-    if ctx.state.prone && close {
+    if (ctx.state.prone || ctx.held) && close {
         f.push(Term::rule("Prone", -2, "SR5 p. 189"));
     }
     if !ctx.melee {
@@ -371,6 +517,9 @@ pub fn defense(sheet: &Sheet, ctx: &DefenseCtx, choice: Choice, attack_mods: &Fo
     }
     if ctx.state.shocked_until >= ctx.turn && ctx.turn > 0 {
         f.push(Term::rule("Shocked", -1, "SR5 p. 170"));
+    }
+    for (label, dice) in ctx.state.mark_dice(ctx.turn).into_iter().filter(|(l, _)| !ctx.state.marks.iter().any(|m| m.next && m.label == *l)) {
+        f.push(Term::rule(label, dice, ""));
     }
     f.extend(attack_mods.terms.iter().cloned());
     scene_terms(&mut f, &ctx.mods, &[Applies::Defense]);

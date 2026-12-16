@@ -258,6 +258,13 @@ impl GmScreen {
     pub(crate) fn member_doc_mut<'a>(&'a mut self, views: &'a mut [CharacterView], id: MemberId) -> Option<&'a mut Doc> {
         doc_mut(&mut self.live, views, id)
     }
+
+    /// The open battle map (tests).
+    #[cfg(test)]
+    pub(crate) fn battle_scene_mut(&mut self) -> &mut chummer_core::campaign::scene::Scene {
+        let id = self.battle.open.expect("a battle map");
+        self.campaign.scenes.iter_mut().find(|s| s.id == id).expect("the battle map")
+    }
 }
 
 fn doc_ref<'a>(live: &'a BTreeMap<MemberId, Live>, views: &'a [CharacterView], id: MemberId) -> Option<&'a Doc> {

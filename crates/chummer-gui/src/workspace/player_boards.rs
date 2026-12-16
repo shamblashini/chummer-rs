@@ -121,15 +121,10 @@ impl App {
                 let sheets = PlayerSheets { views: &self.views };
                 let (sel, cam, view) = (b.canvas.selection.clone(), b.canvas.cam, b.canvas.view);
                 let cx = crate::combat::Ctx { scene: &scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang };
-                let blasts = b.combat.blasts(&cx, &out.applied);
                 let mut co = b.combat.overlay(ui, &cx);
-                co.cmds.extend(blasts);
                 let tray = b.combat.tray(ui, &cx);
                 co.cmds.extend(tray.cmds);
                 co.effects.extend(tray.effects);
-                if let Some(bl) = co.arm.take() {
-                    b.canvas.arm(bl);
-                }
                 if let Some(id) = co.focus.take() {
                     b.canvas.selection = vec![id];
                 }

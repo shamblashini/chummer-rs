@@ -147,31 +147,92 @@ skill.
 - A passenger has good cover, +3 defense while the vehicle moves, and
   −2 to fire from it.
 
-**Blasts:** every token in a placed blast resists the DV for its
-distance.
+**Grenades and rockets** are aimed at a spot. The throw or launch is a
+card: 3 hits put it on the spot. With fewer hits it scatters: 2D6 picks
+the direction, then the launcher's D6s minus the hits give the metres
+(SR5 p. 182). An airburst link takes 2 m off per hit. Everyone the blast
+reaches gets a damage-resistance card at the DV for their distance.
 
-**The map** holds visibility, light, wind and glare, and standing
-modifiers switched on and off.
+**Several targets.** Shift-click adds targets:
+- With a narrow choke (or any other weapon), the pool is split as
+  evenly as it goes, up to half the skill. The recoil counts every round
+  the action fires (SR5 p. 196).
+- A shotgun's medium or wide choke makes one roll for every target
+  inside its spread. The choke sets the DV, the accuracy and the
+  defender's dice by range (SR5 p. 180).
 
-**The rigger console** is its own window. Per vehicle it shows:
-- the control mode and RCC slaving;
-- the damage and matrix tracks;
-- the pools with what blocks them;
-- weapons with ammunition, Aim and Reload;
-- Deploy.
+**Suppressive fire** (mode SF) is aimed at a spot:
+- The zone is a triangle out to it, 10 m wide at its end.
+- Its roll sets the zone's hits. Everyone in or next to it takes −hits
+  on their attacks.
+- Each token in it rolls Reaction + Edge (+ Willpower on full defense)
+  against the hits, or takes the weapon's base DV. Hit the Dirt goes
+  prone instead.
+- It tests again after moving. Prone tokens, tokens in good cover and
+  tokens behind a wall are safe.
+- The zone lasts the combat turn while the shooter stays put.
 
-A group attack sends the picked drones at one target.
+**Called shots** come from a menu:
+- the core ones (vitals, harder knock, shake up, dirty trick, blast out
+  of hands, knock down, splitting the damage);
+- the body's spots from Run & Gun, with their modifier, DV cap and one
+  effect per net hit after the first;
+- a vehicle's parts.
+
+Their effects land on the target: initiative lost, prone, a dice penalty
+on its next action, split Stun and Physical, or marks shown under the
+token.
+
+**Maneuvers:** double-tap, aimed burst, brain blaster, haymaker, full
+offense, touch only, grapple and push.
+
+**Grappling** (SR5 p. 195):
+- The hold is set when Strength + net hits beat the defender's Physical
+  limit.
+- The holder can tighten the grip, squeeze for Strength in Stun, or let
+  go.
+- The one held can break free against the grip, and counts as prone.
+
+**Interception** (SR5 p. 194): when a hostile token's move passes within
+reach of a token this side controls, a button offers the intercept. It
+is a melee attack at −5 initiative. Its card says "stopped" when the
+damage reaches the mover's Body.
+
+**Barriers** (SR5 p. 197):
+- Walls carry a material, by kind or set in the property bar. Buildings
+  and city maps are brick.
+- A shot through one gets through when its DV is at least the armor
+  modified by AP. The DV then loses the boxes the barrier takes.
+- A target hidden behind it gets no defense test, only its cover's dice.
+- Glass does not hide the target.
+
+**Rams and crashes** (SR5 p. 201-203):
+- A vehicle on the map rams a token. The DV comes from its Body and the
+  metres it moved this turn, at AP −6. The rammer gets its own card for
+  half.
+- The console's ⋯ menu crashes a vehicle: it and everyone aboard resist
+  its Body at AP −6.
+
+**Chases** (SR5 p. 203-205):
+- The GM starts one in the side panel: Speed or Handling, the terrain,
+  and each pursuer's range band.
+- Drivers act from the rigger console: catch up, break away, cut off,
+  ram and stunt.
+- Each action is a card. The GM's app moves the ranges by the hits over
+  the terrain, up to the vehicle's Acceleration.
+
+**What only the GM's app applies:** initiative a maneuver or a shake-up
+cost, chase ranges, and follow-up cards for tokens a player cannot see.
+Every follow-up has a fixed id, so the attacker's app and the GM's never
+make it twice, and one called off stays off.
 
 ## 7. Not yet
 
-- **Suppressive fire:** the zone and its Reaction + Edge tests. The mode
-  can be picked, but it resolves as a normal attack.
-- **Multiple attacks:** split pools against several targets with one
-  action.
-- **Shotgun spreads, chokes and scatter for thrown grenades.** The blast
-  lands where clicked.
-- **Run & Gun options:** called-shot locations, combat maneuvers and
-  ammo-specific called shots. A GM can add their effect as a term.
-- **Vehicle maneuvers:** ramming, chases and crashes.
-- **Barriers:** shooting through a barrier and its damage.
-- **Interception and grappling.**
+- A grenade's timer and the motion-sensor glitch; "chunky salsa" in a
+  confined space; several blasts at once.
+- Shooting into a melee hitting the attacker's friends.
+- Run & Gun's ammo-specific called shots, martial-arts techniques and
+  team maneuvers.
+- Rigger 5.0's advanced chase rules (Speed values, off-optimum
+  thresholds); the core chase is built.
+- The damage a barrier takes is not tracked: the GM draws the holes.

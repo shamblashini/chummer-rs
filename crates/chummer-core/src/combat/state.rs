@@ -65,6 +65,38 @@ pub struct TokenState {
     pub aboard: Option<crate::campaign::scene::ObjectId>,
     /// Extra metres a sprint gave in `sprint_turn`.
     pub sprint_metres: u32,
+    /// Held in a grapple by this token, with the grip's net hits (SR5
+    /// p. 195). The hold lasts while that token is `holding` this one.
+    pub held: Option<(crate::campaign::scene::ObjectId, i32)>,
+    /// Holding this token in a grapple.
+    pub holding: Option<crate::campaign::scene::ObjectId>,
+    /// On Full Offense in this combat turn (0: not): no active defenses.
+    pub full_offense_turn: u32,
+    /// What hurts or hinders it (a called shot's effects, a dirty trick).
+    pub marks: Vec<Mark>,
+}
+
+/// A condition on a token: its label, the dice it costs (0: none, the
+/// GM rules it), and how long it lasts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Mark {
+    pub label: String,
+    /// Dice it costs on every action (negative), or on the next only.
+    pub dice: i32,
+    /// Only its next action (a dirty trick).
+    pub next: bool,
+    /// Lasts until the end of this combat turn (0: until cleared).
+    pub until: u32,
+    /// Where it came from ("RG p. 113").
+    pub cite: String,
+}
+
+impl Mark {
+    /// Still on in combat turn `turn`.
+    pub fn live(&self, turn: u32) -> bool {
+        self.until == 0 || turn <= self.until
+    }
 }
 
 impl TokenState {
@@ -79,6 +111,29 @@ impl TokenState {
         self.recoil = 0;
         self.aims = 0;
         self.acted();
+    }
+
+    /// The marks that cost dice on its action now, as (label, dice);
+    /// [`TokenState::used_action`] clears the one-action ones.
+    pub fn mark_dice(&self, turn: u32) -> Vec<(String, i32)> {
+        self.marks.iter().filter(|m| m.dice != 0 && m.live(turn)).map(|m| (m.label.clone(), m.dice)).collect()
+    }
+
+    /// It took an action: the one-action marks are spent, the ended
+    /// ones go.
+    pub fn used_action(&mut self, turn: u32) {
+        self.marks.retain(|m| !m.next && m.live(turn));
+    }
+
+    /// The token holding this one (`me`) in a grapple, with the grip:
+    /// while that token still holds it.
+    pub fn held_by(&self, scene: &crate::campaign::scene::Scene, me: crate::campaign::scene::ObjectId) -> Option<(crate::campaign::scene::ObjectId, i32)> {
+        let (by, grip) = self.held?;
+        let holder = scene.get(by)?;
+        match &holder.kind {
+            crate::campaign::scene::Kind::Token { state, .. } if state.holding == Some(me) && grip > 0 => Some((by, grip)),
+            _ => None,
+        }
     }
 }
 

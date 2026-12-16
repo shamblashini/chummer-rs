@@ -102,6 +102,16 @@ impl CombatUi {
                             ui.label(RichText::new(v.get("name")).font(widgets::bold(13.0)).color(ws.text));
                             ui.label(RichText::new(v.get("category")).size(11.0).color(ws.muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if let Some(id) = deployed(cx, &member, &guid) {
+                                    // A crash: rare, so in the ⋯ menu.
+                                    ui.menu_button(icons::DOTS_THREE, |ui| {
+                                        let body = chummer_core::items::vehicle::stats_with(v, &sheet.vehicle_rules).body;
+                                        if ui.button(lang.tr_fmt("Crash… (it and everyone aboard resist {0}, AP −6)", &[&body])).on_hover_text(lang.tr("A failed Vehicle test on a collision course, or a critical glitch (SR5 p. 201)")).clicked() {
+                                            ui.close();
+                                            crash(this, cx, id, body, lang, out);
+                                        }
+                                    });
+                                }
                                 match deployed(cx, &member, &guid) {
                                     Some(id) => {
                                         if widgets::button(ui, Some(icons::MAP_PIN), &lang.tr("On the map"), widgets::Look::Ghost, 22.0).on_hover_text(lang.tr("It is on the map")).clicked() {
@@ -160,6 +170,10 @@ impl CombatUi {
                                 }).response.on_hover_text(tip.join("\n"));
                             }
                         });
+                        // In a chase: its range and the chase actions (SR5 p. 204).
+                        if let Some(id) = deployed(cx, &member, &guid).filter(|_| cx.scene.chase.on) {
+                            chase_row(this, ui, cx, id, out);
+                        }
                         // Its weapons: ammunition, reload, aim.
                         for w in weapons_of(ch, Some(&guid)) {
                             let wg = w.get("guid");
@@ -180,7 +194,7 @@ impl CombatUi {
                                     let token = deployed(cx, &member, &guid);
                                     if ui.add_enabled_ui(token.is_some(), |ui| widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Aim"), widgets::Look::Secondary, 22.0)).inner.on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
                                         if let Some(id) = token {
-                                            this.aim = Some(Aim { attacker: id, weapon: wg.clone(), mode: None, opts: Default::default(), melee: Default::default(), auto_blind: false, also: Vec::new() });
+                                            this.aim = Some(Aim::new(id, wg.clone(), super::AimKind::Weapon));
                                         }
                                     }
                                     if chummer_core::play::ammo::uses_ammo(w) && widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Reload"), widgets::Look::Ghost, 22.0).clicked() {
@@ -203,7 +217,7 @@ impl CombatUi {
                 let label = lang.tr_fmt("Group attack ({0})", &[&group.len()]);
                 if ui.add_enabled_ui(group.len() >= 2, |ui| widgets::button(ui, Some(icons::CROSSHAIR), &label, widgets::Look::Primary, 26.0)).inner.on_hover_text(lang.tr("Every picked drone on the map fires its first weapon at the target you click (the RCC's group command)")).on_disabled_hover_text(lang.tr("Pick two or more deployed drones")).clicked() {
                     let (first, rest) = group.split_first().map(|(f, r)| (f.clone(), r.to_vec())).unwrap_or_default();
-                    this.aim = Some(Aim { attacker: first.0, weapon: first.1, mode: None, opts: Default::default(), melee: Default::default(), auto_blind: false, also: rest });
+                    this.aim = Some(Aim { also: rest, ..Aim::new(first.0, first.1, super::AimKind::Weapon) });
                 }
             });
         };
@@ -221,5 +235,67 @@ impl CombatUi {
         if close {
             self.console.open = None;
         }
+    }
+}
+
+/// A crash (SR5 p. 201): the vehicle and everyone aboard resist its
+/// Body, AP −6; people take Stun when the Body is under their armor.
+fn crash(this: &mut CombatUi, cx: &Ctx<'_>, vehicle: ObjectId, body: i32, lang: &chummer_core::lang::Language, out: &mut Out) {
+    use chummer_core::combat::exchange::{Attack, AttackKind, Exchange, Stage};
+    use chummer_core::combat::{Formula, Term};
+    let Some(v) = tok(cx.scene, vehicle) else { return };
+    let lead = this.fresh_id(cx.scene);
+    let aboard: Vec<_> = std::iter::once(v.o.id).chain(cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|t| t.state.aboard == Some(vehicle)).map(|t| t.o.id)).collect();
+    for (k, id) in aboard.into_iter().enumerate() {
+        let Some(t) = tok(cx.scene, id) else { continue };
+        out.cmds.push(SceneCmd::PutExchange(Box::new(Exchange {
+            id: chummer_core::combat::exchange::follow_id(lead, id, k as u64),
+            round: cx.scene.tracker.round,
+            pass: cx.scene.tracker.pass,
+            attacker: super::aim::party(&v),
+            target: super::aim::party(&t),
+            attack: Attack { kind: AttackKind::Crash, weapon_name: lang.tr("Crash"), group: lead, ..Default::default() },
+            dv: Formula::new().with(Term::base(lang.tr("Vehicle Body"), body)),
+            ap: Formula::new().with(Term::rule("Crash", chummer_core::combat::tactics::CRASH_AP, "SR5 p. 202")),
+            physical: true,
+            stage: Stage::Soak,
+            at: chummer_core::campaign::now_ms(),
+            log: vec![lang.tr("Then Composure (4), or −1 die a hit short for that many turns")],
+            ..Default::default()
+        })));
+    }
+}
+
+/// A vehicle's chase: how far it is from what it chases (or what chases
+/// it), and its chase actions as buttons.
+fn chase_row(this: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, me: ObjectId, out: &mut Out) {
+    use chummer_core::combat::tactics::{range_label, ChaseAction};
+    let ws = theme::ws(ui);
+    let lang = cx.lang;
+    let chase = &cx.scene.chase;
+    for leg in chase.legs.iter().filter(|l| l.pursuer == me || l.target == me) {
+        let pursuing = leg.pursuer == me;
+        let other = if pursuing { leg.target } else { leg.pursuer };
+        let Some(o) = tok(cx.scene, other) else { continue };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(icons::icon(icons::FLAG_CHECKERED, 13.0, ws.accent));
+            let what = if pursuing { lang.tr_fmt("Chasing {0}", &[&o.name()]) } else { lang.tr_fmt("{0} is chasing", &[&o.name()]) };
+            ui.label(RichText::new(format!("{what}: {}", lang.tr(range_label(leg.range)))).size(12.0).color(ws.text));
+            let acts: &[ChaseAction] = if pursuing { &[ChaseAction::CatchUp, ChaseAction::CutOff, ChaseAction::Ram, ChaseAction::Stunt] } else { &[ChaseAction::BreakAway, ChaseAction::Stunt] };
+            for a in acts {
+                let close = !a.close() || leg.range == 0;
+                let tip = if close { lang.tr("A Complex Action: the driver rolls Vehicle skill + Reaction") } else { lang.tr("Only at short range") };
+                if ui.add_enabled_ui(close && leg.range < 4, |ui| widgets::button(ui, None, &lang.tr(a.label()), widgets::Look::Ghost, 22.0)).inner.on_hover_text(tip).clicked() {
+                    let Some(m) = tok(cx.scene, me) else { return };
+                    let aim = Aim::new(me, String::new(), super::AimKind::Weapon);
+                    let mut e = this.begin(cx, &m, &o, None, &chummer_core::combat::plan::AttackPlan { weapon_name: lang.tr(a.label()), ..Default::default() }, &aim);
+                    e.attack.kind = chummer_core::combat::exchange::AttackKind::Chase;
+                    e.attack.chase = a.key().to_owned();
+                    e.attack.distance = chummer_core::combat::tactics::chase_metres(chase.handling, leg.range) as f32;
+                    out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
+                }
+            }
+        });
     }
 }

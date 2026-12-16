@@ -248,7 +248,14 @@ pub enum Kind {
     /// centre, metres) and its floors (the roof's colour).
     Building { points: Vec<[f64; 2]>, floors: f64 },
     /// A wall, fence or hedge along a line, `thick` metres.
-    Barrier { points: Vec<[f64; 2]>, kind: BarrierKind, thick: f64 },
+    Barrier {
+        points: Vec<[f64; 2]>,
+        kind: BarrierKind,
+        thick: f64,
+        /// What it is made of, for shots through it (none: as its kind is).
+        #[serde(default)]
+        material: Option<crate::combat::tactics::Material>,
+    },
     /// A door or window across a wall: `w` wide, along the object's `rot`.
     Opening { kind: OpeningKind },
     /// A tree or a bush: its crown fills the object's size.
@@ -280,6 +287,15 @@ impl BarrierKind {
             BarrierKind::Hedge => "Hedge",
         }
     }
+    /// What it is made of, unless set (SR5 p. 197).
+    pub fn material(self) -> crate::combat::tactics::Material {
+        match self {
+            BarrierKind::Wall => crate::combat::tactics::Material::Structural,
+            BarrierKind::Fence => crate::combat::tactics::Material::Fragile,
+            BarrierKind::Hedge => crate::combat::tactics::Material::Cheap,
+        }
+    }
+
     /// Does it block a line of sight?
     pub fn blocks_sight(self) -> bool {
         !matches!(self, BarrierKind::Fence)
@@ -707,6 +723,8 @@ pub struct Meta {
     pub mods: Option<Vec<crate::combat::SceneMod>>,
     /// Visibility, light, wind.
     pub conditions: Option<crate::combat::Conditions>,
+    /// The chase.
+    pub chase: Option<crate::combat::tactics::Chase>,
 }
 
 /// A battle map's initiative order, kept in step with its encounter by
@@ -858,6 +876,8 @@ pub struct Scene {
     pub mods: Vec<crate::combat::SceneMod>,
     /// Visibility, light and wind on the map.
     pub conditions: crate::combat::Conditions,
+    /// A vehicle chase, if one is on.
+    pub chase: crate::combat::tactics::Chase,
 }
 
 /// An outline (closed) or a line that blocks sight.
@@ -873,7 +893,7 @@ pub const MAX_BLOCKERS: usize = 20_000;
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new(), turn: 0, tracker: Tracker::default(), combat: Vec::new(), mods: Vec::new(), conditions: Default::default() }
+        Scene { id: SceneId::random(), name: String::new(), kind: SceneKind::Board, visibility: Visibility::Gm, players_edit: false, grid: Grid::default(), objects: Vec::new(), fog: Fog::default(), version: 0, blockers: Vec::new(), credit: String::new(), turn: 0, tracker: Tracker::default(), combat: Vec::new(), mods: Vec::new(), conditions: Default::default(), chase: Default::default() }
     }
 }
 
@@ -1115,7 +1135,14 @@ impl Scene {
                     tracker: m.tracker.as_ref().map(|_| self.tracker.clone()),
                     mods: m.mods.as_ref().map(|_| self.mods.clone()),
                     conditions: m.conditions.map(|_| self.conditions),
+                    chase: m.chase.as_ref().map(|_| self.chase.clone()),
                 };
+                if let Some(c) = &m.chase {
+                    if c.legs.len() > 50 || c.terrain > 6 || c.legs.iter().any(|l| l.range > 4) {
+                        return Err(SceneError::TooBig);
+                    }
+                    self.chase = c.clone();
+                }
                 if let Some(c) = m.conditions {
                     if [c.visibility, c.light, c.wind, c.glare].iter().any(|v| *v > 3) {
                         return Err(SceneError::BadNumber);
@@ -1176,16 +1203,25 @@ impl Scene {
                 if x.id == 0 || x.attack.options.len() > 30 || [&x.attack_roll, &x.defense, &x.soak].iter().any(|s| s.pool.terms.len() > 60 || s.roll.as_ref().is_some_and(|r| r.dice.len() > 200)) {
                     return Err(SceneError::TooBig);
                 }
+                let mut x = (**x).clone();
+                if let (Author::Player(_), Some(i)) = (who, at) {
+                    // What the GM's app applied stays applied.
+                    x.gm_done = self.combat[i].gm_done;
+                    x.init_applied = self.combat[i].init_applied;
+                }
                 match at {
                     Some(i) => {
-                        let old = std::mem::replace(&mut self.combat[i], (**x).clone());
+                        let old = std::mem::replace(&mut self.combat[i], x);
                         Ok(vec![SceneCmd::PutExchange(Box::new(old))])
                     }
                     None => {
-                        self.combat.push((**x).clone());
-                        // The oldest finished ones make room.
+                        let id = x.id;
+                        self.combat.push(x);
+                        // The oldest finished ones make room (a suppression
+                        // zone still on goes last).
+                        let round = self.tracker.round;
                         while self.combat.len() > crate::combat::exchange::KEPT {
-                            match self.combat.iter().position(|e| !e.stage.open()) {
+                            match self.combat.iter().position(|e| !e.stage.open() && !(e.attack.kind == crate::combat::exchange::AttackKind::Suppress && e.attack.group == 0 && e.round == round)).or_else(|| self.combat.iter().position(|e| !e.stage.open())) {
                                 Some(i) => {
                                     self.combat.remove(i);
                                 }
@@ -1194,7 +1230,7 @@ impl Scene {
                                 }
                             }
                         }
-                        Ok(vec![SceneCmd::DropExchange(x.id)])
+                        Ok(vec![SceneCmd::DropExchange(id)])
                     }
                 }
             }
@@ -1355,6 +1391,42 @@ mod tests {
         s.apply(&SceneCmd::Add { object: Object::new(Layer::Tokens, 1.5, 3.0, 1.5, 1.5, Kind::Token { label: "Munin".into(), color: Rgba::rgb(200, 50, 50), image: None, member: None, side: Side::Friend, domain: Domain::Ground, icon: Icon::Contact, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None }), index: None }, Author::Gm).unwrap();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn players_write_their_own_side_of_an_exchange() {
+        use crate::combat::exchange::{AttackKind, Exchange, Party, Stage};
+        let (anna, ben) = (PlayerKey([1; 32]), PlayerKey([2; 32]));
+        let mut s = Scene::new("Fight", SceneKind::Battle);
+        s.apply(&SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Players), ..Default::default() }), Author::Gm).unwrap();
+        let mut a = note("Anna's sam");
+        a.owner = Some(anna.hex());
+        let mut b = note("Ben's rigger");
+        b.owner = Some(ben.hex());
+        for o in [&a, &b] {
+            s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
+        }
+        // Anna's suppression test for Ben's token: hers to start.
+        let e = Exchange { id: 7, attacker: Party { token: a.id, ..Default::default() }, target: Party { token: b.id, ..Default::default() }, stage: Stage::Defense, attacker_init: 5, ..Default::default() };
+        let mut e = e;
+        e.attack.kind = AttackKind::Suppress;
+        assert_eq!(s.apply(&SceneCmd::PutExchange(Box::new(e.clone())), Author::Player(ben)), Err(SceneError::NotYours));
+        s.apply(&SceneCmd::PutExchange(Box::new(e.clone())), Author::Player(anna)).unwrap();
+        // Ben writes what it cost him, not what it cost her.
+        let mut x = e.clone();
+        x.target_init = 5;
+        s.apply(&SceneCmd::PutExchange(Box::new(x.clone())), Author::Player(ben)).unwrap();
+        let mut y = x.clone();
+        y.attacker_init = 0;
+        assert_eq!(s.apply(&SceneCmd::PutExchange(Box::new(y)), Author::Player(ben)), Err(SceneError::NotYours));
+        // What the GM's app applied stays applied, whatever a stale copy says.
+        let mut g = x.clone();
+        g.gm_done = true;
+        s.apply(&SceneCmd::PutExchange(Box::new(g)), Author::Gm).unwrap();
+        s.apply(&SceneCmd::PutExchange(Box::new(x)), Author::Player(ben)).unwrap();
+        assert!(s.combat[0].gm_done);
+        // Chases are the GM's to set.
+        assert_eq!(s.apply(&SceneCmd::SetMeta(Meta { chase: Some(Default::default()), ..Default::default() }), Author::Player(anna)), Err(SceneError::GmOnly));
     }
 
     #[test]

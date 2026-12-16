@@ -277,7 +277,7 @@ impl GmScreen {
                     "hedge" => (BarrierKind::Hedge, 1.2),
                     _ => (BarrierKind::Wall, 0.4),
                 };
-                s.objects.push(shaped(points, &|p| Kind::Barrier { points: p, kind, thick }));
+                s.objects.push(shaped(points, &|p| Kind::Barrier { points: p, kind, thick, material: None }));
             }
         }
         for sh in &m.shapes {
@@ -406,16 +406,11 @@ impl GmScreen {
                 let (sel, cam, view) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view);
                 let sheets = GmSheets { live: &self.live, views: env.views };
                 let cx = crate::combat::Ctx { scene: &scene, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang };
-                let blasts = self.combat.blasts(&cx, &out.applied);
                 let mut co = self.combat.overlay(ui, &cx);
-                co.cmds.extend(blasts);
                 let tray = self.combat.tray(ui, &cx);
                 co.cmds.extend(tray.cmds);
                 co.effects.extend(tray.effects);
                 co.status = co.status.or(tray.status);
-                if let Some(b) = co.arm.take() {
-                    self.battle.canvas.arm(b);
-                }
                 if let Some(id) = co.focus.take() {
                     self.battle.canvas.selection = vec![id];
                 }
@@ -558,6 +553,9 @@ impl GmScreen {
         ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Combat"), &ws));
         self.battle_combat(ui, s, lang);
+        ui.add_space(12.0);
+        ui.label(widgets::overline(&lang.tr("Chase"), &ws));
+        self.battle_chase(ui, s, lang);
         ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Tools"), &ws));
         ui.label(widgets::text(lang.tr("Drag a token to move it (Space drops a corner); its rings show how far it may still walk and run this combat turn. Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
@@ -820,6 +818,62 @@ impl GmScreen {
             x.init_applied = true;
             out.push(SceneCmd::PutExchange(Box::new(x)));
         }
+        // Once done: the initiative a maneuver or a shake-up cost, and a
+        // chase's ranges moved.
+        let mut chase = scene.chase.clone();
+        for e in scene.combat.iter().filter(|e| !e.gm_done && matches!(e.stage, chummer_core::combat::Stage::Done | chummer_core::combat::Stage::Cancelled)) {
+            if e.stage == chummer_core::combat::Stage::Done {
+                for (party, cost) in [(&e.attacker, e.attacker_init), (&e.target, e.target_init)] {
+                    if cost <= 0 {
+                        continue;
+                    }
+                    let member = party.member.as_ref().and_then(|m| m.parse::<chummer_core::campaign::MemberId>().ok());
+                    if let Some(enc) = self.campaign.encounters.get_mut(self.encounter) {
+                        if let Some(c) = enc.combatants.iter_mut().find(|c| c.token == Some(party.token.0) || (member.is_some() && c.member == member && party.vehicle.is_none())) {
+                            c.score -= cost;
+                            self.dirty = true;
+                        }
+                    }
+                }
+                if e.attack.kind == chummer_core::combat::exchange::AttackKind::Chase {
+                    let hits = e.attack_roll.hits().unwrap_or(0) as i32;
+                    let over = (hits - chase.terrain as i32).max(0) as u8;
+                    // One band a hit over the terrain, up to its Acceleration (SR5 p. 204).
+                    let accel = e
+                        .attacker
+                        .member
+                        .as_ref()
+                        .and_then(|m| m.parse::<chummer_core::campaign::MemberId>().ok())
+                        .and_then(|m| self.live.get(&m))
+                        .and_then(|l| {
+                            let d = l.doc.as_ref()?;
+                            let v = chummer_core::play::find(&d.ch().doc, e.attacker.vehicle.as_deref()?)?;
+                            Some(chummer_core::items::vehicle::stats_with(v, &l.sheet.vehicle_rules).accel)
+                        })
+                        .unwrap_or(1)
+                        .clamp(1, 4) as u8;
+                    match e.attack.chase.as_str() {
+                        "catchup" => {
+                            for l in chase.legs.iter_mut().filter(|l| l.pursuer == e.attacker.token && l.target == e.target.token) {
+                                l.range = l.range.saturating_sub(over.min(accel));
+                            }
+                        }
+                        "breakaway" => {
+                            for l in chase.legs.iter_mut().filter(|l| l.target == e.attacker.token) {
+                                l.range = (l.range + over.min(accel)).min(4);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut x = e.clone();
+            x.gm_done = true;
+            out.push(SceneCmd::PutExchange(Box::new(x)));
+        }
+        if chase != scene.chase {
+            out.push(SceneCmd::SetMeta(Meta { chase: Some(chase), ..Default::default() }));
+        }
         out
     }
 }
@@ -901,6 +955,86 @@ impl GmScreen {
         });
         if changed {
             self.board_meta(s.id, Meta { mods: Some(mods), ..Default::default() });
+        }
+    }
+
+    /// A vehicle chase (SR5 p. 203-205): on or off, the environment and
+    /// terrain, and each pursuer's range to what it chases. Drivers act
+    /// from the rigger console; the ranges move here as they roll.
+    fn battle_chase(&mut self, ui: &mut egui::Ui, s: &Scene, lang: &chummer_core::lang::Language) {
+        use chummer_core::campaign::scene::ObjectId;
+        use chummer_core::combat::tactics::{range_label, Leg, TERRAIN};
+        let ws = theme::ws(ui);
+        let mut c = s.chase.clone();
+        let before = c.clone();
+        ui.checkbox(&mut c.on, lang.tr("A chase is on")).on_hover_text(lang.tr("Vehicles in it take chase actions from the rigger console: catch up, break away, cut off, ram, stunts"));
+        if c.on {
+            ui.horizontal(|ui| {
+                if let Some(k) = widgets::segmented(ui, &[(&*lang.tr("Speed"), ""), (&*lang.tr("Handling"), "")], usize::from(c.handling), 22.0) {
+                    c.handling = k == 1;
+                }
+                let cur = TERRAIN.iter().find(|(_, v)| *v == c.terrain).map_or("Open", |(n, _)| n);
+                crate::combo::Combo::from_id_salt("battle_chase_terrain").selected_text(format!("{} +{}", lang.tr(cur), c.terrain)).width(130.0).show_ui(ui, |ui| {
+                    for (n, v) in TERRAIN {
+                        if crate::combo::selectable_label(ui, c.terrain == v, format!("{} +{v}", lang.tr(n))).clicked() {
+                            c.terrain = v;
+                        }
+                    }
+                });
+            });
+            let name = |id: ObjectId| s.get(id).and_then(|o| match &o.kind {
+                Kind::Token { label, .. } => Some(label.clone()),
+                _ => None,
+            });
+            let mut drop = None;
+            for (k, leg) in c.legs.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} \u{2192} {}", name(leg.pursuer).unwrap_or_default(), name(leg.target).unwrap_or_default())).size(12.0).color(ws.text));
+                    crate::combo::Combo::from_id_salt(("battle_chase_range", k)).selected_text(lang.tr(range_label(leg.range))).width(90.0).show_ui(ui, |ui| {
+                        for r in 0..=4u8 {
+                            if crate::combo::selectable_label(ui, leg.range == r, lang.tr(range_label(r))).clicked() {
+                                leg.range = r;
+                            }
+                        }
+                    });
+                    if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Out of the chase")).clicked() {
+                        drop = Some(k);
+                    }
+                });
+            }
+            if let Some(k) = drop {
+                c.legs.remove(k);
+            }
+            // A new pursuer: two vehicles on the map.
+            let vehicles: Vec<(ObjectId, String)> = s.objects.iter().filter_map(|o| match &o.kind {
+                Kind::Token { label, vehicle: Some(_), .. } => Some((o.id, label.clone())),
+                _ => None,
+            }).collect();
+            let id = egui::Id::new(("battle_chase_new", s.id));
+            let (mut p, mut t): (u64, u64) = ui.data(|d| d.get_temp(id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                for (salt, v, hint) in [("p", &mut p, "Pursuer"), ("t", &mut t, "Chases")] {
+                    let cur = vehicles.iter().find(|(o, _)| o.0 == *v).map_or(lang.tr(hint), |(_, n)| n.clone());
+                    crate::combo::Combo::from_id_salt(("battle_chase_pick", salt)).selected_text(cur).width(110.0).show_ui(ui, |ui| {
+                        for (o, n) in &vehicles {
+                            if crate::combo::selectable_label(ui, o.0 == *v, n).clicked() {
+                                *v = o.0;
+                            }
+                        }
+                    });
+                }
+                let ok = p != 0 && t != 0 && p != t && !c.legs.iter().any(|l| l.pursuer.0 == p && l.target.0 == t);
+                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 22.0)).inner.clicked() {
+                    c.legs.push(Leg { pursuer: ObjectId(p), target: ObjectId(t), range: 1 });
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, (p, t)));
+            if vehicles.len() < 2 {
+                ui.label(widgets::text(lang.tr("Deploy two vehicles or drones (rigger console) to chase."), widgets::Role::Caption, ws.muted));
+            }
+        }
+        if c != before {
+            self.board_meta(s.id, Meta { chase: Some(c), ..Default::default() });
         }
     }
 }

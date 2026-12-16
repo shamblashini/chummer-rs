@@ -6,26 +6,30 @@
 //! clicks into scene commands (the exchange, token state) and effects
 //! the caller applies to characters (ammunition, damage, Edge).
 
+mod aim;
 mod card;
 mod console;
+mod follow;
+
+use aim::{Aim, AimKind};
 
 use std::collections::HashMap;
 
 use chummer_core::calc::Sheet;
 use chummer_core::campaign::scene::{Author, Kind, Object, ObjectId, Scene, SceneCmd, Side};
 use chummer_core::character::Character;
-use chummer_core::combat::exchange::{Attack, AttackKind, Exchange, Party, Stage};
+use chummer_core::combat::exchange::{AttackKind, Stage};
 use chummer_core::combat::plan::{self, AttackCtx, MeleeOpts};
-use chummer_core::combat::ranged::{self, Mode, Options};
+use chummer_core::combat::ranged::{Mode, Options};
 use chummer_core::combat::{Cover, TokenState};
 use chummer_core::dice::{RollRecord, Rng};
 use chummer_core::lang::Language;
 use chummer_core::xml::Element;
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::canvas::camera::{Camera, World};
 use crate::theme;
-use crate::workspace::{icons, widgets};
+use crate::workspace::icons;
 
 /// Where the caller finds characters' sheets: by campaign member (the
 /// token's `member`).
@@ -64,9 +68,6 @@ impl Effect {
 #[derive(Default)]
 pub struct Out {
     pub cmds: Vec<SceneCmd>,
-    /// A grenade or rocket picked: the canvas places its blast where
-    /// the next click is.
-    pub arm: Option<chummer_core::campaign::scene::Blast>,
     /// Select this token (the console's "On the map").
     pub focus: Option<ObjectId>,
     pub effects: Vec<Effect>,
@@ -84,21 +85,6 @@ pub struct Ctx<'a> {
     /// The canvas's selection.
     pub selection: &'a [ObjectId],
     pub lang: &'a Language,
-}
-
-/// An attack being aimed: the weapon picked, the target not yet.
-#[derive(Debug, Clone)]
-struct Aim {
-    attacker: ObjectId,
-    weapon: String,
-    mode: Option<Mode>,
-    opts: Options,
-    melee: MeleeOpts,
-    /// Blind fire was set by the line of fire (not by hand).
-    auto_blind: bool,
-    /// More attackers at the same target (a group of drones): token,
-    /// weapon.
-    also: Vec<(ObjectId, String)>,
 }
 
 /// What the wheel shows.
@@ -133,14 +119,14 @@ pub struct CombatUi {
     /// The GM's new standing modifier being typed: label, value, what
     /// it applies to.
     pub form: (String, i32, chummer_core::combat::Applies),
-    /// The token that armed the blast being placed.
-    armed_by: Option<ObjectId>,
+    /// What the follow-ups watch ([`follow`]).
+    watch: follow::Watch,
 }
 
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), armed_by: None }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default() }
     }
 }
 
@@ -244,7 +230,18 @@ pub(crate) fn attack_ctx(scene: &Scene, a: &Tok<'_>, t: &Tok<'_>, mode: Option<M
         opts,
         melee,
         turn: scene.turn,
-        mods: scene.mods.clone(),
+        mods: {
+            let mut m = scene.mods.clone();
+            // Pinned down by suppressive fire (SR5 p. 179): −hits to all actions.
+            if let Some(h) = follow::suppressed(scene, a) {
+                m.push(chummer_core::combat::SceneMod { label: "Suppressed".into(), value: -h, applies: chummer_core::combat::Applies::Attacks, on: true });
+            }
+            m
+        },
+        called: None,
+        maneuver: None,
+        choke: Default::default(),
+        target_vehicle: t.vehicle.is_some(),
     }
 }
 
@@ -260,8 +257,11 @@ impl CombatUi {
         let mut out = Out::default();
         let now = ui.input(|i| i.time);
         self.note_results(cx, now);
+        self.draw_follow(ui, cx);
         self.draw_floats(ui, cx, now);
         self.pending_rings(ui, cx, now);
+        self.follow_ups(cx, &mut out);
+        self.interceptions(ui, cx, &mut out);
         if let Some(aim) = self.aim.clone() {
             self.targeting(ui, cx, aim, &mut out);
         } else {
@@ -326,50 +326,6 @@ impl CombatUi {
         }
     }
 
-    /// A blast just placed (by a token's grenade or rocket): everyone
-    /// it reaches resists its damage there (SR5 p. 181-183).
-    pub fn blasts(&mut self, cx: &Ctx<'_>, applied: &[SceneCmd]) -> Vec<SceneCmd> {
-        let mut out = Vec::new();
-        for c in applied {
-            let SceneCmd::Add { object, .. } = c else { continue };
-            let Kind::Template { blast: Some(b), points, .. } = &object.kind else { continue };
-            let Some(by) = self.armed_by.take().and_then(|id| tok(cx.scene, id)) else { continue };
-            let at = [object.x + points[0][0], object.y + points[0][1]];
-            let (_, physical, element) = plan::parse_damage(&format!("{}{}", b.dv, b.kind));
-            for t in cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)) {
-                let d = dist(t.at(), at);
-                let here = b.dv_at(d);
-                if here <= 0 || d > b.reach() + 0.01 {
-                    continue;
-                }
-                let id = loop {
-                    let id = self.rng.next_u64() >> 11;
-                    if id != 0 && !cx.scene.combat.iter().any(|e| e.id == id) && !out.iter().any(|c| matches!(c, SceneCmd::PutExchange(e) if e.id == id)) {
-                        break id;
-                    }
-                };
-                let party = |u: &Tok<'_>| Party { token: u.o.id, name: u.name(), member: u.member.map(str::to_owned), vehicle: u.vehicle.map(str::to_owned) };
-                let e = Exchange {
-                    id,
-                    round: cx.scene.tracker.round,
-                    pass: cx.scene.tracker.pass,
-                    attacker: party(&by),
-                    target: party(&t),
-                    attack: Attack { kind: AttackKind::Blast, weapon_name: b.name.clone(), distance: d as f32, ..Default::default() },
-                    dv: chummer_core::combat::Formula::new().with(chummer_core::combat::Term::base(format!("{} at {}", b.name, crate::canvas::tactical::metres(d)), here)),
-                    ap: chummer_core::combat::Formula::new(),
-                    physical,
-                    element: element.clone(),
-                    stage: Stage::Soak,
-                    at: chummer_core::campaign::now_ms(),
-                    ..Default::default()
-                };
-                out.push(SceneCmd::PutExchange(Box::new(e)));
-            }
-        }
-        out
-    }
-
     /// Floats a result once for each exchange that just ended.
     fn note_results(&mut self, cx: &Ctx<'_>, now: f64) {
         let ws_dark = theme::WsPalette::DARK;
@@ -378,7 +334,9 @@ impl CombatUi {
             if before == Some(e.stage) || before.is_none() && !e.stage.open() {
                 continue;
             }
+            let lead = e.attacker.token == e.target.token && matches!(e.attack.kind, AttackKind::Throw | AttackKind::Suppress);
             match e.stage {
+                Stage::Done if lead => {}
                 Stage::Done => {
                     let (text, color) = match &e.applied {
                         Some(a) if a.boxes > 0 => (format!("\u{2212}{}{}", a.boxes, if a.physical { "P" } else { "S" }), if a.physical { ws_dark.physical } else { ws_dark.stun }),
@@ -388,7 +346,7 @@ impl CombatUi {
                     };
                     self.floats.push(Float { token: e.target.token, text, color, at: now });
                 }
-                Stage::Defense if e.attack_roll.roll.is_some() => {
+                Stage::Defense if e.attack_roll.roll.is_some() && e.attack.group == 0 => {
                     let h = e.attack_roll.hits().unwrap_or(0);
                     self.floats.push(Float { token: e.attacker.token, text: format!("{h} hits"), color: ws_dark.accent, at: now });
                 }
@@ -458,7 +416,15 @@ impl CombatUi {
             B { glyph: icons::PERSON_SIMPLE_RUN, tip: if st.sprint_turn == turn && turn > 0 { lang.tr_fmt("Sprinted: +{0} m this turn", &[&st.sprint_metres]) } else { lang.tr("Sprint: Running + Strength, more metres this turn (Complex Action)") }, on: st.sprint_turn == turn && turn > 0 },
             B { glyph: icons::CAR, tip: match st.aboard.and_then(|v| tok(cx.scene, v)) { Some(v) => lang.tr_fmt("Get out of {0}", &[&v.name()]), None => lang.tr("Get into the vehicle next to it") }, on: st.aboard.is_some() },
             B { glyph: icons::ROBOT, tip: lang.tr("Rigger console: drones and vehicles"), on: self.console.open.as_ref().is_some_and(|(m, _)| m == member) },
+            B { glyph: icons::TRUCK, tip: lang.tr_fmt("Ram: drive into a token ({0} m this turn)", &[&format!("{:.0}", aim::speed_of(cx.scene, &t))]), on: false },
+            B { glyph: icons::LINK_BREAK, tip: lang.tr("Break free: Unarmed Combat + Strength against the grip (Complex Action)"), on: false },
+            B { glyph: icons::HAND_GRABBING, tip: lang.tr("Tighten the grip: another unarmed attack, +2 (superior position)"), on: false },
+            B { glyph: icons::HAND_FIST, tip: lang.tr("Squeeze: Strength in Stun damage, no attack roll"), on: false },
+            B { glyph: icons::HAND_PALM, tip: lang.tr("Let go"), on: false },
+            B { glyph: icons::ERASER, tip: lang.tr_fmt("Clear its marks: {0}", &[&st.marks.iter().map(|m| m.label.clone()).collect::<Vec<_>>().join(", ")]), on: false },
         ];
+        let held = st.held_by(cx.scene, *id);
+        let holding = st.holding.filter(|h| tok(cx.scene, *h).is_some_and(|v| v.state.held_by(cx.scene, *h).is_some_and(|(by, _)| by == *id)));
         // A vehicle near enough to get in (or the one it is in).
         let near_vehicle = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|v| v.vehicle.is_some() && v.o.id != *id && dist(v.at(), t.at()) <= 3.0 + v.o.w / 2.0).map(|v| v.o.id).next();
         let has_vehicles = t.vehicle.is_none() && !ch.items("vehicles", "vehicle").is_empty();
@@ -466,6 +432,10 @@ impl CombatUi {
             6 => t.vehicle.is_none(),
             7 => t.vehicle.is_none() && (st.aboard.is_some() || near_vehicle.is_some()),
             8 => has_vehicles,
+            9 => t.vehicle.is_some(),
+            10 => held.is_some(),
+            11..=13 => holding.is_some(),
+            14 => !st.marks.is_empty(),
             _ => true,
         }).collect();
         let n = shown.len();
@@ -558,16 +528,54 @@ impl CombatUi {
                     self.open_console(member, *id);
                 }
             }
+            Some(9) => self.aim = Some(Aim::new(*id, String::new(), AimKind::Ram)),
+            Some(10) => {
+                // Breaking free: a roll against the grip.
+                if let Some((by, _)) = held.and_then(|(by, g)| tok(cx.scene, by).map(|b| (b, g))) {
+                    let mut e = self.begin(cx, &t, &by, None, &plan::AttackPlan { weapon_name: lang.tr("Break free"), melee: true, ..Default::default() }, &Aim::new(*id, String::new(), AimKind::Weapon));
+                    e.attack.kind = AttackKind::Escape;
+                    out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
+                }
+            }
+            Some(11) | Some(12) => {
+                let Some(h) = holding.and_then(|h| tok(cx.scene, h)) else { return };
+                let unarmed = weapons_of(ch, None).into_iter().find(|w| w.get("name") == "Unarmed Attack");
+                let Some((_, sheet)) = cx.sheets.sheet(member) else { return };
+                if clicked == Some(11) {
+                    // Tighten: an unarmed attack from above (SR5 p. 195).
+                    if let Some(w) = unarmed {
+                        let mut aim = Aim::new(*id, w.get("guid"), AimKind::Weapon);
+                        aim.maneuver = "subdue";
+                        aim.melee.superior_position = true;
+                        let mut ac = attack_ctx(cx.scene, &t, &h, None, aim.opts, aim.melee);
+                        aim::picks(&mut ac, aim.called, aim.maneuver, 0);
+                        let p = plan_attack(ch, sheet, None, w, &ac);
+                        let e = self.begin(cx, &t, &h, Some(w), &p, &aim);
+                        out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
+                    }
+                } else {
+                    // Squeeze: Strength in Stun, armor applies, no attack test.
+                    let str_ = sheet.attr("STR");
+                    let mut e = self.begin(cx, &t, &h, None, &plan::AttackPlan { weapon_name: lang.tr("Squeeze"), melee: true, ..Default::default() }, &Aim::new(*id, String::new(), AimKind::Weapon));
+                    e.dv = chummer_core::combat::Formula::new().with(chummer_core::combat::Term::base("Strength", str_));
+                    e.physical = false;
+                    e.stage = Stage::Soak;
+                    out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
+                }
+                out.cmds.extend(cmd(&|s| s.acted()));
+            }
+            Some(13) => out.cmds.extend(cmd(&|s| s.holding = None)),
+            Some(14) => out.cmds.extend(cmd(&|s| s.marks.clear())),
             _ => {}
         }
         if self.wheel == Wheel::Weapons {
-            self.weapon_fan(ui, cx, &t, ch, c, r, member, &mut out.arm);
+            self.weapon_fan(ui, cx, &t, ch, c, r, member);
         }
     }
 
     /// The weapons as a fan of pills right of the wheel: one picked aims it.
     #[allow(clippy::too_many_arguments)]
-    fn weapon_fan(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>, t: &Tok<'_>, ch: &Character, c: Pos2, r: f32, member: &str, arm: &mut Option<chummer_core::campaign::scene::Blast>) {
+    fn weapon_fan(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>, t: &Tok<'_>, ch: &Character, c: Pos2, r: f32, member: &str) {
         let ws = theme::ws(ui);
         let Some((_, sheet)) = cx.sheets.sheet(member) else { return };
         let list = weapons_of(ch, t.vehicle);
@@ -596,260 +604,17 @@ impl CombatUi {
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand)
             });
             if resp.inner.clicked() {
-                // A grenade or rocket goes where the next click is (its blast).
-                match chummer_core::campaign::scene::Blast::parse(&w.get("name"), &st.damage) {
-                    Some(b) => {
-                        *arm = Some(b);
-                        self.armed_by = Some(t.o.id);
-                    }
-                    None => self.aim = Some(Aim { attacker: t.o.id, weapon: guid, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new() }),
-                }
+                // A grenade or rocket is aimed at a spot (its blast).
+                let kind = match chummer_core::campaign::scene::Blast::parse(&w.get("name"), &st.damage) {
+                    Some(b) => AimKind::Throw(b),
+                    None => AimKind::Weapon,
+                };
+                self.aim = Some(Aim::new(t.o.id, guid, kind));
                 self.wheel = Wheel::Actions;
             }
         }
     }
 
-    /// Aiming: the range bands, the line of fire to the token under the
-    /// pointer with the odds, the firing modes and options; a click on a
-    /// token attacks it.
-    fn targeting(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>, mut aim: Aim, out: &mut Out) {
-        let ws = theme::ws(ui);
-        let lang = cx.lang;
-        let Some(a) = tok(cx.scene, aim.attacker) else {
-            self.aim = None;
-            return;
-        };
-        let Some(member) = a.member else {
-            self.aim = None;
-            return;
-        };
-        let Some((ch, sheet)) = cx.sheets.sheet(member) else {
-            self.aim = None;
-            return;
-        };
-        let Some(w) = weapons_of(ch, a.vehicle).into_iter().find(|w| w.get("guid") == aim.weapon) else {
-            self.aim = None;
-            return;
-        };
-        let melee = plan::is_melee(w);
-        let st = chummer_core::items::weapon::stats(ch, sheet, w);
-        let p = ui.painter_at(cx.view);
-        let c = cx.cam.to_screen(cx.view, a.at());
-        // Range bands (or the reach), faint rings getting warmer.
-        if melee {
-            let reach = 1.5 + st.reach.max(0) as f64;
-            p.circle(c, cx.cam.len(reach), ws.accent.gamma_multiply(0.08), Stroke::new(1.0_f32, ws.accent.gamma_multiply(0.6)));
-        } else {
-            let ends = ranged::ends(&st.ranges);
-            let colors = [ws.success, ws.accent, ws.warning, ws.error];
-            let mut inner = 0.0_f32;
-            for (k, e) in ends.iter().enumerate() {
-                if *e <= 0.0 {
-                    continue;
-                }
-                let rr = cx.cam.len(*e);
-                if rr > 4000.0 {
-                    break;
-                }
-                p.circle_stroke(c, (rr + inner) / 2.0, Stroke::new((rr - inner).max(1.0), colors[k].gamma_multiply(0.07)));
-                p.circle_stroke(c, rr, Stroke::new(1.0_f32, colors[k].gamma_multiply(0.5)));
-                p.text(c + Vec2::new(0.0, -rr - 2.0), egui::Align2::CENTER_BOTTOM, format!("{} {}", lang.tr(ranged::Band::ALL[k].label()), crate::canvas::tactical::metres(*e)), egui::FontId::proportional(11.0), colors[k].gamma_multiply(0.85));
-                inner = rr;
-            }
-        }
-        // The bar of modes and options, at the bottom of the map.
-        let mut cancel = false;
-        egui::Area::new(egui::Id::new("combat_aim_bar")).order(egui::Order::Foreground).fixed_pos(Pos2::new(cx.view.center().x, cx.view.bottom() - 64.0)).pivot(egui::Align2::CENTER_TOP).show(ui.ctx(), |ui| {
-            egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(icons::icon(if melee { icons::SWORD } else { icons::CROSSHAIR }, 15.0, ws.accent));
-                    ui.label(RichText::new(w.get("name")).font(widgets::bold(13.0)).color(ws.text));
-                    if !melee {
-                        let modes = Mode::of_weapon(&w.get("mode"));
-                        let cur = aim.mode.filter(|m| modes.contains(m)).unwrap_or(modes[0]);
-                        let items: Vec<(&str, &str)> = modes.iter().map(|m| (m.key(), m.label())).collect();
-                        let at = modes.iter().position(|m| *m == cur).unwrap_or(0);
-                        if let Some(k) = widgets::segmented(ui, &items, at, 24.0) {
-                            aim.mode = Some(modes[k]);
-                        }
-                        // The mouse wheel changes the mode.
-                        let scroll = ui.input(|i| if i.modifiers.shift { i.raw_scroll_delta.y } else { 0.0 });
-                        if scroll.abs() > 0.5 {
-                            let k = (at as i32 + if scroll < 0.0 { 1 } else { -1 }).rem_euclid(modes.len() as i32) as usize;
-                            aim.mode = Some(modes[k]);
-                        }
-                    }
-                    ui.separator();
-                    let toggle = |ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str| {
-                        if ui.add(egui::Button::selectable(*on, RichText::new(label).size(12.0))).on_hover_text(tip).clicked() {
-                            *on = !*on;
-                        }
-                    };
-                    toggle(ui, &mut aim.opts.called, &lang.tr("Called shot"), &lang.tr("−4 dice; the GM rules what it does (SR5 p. 195)"));
-                    toggle(ui, &mut aim.opts.vitals, &lang.tr("Vitals"), &lang.tr("Called shot at the vitals: −4 dice, +2 DV"));
-                    if melee {
-                        toggle(ui, &mut aim.melee.charging, &lang.tr("Charge"), &lang.tr("Charging: +2 dice (you ran into it)"));
-                        toggle(ui, &mut aim.melee.superior_position, &lang.tr("Superior position"), &lang.tr("+2 dice: behind, above, on stable footing"));
-                        toggle(ui, &mut aim.melee.friends_in_melee, &lang.tr("Friends in melee"), &lang.tr("+1 die: allies fight it too"));
-                    } else {
-                        if ui.add(egui::Button::selectable(aim.opts.blind, RichText::new(lang.tr("Blind")).size(12.0))).on_hover_text(lang.tr("Firing blind: −6 in place of the conditions")).clicked() {
-                            aim.opts.blind = !aim.opts.blind;
-                            aim.auto_blind = false;
-                        }
-                        toggle(ui, &mut aim.opts.from_moving_vehicle, &lang.tr("Moving vehicle"), &lang.tr("Firing from a moving vehicle: −2"));
-                    }
-                    toggle(ui, &mut aim.opts.off_hand, &lang.tr("Off hand"), &lang.tr("−2 dice"));
-                    if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Stop aiming (Esc)")).clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        });
-        // The token under the pointer: the line of fire and the odds.
-        let hover = ui.ctx().pointer_hover_pos().filter(|p| cx.view.contains(*p));
-        let over_ui = ui.ctx().is_pointer_over_area() && hover.is_some_and(|h| ui.ctx().layer_id_at(h).is_some_and(|l| l.order == egui::Order::Foreground));
-        let target = hover.filter(|_| !over_ui).and_then(|h| {
-            let wpos = cx.cam.to_world(cx.view, h);
-            cx.scene.objects.iter().rev().filter_map(|o| tok(cx.scene, o.id)).filter(|u| u.o.id != a.o.id && Scene::player_sees(u.o) || matches!(cx.who, Author::Gm) && u.o.id != a.o.id).find(|u| dist(u.at(), wpos) <= (u.o.w / 2.0).max(0.6))
-        });
-        if let Some(t) = &target {
-            let tc = cx.cam.to_screen(cx.view, t.at());
-            let blocked = crate::canvas::tactical::sight_blocked(cx.scene, a.at(), t.at());
-            // A target out of sight: blind fire, unless set by hand.
-            if !melee {
-                if blocked.is_some() && !aim.opts.blind {
-                    aim.opts.blind = true;
-                    aim.auto_blind = true;
-                } else if blocked.is_none() && aim.auto_blind {
-                    aim.opts.blind = false;
-                    aim.auto_blind = false;
-                }
-            }
-            let mut ac = attack_ctx(cx.scene, &a, t, aim.mode, aim.opts, aim.melee);
-            ac.opts.in_melee = !melee && in_melee(cx.scene, &a);
-            let plan = plan_attack(ch, sheet, a.vehicle, w, &ac);
-            let ok = plan.problems.is_empty();
-            let line = if ok { ws.accent } else { ws.error };
-            match blocked {
-                Some(b) if !melee => {
-                    let bs = cx.cam.to_screen(cx.view, b);
-                    p.line_segment([c, bs], Stroke::new(2.0_f32, line));
-                    p.add(egui::Shape::dashed_line(&[bs, tc], Stroke::new(1.5_f32, ws.warning), 6.0, 5.0));
-                }
-                _ => {
-                    p.line_segment([c, tc], Stroke::new(2.0_f32, line));
-                }
-            }
-            p.circle_stroke(tc, cx.cam.len(t.o.w / 2.0) + 5.0, Stroke::new(2.0_f32, line));
-            // The tag: what decides, then the odds.
-            let mut lines: Vec<(String, Color32)> = Vec::new();
-            let d = dist(a.at(), t.at());
-            if let Some(b) = plan.band {
-                lines.push((format!("{} \u{b7} {}", lang.tr(b.label()), crate::canvas::tactical::metres(d)), ws.muted));
-            } else {
-                lines.push((crate::canvas::tactical::metres(d), ws.muted));
-            }
-            for pr in &plan.problems {
-                lines.push((pr.clone(), ws.error));
-            }
-            if ok {
-                let dice = plan.pool.dice();
-                let lim = plan.limit.total();
-                lines.push((lang.tr_fmt("{0} dice [{1}] \u{b7} \u{2248}{2} hits", &[&dice, &lim, &format!("{:.1}", (dice as f32 / 3.0).min(lim as f32))]), ws.text));
-                // The defense, when this side can see the target's sheet.
-                if let Some((_, tsheet)) = t.member.and_then(|m| cx.sheets.sheet(m)) {
-                    let dc = card::defense_ctx(cx.scene, &a, t, plan.melee, plan.reach);
-                    let df = match t.vehicle {
-                        Some(v) => plan::vehicle_defense(tsheet, v, &dc, &plan.defense_mods),
-                        None => plan::defense(tsheet, &dc, plan::Choice::Normal, &plan.defense_mods).0,
-                    };
-                    lines.push((lang.tr_fmt("vs {0} defense dice", &[&df.dice()]), ws.muted));
-                }
-                let dv = plan.dv.total();
-                lines.push((format!("{}{} AP {}", dv, if plan.physical { "P" } else { "S" }, plan.ap.total()), ws.muted));
-            }
-            let mut y = tc.y - cx.cam.len(t.o.h / 2.0) - 12.0 - lines.len() as f32 * 15.0;
-            let x = tc.x + cx.cam.len(t.o.w / 2.0) + 10.0;
-            let fonts: Vec<_> = lines.iter().map(|(s, col)| p.layout_no_wrap(s.clone(), egui::FontId::proportional(12.0), *col)).collect();
-            let wmax = fonts.iter().map(|g| g.size().x).fold(0.0, f32::max);
-            let bg = Rect::from_min_size(Pos2::new(x - 6.0, y - 4.0), Vec2::new(wmax + 12.0, lines.len() as f32 * 15.0 + 8.0));
-            p.rect(bg, egui::CornerRadius::same(5), ws.raised.gamma_multiply(0.94), Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
-            for g in fonts {
-                p.galley(Pos2::new(x, y), g, ws.text);
-                y += 15.0;
-            }
-            ui.ctx().set_cursor_icon(if ok { egui::CursorIcon::Crosshair } else { egui::CursorIcon::NotAllowed });
-            // A click on it attacks.
-            let click = ui.input(|i| i.pointer.primary_clicked());
-            if click && ok {
-                let e = self.begin(cx, &a, t, w, &plan, &aim);
-                let mut taken: Vec<u64> = vec![e.id];
-                out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
-                // The rest of a group, each with its own weapon.
-                for (id, wg) in &aim.also {
-                    let Some(b) = tok(cx.scene, *id) else { continue };
-                    let Some(bw) = weapons_of(ch, b.vehicle).into_iter().find(|w| w.get("guid") == *wg) else { continue };
-                    let bc = attack_ctx(cx.scene, &b, t, aim.mode, aim.opts, aim.melee);
-                    let bp = plan_attack(ch, sheet, b.vehicle, bw, &bc);
-                    if bp.problems.is_empty() {
-                        let mut be = self.begin(cx, &b, t, bw, &bp, &aim);
-                        while taken.contains(&be.id) {
-                            be.id = self.rng.next_u64() >> 11;
-                        }
-                        taken.push(be.id);
-                        out.cmds.push(SceneCmd::PutExchange(Box::new(be)));
-                    }
-                }
-                self.aim = None;
-                return;
-            }
-        }
-        let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || ui.input(|i| i.pointer.secondary_clicked());
-        if cancel || esc {
-            self.aim = None;
-            return;
-        }
-        self.aim = Some(aim);
-        ui.ctx().request_repaint();
-    }
-
-    /// A new exchange: `a` attacks `t` with `w` as `plan` has it.
-    fn begin(&mut self, cx: &Ctx<'_>, a: &Tok<'_>, t: &Tok<'_>, w: &Element, plan: &plan::AttackPlan, aim: &Aim) -> Exchange {
-        let party = |u: &Tok<'_>| Party { token: u.o.id, name: u.name(), member: u.member.map(str::to_owned), vehicle: u.vehicle.map(str::to_owned) };
-        let id = loop {
-            let id = self.rng.next_u64() >> 11;
-            if id != 0 && !cx.scene.combat.iter().any(|e| e.id == id) {
-                break id;
-            }
-        };
-        let mut opts = aim.opts.keys();
-        for (on, k) in [(aim.melee.charging, "charge"), (aim.melee.superior_position, "superior"), (aim.melee.friends_in_melee, "friends")] {
-            if on {
-                opts.push(k.to_owned());
-            }
-        }
-        Exchange {
-            id,
-            round: cx.scene.tracker.round,
-            pass: cx.scene.tracker.pass,
-            attacker: party(a),
-            target: party(t),
-            attack: Attack {
-                kind: if plan.melee { AttackKind::Melee } else { AttackKind::Ranged },
-                weapon: w.get("guid"),
-                weapon_name: w.get("name"),
-                mode: plan.mode.map(|m| m.key().to_owned()).unwrap_or_default(),
-                rounds: plan.rounds,
-                distance: dist(a.at(), t.at()) as f32,
-                options: opts,
-                reach: plan.reach,
-            },
-            stage: Stage::Attack,
-            at: chummer_core::campaign::now_ms(),
-            ..Default::default()
-        }
-    }
 }
 
 /// Applies effect `e` to the character in `doc` (its sheet `sheet`):

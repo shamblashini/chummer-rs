@@ -1278,4 +1278,86 @@ fn battle_combat_exchange_and_rigger_console() {
     let drone = battle(&h).objects.iter().find(|o| matches!(&o.kind, Kind::Token { vehicle: Some(_), .. })).cloned();
     assert!(drone.is_some(), "the drone is on the map");
     h.shot("dark-battle-rigger-console");
+    // Closed again from the wheel.
+    h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
+    h.frames(3);
+    h.click_where("the wheel's rigger console", |t| t == robot);
+    h.frames(3);
+    // A grenade and an assault rifle.
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        let d = gm.member_doc_mut(views, members[0].0).unwrap();
+        let p = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
+        for name in ["Grenade: Fragmentation", "Ares Alpha"] {
+            d.apply(Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: name.into() }, purchase: p.clone() }).unwrap();
+        }
+        // The rifle loaded.
+        d.apply(Command::AddItem { tag: "gear".into(), record: RecordRef { id: String::new(), name: "Ammo: Regular Ammo".into() }, purchase: chummer_core::items::Purchase { qty: 100.0, ..p.clone() } }).unwrap();
+        let rifle = d.ch().items("weapons", "weapon").into_iter().find(|w| w.get("name") == "Ares Alpha").unwrap().get("guid");
+        let ammo = chummer_core::play::ammo::reloadable(d.ch(), None, &rifle).into_iter().next().map(|(g, _, _)| g);
+        d.apply(Command::Reload { weapon: rifle, ammo, count: 42 }).unwrap();
+    }
+    h.frames(3);
+    // The grenade is aimed at a spot: its blast and the scatter it may take.
+    h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
+    h.frames(3);
+    h.click_where("the wheel's Attack", |t| t == cross);
+    h.frames(3);
+    h.click_where("the grenade", |t| t.contains("Grenade: Fragmentation"));
+    h.frames(2);
+    let spot = cam.to_screen(view, [toks[1].x + 2.0, toks[1].y + 1.0]);
+    h.frame(vec![egui::Event::PointerMoved(spot)]);
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("in it")).is_some(), "who the blast reaches: {:?}", h.on_screen());
+    h.shot("dark-battle-combat-grenade");
+    h.click_at(spot);
+    h.frames(3);
+    let lead = battle(&h).combat.iter().find(|e| e.attack.kind == chummer_core::combat::exchange::AttackKind::Throw).cloned().expect("a throw");
+    h.click_where("Throw", |t| t == "Throw");
+    h.frames(4);
+    let s = battle(&h);
+    let lead = s.combat.iter().find(|e| e.id == lead.id).cloned().unwrap();
+    assert_eq!(lead.stage, Stage::Done, "{lead:?}");
+    let landed = lead.attack.at.expect("where it landed");
+    let b = lead.attack.blast.clone().unwrap();
+    // Everyone it reaches resists it.
+    for o in s.objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })) {
+        let d = ((o.x - landed[0]).powi(2) + (o.y - landed[1]).powi(2)).sqrt();
+        if b.dv_at(d) > 0 {
+            assert!(s.combat.iter().any(|e| e.attack.group == lead.id && e.target.token == o.id), "a blast card for each token within {d:.1} m: {:?}", s.combat.iter().map(|e| (e.attack.kind, e.target.name.clone())).collect::<Vec<_>>());
+        }
+    }
+    h.shot("dark-battle-combat-blast");
+    // Suppressive fire: a zone out to a spot past the target.
+    // (The cards cleared off the tray, so the fan is in the open.)
+    h.app.gm.as_mut().unwrap().battle_scene_mut().combat.clear();
+    h.frames(2);
+    assert!(battle(&h).combat.is_empty(), "a card called off stays off");
+    h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
+    h.frames(3);
+    h.click_where("the wheel's Attack", |t| t == cross);
+    h.frames(3);
+    h.click_where("the rifle", |t| t.contains("Ares Alpha"));
+    h.frames(2);
+    h.click_where("suppressive fire", |t| t == "SF");
+    h.frames(2);
+    let far = cam.to_screen(view, [toks[1].x + 8.0, toks[1].y]);
+    h.frame(vec![egui::Event::PointerMoved(far)]);
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("Suppressive fire")).is_some(), "the zone is drawn: {:?}", h.on_screen());
+    h.click_at(far);
+    h.frames(3);
+    let zone = battle(&h).combat.iter().find(|e| e.attack.kind == chummer_core::combat::exchange::AttackKind::Suppress).cloned().expect("a zone");
+    h.click_where("Attack", |t| t == "Attack");
+    h.frames(4);
+    let s = battle(&h);
+    let zone = s.combat.iter().find(|e| e.id == zone.id).cloned().unwrap();
+    assert_eq!(zone.stage, Stage::Done);
+    let target = s.objects.iter().find(|o| o.id == toks[1].id).unwrap();
+    let standing = matches!(&target.kind, Kind::Token { state, .. } if !state.prone);
+    if zone.attack_roll.hits().unwrap_or(0) > 0 && standing {
+        assert!(s.combat.iter().any(|e| e.attack.group == zone.id && e.target.token == toks[1].id), "the target in the zone tests");
+    }
+    h.shot("dark-battle-combat-suppression");
 }
