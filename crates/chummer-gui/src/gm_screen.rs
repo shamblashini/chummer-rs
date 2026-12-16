@@ -240,6 +240,8 @@ pub struct GmScreen {
     /// The City map tab: the city, once its folder is known.
     pub(crate) city: Option<crate::citymap::CityMap>,
     pub(crate) city_error: Option<String>,
+    /// Combat on the battle maps: the action wheel, targeting, the tray.
+    pub(crate) combat: crate::combat::CombatUi,
 }
 
 /// The member's document, wherever it is.
@@ -330,6 +332,7 @@ impl GmScreen {
             go_page: None,
             city: None,
             city_error: None,
+            combat: Default::default(),
         }
     }
 

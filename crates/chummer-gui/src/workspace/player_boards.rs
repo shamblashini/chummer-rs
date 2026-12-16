@@ -28,6 +28,8 @@ pub(crate) struct PlayerBoards {
     pulled: i64,
     /// The list of boards is folded to a strip.
     folded: bool,
+    /// Combat on the battle maps.
+    combat: crate::combat::CombatUi,
 }
 
 impl App {
@@ -89,6 +91,7 @@ impl App {
         });
         b.folded = !open;
         let mut status = None;
+        let mut effects: Vec<crate::combat::Effect> = Vec::new();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground)).show(ctx, |ui| {
             let Some(mut scene) = b.open.and_then(|id| scenes.iter().find(|s| s.id == id)).cloned() else { return };
             let id = scene.id;
@@ -98,7 +101,31 @@ impl App {
             let me = session.try_replica().and_then(|r| r.me()).map_or(chummer_core::campaign::scene::PlayerKey::NONE, |k| chummer_core::campaign::scene::PlayerKey(*k.as_bytes()));
             // Their own characters, for the place menu.
             b.canvas.members = session.try_replica().map(|r| r.characters().map(|c| crate::canvas::place::Member { id: c.0.clone(), name: r.name(c).unwrap_or_default().to_owned(), side: chummer_core::campaign::scene::Side::Friend, domain: Default::default(), icon: Default::default() }).collect()).unwrap_or_default();
-            let out = b.canvas.ui(ui, &mut scene, Author::Player(me), &lang);
+            b.canvas.read_only = b.combat.aiming();
+            let mut out = b.canvas.ui(ui, &mut scene, Author::Player(me), &lang);
+            b.canvas.read_only = false;
+            // Combat: this player's characters and drones, with their sheets.
+            if scene.kind == chummer_core::campaign::scene::SceneKind::Battle {
+                let sheets = PlayerSheets { views: &self.views };
+                let (sel, cam, view) = (b.canvas.selection.clone(), b.canvas.cam, b.canvas.view);
+                let cx = crate::combat::Ctx { scene: &scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang };
+                let mut co = b.combat.overlay(ui, &cx);
+                let tray = b.combat.tray(ui, &cx);
+                co.cmds.extend(tray.cmds);
+                co.effects.extend(tray.effects);
+                if let Some(bl) = co.arm.take() {
+                    b.canvas.arm(bl);
+                }
+                if co.status.is_some() {
+                    status = co.status.clone();
+                }
+                for c in co.cmds {
+                    if scene.apply(&c, Author::Player(me)).is_ok() {
+                        out.applied.push(c);
+                    }
+                }
+                effects = co.effects;
+            }
             if let Some(at) = out.ping {
                 b.pings.push((at, now));
                 session.ping(chummer_sync::scenes::Ping { scene: id, at, pull: None, who: String::new() });
@@ -116,11 +143,36 @@ impl App {
                 }
                 session.edit_scenes(|s| s.local(id, out.applied));
             }
-            status = out.status;
+            if out.status.is_some() {
+                status = out.status;
+            }
         });
+        // Effects on this player's own characters.
+        for e in effects {
+            let member = match &e {
+                crate::combat::Effect::Fire { member, .. } | crate::combat::Effect::Damage { member, .. } | crate::combat::Effect::SpendEdge { member } | crate::combat::Effect::Reload { member, .. } => member.clone(),
+                crate::combat::Effect::Roll { .. } => continue,
+            };
+            if let Some(v) = self.views.iter_mut().find(|v| v.doc().player_key().is_some_and(|(_, c)| c.0 == member)) {
+                let sheet = v.sheet.clone();
+                crate::combat::apply_to(v.doc_mut(), &sheet, &e, &mut self.status);
+            }
+        }
         if let Some(s) = status {
             self.status = Some(s);
         }
         true
+    }
+}
+
+
+/// This player's characters' sheets (their open online documents).
+struct PlayerSheets<'a> {
+    views: &'a [crate::view::CharacterView],
+}
+
+impl crate::combat::Sheets for PlayerSheets<'_> {
+    fn sheet(&self, member: &str) -> Option<(&chummer_core::character::Character, &chummer_core::calc::Sheet)> {
+        self.views.iter().find(|v| v.doc().player_key().is_some_and(|(_, c)| c.0 == member)).map(|v| (v.doc().ch(), &v.sheet))
     }
 }

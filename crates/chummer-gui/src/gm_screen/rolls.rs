@@ -280,7 +280,7 @@ impl GmScreen {
 
     /// Keeps a roll, newest arrival first: a play-by-post roll made
     /// yesterday comes in at the top (its card shows its date).
-    fn add_roll(&mut self, r: GmRoll) {
+    pub(crate) fn add_roll(&mut self, r: GmRoll) {
         self.rolls.insert(0, r);
         self.rolls.truncate(KEPT);
     }

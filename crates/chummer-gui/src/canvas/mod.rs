@@ -2030,32 +2030,7 @@ impl Canvas {
                             }
                         }
                     }
-                    // A token's weapons: range rings, or a grenade to throw.
-                    if let [o] = &objs[..] {
-                        if let Kind::Token { member: Some(m), .. } = &o.kind {
-                            if let Some(list) = self.token_weapons.get(m).cloned().filter(|l| !l.is_empty()) {
-                                ui.menu_button(format!("{} {}", icons::CROSSHAIR_SIMPLE, lang.tr("Weapons")), |ui| {
-                                    if self.rings.is_some() && ui.button(lang.tr("Hide the ranges")).clicked() {
-                                        ui.close();
-                                        self.rings = None;
-                                    }
-                                    for (i, w) in list.iter().enumerate() {
-                                        if w.bands.iter().any(|b| *b > 0.0) && ui.button(lang.tr_fmt("Ranges: {0}", &[&w.name])).clicked() {
-                                            ui.close();
-                                            self.rings = Some((o.id, i));
-                                        }
-                                        if let Some(b) = &w.blast {
-                                            if ui.button(lang.tr_fmt("Throw or fire: {0} (click where)", &[&w.name])).clicked() {
-                                                ui.close();
-                                                self.arm(b.clone());
-                                            }
-                                        }
-                                    }
-                                });
-                                widgets::divider(ui, Some(20.0));
-                            }
-                        }
-                    }
+                    // (A token's weapons are on its action wheel: `crate::combat`.)
                     // Tokens: side (the colour), domain (the frame), what it is (the icon).
                     if objs.iter().all(|o| matches!(o.kind, Kind::Token { .. })) {
                         use chummer_core::campaign::scene::{Domain, Icon, Side};

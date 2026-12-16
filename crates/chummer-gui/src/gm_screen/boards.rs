@@ -369,6 +369,7 @@ impl GmScreen {
             let now = chummer_core::campaign::now_ms();
             let session = self.online.as_ref().map(|o| o.session.clone());
             let view_players = self.view_players;
+            let aiming = self.combat.aiming();
             let st = self.state(kind);
             st.pings.retain(|(_, t)| now - t < 3000);
             st.canvas.pings = crate::canvas::remote::pings(session.as_ref(), open, &st.pings, now);
@@ -386,7 +387,10 @@ impl GmScreen {
                 }
                 return;
             }
+            // While a weapon is aimed, a click picks the target: nothing moves.
+            st.canvas.read_only = aiming;
             let out = st.canvas.ui(ui, &mut scene, Author::Gm, lang);
+            st.canvas.read_only = false;
             let wanted = std::mem::take(&mut st.canvas.portrait_wanted);
             let joining = std::mem::take(&mut st.canvas.join_wanted);
             if let Some(at) = out.ping {
@@ -396,6 +400,32 @@ impl GmScreen {
                 }
             }
             let mut out = out;
+            // Combat: the wheel, targeting and the tray, over the map.
+            if kind == SceneKind::Battle {
+                let st = &self.battle;
+                let (sel, cam, view) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view);
+                let sheets = GmSheets { live: &self.live, views: env.views };
+                let cx = crate::combat::Ctx { scene: &scene, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang };
+                let mut co = self.combat.overlay(ui, &cx);
+                let tray = self.combat.tray(ui, &cx);
+                co.cmds.extend(tray.cmds);
+                co.effects.extend(tray.effects);
+                co.status = co.status.or(tray.status);
+                if let Some(b) = co.arm.take() {
+                    self.battle.canvas.arm(b);
+                }
+                // Defense choices that cost initiative: taken off the encounter.
+                co.cmds.extend(self.combat_initiative(&scene));
+                for c in co.cmds {
+                    if scene.apply(&c, Author::Gm).is_ok() {
+                        out.applied.push(c);
+                    }
+                }
+                self.combat_effects(co.effects, env);
+                if let Some(s) = co.status {
+                    *env.status = Some(s);
+                }
+            }
             for tid in joining {
                 self.join_token(&scene, tid, env);
             }
@@ -720,5 +750,70 @@ impl GmScreen {
             }
             self.board_cmds(id, vec![cmd], shown.as_ref());
         }
+    }
+}
+
+
+/// The campaign members' sheets, for combat.
+struct GmSheets<'a> {
+    live: &'a std::collections::BTreeMap<chummer_core::campaign::MemberId, super::Live>,
+    views: &'a [crate::view::CharacterView],
+}
+
+impl crate::combat::Sheets for GmSheets<'_> {
+    fn sheet(&self, member: &str) -> Option<(&chummer_core::character::Character, &chummer_core::calc::Sheet)> {
+        let id: chummer_core::campaign::MemberId = member.parse().ok()?;
+        if let Some(l) = self.live.get(&id) {
+            if let Some(d) = &l.doc {
+                return Some((d.ch(), &l.sheet));
+            }
+        }
+        self.views.iter().find(|v| v.campaign_member == Some(id)).map(|v| (v.doc().ch(), &v.sheet))
+    }
+}
+
+impl GmScreen {
+    /// Applies combat's effects to the members' characters, and logs its
+    /// rolls.
+    fn combat_effects(&mut self, effects: Vec<crate::combat::Effect>, env: &mut Env) {
+        for e in effects {
+            let member = match &e {
+                crate::combat::Effect::Fire { member, .. } | crate::combat::Effect::Damage { member, .. } | crate::combat::Effect::SpendEdge { member } | crate::combat::Effect::Reload { member, .. } => member.parse::<chummer_core::campaign::MemberId>().ok(),
+                crate::combat::Effect::Roll { who, member, rec } => {
+                    let m = member.as_ref().and_then(|m| m.parse().ok());
+                    self.add_roll(super::rolls::GmRoll::new(who, m, rec.clone()));
+                    continue;
+                }
+            };
+            let Some(id) = member else { continue };
+            let sheet = self.live.get(&id).map(|l| l.sheet.clone()).or_else(|| env.views.iter().find(|v| v.campaign_member == Some(id)).map(|v| v.sheet.clone()));
+            let Some(sheet) = sheet else { continue };
+            if let Some(doc) = super::doc_mut(&mut self.live, env.views, id) {
+                crate::combat::apply_to(doc, &sheet, &e, env.status);
+            }
+        }
+    }
+
+    /// Defenses that cost initiative (dodge, full defense...) not yet
+    /// taken off: their combatant's score drops, and the exchange is
+    /// marked.
+    fn combat_initiative(&mut self, scene: &Scene) -> Vec<SceneCmd> {
+        let mut out = Vec::new();
+        for e in scene.combat.iter().filter(|e| !e.init_applied && e.defense.roll.is_some()) {
+            let cost = chummer_core::combat::plan::Choice::from_key(&e.defense.choice).initiative();
+            if cost > 0 {
+                let member = e.target.member.as_ref().and_then(|m| m.parse::<chummer_core::campaign::MemberId>().ok());
+                if let Some(enc) = self.campaign.encounters.get_mut(self.encounter) {
+                    if let Some(c) = enc.combatants.iter_mut().find(|c| (member.is_some() && c.member == member) || c.token == Some(e.target.token.0)) {
+                        c.score -= cost;
+                        self.dirty = true;
+                    }
+                }
+            }
+            let mut x = e.clone();
+            x.init_applied = true;
+            out.push(SceneCmd::PutExchange(Box::new(x)));
+        }
+        out
     }
 }

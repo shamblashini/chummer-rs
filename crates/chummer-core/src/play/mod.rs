@@ -28,7 +28,7 @@ pub(crate) fn set_filled(ch: &mut Character, guid: &str, field: &str, value: i32
 
 /// `.chum5` element with this guid anywhere in `e` (items only, not
 /// improvements).
-pub(crate) fn find<'a>(e: &'a Element, guid: &str) -> Option<&'a Element> {
+pub fn find<'a>(e: &'a Element, guid: &str) -> Option<&'a Element> {
     if guid.is_empty() {
         return None;
     }

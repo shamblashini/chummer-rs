@@ -47,6 +47,8 @@ pub struct Attack {
     pub distance: f32,
     /// Options picked for this attack (called shot, aim...), as keys.
     pub options: Vec<String>,
+    /// The melee weapon's reach.
+    pub reach: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -143,6 +145,11 @@ pub struct Exchange {
     pub applied: Option<Applied>,
     /// Unix ms when it began.
     pub at: i64,
+    /// The defense's initiative cost was taken off its encounter (the
+    /// GM's app does that).
+    pub init_applied: bool,
+    /// What happened, line by line ("Munin spent Edge").
+    pub log: Vec<String>,
 }
 
 impl Exchange {
