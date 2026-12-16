@@ -745,6 +745,7 @@ impl CharacterView {
         }
         // Head.
         let mut filters_button: Option<egui::Response> = None;
+        let into_mark: Option<(String, String)> = self.ws_gear.catalog.as_ref().and_then(|c| c.target()).and_then(|g| edit::find(&self.doc, g)).map(|e| (e.name.clone(), e.get("name")));
         let head = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 36.0));
         ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(head.left(), head.bottom() - 1.0), egui::vec2(head.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         {
@@ -754,6 +755,13 @@ impl CharacterView {
             hu.label(icons::icon(icons::STOREFRONT, 15.0, ws.accent));
             hu.label(widgets::title(&lang.tr("Catalog"), &ws));
             let kinds: Vec<String> = c.slots.iter().filter(|s| s.on || c.anchor.is_none()).map(|s| lang.tr(s.kind.label)).collect();
+            // Adding into an item: its icon in the accent colour (the
+            // selected row on the right says which).
+            if let Some((tag, name)) = &into_mark {
+                let tip = lang.tr_fmt("Adding into {0}", &[name]);
+                hu.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 13.0, ws.accent)).on_hover_text(&tip);
+                hu.label(icons::icon(kind_icon(tag), 15.0, ws.accent)).on_hover_text(&tip);
+            }
             hu.add(egui::Label::new(RichText::new(kinds.join(" & ")).size(11.0).color(ws.muted)).truncate());
             hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1105,13 +1113,26 @@ impl CharacterView {
     /// (All / Cyberware / Bioware).
     fn ws_catalog_search(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
+        let into = self.ws_catalog_into_kinds(lang);
+        let mut switch: Option<&'static str> = None;
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
+        let shown = c.shown().unwrap_or("");
         let total = c.rows.as_ref().map_or(0, |(_, r)| r.total);
         let kinds: Vec<String> = c.slots.iter().filter(|s| s.on).map(|s| kind_noun(lang, s.kind.label)).collect();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if c.slots.len() > 1 && c.anchor.is_none() {
+                // One switch, in one place: the kinds sold, or (adding into
+                // an item) the kinds it takes.
+                if !into.is_empty() {
+                    let items: Vec<(&str, &str)> = into.iter().map(|(_, l)| (l.as_str(), "")).collect();
+                    let cur = into.iter().position(|(t, _)| *t == shown).unwrap_or(0);
+                    if let Some(i) = widgets::segmented(ui, &items, cur, 28.0) {
+                        if i != cur {
+                            switch = Some(into[i].0);
+                        }
+                    }
+                } else if c.slots.len() > 1 && c.anchor.is_none() {
                     let labels: Vec<String> = std::iter::once(lang.tr("All")).chain(c.slots.iter().map(|s| short_kind(lang, s.kind.label))).collect();
                     let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
                     let on: Vec<usize> = (0..c.slots.len()).filter(|i| c.slots[*i].on).collect();
@@ -1142,6 +1163,11 @@ impl CharacterView {
                 }
             });
         });
+        if let (Some(t), Some(a)) = (switch, c.anchor.clone()) {
+            let page = c.page;
+            self.ws_remember_into_kind(&a, t);
+            self.ws_catalog_into(page, &a, Some(t));
+        }
     }
 
     /// The active filters as chips; × turns one off. The rest of the
@@ -1150,10 +1176,7 @@ impl CharacterView {
         let ws = theme::ws(ui);
         let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
         let max_avail = self.ws_max_avail();
-        let into = self.ws_catalog_into_kinds(lang);
-        let mut switch: Option<&'static str> = None;
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
-        let shown = c.shown().unwrap_or("");
         let mut chips: Vec<(String, u8)> = Vec::new();
         if c.fit_essence && c.ware() {
             chips.push((lang.tr_fmt("Fits essence {0}", &[&essence]), 0));
@@ -1192,37 +1215,22 @@ impl CharacterView {
         let mut drop = None;
         let hidden = c.rows.as_ref().map_or(0, |(_, r)| r.hidden);
         let grade = c.ware().then(|| c.purchase.grade.clone().unwrap_or_else(|| "Standard".into()));
-        if chips.is_empty() && into.is_empty() && grade.is_none() && hidden == 0 {
+        if chips.is_empty() && grade.is_none() && hidden == 0 {
             return;
         }
-        // The chips, and on the right the kinds the item bought into
-        // takes ("Mods | Weapon mounts | Gear").
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if !into.is_empty() {
-                    let items: Vec<(&str, &str)> = into.iter().map(|(_, l)| (l.as_str(), "")).collect();
-                    let cur = into.iter().position(|(t, _)| *t == shown).unwrap_or(0);
-                    if let Some(i) = widgets::segmented(ui, &items, cur, 22.0) {
-                        if i != cur {
-                            switch = Some(into[i].0);
-                        }
-                    }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            for (text, id) in &chips {
+                if chip_x(ui, text, &ws) {
+                    drop = Some(*id);
                 }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                    for (text, id) in &chips {
-                        if chip_x(ui, text, &ws) {
-                            drop = Some(*id);
-                        }
-                    }
-                    if let Some(g) = &grade {
-                        widgets::tag(ui, &lang.tr_fmt("Grade: {0}", &[g]), ws.muted, ws.divider);
-                    }
-                    if hidden > 0 {
-                        ui.label(RichText::new(lang.tr_fmt("{0} hidden by filters", &[&hidden])).size(11.0).color(ws.muted));
-                    }
-                });
-            });
+            }
+            if let Some(g) = &grade {
+                widgets::tag(ui, &lang.tr_fmt("Grade: {0}", &[g]), ws.muted, ws.divider);
+            }
+            if hidden > 0 {
+                ui.label(RichText::new(lang.tr_fmt("{0} hidden by filters", &[&hidden])).size(11.0).color(ws.muted));
+            }
         });
         match drop {
             Some(0) => c.fit_essence = false,
@@ -1239,11 +1247,6 @@ impl CharacterView {
                 }
             }
             _ => {}
-        }
-        if let (Some(t), Some(a)) = (switch, c.anchor.clone()) {
-            let page = c.page;
-            self.ws_remember_into_kind(&a, t);
-            self.ws_catalog_into(page, &a, Some(t));
         }
     }
 
