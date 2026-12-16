@@ -58,6 +58,8 @@ pub enum AttackKind {
     Melee,
     /// A vehicle driven into the target.
     Ram,
+    /// Caught in a blast (grenade, rocket): damage resistance only.
+    Blast,
 }
 
 /// One roll of the exchange.
