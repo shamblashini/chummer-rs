@@ -1232,6 +1232,7 @@ fn battle_combat_exchange_and_rigger_console() {
     // The wheel; Attack fans out the weapons.
     h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
     h.frames(3);
+    h.shot("dark-battle-combat-wheel");
     let cross = crate::workspace::icons::CROSSHAIR;
     h.click_where("the wheel's Attack", |t| t == cross);
     h.frames(3);

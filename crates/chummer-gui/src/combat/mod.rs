@@ -443,11 +443,19 @@ impl CombatUi {
             _ => true,
         }).collect();
         let n = shown.len();
+        // The buttons go round the token but step aside from its
+        // neighbours, so a click on one still picks it.
+        let others: Vec<(Pos2, f32)> = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|u| u.o.id != *id).map(|u| (cx.cam.to_screen(cx.view, u.at()), cx.cam.len(u.o.w / 2.0).max(8.0) + 16.0)).collect();
+        let slots: Vec<Pos2> = {
+            let even: Vec<Pos2> = (0..n).map(|k| c + Vec2::angled(-std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / n as f32) * r).collect();
+            let m = (n * 3).max(24);
+            let free: Vec<Pos2> = (0..m).map(|k| c + Vec2::angled(-std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / m as f32) * r).filter(|p| !others.iter().any(|(o, rr)| o.distance(*p) < *rr)).collect();
+            if free.len() == m || free.len() < n { even } else { (0..n).map(|i| free[i * free.len() / n]).collect() }
+        };
         let mut clicked = None;
         for (slot, &k) in shown.iter().enumerate() {
             let b = &buttons[k];
-            let a = -std::f32::consts::FRAC_PI_2 + slot as f32 * std::f32::consts::TAU / n as f32;
-            let at = c + Vec2::angled(a) * r;
+            let at = slots[slot];
             let resp = egui::Area::new(egui::Id::new(("combat_wheel", k))).order(egui::Order::Foreground).fixed_pos(at - Vec2::splat(15.0)).show(ui.ctx(), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
                 let hov = resp.hovered();
