@@ -182,6 +182,15 @@ fn shots_catalog_filters() {
             h.click_where("the Filters button", |t| t.starts_with("Filters"));
             h.frames(4);
             h.shot(&format!("{tag}-filters-{what}"));
+            // Another facet open.
+            let facet = match what {
+                "cyberware" => "Grade",
+                "vehicle" => "Stats at least",
+                _ => "Fits this build",
+            };
+            h.click_where(facet, |t| t == facet);
+            h.frames(4);
+            h.shot(&format!("{tag}-filters-{what}-facet"));
         }
     }
 }
