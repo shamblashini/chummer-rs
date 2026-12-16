@@ -131,6 +131,9 @@ pub struct SettingsEditor {
     asked: bool,
     pub(crate) book_filter: String,
     option_filter: String,
+    /// The books with a PDF linked (Tools → Sourcebooks), read again
+    /// every few seconds while the Books page shows.
+    linked: Option<(std::time::Instant, std::collections::HashSet<String>)>,
 }
 
 impl Default for SettingsEditor {
@@ -154,6 +157,7 @@ impl SettingsEditor {
             asked: false,
             book_filter: String::new(),
             option_filter: String::new(),
+            linked: None,
         }
     }
 
@@ -554,7 +558,15 @@ impl SettingsEditor {
             Page::General => ui.add_enabled_ui(editable, |ui| general_ui(ui, el, engine, lang)).inner,
             Page::Options => options_ui(ui, el, editable, &mut self.option_filter, lang),
             Page::KarmaCosts => ui.add_enabled_ui(editable, |ui| karma_costs_ui(ui, el, lang)).inner,
-            Page::Books => books_ui(ui, el, editable, &mut self.book_filter, &sources::book_list(&engine.store), lang),
+            Page::Books => {
+                if self.linked.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 3) {
+                    let lib = sources::SourcebookLibrary::load();
+                    let codes = lib.books.iter().filter(|(_, b)| b.path.is_some()).map(|(c, _)| c.clone()).collect();
+                    self.linked = Some((std::time::Instant::now(), codes));
+                }
+                let linked = self.linked.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+                books_ui(ui, el, editable, &mut self.book_filter, &sources::book_list(&engine.store), &linked, lang)
+            }
             Page::CustomData => ui.add_enabled_ui(editable, |ui| custom_data_ui(ui, el, engine, lang)).inner,
         }
     }
@@ -740,8 +752,10 @@ fn set_books(el: &mut Element, codes: Vec<String>) {
     }
 }
 
-/// The sourcebooks with a search and All / None / Core only.
-fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut String, books: &[sources::BookInfo], lang: &Language) -> bool {
+/// The sourcebooks with a search and All / None / Mine (those with a
+/// PDF linked, marked in the list).
+fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut String, books: &[sources::BookInfo], linked: &std::collections::HashSet<String>, lang: &Language) -> bool {
+    let ws = crate::theme::ws(ui);
     let enabled = enabled_books(el);
     let mut set = enabled.clone();
     let on = books.iter().filter(|b| b.permanent || set.contains(&b.code)).count();
@@ -753,6 +767,11 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
             }
             if crate::workspace::dialog::button(ui, &lang.tr("None"), false).on_hover_text(lang.tr("Only the core rulebook, which is always enabled")).clicked() {
                 set = books.iter().filter(|b| b.permanent).map(|b| b.code.clone()).collect();
+            }
+            let mine = books.iter().filter(|b| linked.contains(&b.code)).count();
+            let r = ui.add_enabled_ui(mine > 0, |ui| crate::workspace::dialog::button(ui, &lang.tr("Mine"), false)).inner;
+            if r.on_hover_text(lang.tr("Only the books you have a PDF of (and the core rulebook)")).on_disabled_hover_text(lang.tr("No PDFs linked yet: Tools → Sourcebooks")).clicked() {
+                set = books.iter().filter(|b| b.permanent || linked.contains(&b.code)).map(|b| b.code.clone()).collect();
             }
         });
         crate::workspace::dialog::note(ui, lang.tr_fmt("{0} of {1} enabled", &[&on, &books.len()]));
@@ -773,7 +792,13 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
                         set.retain(|x| *x != b.code);
                     }
                 }
-                ui.label(&b.name);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let have = linked.contains(&b.code);
+                    let (glyph, color, tip) = if have { (crate::workspace::icons::BOOK_OPEN, ws.accent, lang.tr("You have its PDF")) } else { (crate::workspace::icons::BOOK, ws.divider, lang.tr("No PDF linked (Tools → Sourcebooks)")) };
+                    ui.label(crate::workspace::icons::icon(glyph, 13.0, color)).on_hover_text(tip);
+                    ui.label(&b.name);
+                });
                 ui.end_row();
             }
         });
