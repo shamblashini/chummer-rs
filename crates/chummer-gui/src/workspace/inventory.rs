@@ -183,7 +183,12 @@ impl CharacterView {
                 self.doc.items("drugs", "drug").iter().map(|d| cx.item(d, d.get("guid"), true, &[])).collect()
             } else {
                 let tree = chummer_core::tree::section_tree(&self.doc.doc, sec);
-                tree.iter().map(|n| cx.node(n)).collect::<Vec<Row>>()
+                let rows = tree.iter().map(|n| cx.node(n)).collect::<Vec<Row>>();
+                // Chummer's "Selected Gear" (what is in no location) is no
+                // group of its own: its items at the top, above the
+                // locations.
+                let loose = format!("{}/Selected ", sec.container);
+                rows.into_iter().flat_map(|r| if r.value.kind == table::Kind::Group && r.key.starts_with(&loose) { r.children } else { vec![r] }).collect()
             };
             let mut rows = table::regroup(rows, group, sec.container, &lang.tr("Other"), |n| items_note(lang, n));
             if let Some((k, asc)) = &sort {

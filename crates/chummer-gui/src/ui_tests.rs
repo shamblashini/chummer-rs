@@ -1941,8 +1941,9 @@ fn workspace_inventory_group_by() {
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(2);
+    // No "Selected Gear" group: the items at the top level.
     let selected = h.app.lang.tr("Selected Gear");
-    assert!(h.find_text(&selected).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text(&selected).is_none() && h.find_text("Glasses").is_some(), "{:?}", h.on_screen());
     let id = crate::view::ws_inventory::table_id((Tab::StreetGear, 0));
     crate::workspace::table::set_group(&h.ctx, id, crate::workspace::table::GroupBy::Category);
     h.frames(2);
