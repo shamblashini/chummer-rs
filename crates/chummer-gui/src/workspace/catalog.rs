@@ -1761,7 +1761,7 @@ impl CharacterView {
         let Some(c) = self.ws_gear.catalog.as_ref() else { return };
         let Some((slot, r)) = c.record() else { return };
         let p = &c.purchase;
-        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), &p.parent, &p.answer, self.doc.revision()));
+        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, &p.parent, &p.answer, self.doc.revision()));
         if c.preview.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
