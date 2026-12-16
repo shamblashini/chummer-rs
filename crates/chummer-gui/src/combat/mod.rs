@@ -133,12 +133,14 @@ pub struct CombatUi {
     /// The GM's new standing modifier being typed: label, value, what
     /// it applies to.
     pub form: (String, i32, chummer_core::combat::Applies),
+    /// The token that armed the blast being placed.
+    armed_by: Option<ObjectId>,
 }
 
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default() }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), armed_by: None }
     }
 }
 
@@ -322,6 +324,50 @@ impl CombatUi {
                 out.cmds.push(SceneCmd::Translate { ids: vec![t.o.id], dx, dy });
             }
         }
+    }
+
+    /// A blast just placed (by a token's grenade or rocket): everyone
+    /// it reaches resists its damage there (SR5 p. 181-183).
+    pub fn blasts(&mut self, cx: &Ctx<'_>, applied: &[SceneCmd]) -> Vec<SceneCmd> {
+        let mut out = Vec::new();
+        for c in applied {
+            let SceneCmd::Add { object, .. } = c else { continue };
+            let Kind::Template { blast: Some(b), points, .. } = &object.kind else { continue };
+            let Some(by) = self.armed_by.take().and_then(|id| tok(cx.scene, id)) else { continue };
+            let at = [object.x + points[0][0], object.y + points[0][1]];
+            let (_, physical, element) = plan::parse_damage(&format!("{}{}", b.dv, b.kind));
+            for t in cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)) {
+                let d = dist(t.at(), at);
+                let here = b.dv_at(d);
+                if here <= 0 || d > b.reach() + 0.01 {
+                    continue;
+                }
+                let id = loop {
+                    let id = self.rng.next_u64() >> 11;
+                    if id != 0 && !cx.scene.combat.iter().any(|e| e.id == id) && !out.iter().any(|c| matches!(c, SceneCmd::PutExchange(e) if e.id == id)) {
+                        break id;
+                    }
+                };
+                let party = |u: &Tok<'_>| Party { token: u.o.id, name: u.name(), member: u.member.map(str::to_owned), vehicle: u.vehicle.map(str::to_owned) };
+                let e = Exchange {
+                    id,
+                    round: cx.scene.tracker.round,
+                    pass: cx.scene.tracker.pass,
+                    attacker: party(&by),
+                    target: party(&t),
+                    attack: Attack { kind: AttackKind::Blast, weapon_name: b.name.clone(), distance: d as f32, ..Default::default() },
+                    dv: chummer_core::combat::Formula::new().with(chummer_core::combat::Term::base(format!("{} at {}", b.name, crate::canvas::tactical::metres(d)), here)),
+                    ap: chummer_core::combat::Formula::new(),
+                    physical,
+                    element: element.clone(),
+                    stage: Stage::Soak,
+                    at: chummer_core::campaign::now_ms(),
+                    ..Default::default()
+                };
+                out.push(SceneCmd::PutExchange(Box::new(e)));
+            }
+        }
+        out
     }
 
     /// Floats a result once for each exchange that just ended.
@@ -552,7 +598,10 @@ impl CombatUi {
             if resp.inner.clicked() {
                 // A grenade or rocket goes where the next click is (its blast).
                 match chummer_core::campaign::scene::Blast::parse(&w.get("name"), &st.damage) {
-                    Some(b) => *arm = Some(b),
+                    Some(b) => {
+                        *arm = Some(b);
+                        self.armed_by = Some(t.o.id);
+                    }
                     None => self.aim = Some(Aim { attacker: t.o.id, weapon: guid, mode: None, opts: Options::default(), melee: MeleeOpts::default(), auto_blind: false, also: Vec::new() }),
                 }
                 self.wheel = Wheel::Actions;

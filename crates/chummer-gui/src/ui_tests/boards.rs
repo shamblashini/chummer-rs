@@ -1177,3 +1177,105 @@ fn battle_map_encounter_and_turn_movement() {
     assert_eq!(battle(&h).turn, 2);
     assert!(h.find_text(&format!("RUN {}", crate::canvas::tactical::metres(walk * 2.0))).is_some(), "{:?}", h.on_screen());
 }
+
+/// Combat on a battle map: a character's wheel, its weapons, aiming at
+/// a token (range bands, the odds), the exchange's card from attack to
+/// the end; then a rigger's console deploys a drone that aims too.
+#[test]
+fn battle_combat_exchange_and_rigger_console() {
+    use chummer_core::campaign::scene::Kind;
+    use chummer_core::combat::Stage;
+    use chummer_core::command::{Command, RecordRef};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 950.0);
+    // The first member gets a combat drone with a gun in its turret.
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        let d = gm.member_doc_mut(views, members[0].0).unwrap();
+        let p = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
+        d.apply(Command::AddItem { tag: "vehicle".into(), record: RecordRef { id: String::new(), name: "Steel Lynx Combat Drone (Large)".into() }, purchase: p.clone() }).unwrap();
+        let v = d.ch().items("vehicles", "vehicle").into_iter().find(|v| v.get("name").contains("Steel Lynx")).unwrap().clone();
+        let mount = v.child("weaponmounts").and_then(|m| m.children_named("weaponmount").next()).map(|m| m.get("guid")).expect("a mount");
+        d.apply(Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: "Ares Alpha".into() }, purchase: chummer_core::items::Purchase { parent: Some(mount), ..p } }).unwrap();
+    }
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
+    h.frames(2);
+    place_member(&mut h, &members[0].1.clone());
+    place(&mut h, &members[1].1.clone());
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    h.click_at(view.center() + Vec2::new(150.0, 0.0));
+    h.frames(3);
+    h.key(Key::Escape, Modifiers::NONE);
+    let toks: Vec<_> = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })).cloned().collect();
+    assert_eq!(toks.len(), 2, "{:?}", h.on_screen());
+    // The second right next to the first (within unarmed reach).
+    {
+        let gm = h.app.gm.as_mut().unwrap();
+        let id = gm.battle.open.unwrap();
+        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
+        let o = s.objects.iter_mut().find(|o| o.id == toks[1].id).unwrap();
+        o.x = toks[0].x + 1.5;
+        o.y = toks[0].y;
+    }
+    h.frames(2);
+    let toks: Vec<_> = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })).cloned().collect();
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    // The wheel; Attack fans out the weapons.
+    h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
+    h.frames(3);
+    let cross = crate::workspace::icons::CROSSHAIR;
+    h.click_where("the wheel's Attack", |t| t == cross);
+    h.frames(3);
+    assert!(h.find_where(|t| t.contains("Unarmed Attack")).is_some(), "the weapons fan out: {:?}", h.on_screen());
+    h.click_where("unarmed", |t| t.contains("Unarmed Attack"));
+    h.frames(2);
+    // Over the target: the odds; a click attacks.
+    let tc = cam.to_screen(view, [toks[1].x, toks[1].y]);
+    h.frame(vec![egui::Event::PointerMoved(tc)]);
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("dice [")).is_some(), "the odds by the target: {:?}", h.on_screen());
+    h.shot("dark-battle-combat-aim");
+    h.click_at(tc);
+    h.frames(3);
+    assert_eq!(battle(&h).combat.len(), 1, "an exchange began");
+    h.shot("dark-battle-combat-card");
+    // Roll each step the card asks for until it is done.
+    for _ in 0..4 {
+        let e = battle(&h).combat[0].clone();
+        if e.stage == Stage::Done {
+            break;
+        }
+        let button = match e.stage {
+            Stage::Attack => "Attack",
+            Stage::Defense => "Defend",
+            _ => "Resist",
+        };
+        h.click_where(button, |t| t == button);
+        h.frames(3);
+    }
+    let e = battle(&h).combat[0].clone();
+    assert_eq!(e.stage, Stage::Done, "{e:?}");
+    assert!(e.attack_roll.roll.is_some());
+    // The rigger console: deploy the drone; its gun can aim.
+    h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
+    h.frames(3);
+    let robot = crate::workspace::icons::ROBOT;
+    h.click_where("the wheel's rigger console", |t| t == robot);
+    h.frames(4);
+    assert!(h.find_where(|t| t.starts_with("Rigger console")).is_some(), "{:?}", h.on_screen());
+    let deploy = h.texts.iter().filter(|(t, _)| t == "Deploy").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("Deploy");
+    h.click_at(deploy.center());
+    h.frames(4);
+    let drone = battle(&h).objects.iter().find(|o| matches!(&o.kind, Kind::Token { vehicle: Some(_), .. })).cloned();
+    assert!(drone.is_some(), "the drone is on the map");
+    h.shot("dark-battle-rigger-console");
+}

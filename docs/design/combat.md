@@ -4,9 +4,12 @@
 melee, movement, drones and riggers, and vehicles and passengers. Magic
 and the Matrix come later.
 
-The rules the code follows are in [`combat-rules.md`](combat-rules.md).
-That file is a digest of SR5 Core, Run & Gun and Rigger 5.0, with
-citations.
+The rules the code follows are digested, with page citations, in
+[`combat-rules/`](combat-rules/):
+[core combat](combat-rules/core-combat.md),
+[vehicles and rigging](combat-rules/vehicles-and-rigging.md), and
+[options, ammo and explosives](combat-rules/options-ammo-explosives.md).
+Each digest ends with its AMBIGUOUS calls and the reading the code takes.
 
 ## 1. What it does
 
@@ -97,3 +100,78 @@ From `ui-guidelines.md` section 6:
 - **The dice** are rolled on the device of whoever makes the step, and
   sent with the exchange. The trust level is the same as the existing
   table rolls (`rolls.rs`).
+
+## 6. What is built
+
+**The action wheel** offers:
+- attack (a weapon fan; grenades and rockets arm their blast);
+- take aim;
+- take cover (none, partial or good);
+- drop prone or stand;
+- full defense;
+- reload;
+- sprint;
+- get into or out of a vehicle;
+- the rigger console.
+
+**Targeting** shows the range bands, the line of fire with what blocks
+it (a blocked line sets blind fire), and the hover tag with range,
+problems, dice [limit], expected hits, the defense dice when the sheet
+is known, and the DV.
+
+The bar at the bottom holds the firing modes (Shift + mouse wheel
+cycles them) and the one-off options: called shot, vitals, blind, moving
+vehicle, off hand, charge, superior position and friends in melee.
+
+**Exchanges** go through attack, defense, damage resistance, and
+biofeedback for a jumped-in rigger.
+- Every formula is chips that can be switched off, plus terms added by
+  hand.
+- Push the Limit is a toggle on the roll button.
+- The GM may take over a player's roll.
+- A miss with 0 hits needs no defense.
+- Damage and knockdown are applied. Electricity shocks the target
+  (−1 for the turn). Ammunition, recoil, aim and defenses already made
+  are tracked on the token.
+- Dodge and full defense cost initiative on the encounter.
+
+**Melee** uses reach, charging, superior position, friends in the melee,
+a prone opponent, and Dodge, Block and Parry when the defender has the
+skill.
+
+**Vehicles and drones** use their pools in their control mode
+(`play::rigging`).
+- Vehicle armor stops a DV that does not exceed it.
+- Vehicles take no Stun.
+- Vehicle Body compensates recoil.
+- A passenger has good cover, +3 defense while the vehicle moves, and
+  −2 to fire from it.
+
+**Blasts:** every token in a placed blast resists the DV for its
+distance.
+
+**The map** holds visibility, light, wind and glare, and standing
+modifiers switched on and off.
+
+**The rigger console** is its own window. Per vehicle it shows:
+- the control mode and RCC slaving;
+- the damage and matrix tracks;
+- the pools with what blocks them;
+- weapons with ammunition, Aim and Reload;
+- Deploy.
+
+A group attack sends the picked drones at one target.
+
+## 7. Not yet
+
+- **Suppressive fire:** the zone and its Reaction + Edge tests. The mode
+  can be picked, but it resolves as a normal attack.
+- **Multiple attacks:** split pools against several targets with one
+  action.
+- **Shotgun spreads, chokes and scatter for thrown grenades.** The blast
+  lands where clicked.
+- **Run & Gun options:** called-shot locations, combat maneuvers and
+  ammo-specific called shots. A GM can add their effect as a term.
+- **Vehicle maneuvers:** ramming, chases and crashes.
+- **Barriers:** shooting through a barrier and its damage.
+- **Interception and grappling.**

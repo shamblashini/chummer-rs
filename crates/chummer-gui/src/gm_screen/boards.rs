@@ -406,7 +406,9 @@ impl GmScreen {
                 let (sel, cam, view) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view);
                 let sheets = GmSheets { live: &self.live, views: env.views };
                 let cx = crate::combat::Ctx { scene: &scene, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang };
+                let blasts = self.combat.blasts(&cx, &out.applied);
                 let mut co = self.combat.overlay(ui, &cx);
+                co.cmds.extend(blasts);
                 let tray = self.combat.tray(ui, &cx);
                 co.cmds.extend(tray.cmds);
                 co.effects.extend(tray.effects);
@@ -839,11 +841,14 @@ impl GmScreen {
             ];
             for (name, levels, v) in rows {
                 ui.label(egui::RichText::new(lang.tr(name)).size(11.5).color(ws.muted));
-                let labels: Vec<String> = levels.iter().map(|l| lang.tr(l)).collect();
-                let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
-                if let Some(k) = ui.push_id(name, |ui| widgets::segmented(ui, &items, *v as usize, 20.0)).inner {
-                    *v = k as u8;
-                }
+                let cur = lang.tr(levels[(*v as usize).min(3)]);
+                crate::combo::Combo::from_id_salt(("battle_condition", name)).selected_text(cur).width(130.0).show_ui(ui, |ui| {
+                    for (k, l) in levels.iter().enumerate() {
+                        if crate::combo::selectable_label(ui, *v as usize == k, lang.tr(l)).clicked() {
+                            *v = k as u8;
+                        }
+                    }
+                });
                 ui.end_row();
             }
         });
@@ -874,12 +879,12 @@ impl GmScreen {
             changed = true;
         }
         let form = &mut self.combat.form;
-        ui.horizontal_wrapped(|ui| {
+        widgets::text_field(ui, &mut form.0, &lang.tr("Modifier (e.g. Acid rain)"), ui.available_width().min(240.0));
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            widgets::text_field(ui, &mut form.0, &lang.tr("Modifier (e.g. Acid rain)"), 150.0);
             let sign = if form.1 >= 0 { "+" } else { "" };
             ui.add(egui::DragValue::new(&mut form.1).range(-20..=20).prefix(sign));
-            crate::combo::Combo::from_id_salt("battle_mod_applies").selected_text(lang.tr(name(form.2))).width(130.0).show_ui(ui, |ui| {
+            crate::combo::Combo::from_id_salt("battle_mod_applies").selected_text(lang.tr(name(form.2))).width(120.0).show_ui(ui, |ui| {
                 for (a, n) in applies {
                     if crate::combo::selectable_label(ui, form.2 == a, lang.tr(n)).clicked() {
                         form.2 = a;
