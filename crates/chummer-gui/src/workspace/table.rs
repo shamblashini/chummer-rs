@@ -1660,7 +1660,6 @@ enum CellOut {
 /// A value cell: text, or its editor (steppers when `live`, toggles and
 /// meters always).
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn edit_cell(ui: &mut Ui, ws: &WsPalette, inner: Rect, c: &Col, cell: &Cell, live: bool, dim: bool, books: Option<&chummer_core::sources::SourcebookLibrary>, lang: &Language) -> Option<CellOut> {
     let color = if dim { ws.muted } else { cell.tone.color(ws) };
     match &cell.edit {
