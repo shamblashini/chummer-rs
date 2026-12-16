@@ -12,7 +12,8 @@ It sets rules for dense cards in chummer-rs. The dice roll
 card in the campaign chat is the worked example. The live wrong and right
 examples are in [`roll-card-examples.html`](roll-card-examples.html). Open it in
 a browser. Red callouts there (M1 to M16) point to the mistakes in section 2.
-Blue callouts (R1 to R14) point to the rules in section 3.
+Blue callouts (R1 to R14) point to the rules in section 3. Section 6
+(R15 to R24) has the rules for screens, tables and actions.
 
 Scope: the chat cards (`gm_screen/chat.rs`, `gm_screen/rolls.rs`,
 `dice_anim.rs`), and through the rules, every other card and list row.
@@ -498,3 +499,100 @@ Check these first, using the same rules:
 - `widgets.rs`: a `font(Role)` helper (R6), a `status_pill(kind, text)`
   helper (R9), and a `card_meta(ui, icons, who, at)` helper (R12) that every
   card uses.
+
+---
+
+## 6. Screens, tables and actions (R15 to R24)
+
+**Adopted** (December 2026). These rules come from a review of the item
+pages (catalog, inventory, item details) and the battle map. Each one names
+the mistake it stops. They apply to every screen.
+
+### R15. One home per action
+
+Every action and every fact has one place on a screen. Do not add a second
+button, menu entry or strip for something the screen already offers.
+Rare or risky actions (Sell, Remove without refund) go in the row's ⋯ menu
+and open a dialog.
+
+*Mistake:* the book of an item could be opened from the catalog card, the
+item's details, the ⋯ menu and the table. Now the Source cell is the link.
+When a narrow table hides that column, the details show the link instead
+(R23).
+
+### R16. The layout does not change with the mode
+
+A mode (adding into an item, viewing as a player, an online session) changes
+what controls *say*, not where they are. Morph a control in place. Do not
+add or remove a strip or a line that pushes the content below it.
+
+*Mistake:* adding into a vehicle put an extra line on the catalog with
+another switch. Now the kind switch next to the search shows the kinds sold
+or the kinds the item takes. A small icon in space that was already empty
+(the catalog's head) marks the mode.
+
+### R17. The selection colour means "selected"
+
+`ws.selection` and `ws.primary` mark the selected row, the active segment
+and the primary button. Nothing else. Panels, details, cards and open rows
+use neutral surfaces (`ground`, `raised`, `well`) and `divider` lines.
+
+*Mistake:* the details under a row and the catalog's purchase card were
+filled with the selection colour, so the whole panel looked selected.
+
+### R18. Select and open are different gestures
+
+A click selects. A double click, Enter or a named button opens (details,
+an editor). Esc steps back one level at a time: it closes what is open,
+then drops the selection. A click on the selected row lets it go.
+
+*Mistake:* every click on a vehicle opened its large details panel.
+
+### R19. Do not restate what the screen already shows
+
+If the selection already shows where something goes, a button does not say
+"Add to Ares Roadmaster" and no strip says "Adding into". Do not show a
+count or capacity twice. Do not make a group that every item is in
+("Selected Vehicles"). Hint at a mode with an icon in unused space, and put
+the words in its tooltip.
+
+### R20. What looks clickable is clickable all over
+
+A button, chip or link takes clicks across its whole visible area. In
+egui, a widget registered later lies on top and takes the click. So draw
+content that spans other cells after those cells. When things overlap,
+pick the smallest one under the pointer.
+
+*Mistakes:* the source chips under a row only worked over the first column.
+A large wall on the battle map hid the small shapes drawn inside it.
+
+### R21. Show what matters when it is decided
+
+When people choose (buying, picking), show the values that decide it at a
+glance: a vehicle's stats with its mod slots and weapon mounts, a weapon's
+DV, AP and modes. Show what a thing comes with, one entry per line. After
+it is bought, all of its data stays reachable: the choices made (a mount's
+visibility) in its details, and the rest folded under "All data".
+
+Format the data. Use readable field names (`modslots` is "Mod slots"),
+lists one entry per line, no raw tags or attributes, and no nested grids
+that wrap letter by letter.
+
+### R22. Options of one action live on that action
+
+An option that changes one action (buy it free, ignore availability) is a
+toggle part of that action's button, an icon with a tooltip. It resets after
+the action. Do not leave sticky checkboxes on screen.
+
+### R23. Every way stays open
+
+Removing a control removes a route. Before you remove one, list what it did
+and give each job a new home: leaving a target, a drop target, an "Add"
+button. Keep the route at every width. If a column folds away, its action
+moves somewhere that stays (R15).
+
+### R24. Check the change in the real screen
+
+Render the screen (the UI test harness's `shot`, or the debug build) and
+look at it before you report a layout change done. Check both themes and a
+narrow width when the change is about space.
