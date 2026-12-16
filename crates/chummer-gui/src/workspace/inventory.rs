@@ -628,7 +628,18 @@ impl CharacterView {
             match e {
                 Event::Select(k) => {
                     if edit::find(&self.doc, &k).is_some() {
-                        self.ws_select_item(page, &k);
+                        if self.item_editor.as_ref().is_some_and(|(g, _)| *g == k) {
+                            // A click on the selected row lets it go (and
+                            // the catalog adds at the top level again).
+                            self.item_editor = None;
+                            self.ws_gear.details = None;
+                            self.ws_catalog_leave_into();
+                        } else {
+                            if self.ws_gear.details.as_ref().is_some_and(|d| *d != k) {
+                                self.ws_gear.details = None;
+                            }
+                            self.ws_select_item(page, &k);
+                        }
                     }
                 }
                 // Double click, Enter or the row's button: its details.

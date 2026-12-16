@@ -1920,7 +1920,8 @@ fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, lang: &Language) {
             for (f, label) in VEHICLE_STATS {
                 tiles.push((lang.tr(label), get(f)));
             }
-            let slots = r.el().get_i32("modslots").filter(|s| *s > 0).or_else(|| r.el().get_i32("body")).unwrap_or(0);
+            // As the vehicle counts them: `modslots`, else its Body.
+            let slots = r.el().get_i32("modslots").or_else(|| r.el().get_i32("body")).unwrap_or(0);
             tiles.push((lang.tr("Mod Slots"), slots.to_string()));
             let mounts = r.el().child("weaponmounts").map_or(0, |m| m.children_named("weaponmount").count());
             tiles.push((lang.tr("Weapon mounts"), mounts.to_string()));

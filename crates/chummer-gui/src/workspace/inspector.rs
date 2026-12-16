@@ -37,11 +37,13 @@ pub struct WsItemEditor {
     play: crate::play_ui::PlayPanel,
     /// Name typed for a new location.
     new_location: String,
+    /// Inline: the book link (the table shows no Source column).
+    book: bool,
 }
 
 impl Default for WsItemEditor {
     fn default() -> Self {
-        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), new_location: String::new() }
+        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), new_location: String::new(), book: false }
     }
 }
 
@@ -72,6 +74,7 @@ impl CharacterView {
         if ed.guid != guid {
             ed = WsItemEditor { guid: guid.clone(), ..Default::default() };
         }
+        ed.book = self.ws_gear.book_in_details;
         let mut res = ed.ui(ui, &mut self.doc, &store, engine, lang, pdfs, status, &guid, inline);
         self.ws_gear.editor = ed;
         if let Some(s) = res.status.take() {
@@ -130,7 +133,7 @@ impl WsItemEditor {
         });
         }
         let _ = &ws;
-        self.facts(ui, ch, lang, guid, &e, &label, &tag, included, inline, &mut res);
+        self.facts(ui, ch, lang, pdfs, status, guid, &e, &label, &tag, included, inline, &mut res);
         if inline && ui.available_width() >= 640.0 {
             // Columns: what can be changed, the values, then the table
             // panels and notes.
@@ -184,7 +187,7 @@ impl WsItemEditor {
     /// Kind, category and grade; the item it is in; included with it; and,
     /// inline, its book.
     #[allow(clippy::too_many_arguments)]
-    fn facts(&mut self, ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, guid: &str, e: &chummer_core::xml::Element, label: &str, tag: &str, included: bool, inline: bool, res: &mut EditorResult) {
+    fn facts(&mut self, ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, guid: &str, e: &chummer_core::xml::Element, label: &str, tag: &str, included: bool, inline: bool, res: &mut EditorResult) {
         let ws = theme::ws(ui);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -205,6 +208,14 @@ impl WsItemEditor {
                 }
                 if included {
                     ui.label(RichText::new(lang.tr("Included with its parent item.")).size(11.5).color(ws.muted));
+                }
+                // The book, when the table has no room for its Source column.
+                if self.book {
+                    if let Some(r) = SourceRef::of(e) {
+                        if let Some(r) = crate::knowledge_ui::book_button(ui, pdfs, lang, &r, &crate::knowledge_ui::Find::item(e), 22.0) {
+                            pdf_ui::open(pdfs, &r, status);
+                        }
+                    }
                 }
             }
         });

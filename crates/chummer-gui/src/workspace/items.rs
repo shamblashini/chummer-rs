@@ -69,6 +69,9 @@ pub struct GearState {
     /// The item whose details are open under its row (the selected one;
     /// a double click or its row button opens them).
     pub(super) details: Option<String>,
+    /// The inventory shows no Source column (too narrow): the details
+    /// carry the book link.
+    pub(super) book_in_details: bool,
 }
 
 /// A visit of an item page: from showing it until another page shows.
@@ -446,6 +449,7 @@ impl CharacterView {
             }
             None => std::borrow::Cow::Borrowed(&rows[..]),
         };
+        self.ws_gear.book_in_details = !table::shows_column(ui.ctx(), id, "source");
         let mut details_changed = false;
         let mut close_details = false;
         // Esc closes a menu first, not the details under it.
@@ -479,6 +483,10 @@ impl CharacterView {
         // text box has the keys).
         if selected.is_some() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close_details = true;
+        }
+        // Esc with nothing selected: stop buying into a location.
+        if selected.is_none() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && self.ws_gear.catalog.as_ref().is_some_and(|c| c.location.is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.ws_catalog_leave_into();
         }
         if close_details {
             if opened.is_some() {

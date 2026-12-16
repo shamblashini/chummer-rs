@@ -1751,12 +1751,30 @@ fn workspace_weapon_selected_adds_accessories() {
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["weapon", "accessory"], Some("weapon")));
 }
 
-/// Stop adding into the selected item (as dropping the selection does):
-/// add at the top level.
+/// Stop adding into the selected item: a click on its row (on its
+/// Target chip) lets it go, and the catalog adds at the top level.
 fn clear_target(h: &mut Harness) {
-    for v in h.app.views.iter_mut() {
-        v.ws_catalog_leave_into();
-    }
+    let target = h.app.lang.tr("Target");
+    let chip = h.find_where(|t| t.ends_with(&target)).unwrap_or_else(|| panic!("the Target chip: {:?}", h.on_screen()));
+    h.click_at(chip.center());
+}
+
+/// The catalog's Source cell takes the click (no other cell over it):
+/// with no PDF linked, opening the book says so.
+#[test]
+fn catalog_source_cell_opens_the_book() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let i = h.open(&fixture("Munin.chum5"));
+    gear_catalog_pick(&mut h, i, "Flashlight");
+    let row = catalog_row(&h, "Flashlight");
+    let src = h.texts.iter().filter(|(t, r)| t.starts_with("SR5 ") && (r.center().y - row.center().y).abs() < 12.0 && r.left() > row.right()).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("the Source cell: {:?}", h.on_screen()));
+    h.app.status = None;
+    h.click_at(src.center());
+    h.frames(3);
+    let msg = h.app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    let popup = h.find_text(&h.app.lang.tr("Open the PDF")).is_some();
+    assert!(msg.contains("PDF") || popup, "the click opened the book (or its entry): {msg:?} {:?}", h.on_screen());
 }
 
 /// The inventory's row of `name`: the rightmost text (the catalog's

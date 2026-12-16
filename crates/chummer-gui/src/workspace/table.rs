@@ -688,6 +688,12 @@ pub fn set_sort(ctx: &egui::Context, id: egui::Id, sort: Option<(String, bool)>)
 }
 
 /// The folded node keys of a table.
+/// Whether the table showed column `key` last frame (narrow tables
+/// drop some).
+pub fn shows_column(ctx: &egui::Context, id: egui::Id, key: &str) -> bool {
+    ctx.data(|d| d.get_temp::<Vec<String>>(id.with("shown_cols"))).is_some_and(|v| v.iter().any(|k| k == key))
+}
+
 pub fn closed_of(ctx: &egui::Context, id: egui::Id) -> HashSet<String> {
     ctx.data_mut(|d| d.get_persisted::<HashSet<String>>(closed_id(id))).unwrap_or_default()
 }
@@ -948,6 +954,7 @@ impl<'a> Table<'a> {
         let footer_h = if self.footer.is_some() { FOOTER_H } else { 0.0 };
         let body_h = (self.height - HEADER_H - footer_h).max(self.row_h);
         let shown_key: Vec<&str> = lay.shown.iter().map(|i| self.cols[*i].key).collect();
+        ctx.data_mut(|d| d.insert_temp(id.with("shown_cols"), shown_key.iter().map(|k| (*k).to_owned()).collect::<Vec<String>>()));
 
         let start = ui.cursor().min;
         let payload = dragging(&ctx);
