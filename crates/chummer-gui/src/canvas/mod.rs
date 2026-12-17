@@ -1189,6 +1189,14 @@ impl Canvas {
                 self.place.show();
             }
         }
+        // Shift+R: the selected tokens turned a quarter (as Shift+A, no
+        // click on the map first).
+        if editable && scene.kind == SceneKind::Battle && !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::R)) {
+            let cmds: Vec<SceneCmd> = self.selection.iter().filter_map(|id| scene.get(*id)).filter(|o| matches!(o.kind, Kind::Token { .. }) && !o.locked && who_may(scene, who, o)).map(|o| SceneCmd::Replace { object: turned(scene, o) }).collect();
+            if !cmds.is_empty() {
+                self.exec_all(scene, cmds, who, &mut out);
+            }
+        }
         if editable {
             let members = self.members.clone();
             // Out of the right side of the second floater.
@@ -2210,9 +2218,15 @@ impl Canvas {
                                     // Its centre moves to fit the squares it now takes.
                                     let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
                                     let fit = |at: f64, g: f64, k: i32| if k % 2 == 1 { ((at - g) / sq).floor() * sq + g + sq / 2.0 } else { ((at - g) / sq).round() * sq + g };
-                                    n.x = fit(o.x, gx, w);
-                                    n.y = fit(o.y, gy, h);
+                                    // Turned a quarter, it covers them the other way.
+                                    let (fw, fh) = if footprint(&n).0 == n.w { (w, h) } else { (h, w) };
+                                    n.x = fit(o.x, gx, fw);
+                                    n.y = fit(o.y, gy, fh);
                                     changes = vec![n];
+                                }
+                                // Turned a quarter (a car along a road): R.
+                                if tool_button(ui, icons::ARROW_CLOCKWISE, false).on_hover_text(lang.tr("Turn 90° (Shift+R)")).clicked() {
+                                    changes = vec![turned(scene, o)];
                                 }
                                 widgets::divider(ui, Some(20.0));
                             }
@@ -2583,11 +2597,39 @@ fn move_delta(scene: &Scene, ids: &[ObjectId], start: World, now: World) -> Worl
                 let n = (size / s).round().max(1.0) as i64;
                 if n % 2 == 1 { ((at - g) / s).floor() * s + g + s / 2.0 } else { ((at - g) / s).round() * s + g }
             };
-            dx = snap(o.x + dx, gx, o.w) - o.x;
-            dy = snap(o.y + dy, gy, o.h) - o.y;
+            let (fw, fh) = footprint(o);
+            dx = snap(o.x + dx, gx, fw) - o.x;
+            dy = snap(o.y + dy, gy, fh) - o.y;
         }
     }
     [dx, dy]
+}
+
+/// How much of the map `o` covers, across and down: its own width and
+/// height, swapped when it is turned a quarter (a 2×3 car turned: 3×2).
+pub fn footprint(o: &Object) -> (f64, f64) {
+    let q = (o.rot / std::f64::consts::FRAC_PI_2).round() as i64;
+    if q.rem_euclid(2) == 1 { (o.h, o.w) } else { (o.w, o.h) }
+}
+
+/// Token `o` turned a quarter clockwise, its centre moved to fit the
+/// squares it now covers on a battle map.
+fn turned(scene: &Scene, o: &Object) -> Object {
+    let mut n = o.clone();
+    let q = ((o.rot / std::f64::consts::FRAC_PI_2).round() as i64 + 1).rem_euclid(4);
+    n.rot = q as f64 * std::f64::consts::FRAC_PI_2;
+    if scene.kind == SceneKind::Battle {
+        let sq = scene.grid.size.max(0.5);
+        let (fw, fh) = footprint(&n);
+        let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
+        let fit = |at: f64, g: f64, size: f64| {
+            let k = (size / 0.92 / sq).round().max(1.0) as i64;
+            if k % 2 == 1 { ((at - g) / sq).floor() * sq + g + sq / 2.0 } else { ((at - g) / sq).round() * sq + g }
+        };
+        n.x = fit(o.x, gx, fw);
+        n.y = fit(o.y, gy, fh);
+    }
+    n
 }
 
 /// A token from the place menu at `w`: in the middle of its square on a
@@ -2799,8 +2841,11 @@ fn hits(o: &Object, w: World, tol: f64) -> bool {
             }
         }
         Kind::Shape { shape: ShapeKind::Ellipse, .. } | Kind::Token { .. } => {
+            // In its own frame (it may be turned).
             let (rx, ry) = ((o.w / 2.0).abs() + tol, (o.h / 2.0).abs() + tol);
-            let (dx, dy) = ((w[0] - o.x) / rx, (w[1] - o.y) / ry);
+            let (s, c) = (-o.rot).sin_cos();
+            let (px, py) = (w[0] - o.x, w[1] - o.y);
+            let (dx, dy) = ((px * c - py * s) / rx, (px * s + py * c) / ry);
             dx * dx + dy * dy <= 1.0
         }
         _ => true,

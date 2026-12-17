@@ -190,11 +190,30 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
         }
         Kind::Token { label, side, domain, icon, color: c, look, image, .. } => {
             // The tactical symbol, or its picture, one square wide.
-            let cell = r.width().max(r.height()) / 0.92;
+            // Its own width and height (a 2×3 car), turned as it is.
+            let half = Vec2::new(cx.cam.len(o.w.abs()), cx.cam.len(o.h.abs())) / 2.0;
+            let rot = o.rot as f32;
+            let square = (half.x - half.y).abs() < 0.5;
+            let cell = half.x.min(half.y) * 2.0 / 0.92;
             let side = super::tactical::effective_side(*side, *c);
             let frame = match look {
-                TokenLook::Symbol => super::tactical::symbol(cx.painter, center, cell, side, *domain, *icon, label, o.hidden),
-                _ => picture_token(cx, center, cell * 0.92, *look == TokenLook::Round, side, image.as_ref(), label, o.hidden),
+                TokenLook::Symbol if square => super::tactical::symbol(cx.painter, center, cell, side, *domain, *icon, label, o.hidden),
+                // Longer than wide: its outline over the squares it takes,
+                // the symbol in the middle.
+                TokenLook::Symbol => {
+                    let th = super::tactical::MapTheme::of(cx.ctx);
+                    let col = th.sem(super::tactical::side_color(side)).gamma_multiply(if o.hidden { 0.45 } else { 1.0 });
+                    let pts = rounded_box(half, 0.12 * half.x.min(half.y), rot).into_iter().map(|q| center + q).collect::<Vec<_>>();
+                    cx.painter.add(Shape::convex_polygon(pts.clone(), col.gamma_multiply(0.12), Stroke::new((cell * 0.05).clamp(1.2, 3.0), col)));
+                    let inner = super::tactical::symbol(cx.painter, center, cell * 0.8, side, *domain, *icon, "", o.hidden);
+                    let all = pts.iter().fold(inner, |r, p| r.union(Rect::from_min_max(*p, *p)));
+                    // Its name beyond the outline, not over it.
+                    if !label.is_empty() {
+                        super::tactical::label(cx.painter, Pos2::new(all.right() + 6.0, center.y), egui::Align2::LEFT_CENTER, label, (0.22 * cell).clamp(10.0, 14.0), col, true);
+                    }
+                    all
+                }
+                _ => picture_token(cx, center, half, rot, *look == TokenLook::Round, side, image.as_ref(), label, o.hidden),
             };
             if let Some(i) = info {
                 if i.acting {
@@ -230,18 +249,37 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
     }
 }
 
-/// A token as its picture: cropped to fill a circle (`round`) or a square
-/// `size` points wide, ringed in its side's colour; its initials until
-/// the picture is there. Returns its rectangle.
+/// A rectangle `half` wide and high each way from its middle, corners
+/// rounded by `r`, turned by `rot`: its outline (relative to the middle).
+fn rounded_box(half: Vec2, r: f32, rot: f32) -> Vec<Vec2> {
+    let (s, c) = rot.sin_cos();
+    let mut v = Vec::new();
+    for (sx, sy, a0) in [(1.0_f32, 1.0_f32, 0.0_f32), (-1.0, 1.0, 90.0), (-1.0, -1.0, 180.0), (1.0, -1.0, 270.0)] {
+        for j in 0..=4 {
+            let a = (a0 + j as f32 * 22.5).to_radians();
+            let q = Vec2::new(sx * (half.x - r) + r * a.cos(), sy * (half.y - r) + r * a.sin());
+            v.push(Vec2::new(q.x * c - q.y * s, q.x * s + q.y * c));
+        }
+    }
+    v
+}
+
+/// A token as its picture: cropped to fill an ellipse (`round`; a circle
+/// when square) or a rounded box, `half` wide and high each way from `c`
+/// and turned by `rot` (the picture turns with it), ringed in its side's
+/// colour; its initials until the picture is there. Returns the rectangle
+/// it covers.
 #[allow(clippy::too_many_arguments)]
-pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, size: f32, round: bool, side: Side, image: Option<&chummer_core::blob::BlobRef>, label: &str, faint: bool) -> Rect {
+pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, half: Vec2, rot: f32, round: bool, side: Side, image: Option<&chummer_core::blob::BlobRef>, label: &str, faint: bool) -> Rect {
     let th = super::tactical::MapTheme::of(cx.ctx);
     let k = if faint { 0.45 } else { 1.0 };
     let col = th.sem(super::tactical::side_color(side)).gamma_multiply(k);
-    let rad = size / 2.0;
-    let rect = Rect::from_center_size(c, Vec2::splat(size));
-    // The outline, in token space (-1..1): a circle, or a square with
-    // slightly rounded corners.
+    let size = half.x.min(half.y) * 2.0;
+    let (hx, hy) = (half.x.max(0.5), half.y.max(0.5));
+    let (rs, rc) = rot.sin_cos();
+    let turn = |q: Vec2| Vec2::new(q.x * rc - q.y * rs, q.x * rs + q.y * rc);
+    // The outline, in token space (-1..1 each way): an ellipse, or a box
+    // with slightly rounded corners.
     let n = 48;
     let shape: Vec<[f32; 2]> = if round {
         (0..n).map(|i| {
@@ -249,23 +287,19 @@ pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, size: f32, round: bool, side: Sid
             [a.cos(), a.sin()]
         }).collect()
     } else {
-        let (e, rr) = (1.0_f32, 0.16_f32);
-        let mut v = Vec::new();
-        for (cx_, cy_, a0) in [(e - rr, e - rr, 0.0_f32), (-(e - rr), e - rr, 90.0), (-(e - rr), -(e - rr), 180.0), (e - rr, -(e - rr), 270.0)] {
-            for j in 0..=4 {
-                let a = (a0 + j as f32 * 22.5).to_radians();
-                v.push([cx_ + rr * a.cos(), cy_ + rr * a.sin()]);
-            }
-        }
-        v
+        rounded_box(Vec2::new(hx, hy), 0.16 * hx.min(hy), 0.0).into_iter().map(|q| [q.x / hx, q.y / hy]).collect()
     };
-    let screen: Vec<Pos2> = shape.iter().map(|q| c + Vec2::new(q[0], q[1]) * rad).collect();
+    let at = |q: [f32; 2]| c + turn(Vec2::new(q[0] * hx, q[1] * hy));
+    let screen: Vec<Pos2> = shape.iter().map(|q| at(*q)).collect();
+    let rect = screen.iter().fold(Rect::from_center_size(c, Vec2::ZERO), |r, p| r.union(Rect::from_min_max(*p, *p)));
     cx.painter.add(Shape::convex_polygon(screen.clone(), th.ground, Stroke::NONE));
     let shown = image.map(|i| (cx.images.get(cx.ctx, i), i.width.max(1) as f32, i.height.max(1) as f32));
     match shown {
         Some((Shown::Ready(tiles), w, h)) => {
-            // Cover: the middle square of the picture.
-            let (hu, hv) = if w > h { (h / w / 2.0, 0.5) } else { (0.5, w / h / 2.0) };
+            // Cover: the middle of the picture, as wide for its height as
+            // the token.
+            let (want, have) = (hx / hy, w / h);
+            let (hu, hv) = if have > want { (0.5 * want / have, 0.5) } else { (0.5, 0.5 * have / want) };
             let uv_of = |q: [f32; 2]| [0.5 + q[0] * hu, 0.5 + q[1] * hv];
             let poly: Vec<[f32; 2]> = shape.iter().map(|q| uv_of(*q)).collect();
             let tint = Color32::WHITE.gamma_multiply(k);
@@ -279,7 +313,7 @@ pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, size: f32, round: bool, side: Sid
                 for q in &cut {
                     let tok = [(q[0] - 0.5) / hu, (q[1] - 0.5) / hv];
                     let local = Pos2::new((q[0] - part.min.x) / part.width().max(1e-6), (q[1] - part.min.y) / part.height().max(1e-6));
-                    mesh.vertices.push(egui::epaint::Vertex { pos: c + Vec2::new(tok[0], tok[1]) * rad, uv: local, color: tint });
+                    mesh.vertices.push(egui::epaint::Vertex { pos: at(tok), uv: local, color: tint });
                 }
                 for i in 1..cut.len() as u32 - 1 {
                     mesh.add_triangle(0, i, i + 1);
@@ -299,7 +333,7 @@ pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, size: f32, round: bool, side: Sid
     ring.push(ring[0]);
     cx.painter.add(Shape::line(ring, Stroke::new((size * 0.06).clamp(1.5, 3.5), col)));
     if !label.is_empty() && size >= 10.0 {
-        super::tactical::label(cx.painter, c + Vec2::new(rad + 6.0, 0.0), egui::Align2::LEFT_CENTER, label, (0.22 * size).clamp(10.0, 14.0), col, true);
+        super::tactical::label(cx.painter, Pos2::new(rect.right() + 6.0, c.y), egui::Align2::LEFT_CENTER, label, (0.22 * size).clamp(10.0, 14.0), col, true);
     }
     rect
 }

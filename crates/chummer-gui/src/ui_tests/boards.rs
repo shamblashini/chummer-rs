@@ -1789,3 +1789,48 @@ fn battle_prototype_tokens_follow_to_new_maps() {
     let again = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { member: Some(_), .. })).cloned().expect("placed again");
     assert!(again.w > again.h * 1.5, "2×1 on the new map: {} {}", again.w, again.h);
 }
+
+/// A 2×3 token turned a quarter (Shift+R): it covers 3×2 squares, and
+/// moves by them.
+#[test]
+fn battle_token_turns() {
+    use chummer_core::campaign::scene::Kind;
+    let (mut h, _members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 950.0);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
+    h.frames(2);
+    place(&mut h, "token hostile vehicle ground");
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    h.click_at(view.center());
+    h.frames(3);
+    let car = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().expect("the car");
+    h.app.gm.as_mut().unwrap().battle.canvas.selection = vec![car.id];
+    h.frames(2);
+    // 2×3: width +1, height +2.
+    for k in [0, 1, 1] {
+        let mut plus: Vec<_> = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::PLUS).map(|(_, r)| *r).filter(|r| r.top() > 80.0 && r.top() < 160.0).collect();
+        plus.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        h.click_at(plus[k].center());
+        h.frames(2);
+    }
+    let long = battle(&h).get(car.id).cloned().unwrap();
+    let b = long.bounds();
+    assert!((b[3] - b[1]) > (b[2] - b[0]) * 1.4, "2×3 upright: {b:?}");
+    h.frames(40);
+    h.shot("dark-battle-token-2x3");
+    h.key(Key::R, Modifiers::SHIFT);
+    h.frames(3);
+    let turned = battle(&h).get(car.id).cloned().unwrap();
+    let b = turned.bounds();
+    assert!((turned.rot - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "a quarter: {}", turned.rot);
+    assert!((b[2] - b[0]) > (b[3] - b[1]) * 1.4, "3×2 turned: {b:?}");
+    h.frames(40);
+    h.shot("dark-battle-token-turned");
+}
