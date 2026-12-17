@@ -35,15 +35,13 @@ pub struct WsItemEditor {
     confirm_remove: bool,
     /// Ammunition, matrix and damage tracking (`play_ui`).
     play: crate::play_ui::PlayPanel,
-    /// Name typed for a new location.
-    new_location: String,
     /// Inline: the book link (the table shows no Source column).
     book: bool,
 }
 
 impl Default for WsItemEditor {
     fn default() -> Self {
-        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), new_location: String::new(), book: false }
+        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), book: false }
     }
 }
 
@@ -138,7 +136,7 @@ impl WsItemEditor {
             // panels and notes.
             let w = ui.available_width();
             // No first column when there is nothing to choose.
-            let choosing = edit::rating_range(ch, store, guid).is_some() || (matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category"))) || edit::can_equip(&e) || e.child("wirelesson").is_some() || edit::custom_name_field(&tag).is_some() || edit::has_location(ch, guid);
+            let choosing = edit::rating_range(ch, store, guid).is_some() || (matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category"))) || edit::can_equip(&e) || e.child("wirelesson").is_some() || edit::custom_name_field(&tag).is_some() || items::place::has_place(ch, guid);
             let (c1, c2) = (if choosing { 300.0_f32 } else { 0.0 }, 210.0_f32);
             let c3 = (w - c1 - c2 - 48.0).max(180.0);
             ui.horizontal_top(|ui| {
@@ -294,38 +292,39 @@ impl WsItemEditor {
                 }
                 ui.end_row();
             }
-            if edit::has_location(ch, guid) {
+            if items::place::has_place(ch, guid) {
+                // One place list for the whole character: every list's
+                // locations, the lifestyles (homes) and, for gear, the
+                // vehicles it can be stowed in. Typing a new name makes it.
                 caption(ui, &lang.tr("Location"));
-                // `<location>` holds the location's guid (older files: its name).
-                let cur = e.get("location");
-                let locations = edit::locations(ch, guid);
-                let none = lang.tr("None");
-                let shown = locations.iter().find(|(g, n)| g.eq_ignore_ascii_case(&cur) || *n == cur).map_or_else(|| if cur.is_empty() { none.clone() } else { cur.clone() }, |(_, n)| n.clone());
-                let mut pick = None;
-                crate::combo::Combo::from_id_salt(("ws_location", guid)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
-                    if crate::combo::selectable_label(ui, cur.is_empty(), &none).clicked() {
-                        pick = Some(String::new());
-                    }
-                    for (g, n) in &locations {
-                        if crate::combo::selectable_label(ui, *g == cur, n).clicked() {
-                            pick = Some(g.clone());
-                        }
-                    }
-                });
-                if let Some(g) = pick {
-                    res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: "location".into(), value: g });
+                let places = items::place::places(ch, store, guid);
+                let now = items::place::place_of(ch, guid);
+                let none = lang.tr("Nowhere in particular");
+                let (home, vehicle) = (lang.tr("home"), lang.tr("vehicle"));
+                let mut opts = vec![widgets::PickOption { label: &none, icon: icons::MINUS, note: "" }];
+                for p in &places {
+                    opts.push(match p {
+                        items::place::Place::Named { name, home: true } => widgets::PickOption { label: name, icon: icons::HOUSE, note: &home },
+                        items::place::Place::Named { name, .. } => widgets::PickOption { label: name, icon: icons::MAP_PIN, note: "" },
+                        items::place::Place::Vehicle { name, .. } => widgets::PickOption { label: name, icon: icons::CAR, note: &vehicle },
+                    });
                 }
-                ui.end_row();
-                ui.label("");
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    widgets::text_field(ui, &mut self.new_location, &lang.tr("New location"), 140.0);
-                    let name = self.new_location.trim().to_owned();
-                    if ui.add_enabled_ui(!name.is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0)).inner.clicked() {
-                        res.changed |= ch.set(Command::AddItemLocation { guid: guid.to_owned(), name });
-                        self.new_location.clear();
+                let current = now.as_ref().map_or_else(|| none.clone(), |p| p.label().to_owned());
+                let picked = widgets::pick_or_create(ui, egui::Id::new(("ws_place", guid)), &current, &opts, &lang.tr("Create"), ui.available_width().min(240.0));
+                let to = match picked {
+                    Some(widgets::Picked::Option(0)) => Some(None),
+                    Some(widgets::Picked::Option(i)) => places.get(i - 1).cloned().map(Some),
+                    Some(widgets::Picked::Create(name)) => Some(Some(items::place::Place::Named { name, home: false })),
+                    None => None,
+                };
+                if let Some(to) = to {
+                    for cmd in items::place::place_commands(ch, guid, to.as_ref()) {
+                        if ch.run(cmd, &mut res.status).is_none() {
+                            break;
+                        }
+                        res.changed = true;
                     }
-                });
+                }
                 ui.end_row();
             }
         });

@@ -1821,3 +1821,138 @@ mod choice_tests {
         assert_eq!(c("Weapon category for Ammo", "Ammo"), "Weapon category");
     }
 }
+
+/// One entry of a [`pick_or_create`] list.
+pub struct PickOption<'a> {
+    pub label: &'a str,
+    pub icon: &'static str,
+    /// Muted text on the right ("vehicle", "home").
+    pub note: &'a str,
+}
+
+/// What [`pick_or_create`] chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picked {
+    Option(usize),
+    Create(String),
+}
+
+/// A field that picks from a list or makes a new entry: it shows
+/// `current`; typing finds in the list under it; the "+" joined to its
+/// right (an inbuilt part) is on only when the text names nothing in the
+/// list, and makes that. Enter takes the highlighted entry: the first
+/// match, or "Create …" when nothing matches (↑/↓ move it); Esc leaves
+/// it as it was.
+pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickOption<'_>], create_label: &str, width: f32) -> Option<Picked> {
+    #[derive(Clone, Default)]
+    struct State {
+        text: String,
+        hi: usize,
+    }
+    let ws = theme::ws(ui);
+    let text_id = id.with("text");
+    let list_id = id.with("list");
+    let mut st: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let focused = ui.memory(|m| m.has_focus(text_id));
+    let open = egui::Popup::is_id_open(ui.ctx(), list_id);
+    if !focused && !open {
+        st.text = current.to_owned();
+    }
+    let needle = st.text.trim().to_lowercase();
+    let typing = focused || open;
+    let matches: Vec<usize> = (0..options.len()).filter(|i| !typing || needle.is_empty() || options[*i].label.to_lowercase().contains(&needle) || crate::combo::matches(options[*i].label, &needle)).collect();
+    let can_create = typing && !needle.is_empty() && !options.iter().any(|o| o.label.trim().eq_ignore_ascii_case(st.text.trim()));
+    let rows = matches.len() + usize::from(can_create);
+    if focused {
+        let (down, up) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
+        if down && rows > 0 {
+            st.hi = (st.hi + 1).min(rows - 1);
+        }
+        if up {
+            st.hi = st.hi.saturating_sub(1);
+        }
+    }
+    st.hi = st.hi.min(rows.saturating_sub(1));
+    let mut out = None;
+    let height = 26.0;
+    let part_w = height + 2.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let field_w = (width - part_w).max(60.0);
+        let frame = egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, if focused { ws.primary } else { ws.control })).corner_radius(CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }).inner_margin(egui::Margin::symmetric(8, 0));
+        let inner = frame.show(ui, |ui| {
+            ui.set_width(field_w - 16.0);
+            ui.set_height(height - 2.0);
+            ui.centered_and_justified(|ui| ui.add(egui::TextEdit::singleline(&mut st.text).id(text_id).frame(false).hint_text(current).desired_width(f32::INFINITY))).inner
+        });
+        let edit = inner.inner;
+        let field = inner.response;
+        if edit.gained_focus() {
+            // Typing starts from nothing (what it is now is the hint).
+            st.text.clear();
+            st.hi = 0;
+        }
+        if ui.interact(field.rect, id.with("frame"), Sense::click()).clicked() {
+            edit.request_focus();
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // The "+": on when the text names nothing in the list.
+        let mut plus = false;
+        let mut parts = [InbuiltSwitch { on: &mut plus, glyph: icons::PLUS, tip: if can_create { format!("{create_label} “{}”", st.text.trim()) } else { create_label.to_owned() }, usable: can_create }];
+        inbuilt_switches(ui, &mut parts, height);
+        if plus && can_create {
+            out = Some(Picked::Create(st.text.trim().to_owned()));
+        }
+        if enter && rows > 0 {
+            out = Some(if st.hi < matches.len() { Picked::Option(matches[st.hi]) } else { Picked::Create(st.text.trim().to_owned()) });
+        }
+        // The list, under the field while typing.
+        let open_cmd = focused.then_some(egui::SetOpenCommand::Bool(true));
+        let screen = ui.ctx().content_rect();
+        let max_h = (screen.bottom() - field.rect.bottom() - 24.0).clamp(120.0, 320.0);
+        egui::Popup::from_response(&field).id(list_id).open_memory(open_cmd).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(width).show(|ui| {
+            ui.set_width(width - 12.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                let row = |ui: &mut Ui, k: usize, icon: &str, label: &str, note: &str, accent: bool| -> bool {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+                    if resp.hovered() || k == st.hi {
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), ws.hover);
+                    }
+                    let ink = if accent { ws.accent } else { ws.text };
+                    icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.center().y - 7.0), Vec2::splat(14.0)), icon, 13.0, if accent { ws.accent } else { ws.muted });
+                    // The note keeps its room; a long name ends in "…" (R30:
+                    // whole on hover).
+                    let note_w = if note.is_empty() { 0.0 } else { ui.painter().text(egui::pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, note, FontId::proportional(11.0), ws.muted).width() + 10.0 };
+                    let mut job = egui::text::LayoutJob::single_section(label.to_owned(), egui::TextFormat::simple(FontId::proportional(12.5), ink));
+                    job.wrap = egui::text::TextWrapping { max_width: (rect.width() - 32.0 - note_w).max(20.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                    let g = ui.painter().layout_job(job);
+                    let cut = g.elided;
+                    ui.painter().galley(egui::pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+                    let resp = if cut { resp.on_hover_text(label) } else { resp };
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                };
+                for (k, &i) in matches.iter().enumerate() {
+                    let o = &options[i];
+                    if row(ui, k, o.icon, o.label, o.note, false) {
+                        out = Some(Picked::Option(i));
+                    }
+                }
+                if can_create && row(ui, matches.len(), icons::PLUS, &format!("{create_label} “{}”", st.text.trim()), "", true) {
+                    out = Some(Picked::Create(st.text.trim().to_owned()));
+                }
+                if rows == 0 {
+                    ui.label(RichText::new("—").color(ws.muted));
+                }
+            });
+        });
+        if out.is_some() || esc {
+            egui::Popup::close_id(ui.ctx(), list_id);
+            ui.memory_mut(|m| m.surrender_focus(text_id));
+            st.text = current.to_owned();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, st));
+    out
+}

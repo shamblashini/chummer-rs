@@ -693,3 +693,130 @@ pub fn place_name(ch: &Character, dest: &Dest) -> String {
             .unwrap_or_else(|| "that location".into()),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Places: where a thing is kept, character-wide
+// ---------------------------------------------------------------------------
+
+/// A place a top-level item (or gear stowed in a vehicle) can be kept.
+/// The file stays Chummer5a's: a location is one of the item's own list
+/// (`gearlocations`, `weaponlocations`, …); a name known elsewhere (another
+/// list's location, a lifestyle) becomes one in its list when picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// A named place: a location in some list, or a lifestyle's name.
+    Named { name: String, home: bool },
+    /// Stowed in a vehicle (gear only; it reloads mounted weapons there).
+    Vehicle { guid: String, name: String },
+}
+
+impl Place {
+    pub fn label(&self) -> &str {
+        match self {
+            Place::Named { name, .. } | Place::Vehicle { name, .. } => name,
+        }
+    }
+}
+
+const LOCATION_LISTS: [&str; 4] = ["gearlocations", "armorlocations", "weaponlocations", "vehiclelocations"];
+
+/// Whether the item has a place to choose: a top-level item of a kind
+/// with locations, or gear stowed in a vehicle.
+pub fn has_place(ch: &Character, guid: &str) -> bool {
+    edit::has_location(ch, guid) || stowed_in(ch, guid).is_some()
+}
+
+/// The vehicle gear `guid` sits in directly.
+fn stowed_in(ch: &Character, guid: &str) -> Option<String> {
+    let e = find(ch, guid)?;
+    let p = edit::parent(ch, guid)?;
+    (e.name == "gear" && p.name == "vehicle").then(|| p.get("guid"))
+}
+
+/// Every place the item may be kept, for a picker: the locations of every
+/// list and the lifestyles' names (one entry per name), then the vehicles
+/// it can be stowed in (plain gear).
+pub fn places(ch: &Character, store: &DataStore, guid: &str) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for c in LOCATION_LISTS {
+        for l in ch.doc.child(c).into_iter().flat_map(|c| c.children_named("location")) {
+            let name = l.get("name");
+            if !name.trim().is_empty() && seen.insert(name.to_lowercase()) {
+                out.push(Place::Named { name, home: false });
+            }
+        }
+    }
+    for l in ch.items("lifestyles", "lifestyle") {
+        let name = l.get("name");
+        if !name.trim().is_empty() && seen.insert(name.to_lowercase()) {
+            out.push(Place::Named { name, home: true });
+        }
+    }
+    if find(ch, guid).is_some_and(|e| e.name == "gear") {
+        for v in ch.items("vehicles", "vehicle") {
+            let vg = v.get("guid");
+            let here = stowed_in(ch, guid).is_some_and(|s| s.eq_ignore_ascii_case(&vg));
+            if here || check(ch, store, Candidate::Owned(guid), &Dest::Item(vg.clone()), false).is_ok() {
+                let custom = v.get("vehiclename");
+                out.push(Place::Vehicle { name: if custom.is_empty() { v.get("name") } else { custom }, guid: vg });
+            }
+        }
+    }
+    out
+}
+
+/// Where the item is kept now; `None` when nowhere in particular.
+pub fn place_of(ch: &Character, guid: &str) -> Option<Place> {
+    if let Some(v) = stowed_in(ch, guid) {
+        let e = find(ch, &v)?;
+        let custom = e.get("vehiclename");
+        return Some(Place::Vehicle { name: if custom.is_empty() { e.get("name") } else { custom }, guid: v });
+    }
+    let l = find(ch, guid)?.get("location");
+    if l.is_empty() || !edit::has_location(ch, guid) {
+        return None;
+    }
+    // A guid, or (older files) the name itself.
+    let name = LOCATION_LISTS.iter().filter_map(|c| ch.doc.child(c)).flat_map(|c| c.children_named("location")).find(|e| e.get_eq_ignore_case("guid", &l)).map(|e| e.get("name")).unwrap_or(l);
+    Some(Place::Named { name, home: false })
+}
+
+/// The commands that put the item in `to` (`None`: nowhere in
+/// particular): out of a vehicle first when it is in one; then into the
+/// vehicle, or the location of that name in the item's own list (made
+/// when it has none yet).
+pub fn place_commands(ch: &Character, guid: &str, to: Option<&Place>) -> Vec<crate::command::Command> {
+    use crate::command::Command;
+    let mut out = Vec::new();
+    let g = guid.to_owned();
+    let in_vehicle = stowed_in(ch, guid);
+    match to {
+        Some(Place::Vehicle { guid: v, .. }) => {
+            if in_vehicle.as_deref().is_none_or(|x| !x.eq_ignore_ascii_case(v)) {
+                out.push(Command::MoveItem { item: g, to: Dest::Item(v.clone()) });
+            }
+        }
+        Some(Place::Named { name, .. }) => {
+            let list = find(ch, guid).and_then(|e| edit::locations_container(&e.name));
+            let existing = list.and_then(|l| ch.doc.child(l)).and_then(|c| c.children_named("location").find(|l| l.get("name").eq_ignore_ascii_case(name)).map(|l| l.get("guid")));
+            match (existing, in_vehicle.is_some()) {
+                (Some(loc), true) => out.push(Command::MoveItem { item: g, to: Dest::Location(loc) }),
+                (Some(loc), false) => out.push(Command::SetItemText { guid: g, field: "location".into(), value: loc }),
+                (None, true) => {
+                    out.push(Command::MoveItem { item: g.clone(), to: Dest::Top });
+                    out.push(Command::AddItemLocation { guid: g, name: name.clone() });
+                }
+                (None, false) => out.push(Command::AddItemLocation { guid: g, name: name.clone() }),
+            }
+        }
+        None => {
+            if in_vehicle.is_some() {
+                out.push(Command::MoveItem { item: g, to: Dest::Top });
+            } else {
+                out.push(Command::SetItemText { guid: g, field: "location".into(), value: String::new() });
+            }
+        }
+    }
+    out
+}

@@ -170,3 +170,52 @@ fn vehicle_weapon_ammo_comes_from_the_vehicle() {
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(drone.as_str()), "buys into the drone: {:?}", h.on_screen());
     h.shot("dark-vehicle-weapon-buy-ammo");
 }
+
+/// The place field: typing a new name and Enter makes that location
+/// and puts the item there; a vehicle's name and Enter stows gear in it;
+/// "Nowhere in particular" takes it out again.
+#[test]
+fn place_field_picks_or_creates() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(2);
+    let drone = buy_item(&mut h, i, "vehicle", "Steel Lynx Combat Drone (Large)", None, None);
+    h.app.views[i].ws_go(Section::Gear(0));
+    h.frames(2);
+    let ammo = buy_item(&mut h, i, "gear", "Ammo: Regular Ammo", None, Some("Heavy Pistols"));
+    h.app.views[i].ws_open_details(&ammo);
+    h.frames(4);
+    let place = |h: &Harness| chummer_core::items::place::place_of(h.app.views[i].ch(), &ammo).map(|p| p.label().to_owned());
+    let field = |h: &Harness| h.texts.iter().filter(|(t, _)| t == &h.app.lang.tr("Nowhere in particular") || t == "Stash" || t == "Steel Lynx Combat Drone (Large)").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the place field: {:?}", h.on_screen()));
+    // A new name: Enter makes it.
+    h.click_at(field(&h).center());
+    h.frames(2);
+    h.type_text("Stash");
+    h.frames(2);
+    h.shot("dark-place-field-create");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(place(&h).as_deref(), Some("Stash"), "{:?}", h.app.status);
+    // A vehicle: Enter takes the first match.
+    h.click_at(field(&h).center());
+    h.frames(2);
+    h.type_text("lynx");
+    h.frames(2);
+    h.shot("dark-place-field-pick");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(parent_guid(&h, i, &ammo).as_deref(), Some(drone.as_str()), "stowed in the drone ({:?})", h.app.status);
+    // Back out: nowhere in particular.
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.app.views[i].ws_open_details(&ammo);
+    h.frames(4);
+    h.click_at(field(&h).center());
+    h.frames(2);
+    h.type_text("nowhere");
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert!(parent_guid(&h, i, &ammo).is_none() && place(&h).is_none(), "out again ({:?})", h.app.status);
+}

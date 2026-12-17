@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R36)
+## 6. Screens, tables and actions (R15 to R37)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -751,3 +751,21 @@ then the item selected: the catalog adds into the item.
 
 *Mistake:* opening the catalog with a vehicle already selected bought at
 the top level; selecting it with the catalog open bought into it.
+
+### R37. Pick or make, in one field
+
+Where a value is picked from a list the person can add to (a location),
+one field does both (`widgets::pick_or_create`): it shows the value now;
+typing finds in the list under it; a "+" joined to its right (an inbuilt
+part, R22) is on only when the text names nothing in the list, and makes
+it. Enter takes the highlighted entry, which is the first match, or
+"Create …" when nothing matches; ↑/↓ move it, so making a name that
+partly matches is ↓ then Enter (or the "+"). Do not add a second "New …"
+field and "Add" button under a dropdown (R25).
+
+Lists like this are the character's, not one screen's: a location is
+offered for every kind of item, with the lifestyles (homes) and, for
+gear, the vehicles it can be stowed in.
+
+*Mistake:* each kind of item had its own location list, with a dropdown
+and a separate "New location / Add" line under it.

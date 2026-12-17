@@ -636,7 +636,7 @@ pub fn has_location(ch: &Character, guid: &str) -> bool {
 }
 
 /// The locations container for a top-level item kind (`gear` → `gearlocations`).
-fn locations_container(tag: &str) -> Option<&'static str> {
+pub(crate) fn locations_container(tag: &str) -> Option<&'static str> {
     Some(match tag {
         "gear" => "gearlocations",
         "armor" => "armorlocations",
