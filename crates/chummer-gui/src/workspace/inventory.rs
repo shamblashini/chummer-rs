@@ -471,11 +471,9 @@ impl Ctx<'_> {
         };
         let selectable = edit::is_item(el);
         let mut actions = Vec::new();
-        if !guid.is_empty() {
-            actions.push(Action::new("details", icons::INFO, lang.tr("Details (double-click)")));
-        }
-        // No Edit: a click on the row opens its details. Every action is
-        // in the row's ⋯ menu only (no hover buttons repeating it).
+        // No Edit or Details: a click on the row shows it in the details
+        // dock under the table. Every action is in the row's ⋯ menu only
+        // (no hover buttons repeating it).
         let _ = selectable;
         // "Move to …" entries: the locations (top-level items), out of
         // the item it is in (nested items).
@@ -632,31 +630,17 @@ impl CharacterView {
                             // A click on the selected row lets it go (and
                             // the catalog adds at the top level again).
                             self.item_editor = None;
-                            self.ws_gear.details = None;
                             self.ws_catalog_leave_into();
                         } else {
-                            if self.ws_gear.details.as_ref().is_some_and(|d| *d != k) {
-                                self.ws_gear.details = None;
-                            }
                             self.ws_select_item(page, &k);
                         }
                     }
                 }
-                // Double click or Enter: its details, open (Esc closes
-                // them). The row's button toggles them.
+                // Double click or Enter: the details dock already shows the
+                // selected item; select it if it is not.
                 Event::Open(k) => {
-                    if edit::find(&self.doc, &k).is_some() {
-                        if self.item_editor.as_ref().is_none_or(|(g, _)| *g != k) {
-                            self.ws_select_item(page, &k);
-                        }
-                        self.ws_gear.details = Some(k);
-                    }
-                }
-                Event::Action(k, "details", _) => {
-                    if edit::find(&self.doc, &k).is_some() {
-                        let open = self.ws_gear.details.as_deref() == Some(k.as_str()) && self.item_editor.as_ref().is_some_and(|(g, _)| *g == k);
+                    if edit::find(&self.doc, &k).is_some() && self.item_editor.as_ref().is_none_or(|(g, _)| *g != k) {
                         self.ws_select_item(page, &k);
-                        self.ws_gear.details = (!open).then_some(k);
                     }
                 }
                 Event::SetRating(k, r) => out.changed |= self.doc.run(Command::SetItemRating { guid: k, rating: r }, status).is_some(),
@@ -754,10 +738,11 @@ impl CharacterView {
     /// Select an owned item: it shows in the inspector; the catalog keeps
     /// its search but drops its selection, and adds into the item when
     /// it can hold the catalog's kind.
-    /// Select an item with its details open (going to it from elsewhere).
+    /// Select an item, shown in the details dock, its row in view (going
+    /// to it from elsewhere).
     pub(crate) fn ws_open_details(&mut self, guid: &str) {
         self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor));
-        self.ws_gear.details = Some(guid.to_owned());
+        self.ws_gear.scroll_to = Some(guid.to_owned());
     }
 
     pub(crate) fn ws_select_item(&mut self, page: Page, guid: &str) {

@@ -1,46 +1,47 @@
-//! The item pages show the selected item's details under its row, with
-//! no side panel.
+//! The item pages show the selected item's details in a dock under the
+//! table, with no side panel.
 
 use super::*;
 
-/// A drone on the Vehicles page: a click selects it, Enter (or a double
-/// click) opens its details under its row (custom name, cost, mod slots,
-/// its monitors), the side panel hidden; a custom name typed there; Esc
-/// closes them, a second Esc drops the selection. Then a ware item, and the light theme.
+/// A drone on the Vehicles page: a click selects it and the dock under
+/// the table shows it (custom name, cost, mod slots); nothing above
+/// moves. A double click on another row from a selected one selects
+/// that row (the rows stay where they were). A custom name typed in the
+/// dock; the chevron folds it; Esc drops the selection. Then a ware item,
+/// and the light theme.
 #[test]
-fn item_details_under_the_row() {
+fn item_details_in_the_dock() {
     let mut h = Harness::new(ThemeKind::Dark);
     h.size = TALL;
     let i = h.open(&fixture("Munin.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
     h.frames(2);
     let car = buy_item(&mut h, i, "vehicle", "Ford Americar (Sedan)", None, None);
+    let bike = buy_item(&mut h, i, "vehicle", "Dodge Scoot (Scooter)", None, None);
     h.frames(2);
-    h.click_at(inventory_row(&h, "Ford Americar (Sedan)").center());
-    h.frames(4);
-    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
-    assert!(h.find_text("Mod Slots").is_none(), "a click only selects: {:?}", h.on_screen());
-    h.key(Key::Enter, Modifiers::NONE);
-    h.frames(4);
-    assert!(h.find_text("Custom name").is_some() && h.find_text("Mod Slots").is_some(), "the details under the row: {:?}", h.on_screen());
-    assert!(h.find_text("Karma Summary").is_none(), "no side panel: {:?}", h.on_screen());
-    // Under the row: below it, inside the inventory.
+    assert!(h.find_text(&h.app.lang.tr("Select an item to see its details here.")).is_some(), "the empty dock: {:?}", h.on_screen());
     let row = inventory_row(&h, "Ford Americar (Sedan)");
-    let field = h.find_text("Custom name").unwrap();
-    assert!(field.top() > row.bottom(), "the details are under the row: {row:?} {field:?}");
-    h.shot("dark-item-details-vehicle");
-    // The row's caret folds the details like the rest; it stays selected.
-    let caret = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && (r.center().y - row.center().y).abs() < 8.0 && r.right() < row.left()).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the row's caret: {:?}", h.on_screen()));
-    h.click_at(caret.center());
-    h.frames(3);
-    assert!(h.find_text("Mod Slots").is_none(), "folded: {:?}", h.on_screen());
+    h.click_at(row.center());
+    h.frames(4);
     assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
-    let caret = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_RIGHT && (r.center().y - row.center().y).abs() < 8.0).map(|(_, r)| *r).next().expect("folded caret");
-    h.click_at(caret.center());
+    assert!(h.find_text("Custom name").is_some() && h.find_text("Mod Slots").is_some(), "the dock shows it: {:?}", h.on_screen());
+    assert!(h.find_text("Karma Summary").is_none(), "no side panel: {:?}", h.on_screen());
+    assert_eq!(inventory_row(&h, "Ford Americar (Sedan)").min, row.min, "nothing moved");
+    let field = h.find_text("Custom name").unwrap();
+    assert!(field.top() > inventory_row(&h, "Dodge Scoot (Scooter)").bottom(), "the dock is under the table");
+    h.shot("dark-item-details-vehicle");
+    // A double click on another row: that row, selected; nothing moved.
+    let other = inventory_row(&h, "Dodge Scoot (Scooter)");
+    h.frames(12);
+    h.click_at(other.center());
+    h.click_at(other.center());
+    h.frames(4);
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(bike.as_str()), "the double click selected the other row");
+    assert_eq!(inventory_row(&h, "Dodge Scoot (Scooter)").min, other.min, "nothing moved");
+    // Back to the car; a custom name, typed in the dock.
+    h.frames(12);
+    h.click_at(row.center());
     h.frames(3);
-    assert!(h.find_text("Mod Slots").is_some(), "open again");
-    // A custom name, typed in the details.
-    // The field: the right one of the label and the field's hint.
     let at = h.texts.iter().filter(|(t, _)| t == "Custom name").map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
     h.click_at(at.center());
     h.frames(2);
@@ -49,18 +50,23 @@ fn item_details_under_the_row() {
     h.frames(3);
     let name = h.app.views[i].ch().items("vehicles", "vehicle").iter().find(|v| v.get("guid") == car).map(|v| v.get("vehiclename")).unwrap_or_default();
     assert_eq!(name, "Old Faithful");
-    // Esc closes them (the row now shows its custom name), then drops
-    // the selection.
-    let row = h.find_where(|t| t.contains("Old Faithful")).unwrap_or_else(|| panic!("the renamed row: {:?}", h.on_screen()));
-    h.click_at(row.center());
+    // The chevron folds the dock to its head line (and opens it again).
+    // (The lowest chevron above the dock's fields.)
+    let field = h.find_text("Custom name").unwrap();
+    let fold = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && r.top() < field.top()).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the dock's chevron: {:?}", h.on_screen()));
+    h.click_at(fold.center());
+    h.frames(3);
+    assert!(h.find_text("Mod Slots").is_none(), "folded: {:?}", h.on_screen());
+    let open = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::CARET_RIGHT).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the folded chevron");
+    h.click_at(open.center());
+    h.frames(3);
+    assert!(h.find_text("Mod Slots").is_some(), "open again");
+    // Esc (keys not in a text box) drops the selection.
+    h.click_at(inventory_row(&h, "Dodge Scoot (Scooter)").center());
     h.frames(2);
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(3);
-    assert!(h.find_text("Mod Slots").is_none(), "Esc closed the details");
-    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
-    h.key(Key::Escape, Modifiers::NONE);
-    h.frames(3);
-    assert!(h.app.views[i].item_editor_guid().is_none(), "a second Esc drops the selection");
+    assert!(h.app.views[i].item_editor_guid().is_none(), "Esc drops the selection");
     // The side panel comes back with its button (and stays on these pages).
     h.app.ws.inspector_items = Some(true);
     h.frames(3);

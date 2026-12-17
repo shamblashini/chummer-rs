@@ -66,9 +66,6 @@ pub struct GearState {
     /// The kind last chosen for adding into an item, by the item's kind
     /// ("vehicle" → "weaponmount"), for this session.
     pub(super) into_kinds: std::collections::HashMap<String, &'static str>,
-    /// The item whose details are open under its row (the selected one;
-    /// a double click or its row button opens them).
-    pub(super) details: Option<String>,
     /// The inventory shows no Source column (too narrow): the details
     /// carry the book link.
     pub(super) book_in_details: bool,
@@ -404,8 +401,20 @@ impl CharacterView {
                 ui.label(icons::icon(icons::CLOCK_COUNTER_CLOCKWISE, 13.0, ws.stun));
             }
         });
+        // The details dock under the table (R16: nothing moves when the
+        // selection changes): a block of its own height, resized by its
+        // handle, folded to its head line by its chevron; it shows the
+        // selected item, or says to select one.
+        let dock_id = egui::Id::new("ws_items_dock");
+        let folded: bool = ui.ctx().data_mut(|d| d.get_persisted(dock_id.with("folded"))).unwrap_or(false);
+        let room = inner.height() - HEAD_H - tray_h - DOCK_HEAD - DOCK_HANDLE;
+        let mut dock_h: f32 = ui.ctx().data_mut(|d| d.get_persisted(dock_id.with("h"))).unwrap_or(260.0);
+        dock_h = dock_h.clamp(DOCK_MIN, (room - TABLE_MIN).max(DOCK_MIN));
+        // Too little room for both: the dock keeps its head line only.
+        let body_h = if folded || room - dock_h < TABLE_MIN { 0.0 } else { dock_h };
+        let dock_total = DOCK_HANDLE + DOCK_HEAD + body_h;
         // Table.
-        let table_rect = Rect::from_min_max(egui::pos2(inner.left(), head.bottom()), egui::pos2(inner.right(), inner.bottom() - tray_h));
+        let table_rect = Rect::from_min_max(egui::pos2(inner.left(), head.bottom()), egui::pos2(inner.right(), inner.bottom() - tray_h - dock_total));
         let mut tu = ui.new_child(egui::UiBuilder::new().max_rect(table_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let essence_left = (sec.container == "cyberwares").then(|| format::essence(self.sheet.essence, self.rules.essence_decimals));
         let footer = Footer {
@@ -427,28 +436,7 @@ impl CharacterView {
         // The selected item's details, in a row under it (the side panel
         // is not needed on these pages).
         let selected = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::root_container(&self.doc, g) == Some(sec.container));
-        let opened = selected.clone().filter(|g| self.ws_gear.details.as_deref() == Some(g.as_str()));
-        let shown_rows: std::borrow::Cow<'_, [Row]> = match &opened {
-            Some(g) => {
-                let mut v = (*rows).clone();
-                // A row whose details just opened unfolds to show them; its
-                // caret folds them away again.
-                let shown_for = id.with("details_for");
-                if ui.ctx().data(|d| d.get_temp::<String>(shown_for)).as_deref() != Some(g.as_str()) {
-                    ui.ctx().data_mut(|d| d.insert_temp(shown_for, g.clone()));
-                    let mut closed = table::closed_of(ui.ctx(), id);
-                    if closed.remove(g) {
-                        table::set_closed(ui.ctx(), id, closed);
-                    }
-                }
-                if insert_detail(&mut v, g) {
-                    std::borrow::Cow::Owned(v)
-                } else {
-                    std::borrow::Cow::Borrowed(&rows[..])
-                }
-            }
-            None => std::borrow::Cow::Borrowed(&rows[..]),
-        };
+        let shown_rows: &[Row] = &rows[..];
         self.ws_gear.book_in_details = !table::shows_column(ui.ctx(), id, "source");
         let mut details_changed = false;
         let mut close_details = false;
@@ -464,23 +452,89 @@ impl CharacterView {
             let target = target.or_else(|| self.ws_gear.catalog.as_ref().and_then(|c| c.location.as_ref()).map(|(g, _)| format!("{}/loc/{g}", sec.container)));
             let drops = self.ws_gear.drops.take();
             let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d) };
-            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().detail_fit().detail_height(180.0).books(pdfs);
+            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().books(pdfs);
             let t = t.empty(empty);
-            events = t.show(&mut tu, &shown_rows, &states, lang, |ui, key| {
-                if key != DETAIL {
-                    return;
-                }
-                // Labels at their length (the table's cells truncate).
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                ui.add_space(8.0);
-                details_changed |= self.ws_item_details(ui, engine, lang, pdfs, status, true);
-                ui.add_space(10.0);
-            });
+            events = t.show(&mut tu, shown_rows, &states, lang, |_, _| {});
             drop(states);
             self.ws_gear.drops = drops;
         }
-        // Esc closes the details, then drops the selection (when no
-        // text box has the keys).
+        // The dock.
+        {
+            let top = table_rect.bottom();
+            let handle = Rect::from_min_max(egui::pos2(inner.left(), top), egui::pos2(inner.right(), top + DOCK_HANDLE));
+            let dhead = Rect::from_min_max(egui::pos2(inner.left(), handle.bottom()), egui::pos2(inner.right(), handle.bottom() + DOCK_HEAD));
+            let body = Rect::from_min_max(egui::pos2(inner.left(), dhead.bottom()), egui::pos2(inner.right(), dhead.bottom() + body_h));
+            let p = ui.painter();
+            p.rect_filled(Rect::from_min_size(handle.min, egui::vec2(handle.width(), 1.0)), CornerRadius::ZERO, ws.divider);
+            if body_h > 0.0 {
+                let r = ui.interact(handle, dock_id.with("handle"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(lang.tr("Resize the list and the details"));
+                let bar = Rect::from_center_size(handle.center(), egui::vec2(36.0, 3.0));
+                ui.painter().rect_filled(bar, CornerRadius::same(2), if r.hovered() || r.dragged() { ws.muted } else { ws.control });
+                if r.dragged() {
+                    let h = (dock_h - r.drag_delta().y).clamp(DOCK_MIN, (room - TABLE_MIN).max(DOCK_MIN));
+                    ui.ctx().data_mut(|d| d.insert_persisted(dock_id.with("h"), h));
+                }
+            }
+            // Head: the chevron (fold), what it shows.
+            let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(dhead.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            hu.spacing_mut().item_spacing.x = 6.0;
+            let glyph = if folded { icons::CARET_RIGHT } else { icons::CARET_DOWN };
+            let tip = if folded { lang.tr("Show the details") } else { lang.tr("Fold the details away") };
+            if widgets::icon_button(&mut hu, glyph, 20.0).on_hover_text(tip).clicked() {
+                ui.ctx().data_mut(|d| d.insert_persisted(dock_id.with("folded"), !folded));
+            }
+            match selected.as_deref().and_then(|g| edit::find(&self.doc, g)) {
+                Some(e) => {
+                    let name = super::display_name(sec, e, lang);
+                    let guid = e.get("guid");
+                    // What it takes, on the right: each opens the catalog
+                    // adding into it (always in view, however tall the
+                    // details).
+                    let kinds = place::accepts(&self.doc, &self.store, &guid);
+                    let mut add: Option<&'static str> = None;
+                    hu.label(icons::icon(ws_inventory::kind_icon(edit::tag_of(e)), 13.0, ws.accent));
+                    hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for k in kinds.iter().rev() {
+                            if widgets::button(ui, Some(icons::PLUS), &format!("{}…", lang.tr(k.label)), Look::Secondary, 22.0).on_hover_text(lang.tr_fmt("Buy into {0}", &[&name])).clicked() {
+                                add = Some(k.tag);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(12.5)).color(ws.text)).truncate());
+                        });
+                    });
+                    if let Some(t) = add {
+                        self.ws_add_into(page, &guid, Some(t));
+                    }
+                }
+                None => {
+                    hu.label(RichText::new(lang.tr("Details")).font(widgets::bold(12.5)).color(ws.muted));
+                }
+            }
+            if body_h > 0.0 {
+                let mut du = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+                du.set_clip_rect(body.intersect(ui.clip_rect()));
+                if selected.is_some() {
+                    egui::ScrollArea::vertical().id_salt(("ws_items_dock_scroll", page.0 as u8, page.1)).max_height(body_h).auto_shrink([false, false]).show(&mut du, |ui| {
+                        ui.add_space(4.0);
+                        let mut iu = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min + egui::vec2(10.0, 0.0), egui::vec2(body.width() - 20.0, f32::INFINITY))).layout(egui::Layout::top_down(egui::Align::Min)));
+                        // Labels at their length (the table's cells truncate).
+                        iu.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        details_changed |= self.ws_item_details(&mut iu, engine, lang, pdfs, status, true);
+                        let used = iu.min_rect().height();
+                        ui.allocate_space(egui::vec2(body.width() - 20.0, used + 10.0));
+                    });
+                } else {
+                    du.add_space(10.0);
+                    du.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(lang.tr("Select an item to see its details here.")).size(12.0).color(ws.muted));
+                    });
+                }
+            }
+        }
+        // Esc drops the selection (when no text box has the keys).
         if selected.is_some() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close_details = true;
         }
@@ -489,12 +543,8 @@ impl CharacterView {
             self.ws_catalog_leave_into();
         }
         if close_details {
-            if opened.is_some() {
-                self.ws_gear.details = None;
-            } else {
-                self.item_editor = None;
-                self.ws_catalog_leave_into();
-            }
+            self.item_editor = None;
+            self.ws_catalog_leave_into();
         }
         let open_now = ui.ctx().is_popup_open();
         ui.ctx().data_mut(|d| d.insert_temp(popup_prev, open_now));
@@ -654,15 +704,9 @@ pub(super) fn section_of(page: Page) -> Sec {
     page_section(page).unwrap_or(DRUGS)
 }
 
-/// The key of the selected item's details row.
-const DETAIL: &str = "\u{1}details";
-
-/// Put the details row under the row `key`, as its first child: the
-/// row's caret folds it like the rest. False when no row has that key.
-fn insert_detail(rows: &mut [Row], key: &str) -> bool {
-    if let Some(r) = rows.iter_mut().find(|r| r.key == key) {
-        r.children.insert(0, Row::new(DETAIL, table::RowData { kind: table::Kind::Detail, ..Default::default() }));
-        return true;
-    }
-    rows.iter_mut().any(|r| insert_detail(&mut r.children, key))
-}
+/// The details dock: its head line, its handle, its least height and
+/// the least the table keeps above it.
+const DOCK_HEAD: f32 = 30.0;
+const DOCK_HANDLE: f32 = 6.0;
+const DOCK_MIN: f32 = 120.0;
+const TABLE_MIN: f32 = 140.0;

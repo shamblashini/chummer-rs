@@ -90,10 +90,6 @@ impl CharacterView {
             self.ws_buy_ammo(b, lang);
         }
         if let Some(g) = res.select.take() {
-            // Its details stay open, now for that item.
-            if self.ws_gear.details.is_some() {
-                self.ws_gear.details = Some(g.clone());
-            }
             // As a click on its row: the catalog adds into it when it can.
             match self.ws_item_page(self.tab) {
                 Some(page) => self.ws_select_item(page, &g),
@@ -411,11 +407,7 @@ impl WsItemEditor {
             return;
         }
         if inline {
-            for k in &kinds {
-                if widgets::button(ui, Some(icons::PLUS), &format!("{}…", lang.tr(k.label)), Look::Secondary, 24.0).clicked() {
-                    res.add_child = Some((k.tag.to_owned(), guid.to_owned()));
-                }
-            }
+            // In the details dock: its head line has the "+ …" buttons.
             return;
         }
         ui.add_space(2.0);

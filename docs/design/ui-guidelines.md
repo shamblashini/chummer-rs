@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R33)
+## 6. Screens, tables and actions (R15 to R34)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -700,3 +700,18 @@ catalog offering only that (a scope, R32, named in the catalog's head with
 
 *Mistake:* a weapon's details said there was no ammunition, but not which
 ammunition it takes, and gave no way to buy any.
+
+### R34. Nothing moves under the pointer
+
+A click must not move what is under the pointer, or the next click lands
+on something else. What a selection shows goes in a place of its own size
+that is always there, not in a block that opens between rows: on the item
+pages, the details dock under the table. It shows the selected item (or
+says to select one), keeps its height (dragged by its handle), and folds
+to its head line only when the person folds it. Its head line holds the
+item's name and what can be bought into it ("+ Accessory…"), so those
+stay in view however tall the details are.
+
+*Mistake:* the details opened under the selected row. Selecting another
+row closed them, every row below moved up, and the second click of a
+double click landed on a different row.

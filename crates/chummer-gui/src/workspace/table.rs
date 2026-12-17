@@ -771,7 +771,6 @@ pub struct Table<'a> {
     detail_h: f32,
     /// Details rows take the height their content needs (measured each
     /// frame), else `detail_h`.
-    detail_fit: bool,
     drag: bool,
     row_menu: bool,
     /// The linked PDFs, for book cells ([`Edit::Book`]).
@@ -789,7 +788,7 @@ struct Line<'n> {
 
 impl<'a> Table<'a> {
     pub fn new(salt: impl std::hash::Hash, cols: &'a [Col]) -> Table<'a> {
-        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, detail_fit: false, drag: false, row_menu: false, books: None }
+        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, drag: false, row_menu: false, books: None }
     }
 
     /// The whole table's height (header, rows and footer).
@@ -833,18 +832,9 @@ impl<'a> Table<'a> {
         self
     }
 
-    /// Details rows as tall as what they show (an item's details).
-    pub fn detail_fit(mut self) -> Self {
-        self.detail_fit = true;
-        self
-    }
-
-    /// The height a details row needs (measured last frame).
-    fn detail_height_of(&self, ctx: &egui::Context, key: &str) -> f32 {
-        if !self.detail_fit {
-            return self.detail_h;
-        }
-        ctx.data(|d| d.get_temp::<f32>(self.id.with(("detail_h", key)))).unwrap_or(self.detail_h)
+    /// The height of a details row.
+    fn detail_height_of(&self, _ctx: &egui::Context, _key: &str) -> f32 {
+        self.detail_h
     }
 
     /// Book cells open the definition or the PDF ([`Event::Source`]).
@@ -1089,15 +1079,6 @@ impl<'a> Table<'a> {
                                             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(egui::vec2(EDGE + 10.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
                                             child.set_clip_rect(full.intersect(ui.clip_rect()));
                                             detail(&mut child, key);
-                                            if self.detail_fit {
-                                                // Next frame: as tall as it needed.
-                                                let need = (child.min_rect().bottom() - full.top()).ceil().max(ROW_H);
-                                                let hid = id.with(("detail_h", key));
-                                                if ctx.data(|d| d.get_temp::<f32>(hid)).is_none_or(|old| (old - need).abs() > 0.5) {
-                                                    ctx.data_mut(|d| d.insert_temp(hid, need));
-                                                    ctx.request_repaint();
-                                                }
-                                            }
                                         }
                                     }
                                     Kind::Empty => {

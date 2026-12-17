@@ -1609,7 +1609,7 @@ fn workspace_vehicle_selected_adds_into_it() {
     assert!(!catalog_shown(&h));
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    // Its details under the row offer what it takes.
+    // The details dock's head offers what it takes.
     h.click_text("Vehicle mod…");
     h.frames(2);
     assert!(catalog_shown(&h));
@@ -1791,7 +1791,11 @@ fn catalog_source_cell_opens_the_book() {
 /// The inventory's row of `name`: the rightmost text (the catalog's
 /// rows are left of the inventory).
 fn inventory_row(h: &Harness, name: &str) -> Rect {
-    h.texts.iter().filter(|(t, _)| t == name).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("{name} in the inventory: {:?}", h.on_screen()))
+    // The inventory is the rightmost list; the details dock under it
+    // names the selected item too, so the topmost of those.
+    let all: Vec<Rect> = h.texts.iter().filter(|(t, _)| t == name).map(|(_, r)| *r).collect();
+    let right = all.iter().map(|r| r.left()).fold(f32::MIN, f32::max);
+    all.into_iter().filter(|r| r.left() > right - 40.0).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{name} in the inventory: {:?}", h.on_screen()))
 }
 
 /// The catalog's row of `name`: in the left half, below the search field
