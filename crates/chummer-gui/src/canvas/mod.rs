@@ -403,6 +403,12 @@ fn ink(c: Rgba, ws: &theme::WsPalette) -> Rgba {
 }
 
 impl Canvas {
+    /// A tool other than selecting is at work (placing, measuring, a
+    /// blast to put down): the combat wheel stays away from the clicks.
+    pub fn picking(&self) -> bool {
+        self.tool != Tool::Select || self.armed.is_some() || self.measuring.is_some() || !self.route.is_empty()
+    }
+
     /// Look at `at` with `zoom` on `scene` (the GM pulled the view).
     pub fn show(&mut self, scene: chummer_core::campaign::SceneId, at: World, zoom: f64) {
         if self.scene != Some(scene) {
@@ -871,7 +877,13 @@ impl Canvas {
                 if let Some(prev) = self.shown_at.insert(o.id, cur) {
                     let near = |a: World, b: World| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
                     if !near(prev, cur) {
-                        let pts = if path.len() >= 2 && near(path[0], prev) && near(*path.last().expect("two"), cur) { path.clone() } else { vec![prev, cur] };
+                        // The path holds the whole combat turn: its part
+                        // from where the token was.
+                        let from = path.iter().rposition(|q| near(*q, prev)).filter(|i| *i + 1 < path.len());
+                        let pts = match from {
+                            Some(i) if near(*path.last().expect("two"), cur) => path[i..].to_vec(),
+                            _ => vec![prev, cur],
+                        };
                         let len: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
                         // About 10 m a second, a quarter to one and a half seconds.
                         self.anims.insert(o.id, Anim { pts, t0: t_now, dur: (len / 10.0).clamp(0.25, 1.5) });
@@ -1275,11 +1287,20 @@ impl Canvas {
                         let len: f64 = way.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
                         let turn = scene.turn;
                         if let Kind::Token { moved, moved_turn, path, .. } = &mut o.kind {
+                            // In a fight the path is the whole combat turn's
+                            // (its action plan on the map); else this move's.
+                            let goes_on = turn > 0 && *moved_turn == turn && path.last().is_some_and(|l| (l[0] - from[0]).hypot(l[1] - from[1]) < 0.05);
                             if turn > 0 {
                                 *moved = if *moved_turn == turn { *moved } else { 0.0 } + len as f32;
                                 *moved_turn = turn;
                             }
-                            *path = way;
+                            if goes_on {
+                                path.extend(way.into_iter().skip(1));
+                                let extra = path.len().saturating_sub(64);
+                                path.drain(..extra);
+                            } else {
+                                *path = way;
+                            }
                             o.x += dx;
                             o.y += dy;
                             cmds.push(SceneCmd::Replace { object: o });

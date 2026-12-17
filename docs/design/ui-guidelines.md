@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R37)
+## 6. Screens, tables and actions (R15 to R40)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -769,3 +769,38 @@ gear, the vehicles it can be stowed in.
 
 *Mistake:* each kind of item had its own location list, with a dropdown
 and a separate "New location / Add" line under it.
+
+### R38. Actions around a thing are named, and what is on can be taken back
+
+A ring of actions round a token shows each action's name next to its icon
+(the rules and costs stay in the tooltip). An action that sets a state
+shows the state ("Take aim +2", "Sprint +4 m") and a × that takes it
+back; a state with levels shows them as parts ("Cover · Partial · Good"),
+not a button that cycles. The ring grows until no pill lies on another
+token, and leaves out what a window lies over.
+
+*Mistakes:* the wheel had icons only; cover changed by cycling a button
+nobody knew cycled; a Take Aim made by mistake could not be undone.
+
+### R39. A turn leaves its record
+
+In a fight, what each token did this combat turn stays on the map until
+the turn ends: the way it moved, each shot (a red arrow while it is being
+rolled, then a faint line with ✕ for a hit or a ring for a miss) and where
+each blast landed with its reach. An attack reads as hostile: red, with
+its head at the target; one that cannot be made is muted and dashed, its
+reason in the tag.
+
+*Mistake:* moves and shots vanished at once, and a blast mark faded after
+30 seconds, so nobody could see how a turn went.
+
+### R40. A toggle looks like a toggle
+
+An on/off option in a bar is an outlined pill when off and a filled one
+with a check when on (`widgets::toggle_pill`), or an inbuilt switch (R22).
+Never plain text that changes colour. A button that does something is a
+button (`Look::Secondary`); ghost buttons are for minor actions beside a
+primary one.
+
+*Mistakes:* the aiming bar's Blind, Moving vehicle and Off hand read as
+labels; the chase actions in the rigger console read as text.

@@ -87,6 +87,8 @@ pub struct Ctx<'a> {
     /// The canvas's selection.
     pub selection: &'a [ObjectId],
     pub lang: &'a Language,
+    /// A canvas tool other than selecting is at work: no wheel.
+    pub picking: bool,
 }
 
 /// What the wheel shows.
@@ -384,7 +386,7 @@ impl CombatUi {
             return;
         };
         let Some(t) = tok(cx.scene, *id) else { return };
-        if !controls(cx.who, t.o) || cx.scene.kind != chummer_core::campaign::scene::SceneKind::Battle {
+        if cx.picking || !controls(cx.who, t.o) || cx.scene.kind != chummer_core::campaign::scene::SceneKind::Battle {
             return;
         }
         let Some(member) = t.member else { return };
@@ -396,36 +398,41 @@ impl CombatUi {
         let ws = theme::ws(ui);
         let lang = cx.lang;
         let c = cx.cam.to_screen(cx.view, t.at());
-        let r = cx.cam.len(t.o.w / 2.0).max(14.0) + 30.0;
         if !cx.view.expand(-10.0).contains(c) {
             return;
         }
-        // A faint ring the buttons sit on.
-        let p = ui.painter_at(cx.view);
-        p.circle_stroke(c, r, Stroke::new(14.0_f32, ws.ground.gamma_multiply(0.55)));
         let st = t.state.clone();
         let turn = cx.scene.turn;
+        let sprinted = st.sprint_turn == turn && turn > 0;
+        // Each action: its icon and name on a pill (the rules in its
+        // tooltip), its side (stances left, actions right), whether it is
+        // on now, a short state, and whether a × takes it back.
         struct B {
             glyph: &'static str,
+            label: String,
             tip: String,
             on: bool,
+            state: String,
+            undo: bool,
+            right: bool,
         }
+        let vehicle_name = st.aboard.and_then(|v| tok(cx.scene, v)).map(|v| v.name());
         let buttons = [
-            B { glyph: icons::CROSSHAIR, tip: lang.tr("Attack…"), on: self.wheel == Wheel::Weapons },
-            B { glyph: icons::CROSSHAIR_SIMPLE, tip: if st.aims > 0 { lang.tr_fmt("Take aim (aimed {0}×: +{0} dice)", &[&st.aims]) } else { lang.tr("Take aim: +1 die on the next shot (Simple Action)") }, on: st.aims > 0 },
-            B { glyph: icons::SHIELD, tip: lang.tr_fmt("Take cover: {0} (click to change)", &[&lang.tr(st.cover.label())]), on: st.cover != Cover::None },
-            B { glyph: if st.prone { icons::ARROW_LINE_UP } else { icons::ARROW_LINE_DOWN }, tip: if st.prone { lang.tr("Stand up (Simple Action)") } else { lang.tr("Drop prone (Free Action)") }, on: st.prone },
-            B { glyph: icons::SHIELD_CHECKERED, tip: lang.tr("Full defense: +Willpower to every defense this turn (−10 initiative)"), on: st.full_defense_turn == turn && turn > 0 },
-            B { glyph: icons::ARROWS_CLOCKWISE, tip: lang.tr("Reload the weapon in hand"), on: false },
-            B { glyph: icons::PERSON_SIMPLE_RUN, tip: if st.sprint_turn == turn && turn > 0 { lang.tr_fmt("Sprinted: +{0} m this turn", &[&st.sprint_metres]) } else { lang.tr("Sprint: Running + Strength, more metres this turn (Complex Action)") }, on: st.sprint_turn == turn && turn > 0 },
-            B { glyph: icons::CAR, tip: match st.aboard.and_then(|v| tok(cx.scene, v)) { Some(v) => lang.tr_fmt("Get out of {0}", &[&v.name()]), None => lang.tr("Get into the vehicle next to it") }, on: st.aboard.is_some() },
-            B { glyph: icons::ROBOT, tip: lang.tr("Rigger console: drones and vehicles"), on: self.console.open.as_ref().is_some_and(|(m, _)| m == member) },
-            B { glyph: icons::TRUCK, tip: lang.tr_fmt("Ram: drive into a token ({0} m this turn)", &[&format!("{:.0}", aim::speed_of(cx.scene, &t))]), on: false },
-            B { glyph: icons::LINK_BREAK, tip: lang.tr("Break free: Unarmed Combat + Strength against the grip (Complex Action)"), on: false },
-            B { glyph: icons::HAND_GRABBING, tip: lang.tr("Tighten the grip: another unarmed attack, +2 (superior position)"), on: false },
-            B { glyph: icons::HAND_FIST, tip: lang.tr("Squeeze: Strength in Stun damage, no attack roll"), on: false },
-            B { glyph: icons::HAND_PALM, tip: lang.tr("Let go"), on: false },
-            B { glyph: icons::ERASER, tip: lang.tr_fmt("Clear its marks: {0}", &[&st.marks.iter().map(|m| m.label.clone()).collect::<Vec<_>>().join(", ")]), on: false },
+            B { glyph: icons::CROSSHAIR, label: lang.tr("Attack…"), tip: lang.tr("Pick a weapon, then a target"), on: self.wheel == Wheel::Weapons, state: String::new(), undo: false, right: true },
+            B { glyph: icons::CROSSHAIR_SIMPLE, label: lang.tr("Take aim"), tip: lang.tr("+1 die on the next shot for each Take Aim in a row, up to half the Agility (Simple Action). × takes it back."), on: st.aims > 0, state: if st.aims > 0 { format!("+{}", st.aims) } else { String::new() }, undo: st.aims > 0, right: true },
+            B { glyph: icons::SHIELD, label: lang.tr("Cover"), tip: lang.tr("Partial cover: +2 to defense; good cover: +4 (SR5 p. 189). Click the one it has; click it again for none."), on: st.cover != Cover::None, state: String::new(), undo: false, right: true },
+            B { glyph: if st.prone { icons::ARROW_LINE_UP } else { icons::ARROW_LINE_DOWN }, label: if st.prone { lang.tr("Prone") } else { lang.tr("Drop prone") }, tip: if st.prone { lang.tr("Prone: click to stand up (Simple Action)") } else { lang.tr("Drop prone (Free Action)") }, on: st.prone, state: String::new(), undo: false, right: false },
+            B { glyph: icons::SHIELD_CHECKERED, label: lang.tr("Full defense"), tip: lang.tr("+Willpower to every defense this turn (−10 initiative). Click again to take it back."), on: st.full_defense_turn == turn && turn > 0, state: String::new(), undo: false, right: false },
+            B { glyph: icons::ARROWS_CLOCKWISE, label: lang.tr("Reload"), tip: lang.tr("Reload the weapon in hand"), on: false, state: String::new(), undo: false, right: true },
+            B { glyph: icons::PERSON_SIMPLE_RUN, label: lang.tr("Sprint"), tip: lang.tr("Running + Strength: more metres this turn (Complex Action). × takes it back."), on: sprinted, state: if sprinted { format!("+{} m", st.sprint_metres) } else { String::new() }, undo: sprinted, right: true },
+            B { glyph: icons::CAR, label: match &vehicle_name { Some(v) => lang.tr_fmt("Get out of {0}", &[v]), None => lang.tr("Get in") }, tip: match &vehicle_name { Some(v) => lang.tr_fmt("Get out of {0}", &[v]), None => lang.tr("Get into the vehicle next to it") }, on: st.aboard.is_some(), state: String::new(), undo: false, right: false },
+            B { glyph: icons::ROBOT, label: lang.tr("Rigger console"), tip: lang.tr("Its drones and vehicles"), on: self.console.open.as_ref().is_some_and(|(m, _)| m == member), state: String::new(), undo: false, right: false },
+            B { glyph: icons::TRUCK, label: lang.tr("Ram"), tip: lang.tr_fmt("Drive into a token ({0} m this turn)", &[&format!("{:.0}", aim::speed_of(cx.scene, &t))]), on: false, state: String::new(), undo: false, right: true },
+            B { glyph: icons::LINK_BREAK, label: lang.tr("Break free"), tip: lang.tr("Unarmed Combat + Strength against the grip (Complex Action)"), on: false, state: String::new(), undo: false, right: true },
+            B { glyph: icons::HAND_GRABBING, label: lang.tr("Tighten the grip"), tip: lang.tr("Another unarmed attack, +2 (superior position)"), on: false, state: String::new(), undo: false, right: true },
+            B { glyph: icons::HAND_FIST, label: lang.tr("Squeeze"), tip: lang.tr("Strength in Stun damage, no attack roll"), on: false, state: String::new(), undo: false, right: true },
+            B { glyph: icons::HAND_PALM, label: lang.tr("Let go"), tip: lang.tr("Release the grapple"), on: false, state: String::new(), undo: false, right: false },
+            B { glyph: icons::ERASER, label: lang.tr("Clear marks"), tip: lang.tr_fmt("Clear its marks: {0}", &[&st.marks.iter().map(|m| m.label.clone()).collect::<Vec<_>>().join(", ")]), on: false, state: String::new(), undo: false, right: false },
         ];
         let held = st.held_by(cx.scene, *id);
         let holding = st.holding.filter(|h| tok(cx.scene, *h).is_some_and(|v| v.state.held_by(cx.scene, *h).is_some_and(|(by, _)| by == *id)));
@@ -442,31 +449,191 @@ impl CombatUi {
             14 => !st.marks.is_empty(),
             _ => true,
         }).collect();
-        let n = shown.len();
-        // The buttons go round the token but step aside from its
-        // neighbours, so a click on one still picks it.
-        let others: Vec<(Pos2, f32)> = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|u| u.o.id != *id).map(|u| (cx.cam.to_screen(cx.view, u.at()), cx.cam.len(u.o.w / 2.0).max(8.0) + 16.0)).collect();
-        let slots: Vec<Pos2> = {
-            let even: Vec<Pos2> = (0..n).map(|k| c + Vec2::angled(-std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / n as f32) * r).collect();
-            let m = (n * 3).max(24);
-            let free: Vec<Pos2> = (0..m).map(|k| c + Vec2::angled(-std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / m as f32) * r).filter(|p| !others.iter().any(|(o, rr)| o.distance(*p) < *rr)).collect();
-            if free.len() == m || free.len() < n { even } else { (0..n).map(|i| free[i * free.len() / n]).collect() }
+        // The weapons, under Attack… while it is open (right side).
+        let weapons: Vec<&Element> = if self.wheel == Wheel::Weapons { weapons_of(ch, t.vehicle).into_iter().take(9).collect() } else { Vec::new() };
+        let right: Vec<usize> = shown.iter().copied().filter(|k| buttons[*k].right).collect();
+        let left: Vec<usize> = shown.iter().copied().filter(|k| !buttons[*k].right).collect();
+        // Two columns of pills that start on a ring round the token: the
+        // ring as large as the taller column needs.
+        const ROW: f32 = 30.0;
+        let tr = cx.cam.len(t.o.w / 2.0).max(14.0);
+        let rows_r = right.len() + weapons.len();
+        let tall = rows_r.max(left.len()) as f32;
+        let base = (tr + 40.0).max((tall - 1.0) * ROW / 2.0 + 18.0);
+        // Wider until no pill lies on another token (a click there picks
+        // the token, not the pill).
+        let others: Vec<(Pos2, f32)> = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|u| u.o.id != *id).map(|u| (cx.cam.to_screen(cx.view, u.at()), cx.cam.len(u.o.w / 2.0).max(6.0))).collect();
+        let pill_w = |label: &str, state: &str, undo: bool| -> f32 {
+            let tw = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.5), ws.text).size().x;
+            let sw = if state.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(state.to_owned(), egui::FontId::monospace(11.5), ws.accent).size().x + 8.0 };
+            28.0 + tw + sw + if undo { 22.0 } else { 0.0 } + 12.0
+        };
+        let widths_r: Vec<f32> = right.iter().map(|k| pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo) + if *k == 2 { 2.0 * 66.0 + 4.0 } else { 0.0 }).chain(weapons.iter().map(|w| pill_w(&w.get("name"), "000P SA · 00", false) + 14.0)).collect();
+        let widths_l: Vec<f32> = left.iter().map(|k| pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo)).collect();
+        let covers = |r: f32| -> bool {
+            let mut any = false;
+            for (side, ws_, n) in [(true, &widths_r, rows_r), (false, &widths_l, left.len())] {
+                for (k, w) in ws_.iter().enumerate() {
+                    let dy = (k as f32 - (n as f32 - 1.0) / 2.0) * ROW;
+                    let dx = (r * r - dy * dy).max(0.0).sqrt();
+                    let x0 = if side { c.x + dx - 13.0 } else { c.x - dx + 13.0 - w };
+                    let rect = Rect::from_min_size(Pos2::new(x0, c.y + dy - 13.0), Vec2::new(*w, 26.0));
+                    any |= others.iter().any(|(o, orad)| rect.expand(*orad * 0.5).contains(*o));
+                }
+            }
+            any
+        };
+        let mut r = base;
+        while covers(r) && r < base + 160.0 {
+            r += 12.0;
+        }
+        let p = ui.painter_at(cx.view);
+        p.circle_stroke(c, r, Stroke::new(1.0_f32, ws.control.gamma_multiply(0.6)));
+        // An open rigger console in the map's window: pills it would lie
+        // under are left out (they draw over windows).
+        let blocked: Option<Rect> = self.console.open.as_ref().and_then(|(m, _)| ui.ctx().memory(|mem| mem.area_rect(egui::Id::new(("rigger console window", m)))));
+        let at_ring = |k: usize, n: usize, right: bool| -> Pos2 {
+            let dy = (k as f32 - (n as f32 - 1.0) / 2.0) * ROW;
+            let dx = (r * r - dy * dy).max(0.0).sqrt();
+            Pos2::new(if right { c.x + dx } else { c.x - dx }, c.y + dy)
+        };
+        // A pill: the icon in a disc on the ring, its name outward, a
+        // state after it, and a × to take it back. Returns (clicked, ×).
+        let pill = |ui: &egui::Ui, key: egui::Id, at: Pos2, right: bool, glyph: &str, label: &str, state: &str, on: bool, undo: bool, tip: &str, accent: Color32| -> (bool, bool, bool) {
+            let font = egui::FontId::proportional(12.5);
+            let text_w = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), ws.text).size().x;
+            let state_w = if state.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(state.to_owned(), egui::FontId::monospace(11.5), ws.accent).size().x + 8.0 };
+            let undo_w = if undo { 22.0 } else { 0.0 };
+            let w = 28.0 + text_w + state_w + undo_w + 12.0;
+            let h = 26.0;
+            // The disc's centre sits on the ring; the pill runs outward.
+            let rect = if right { Rect::from_min_size(Pos2::new(at.x - h / 2.0, at.y - h / 2.0), Vec2::new(w, h)) } else { Rect::from_min_size(Pos2::new(at.x + h / 2.0 - w, at.y - h / 2.0), Vec2::new(w, h)) };
+            let mut hit = (false, false);
+            if blocked.is_some_and(|b| b.intersects(rect)) {
+                return (false, false, false);
+            }
+            egui::Area::new(key).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+                let (rect, resp) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
+                let undo_rect = if undo { Some(if right { Rect::from_min_size(Pos2::new(rect.right() - undo_w - 2.0, rect.top() + 2.0), Vec2::new(undo_w, h - 4.0)) } else { Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Vec2::new(undo_w, h - 4.0)) }) } else { None };
+                let undo_resp = undo_rect.map(|u| ui.interact(u, key.with("undo"), egui::Sense::click()));
+                let over_undo = undo_resp.as_ref().is_some_and(|u| u.hovered());
+                let hov = resp.hovered() && !over_undo;
+                let p = ui.painter();
+                let fill = if on { ws.selection } else if hov { ws.hover } else { ws.raised };
+                p.rect(rect, egui::CornerRadius::same(13), fill, Stroke::new(1.0_f32, if on { ws.primary } else { ws.control }), egui::StrokeKind::Inside);
+                let disc = if right { Pos2::new(rect.left() + h / 2.0, rect.center().y) } else { Pos2::new(rect.right() - h / 2.0, rect.center().y) };
+                p.circle(disc, h / 2.0 - 2.0, if on { ws.primary.gamma_multiply(0.25) } else { ws.well }, Stroke::NONE);
+                icons::paint(p, Rect::from_center_size(disc, Vec2::splat(16.0)), glyph, 14.0, if on { ws.accent } else { accent });
+                let text_x = if right { rect.left() + h + 4.0 } else { rect.left() + 8.0 + undo_w };
+                p.text(Pos2::new(text_x, rect.center().y), egui::Align2::LEFT_CENTER, label, font.clone(), if on || hov { ws.text } else { ws.text.gamma_multiply(0.85) });
+                if !state.is_empty() {
+                    p.text(Pos2::new(text_x + text_w + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, state, egui::FontId::monospace(11.5), ws.accent);
+                }
+                if let (Some(u), Some(ur)) = (undo_rect, undo_resp.as_ref()) {
+                    if ur.hovered() {
+                        p.circle_filled(u.center(), 9.0, ws.hover);
+                    }
+                    icons::paint(p, u, icons::X, 11.0, if ur.hovered() { ws.text } else { ws.muted });
+                }
+                if let Some(ur) = undo_resp {
+                    if ur.on_hover_text(cx.lang.tr("Take it back")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        hit.1 = true;
+                    }
+                }
+                if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !over_undo {
+                    hit.0 = true;
+                }
+            });
+            (hit.0, hit.1, true)
         };
         let mut clicked = None;
-        for (slot, &k) in shown.iter().enumerate() {
-            let b = &buttons[k];
-            let at = slots[slot];
-            let resp = egui::Area::new(egui::Id::new(("combat_wheel", k))).order(egui::Order::Foreground).fixed_pos(at - Vec2::splat(15.0)).show(ui.ctx(), |ui| {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
-                let hov = resp.hovered();
-                let fill = if b.on { ws.selection } else if hov { ws.hover } else { ws.raised };
-                ui.painter().circle(rect.center(), 14.0, fill, Stroke::new(1.0_f32, if b.on { ws.primary } else { ws.control }));
-                icons::paint(ui.painter(), rect, b.glyph, 15.0, if b.on { ws.accent } else if hov { ws.text } else { ws.muted });
-                resp.on_hover_text(&b.tip).on_hover_cursor(egui::CursorIcon::PointingHand)
-            });
-            if resp.inner.clicked() {
-                clicked = Some(k);
+        let mut undone = None;
+        let mut cover_to: Option<Cover> = None;
+        for (side, list, rows) in [(true, &right, rows_r), (false, &left, left.len())] {
+            for (slot, &k) in list.iter().enumerate() {
+                let b = &buttons[k];
+                let at = at_ring(slot, rows, side);
+                if k == 2 {
+                    // Cover: its two levels as parts of the pill.
+                    let (_, _, shown) = pill(ui, egui::Id::new(("combat_wheel", k)), at, side, b.glyph, &b.label, "", b.on, false, &b.tip, ws.muted);
+                    if !shown {
+                        continue;
+                    }
+                    let seg_w = 64.0;
+                    for (j, (lvl, name)) in [(Cover::Partial, lang.tr("Partial")), (Cover::Good, lang.tr("Good"))].into_iter().enumerate() {
+                        let label_w = ui.painter().layout_no_wrap(b.label.clone(), egui::FontId::proportional(12.5), ws.text).size().x;
+                        let pill_w = 28.0 + label_w + 12.0;
+                        let x = if side { at.x - 13.0 + pill_w + 4.0 + j as f32 * (seg_w + 2.0) } else { at.x + 13.0 - pill_w - 4.0 - (j as f32 + 1.0) * (seg_w + 2.0) + 2.0 };
+                        let seg = Rect::from_min_size(Pos2::new(x, at.y - 12.0), Vec2::new(seg_w, 24.0));
+                        if blocked.is_some_and(|bl| bl.intersects(seg)) {
+                            continue;
+                        }
+                        let on = st.cover == lvl;
+                        let resp = egui::Area::new(egui::Id::new(("combat_cover", j))).order(egui::Order::Foreground).fixed_pos(seg.min).show(ui.ctx(), |ui| {
+                            let (rect, resp) = ui.allocate_exact_size(seg.size(), egui::Sense::click());
+                            let hov = resp.hovered();
+                            ui.painter().rect(rect, egui::CornerRadius::same(12), if on { ws.selection } else if hov { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if on { ws.primary } else { ws.control }), egui::StrokeKind::Inside);
+                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &name, egui::FontId::proportional(12.0), if on { ws.accent } else { ws.text });
+                            resp.on_hover_text(if on { lang.tr("Click again for no cover") } else { lang.tr_fmt("Take {0}", &[&lang.tr(lvl.label())]) }).on_hover_cursor(egui::CursorIcon::PointingHand)
+                        });
+                        if resp.inner.clicked() {
+                            cover_to = Some(if on { Cover::None } else { lvl });
+                        }
+                    }
+                    continue;
+                }
+                let (hit, x, _) = pill(ui, egui::Id::new(("combat_wheel", k)), at, side, b.glyph, &b.label, &b.state, b.on, b.undo, &b.tip, ws.muted);
+                if hit {
+                    clicked = Some(k);
+                }
+                if x {
+                    undone = Some(k);
+                }
             }
+        }
+        // The weapons, under Attack…: one picked aims it.
+        let mut pick_weapon: Option<(String, AimKind)> = None;
+        if !weapons.is_empty() {
+            let sheet = cx.sheets.sheet(member).map(|(_, s)| s);
+            for (j, w) in weapons.iter().enumerate() {
+                let at = at_ring(right.len() + j, rows_r, true) + Vec2::new(14.0, 0.0);
+                let melee = plan::is_melee(w);
+                let (label, state) = match sheet {
+                    Some(sh) => {
+                        let wst = chummer_core::items::weapon::stats(ch, sh, w);
+                        let ammo = if chummer_core::play::ammo::uses_ammo(w) { format!(" \u{b7} {}", chummer_core::play::ammo::remaining(w)) } else { String::new() };
+                        (w.get("name"), format!("{}{}{}", wst.damage, if melee { String::new() } else { format!(" {}", w.get("mode")) }, ammo))
+                    }
+                    None => (w.get("name"), String::new()),
+                };
+                let (hit, _, _) = pill(ui, egui::Id::new(("combat_fan", j)), at, true, if melee { icons::SWORD } else { icons::CROSSHAIR }, &label, &state, false, false, &lang.tr("Aim with it, then click a target"), ws.physical);
+                if hit {
+                    let dmg = sheet.map(|sh| chummer_core::items::weapon::stats(ch, sh, w).damage).unwrap_or_default();
+                    let kind = match aim::blast_of(ch, w, &dmg) {
+                        Some(b) => AimKind::Throw(b),
+                        None => AimKind::Weapon,
+                    };
+                    pick_weapon = Some((w.get("guid"), kind));
+                }
+            }
+        }
+        if let Some((guid, kind)) = pick_weapon {
+            self.aim = Some(Aim::new(*id, guid, kind));
+            self.wheel = Wheel::Actions;
+        }
+        if let Some(cv) = cover_to {
+            out.cmds.extend(set_state(cx.scene, *id, |s| {
+                s.cover = cv;
+                s.other_action();
+            }));
+        }
+        match undone {
+            Some(1) => out.cmds.extend(set_state(cx.scene, *id, |s| s.aims = 0)),
+            Some(6) => out.cmds.extend(set_state(cx.scene, *id, |s| {
+                s.sprint_turn = 0;
+                s.sprint_metres = 0;
+            })),
+            _ => {}
         }
         let cmd = |f: &dyn Fn(&mut TokenState)| set_state(cx.scene, *id, |s| f(s));
         match clicked {
@@ -474,14 +641,6 @@ impl CombatUi {
             Some(1) => out.cmds.extend(cmd(&|s| {
                 s.aims = (s.aims + 1).min(6);
                 s.acted();
-            })),
-            Some(2) => out.cmds.extend(cmd(&|s| {
-                s.cover = match s.cover {
-                    Cover::None => Cover::Partial,
-                    Cover::Partial => Cover::Good,
-                    Cover::Good => Cover::None,
-                };
-                s.other_action();
             })),
             Some(3) => out.cmds.extend(cmd(&|s| {
                 s.prone = !s.prone;
@@ -579,51 +738,6 @@ impl CombatUi {
             Some(13) => out.cmds.extend(cmd(&|s| s.holding = None)),
             Some(14) => out.cmds.extend(cmd(&|s| s.marks.clear())),
             _ => {}
-        }
-        if self.wheel == Wheel::Weapons {
-            self.weapon_fan(ui, cx, &t, ch, c, r, member);
-        }
-    }
-
-    /// The weapons as a fan of pills right of the wheel: one picked aims it.
-    #[allow(clippy::too_many_arguments)]
-    fn weapon_fan(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>, t: &Tok<'_>, ch: &Character, c: Pos2, r: f32, member: &str) {
-        let ws = theme::ws(ui);
-        let Some((_, sheet)) = cx.sheets.sheet(member) else { return };
-        let list = weapons_of(ch, t.vehicle);
-        if list.is_empty() {
-            return;
-        }
-        let n = list.len().min(9);
-        let spread = (n as f32 - 1.0) * 30.0;
-        for (k, w) in list.into_iter().take(9).enumerate() {
-            let y = c.y - spread / 2.0 + k as f32 * 30.0;
-            let at = Pos2::new(c.x + r + 26.0, y - 12.0);
-            let st = chummer_core::items::weapon::stats(ch, sheet, w);
-            let melee = plan::is_melee(w);
-            let left = chummer_core::play::ammo::remaining(w);
-            let ammo = if chummer_core::play::ammo::uses_ammo(w) { format!(" \u{b7} {left}") } else { String::new() };
-            let text = format!("{}  {} {}{}", w.get("name"), st.damage, if melee { String::new() } else { w.get("mode") }, ammo);
-            let guid = w.get("guid");
-            let resp = egui::Area::new(egui::Id::new(("combat_fan", k))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-                let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(12.5), ws.text);
-                let size = galley.size() + Vec2::new(34.0, 10.0);
-                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                let hov = resp.hovered();
-                ui.painter().rect(rect, egui::CornerRadius::same(12), if hov { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if hov { ws.primary } else { ws.control }), egui::StrokeKind::Inside);
-                icons::paint(ui.painter(), Rect::from_min_size(rect.min + Vec2::new(6.0, 0.0), Vec2::new(18.0, rect.height())), if melee { icons::SWORD } else { icons::CROSSHAIR }, 13.0, ws.accent);
-                ui.painter().galley(rect.min + Vec2::new(26.0, 5.0), galley, ws.text);
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-            });
-            if resp.inner.clicked() {
-                // A grenade or rocket is aimed at a spot (its blast).
-                let kind = match chummer_core::campaign::scene::Blast::parse(&w.get("name"), &st.damage) {
-                    Some(b) => AimKind::Throw(b),
-                    None => AimKind::Weapon,
-                };
-                self.aim = Some(Aim::new(t.o.id, guid, kind));
-                self.wheel = Wheel::Actions;
-            }
         }
     }
 

@@ -405,7 +405,7 @@ impl GmScreen {
                 let st = &self.battle;
                 let (sel, cam, view) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view);
                 let sheets = GmSheets { live: &self.live, views: env.views };
-                let cx = crate::combat::Ctx { scene: &scene, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang };
+                let cx = crate::combat::Ctx { scene: &scene, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang, picking: st.canvas.picking() };
                 let mut co = self.combat.overlay(ui, &cx);
                 let tray = self.combat.tray(ui, &cx);
                 co.cmds.extend(tray.cmds);

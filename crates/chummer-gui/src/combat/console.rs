@@ -287,7 +287,7 @@ fn chase_row(this: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, me: ObjectId,
             for a in acts {
                 let close = !a.close() || leg.range == 0;
                 let tip = if close { lang.tr("A Complex Action: the driver rolls Vehicle skill + Reaction") } else { lang.tr("Only at short range") };
-                if ui.add_enabled_ui(close && leg.range < 4, |ui| widgets::button(ui, None, &lang.tr(a.label()), widgets::Look::Ghost, 22.0)).inner.on_hover_text(tip).clicked() {
+                if ui.add_enabled_ui(close && leg.range < 4, |ui| widgets::button(ui, None, &lang.tr(a.label()), widgets::Look::Secondary, 22.0)).inner.on_hover_text(tip).clicked() {
                     let Some(m) = tok(cx.scene, me) else { return };
                     let aim = Aim::new(me, String::new(), super::AimKind::Weapon);
                     let mut e = this.begin(cx, &m, &o, None, &chummer_core::combat::plan::AttackPlan { weapon_name: lang.tr(a.label()), ..Default::default() }, &aim);

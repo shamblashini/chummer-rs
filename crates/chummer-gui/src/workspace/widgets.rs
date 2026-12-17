@@ -1956,3 +1956,22 @@ pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickO
     ui.data_mut(|d| d.insert_temp(id, st));
     out
 }
+
+/// An on/off option in a bar of controls: a pill with its name, outlined
+/// when off, filled with a check when on (R9, R20: it looks like what it
+/// does). Returns its response; the caller flips the value on a click.
+pub fn toggle_pill(ui: &mut Ui, on: bool, label: &str) -> Response {
+    let ws = theme::ws(ui);
+    let font = FontId::proportional(12.0);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let icon_w = if on { 16.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 20.0 + icon_w, 24.0), Sense::click());
+    let hov = resp.hovered();
+    let (fill, stroke, ink) = if on { (ws.selection, ws.primary, ws.accent) } else if hov { (ws.hover, ws.control, ws.text) } else { (Color32::TRANSPARENT, ws.control, ws.text) };
+    ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    if on {
+        icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 7.0), Vec2::splat(14.0)), icons::CHECK, 12.0, ws.accent);
+    }
+    ui.painter().galley(egui::pos2(rect.left() + 10.0 + icon_w, rect.center().y - g.size().y / 2.0), g, ink);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}

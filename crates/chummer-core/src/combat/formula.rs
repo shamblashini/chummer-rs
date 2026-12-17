@@ -134,7 +134,12 @@ impl Formula {
                 t.on = false;
             }
         }
-        self.terms.extend(old.terms.iter().filter(|t| t.source == Source::Custom).cloned());
+        // The old custom terms, in place of fresh ones of the same name (a
+        // party with no sheet starts from a custom "Defense dice" term:
+        // kept once, with the value set by hand).
+        let customs: Vec<Term> = old.terms.iter().filter(|t| t.source == Source::Custom).cloned().collect();
+        self.terms.retain(|t| !(t.source == Source::Custom && customs.iter().any(|o| o.label == t.label)));
+        self.terms.extend(customs);
         self
     }
 
@@ -148,6 +153,18 @@ impl Formula {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_custom_term_is_kept_once() {
+        // A party with no sheet: its pool is one custom term, every frame.
+        let fresh = || Formula::new().with(Term::custom("Defense dice", 6));
+        let mut f = fresh();
+        for _ in 0..5 {
+            f = fresh().keep_edits(&f);
+        }
+        assert_eq!(f.terms.len(), 1);
+        assert_eq!(f.total(), 6);
+    }
 
     #[test]
     fn edits_survive_a_new_reckoning() {

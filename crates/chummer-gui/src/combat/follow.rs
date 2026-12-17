@@ -258,7 +258,8 @@ impl CombatUi {
         out.cmds.push(SceneCmd::PutExchange(Box::new(e)));
     }
 
-    /// The zones on, the blasts that just landed, and the marks on tokens.
+    /// The zones on, the combat turn's record (moves, shots, blasts) and
+    /// the marks on tokens.
     pub(super) fn draw_follow(&self, ui: &egui::Ui, cx: &Ctx<'_>) {
         let ws = theme::ws(ui);
         let p = ui.painter_at(cx.view);
@@ -273,12 +274,84 @@ impl CombatUi {
             p.text(mid, egui::Align2::CENTER_CENTER, cx.lang.tr_fmt("Suppressed \u{2212}{0}", &[&z.hits]), font.clone(), ws.warning);
         }
         let now = chummer_core::campaign::now_ms();
-        for e in cx.scene.combat.iter().filter(|e| e.attack.kind == AttackKind::Throw && e.stage == Stage::Done && now - rolled_at(e) < 30_000) {
+        // The combat turn's record: in a fight, what happened this turn
+        // stays until the turn ends (each token's action plan: where it
+        // went, what it shot, what landed); out of one, it fades in 30 s.
+        let turn = cx.scene.turn;
+        let fade_of = |e: &Exchange| -> f32 {
+            if turn > 0 {
+                if e.round == turn { 1.0 } else { 0.0 }
+            } else {
+                1.0 - ((now - rolled_at(e)) as f32 / 30_000.0).clamp(0.0, 1.0)
+            }
+        };
+        // Moves: the way each token went this turn.
+        if turn > 0 {
+            for o in &cx.scene.objects {
+                let chummer_core::campaign::scene::Kind::Token { path, moved_turn, .. } = &o.kind else { continue };
+                if *moved_turn != turn || path.len() < 2 {
+                    continue;
+                }
+                let pts: Vec<Pos2> = path.iter().map(|q| cx.cam.to_screen(cx.view, *q)).collect();
+                let ink = ws.text.gamma_multiply(0.45);
+                p.add(egui::Shape::dashed_line(&pts, Stroke::new(1.5_f32, ink), 5.0, 4.0));
+                p.circle_stroke(pts[0], 4.0, Stroke::new(1.5_f32, ink));
+                for q in &pts[1..pts.len() - 1] {
+                    p.circle_filled(*q, 2.5, ink);
+                }
+            }
+        }
+        // Shots: in progress, a bold red arrow from the shooter; done, a
+        // faint line with what came of it at the target.
+        for e in &cx.scene.combat {
+            if matches!(e.attack.kind, AttackKind::Throw | AttackKind::Suppress) && e.attacker.token == e.target.token {
+                continue;
+            }
+            let fade = if e.stage.open() { 1.0 } else { fade_of(e) };
+            if fade <= 0.0 {
+                continue;
+            }
+            let (Some(a), Some(t)) = (cx.scene.get(e.attacker.token), cx.scene.get(e.target.token)) else { continue };
+            let from = cx.cam.to_screen(cx.view, e.attack.origin.unwrap_or([a.x, a.y]));
+            let to = cx.cam.to_screen(cx.view, [t.x, t.y]);
+            let tr = cx.cam.len(t.w / 2.0).max(8.0);
+            let dir = (to - from).normalized();
+            let tip = to - dir * (tr + 3.0);
+            if e.stage.open() {
+                let pulse = (((now as f64) / 1000.0 * 3.0).sin() * 0.5 + 0.5) as f32;
+                let ink = ws.physical.gamma_multiply(0.7 + 0.3 * pulse);
+                p.line_segment([from, tip], Stroke::new(2.5_f32, ink));
+                arrow_head(&p, tip, dir, 10.0, ink);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            } else {
+                let ink = ws.physical.gamma_multiply(0.45 * fade);
+                p.add(egui::Shape::dashed_line(&[from, tip], Stroke::new(1.5_f32, ink), 6.0, 4.0));
+                let hit = e.applied.as_ref().is_some_and(|x| x.boxes > 0) || e.hit();
+                let m = tip - dir * 2.0;
+                if hit {
+                    let d = 5.0;
+                    let k = ws.physical.gamma_multiply(fade);
+                    p.line_segment([m + Vec2::new(-d, -d), m + Vec2::new(d, d)], Stroke::new(2.0_f32, k));
+                    p.line_segment([m + Vec2::new(-d, d), m + Vec2::new(d, -d)], Stroke::new(2.0_f32, k));
+                } else {
+                    p.circle_stroke(m, 4.5, Stroke::new(1.5_f32, ws.muted.gamma_multiply(fade)));
+                    p.text(m + Vec2::new(0.0, -8.0), egui::Align2::CENTER_BOTTOM, cx.lang.tr("miss"), egui::FontId::proportional(10.5), ws.muted.gamma_multiply(fade));
+                }
+            }
+        }
+        // Blasts: where each landed, and how far it reaches.
+        for e in cx.scene.combat.iter().filter(|e| e.attack.kind == AttackKind::Throw && e.stage == Stage::Done) {
             let (Some(at), Some(b)) = (e.attack.at, &e.attack.blast) else { continue };
+            let fade = fade_of(e);
+            if fade <= 0.0 {
+                continue;
+            }
             let c = cx.cam.to_screen(cx.view, at);
-            let fade = 1.0 - ((now - rolled_at(e)) as f32 / 30_000.0).clamp(0.0, 1.0);
-            p.circle(c, cx.cam.len(b.reach()), ws.error.gamma_multiply(0.10 * fade), Stroke::new(1.5_f32, ws.error.gamma_multiply(0.8 * fade)));
-            p.text(c, egui::Align2::CENTER_CENTER, &b.name, font.clone(), ws.error.gamma_multiply(fade));
+            p.circle(c, cx.cam.len(b.reach()), ws.physical.gamma_multiply(0.10 * fade), Stroke::new(1.5_f32, ws.physical.gamma_multiply(0.8 * fade)));
+            if let Some(o) = e.attack.origin {
+                p.add(egui::Shape::dashed_line(&[cx.cam.to_screen(cx.view, o), c], Stroke::new(1.0_f32, ws.physical.gamma_multiply(0.4 * fade)), 6.0, 4.0));
+            }
+            p.text(c, egui::Align2::CENTER_CENTER, &b.name, font.clone(), ws.physical.gamma_multiply(fade));
         }
         for t in cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)) {
             let mut words: Vec<String> = t.state.marks.iter().filter(|m| m.live(cx.scene.turn)).map(|m| if m.dice != 0 { format!("{} {}", m.label, m.dice) } else { m.label.clone() }).collect();
@@ -296,6 +369,13 @@ impl CombatUi {
             p.galley(r.min + Vec2::new(4.0, 1.0), g, ws.warning);
         }
     }
+}
+
+/// An arrowhead at `tip` pointing along `dir`.
+pub(super) fn arrow_head(p: &egui::Painter, tip: Pos2, dir: Vec2, size: f32, color: egui::Color32) {
+    let back = tip - dir * size;
+    let side = Vec2::new(-dir.y, dir.x) * size * 0.5;
+    p.add(egui::Shape::convex_polygon(vec![tip, back + side, back - side], color, Stroke::NONE));
 }
 
 /// When an exchange's attack was rolled (else when it began).

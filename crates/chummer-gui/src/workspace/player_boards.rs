@@ -120,7 +120,7 @@ impl App {
             if scene.kind == chummer_core::campaign::scene::SceneKind::Battle {
                 let sheets = PlayerSheets { views: &self.views };
                 let (sel, cam, view) = (b.canvas.selection.clone(), b.canvas.cam, b.canvas.view);
-                let cx = crate::combat::Ctx { scene: &scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang };
+                let cx = crate::combat::Ctx { scene: &scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang, picking: b.canvas.picking() };
                 let mut co = b.combat.overlay(ui, &cx);
                 let tray = b.combat.tray(ui, &cx);
                 co.cmds.extend(tray.cmds);

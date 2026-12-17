@@ -823,7 +823,9 @@ fn gm_battle_drawing_tools() {
     h.click_at(cam.to_screen(view, [tok.x, tok.y]));
     h.frames(2);
     let run = crate::workspace::icons::PERSON_SIMPLE_RUN;
-    h.click_where("Movement", |t| t == run);
+    // The toolbar's (the topmost; the wheel's Sprint pill has it too).
+    let at = h.texts.iter().filter(|(t, _)| t == run).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Movement");
+    h.click_at(at.center());
     h.frames(2);
     assert!(h.find_where(|t| t.starts_with("WALK ")).is_some() && h.find_where(|t| t.starts_with("RUN ")).is_some(), "{:?}", h.on_screen());
     h.set_kind(ThemeKind::Light);
@@ -1162,7 +1164,9 @@ fn battle_map_encounter_and_turn_movement() {
     h.click_at(cam.to_screen(view, [moved.x, moved.y]));
     h.frames(2);
     let run = crate::workspace::icons::PERSON_SIMPLE_RUN;
-    h.click_where("Movement", |t| t == run);
+    // The toolbar's (the topmost; the wheel's Sprint pill has it too).
+    let at = h.texts.iter().filter(|(t, _)| t == run).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Movement");
+    h.click_at(at.center());
     h.frames(2);
     let left = format!("RUN {} LEFT", crate::canvas::tactical::metres(walk * 2.0 - went));
     assert!(h.find_text(&left).is_some(), "{left}: {:?}", h.on_screen());
@@ -1279,10 +1283,10 @@ fn battle_combat_exchange_and_rigger_console() {
     let drone = battle(&h).objects.iter().find(|o| matches!(&o.kind, Kind::Token { vehicle: Some(_), .. })).cloned();
     assert!(drone.is_some(), "the drone is on the map");
     h.shot("dark-battle-rigger-console");
-    // Closed again from the wheel.
-    h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
-    h.frames(3);
-    h.click_where("the wheel's rigger console", |t| t == robot);
+    // Closed with its window's × (the wheel's pills under the window are
+    // left out).
+    let win = h.ctx.memory(|m| m.area_rect(egui::Id::new(("rigger console window", members[0].0.to_string())))).expect("the console's window");
+    h.click_at(egui::pos2(win.right() - 18.0, win.top() + 20.0));
     h.frames(3);
     // A grenade and an assault rifle.
     {
@@ -1557,4 +1561,94 @@ fn battle_combat_exchange_and_rigger_console() {
     let c = battle(&h).combat.iter().find(|e| e.id == c.id).cloned().unwrap();
     assert!(c.attack_roll.roll.is_some(), "rolled: {:?}", h.on_screen());
     assert!(c.gm_done, "the GM's app applied it");
+}
+
+/// The combat turn's record: a token moved twice (its whole way shows),
+/// then shot at another across the map: a red arrow while the exchange
+/// goes on, a faint line and its result once done.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_battle_turn_record() {
+    use chummer_core::campaign::scene::Kind;
+    use chummer_core::combat::Stage;
+    use chummer_core::command::{Command, RecordRef};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 950.0);
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        let d = gm.member_doc_mut(views, members[0].0).unwrap();
+        let p = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
+        d.apply(Command::AddItem { tag: "weapon".into(), record: RecordRef { id: String::new(), name: "Ares Predator V".into() }, purchase: p.clone() }).unwrap();
+        d.apply(Command::AddItem { tag: "gear".into(), record: RecordRef { id: String::new(), name: "Ammo: Regular Ammo".into() }, purchase: chummer_core::items::Purchase { qty: 50.0, answer: Some("Heavy Pistols".into()), ..p.clone() } }).unwrap();
+        let gun = d.ch().items("weapons", "weapon").into_iter().find(|w| w.get("name") == "Ares Predator V").unwrap().get("guid");
+        let ammo = chummer_core::play::ammo::reloadable(d.ch(), None, &gun).into_iter().next().map(|(g, _, _)| g);
+        d.apply(Command::Reload { weapon: gun, ammo, count: 15 }).unwrap();
+    }
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
+    h.frames(2);
+    place_member(&mut h, &members[0].1.clone());
+    place(&mut h, &members[1].1.clone());
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    h.click_at(view.center() + Vec2::new(300.0, -120.0));
+    h.frames(3);
+    h.key(Key::Escape, Modifiers::NONE);
+    // A fight on: turn 1 (the map follows its encounter's round).
+    for e in h.app.gm.as_mut().unwrap().campaign.encounters.iter_mut() {
+        e.round = 1;
+        e.pass = 1;
+    }
+    h.frames(2);
+    assert_eq!(battle(&h).turn, 1);
+    h.frames(2);
+    let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+    let toks: Vec<_> = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })).cloned().collect();
+    // Two moves: down, then right.
+    let a = cam.to_screen(view, [toks[0].x, toks[0].y]);
+    drag(&mut h, a, a + Vec2::new(0.0, 80.0));
+    h.frames(2);
+    drag(&mut h, a + Vec2::new(0.0, 80.0), a + Vec2::new(-120.0, 120.0));
+    h.frames(2);
+    let me = battle(&h).objects.iter().find(|o| o.id == toks[0].id).cloned().unwrap();
+    assert!(matches!(&me.kind, Kind::Token { path, .. } if path.len() >= 3), "the turn's way: {:?}", me.kind);
+    // Shoot the other one with the pistol.
+    h.click_at(cam.to_screen(view, [me.x, me.y]));
+    h.frames(3);
+    h.shot("dark-battle-wheel-pills");
+    h.click_text("Attack…");
+    h.frames(2);
+    h.click_where("the pistol", |t| t == "Ares Predator V");
+    h.frames(2);
+    let tc = cam.to_screen(view, [toks[1].x, toks[1].y]);
+    h.frame(vec![egui::Event::PointerMoved(tc)]);
+    h.frames(2);
+    h.shot("dark-battle-aim-hostile");
+    h.click_at(tc);
+    h.frames(3);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    h.shot("dark-battle-shot-in-progress");
+    for _ in 0..4 {
+        let Some(e) = battle(&h).combat.first().cloned() else { break };
+        if e.stage == Stage::Done {
+            break;
+        }
+        let button = match e.stage {
+            Stage::Attack => "Attack",
+            Stage::Defense => "Defend",
+            _ => "Resist",
+        };
+        h.click_where(button, |t| t == button);
+        h.frames(3);
+    }
+    h.frames(3);
+    h.shot("dark-battle-turn-record");
 }

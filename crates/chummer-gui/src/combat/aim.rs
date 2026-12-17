@@ -309,7 +309,7 @@ impl CombatUi {
                     }
                     ui.separator();
                     let toggle = |ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str| {
-                        if ui.add(egui::Button::selectable(*on, RichText::new(label).size(12.0))).on_hover_text(tip).clicked() {
+                        if widgets::toggle_pill(ui, *on, label).on_hover_text(tip).clicked() {
                             *on = !*on;
                         }
                     };
@@ -318,7 +318,7 @@ impl CombatUi {
                         toggle(ui, &mut aim.melee.superior_position, &lang.tr("Superior position"), &lang.tr("+2 dice: behind, above, on stable footing"));
                         toggle(ui, &mut aim.melee.friends_in_melee, &lang.tr("Friends in melee"), &lang.tr("+1 die: allies fight it too"));
                     } else {
-                        if ui.add(egui::Button::selectable(aim.opts.blind, RichText::new(lang.tr("Blind")).size(12.0))).on_hover_text(lang.tr("Firing blind: −6 in place of the conditions")).clicked() {
+                        if widgets::toggle_pill(ui, aim.opts.blind, &lang.tr("Blind")).on_hover_text(lang.tr("Firing blind: −6 in place of the conditions")).clicked() {
                             aim.opts.blind = !aim.opts.blind;
                             aim.auto_blind = false;
                         }
@@ -408,19 +408,28 @@ impl CombatUi {
         let spread = plan.band.filter(|_| aim.choke != Choke::Narrow).map(|b| aim.choke.spread(b));
         let shift = ui.input(|i| i.modifiers.shift);
         let ok = problems.is_empty();
-        let line = if ok { ws.accent } else { ws.error };
+        // An attack reads as one: red, with its head at the target; one
+        // that cannot be made, muted and dashed (the tag says why).
+        let line = if ok { ws.physical } else { ws.muted };
+        let tr = cx.cam.len(t.o.w / 2.0) + 5.0;
+        let dir = (tc - c).normalized();
+        let tip = tc - dir * tr;
         match hit {
             Some((b, _)) if !melee => {
                 let bs = cx.cam.to_screen(cx.view, b);
-                p.line_segment([c, bs], Stroke::new(2.0_f32, line));
-                p.add(egui::Shape::dashed_line(&[bs, tc], Stroke::new(1.5_f32, ws.warning), 6.0, 5.0));
+                p.line_segment([c, bs], Stroke::new(2.5_f32, line));
+                p.add(egui::Shape::dashed_line(&[bs, tip], Stroke::new(1.5_f32, ws.warning), 6.0, 5.0));
                 p.circle_filled(bs, 4.0, ws.warning);
             }
+            _ if ok => {
+                p.line_segment([c, tip], Stroke::new(2.5_f32, line));
+                super::follow::arrow_head(&p, tip, dir, 11.0, line);
+            }
             _ => {
-                p.line_segment([c, tc], Stroke::new(2.0_f32, line));
+                p.add(egui::Shape::dashed_line(&[c, tip], Stroke::new(1.5_f32, line), 6.0, 5.0));
             }
         }
-        p.circle_stroke(tc, cx.cam.len(t.o.w / 2.0) + 5.0, Stroke::new(2.0_f32, line));
+        p.circle_stroke(tc, tr, Stroke::new(2.0_f32, line));
         if let Some(sp) = spread {
             let first = aim.extra.first().and_then(|id| tok(cx.scene, *id)).map_or(t.at(), |f| f.at());
             p.circle(cx.cam.to_screen(cx.view, first), cx.cam.len(sp.metres), ws.accent.gamma_multiply(0.06), Stroke::new(1.0_f32, ws.accent.gamma_multiply(0.5)));
@@ -446,7 +455,7 @@ impl CombatUi {
             let dice = if n > 1 { tactics::share(plan.pool.dice() as i32, n as u32, 0) as u32 } else { plan.pool.dice() };
             let lim = plan.limit.total();
             let each = if n > 1 { lang.tr_fmt(" each of {0}", &[&n]) } else { String::new() };
-            lines.push((lang.tr_fmt("{0} dice [{1}] \u{b7} \u{2248}{2} hits", &[&dice, &lim, &format!("{:.1}", (dice as f32 / 3.0).min(lim as f32))]) + &each, ws.text));
+            lines.push((lang.tr_fmt(if dice == 1 { "{0} die [{1}] \u{b7} \u{2248}{2} hits" } else { "{0} dice [{1}] \u{b7} \u{2248}{2} hits" }, &[&dice, &lim, &format!("{:.1}", (dice as f32 / 3.0).min(lim as f32))]) + &each, ws.text));
             // The defense, when this side can see the target's sheet.
             if let Some((_, tsheet)) = t.member.and_then(|m| cx.sheets.sheet(m)) {
                 let dc = super::card::defense_ctx(cx.scene, a, t, plan.melee, plan.reach);
@@ -618,7 +627,7 @@ impl CombatUi {
         if ok {
             let dice = plan.pool.dice();
             let lim = plan.limit.total();
-            lines.push((lang.tr_fmt("{0} dice [{1}] \u{b7} \u{2248}{2} hits", &[&dice, &lim, &format!("{:.1}", (dice as f32 / 3.0).min(lim as f32))]), ws.text));
+            lines.push((lang.tr_fmt(if dice == 1 { "{0} die [{1}] \u{b7} \u{2248}{2} hits" } else { "{0} dice [{1}] \u{b7} \u{2248}{2} hits" }, &[&dice, &lim, &format!("{:.1}", (dice as f32 / 3.0).min(lim as f32))]), ws.text));
         }
         let mut y = sc.y - 12.0 - lines.len() as f32 * 15.0;
         let x = sc.x + 14.0;
@@ -717,4 +726,22 @@ fn tag(p: &egui::Painter, cx: &Ctx<'_>, tc: Pos2, t: &Tok<'_>, lines: &[(String,
 /// Points round a circle (for a dashed ring).
 pub(super) fn circle_points(c: Pos2, r: f32) -> Vec<Pos2> {
     (0..=64).map(|k| c + Vec2::angled(k as f32 / 64.0 * std::f32::consts::TAU) * r).collect()
+}
+
+/// The blast weapon `w` makes, if any: from its own damage ("18P(f)
+/// (-1/m)": a grenade), else from what is loaded in it (a launcher's
+/// damage reads "Grenade" or "Missile": the round's weapon has the blast).
+pub(crate) fn blast_of(ch: &Character, w: &Element, damage: &str) -> Option<Blast> {
+    if let Some(b) = Blast::parse(&w.get("name"), damage) {
+        return Some(b);
+    }
+    let g = chummer_core::play::ammo::loaded(ch, w)?;
+    // The weapon the round's `<addweapon>` made: named after it, or with
+    // the round as its parent.
+    let gg = g.get("guid");
+    let name = g.get("name");
+    let mut all = Vec::new();
+    ch.doc.descendants("weapon", &mut all);
+    let round = all.iter().find(|x| x.get_eq_ignore_case("parentid", &gg)).or_else(|| all.iter().find(|x| x.get("name") == name))?;
+    Blast::parse(&name, &round.get("damage"))
 }
