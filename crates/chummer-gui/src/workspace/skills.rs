@@ -21,6 +21,7 @@ use crate::workspace::icons;
 use crate::workspace::widgets::{self, Look};
 
 /// What a specialization box asked for.
+#[allow(clippy::large_enum_variant)]
 pub(in crate::view) enum SpecEdit {
     /// Creation: `SetSpecialization`.
     Set(Command),

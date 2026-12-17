@@ -163,6 +163,7 @@ pub struct Called {
     pub cite: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn c(key: &'static str, label: &'static str, modifier: i32, dv_limit: Option<i32>, scope: Scope, does: Does, effects: &'static [&'static str], cite: &'static str) -> Called {
     Called { key, label, modifier, dv_limit, scope, does, effects, cite }
 }
@@ -247,6 +248,7 @@ pub struct Maneuver {
     pub cite: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn m(key: &'static str, label: &'static str, needs: Needs, rounds: u32, dice: i32, dv: i32, defense: i32, no_mode_defense: bool, initiative: i32, harmless: bool, tip: &'static str, cite: &'static str) -> Maneuver {
     Maneuver { key, label, needs, rounds, dice, dv, defense, no_mode_defense, initiative, harmless, tip, cite }
 }

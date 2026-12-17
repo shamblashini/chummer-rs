@@ -721,6 +721,7 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
             let hit = x.hit();
             let net = x.net();
             x.stage = if hit { Stage::Soak } else { Stage::Done };
+            #[allow(clippy::type_complexity)]
             let mut state_change: Vec<Box<dyn FnOnce(&mut chummer_core::combat::TokenState)>> = Vec::new();
             let turn = cx.scene.turn;
             let note = |text: String| Some(chummer_core::combat::exchange::Applied { note: text, ..Default::default() });

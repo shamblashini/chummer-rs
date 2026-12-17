@@ -216,7 +216,7 @@ fn switch_strip(ui: &mut Ui, rects: &[egui::Rect], id: egui::Id, parts: &mut [In
         let ic = if !t.usable { ws.divider } else if on { ws.accent } else if ph { ws.text } else { ws.muted };
         match labels.get(k) {
             Some(l) => {
-                let ink = if !t.usable { ws.divider } else if on { ws.text } else if ph { ws.text } else { ws.muted };
+                let ink = if !t.usable { ws.divider } else if on || ph { ws.text } else { ws.muted };
                 icons::paint(p, egui::Rect::from_min_size(egui::pos2(pr.left() + 11.0, pr.center().y - 7.0), Vec2::splat(14.0)), t.glyph, 14.0, ic);
                 p.text(egui::pos2(pr.left() + 31.0, pr.center().y), Align2::LEFT_CENTER, l, FontId::proportional(12.0), ink);
             }

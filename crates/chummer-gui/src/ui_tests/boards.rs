@@ -1247,7 +1247,7 @@ fn battle_combat_exchange_and_rigger_console() {
     let tc = cam.to_screen(view, [toks[1].x, toks[1].y]);
     h.frame(vec![egui::Event::PointerMoved(tc)]);
     h.frames(2);
-    assert!(h.find_where(|t| (t.contains("dice [") || t.contains("die ["))).is_some(), "the odds by the target: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("dice [") || t.contains("die [")).is_some(), "the odds by the target: {:?}", h.on_screen());
     h.shot("dark-battle-combat-aim");
     h.click_at(tc);
     h.frames(3);
@@ -1537,7 +1537,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.shot("dark-battle-combat-ram");
     h.click_at(st);
     h.frames(3);
-    let ram = battle(&h).combat.first().cloned().expect(&format!("a ram: {:?}", h.on_screen()));
+    let ram = battle(&h).combat.first().cloned().unwrap_or_else(|| panic!("a ram: {:?}", h.on_screen()));
     assert_eq!(ram.attack.kind, chummer_core::combat::exchange::AttackKind::Ram);
     // A chase: the bike chases Soma; catching up moves the range on the GM's app.
     clear(&mut h);
@@ -1552,7 +1552,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frames(4);
     h.click_where("Catch up", |t| t == "Catch up");
     h.frames(3);
-    let c = battle(&h).combat.first().cloned().expect(&format!("a chase action: {:?}", h.on_screen()));
+    let c = battle(&h).combat.first().cloned().unwrap_or_else(|| panic!("a chase action: {:?}", h.on_screen()));
     assert_eq!(c.attack.chase, "catchup");
     h.shot("dark-battle-combat-chase");
     let roll = h.texts.iter().filter(|(t, _)| t == "Catch up").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the card's roll button");
@@ -1691,7 +1691,7 @@ fn battle_library_keeps_tokens() {
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
     h.click_at(view.center() + Vec2::new(200.0, 0.0));
     h.frames(3);
-    let drone = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. })).cloned().next().expect("the drone");
+    let drone = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { member: None, .. })).cloned().expect("the drone");
     h.app.gm.as_mut().unwrap().battle.canvas.selection = vec![drone.id];
     h.frames(2);
     // The size steppers' "+" in the bar along the top: width, then
@@ -1723,7 +1723,7 @@ fn battle_library_keeps_tokens() {
     h.frames(3);
     let again = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. })).count();
     assert_eq!(again, 2, "placed again");
-    let new = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. }) && o.id != drone.id).cloned().next().unwrap();
+    let new = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { member: None, .. }) && o.id != drone.id).cloned().unwrap();
     assert!((new.w - sized.w).abs() < 0.01, "as it was kept");
 }
 

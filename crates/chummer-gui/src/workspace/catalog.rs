@@ -1110,7 +1110,7 @@ impl CharacterView {
         let (row_cats, row_books) = c.rows.as_ref().map_or_else(Default::default, |(_, r)| (r.categories.clone(), r.books.clone()));
         let f = &mut c.filters;
         let mut cats: Vec<(String, String, usize)> = row_cats.iter().map(|(k, n)| (k.clone(), *n)).chain(f.categories.iter().filter(|k| !row_cats.contains_key(*k)).map(|k| (k.clone(), 0))).map(|(k, n)| (if k.is_empty() { lang.tr("Other") } else { lang.data_name(cx.file, "", &k) }, k, n)).collect();
-        cats.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        cats.sort_by_key(|a| a.0.to_lowercase());
         let mut books: Vec<(String, usize)> = row_books.iter().map(|(k, n)| (k.clone(), *n)).chain(f.books.iter().filter(|k| !row_books.contains_key(*k)).map(|k| (k.clone(), 0))).collect();
         books.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
@@ -2820,32 +2820,6 @@ fn compare_table(ui: &mut egui::Ui, c: &mut Catalog, lang: &Language) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Adding into a sensor: "Installed" counts what is in that sensor,
-    /// not the same function in the character's other sensors.
-    #[test]
-    fn installed_counts_the_target_only() {
-        let store = chummer_core::data::DataStore::discover().unwrap();
-        let doc = store.doc("gear.xml").unwrap();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Barrett.chum5");
-        let mut ch = Character::load(&path).unwrap();
-        let rec = |n: &str| data::find(&doc, "gears", "gear", n).unwrap();
-        let mut sensors = Vec::new();
-        for _ in 0..3 {
-            let s = items::add("gear", &mut ch, &store, rec("Sensor Array"), &Purchase { rating: 2, ..Default::default() }).unwrap();
-            items::add("gear", &mut ch, &store, rec("Laser Range Finder"), &Purchase { parent: Some(s.clone()), ..Default::default() }).unwrap();
-            sensors.push(s);
-        }
-        let key = rec("Laser Range Finder").id().to_lowercase();
-        let all = owned_items(&ch, &chummer_core::sections::GEAR, None);
-        assert_eq!(all.get(&key).map(Vec::len), Some(3));
-        let one = owned_items(&ch, &chummer_core::sections::GEAR, Some(&sensors[1]));
-        assert_eq!(one.get(&key).map(Vec::len), Some(1));
-    }
-}
 
 /// The fields of a custom item on its card: its name and category, then
 /// its kind's parameters (two to a line), what is missing under them.
@@ -2937,4 +2911,31 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
     }
     ui.add_space(4.0);
     changed.then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adding into a sensor: "Installed" counts what is in that sensor,
+    /// not the same function in the character's other sensors.
+    #[test]
+    fn installed_counts_the_target_only() {
+        let store = chummer_core::data::DataStore::discover().unwrap();
+        let doc = store.doc("gear.xml").unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Barrett.chum5");
+        let mut ch = Character::load(&path).unwrap();
+        let rec = |n: &str| data::find(&doc, "gears", "gear", n).unwrap();
+        let mut sensors = Vec::new();
+        for _ in 0..3 {
+            let s = items::add("gear", &mut ch, &store, rec("Sensor Array"), &Purchase { rating: 2, ..Default::default() }).unwrap();
+            items::add("gear", &mut ch, &store, rec("Laser Range Finder"), &Purchase { parent: Some(s.clone()), ..Default::default() }).unwrap();
+            sensors.push(s);
+        }
+        let key = rec("Laser Range Finder").id().to_lowercase();
+        let all = owned_items(&ch, &chummer_core::sections::GEAR, None);
+        assert_eq!(all.get(&key).map(Vec::len), Some(3));
+        let one = owned_items(&ch, &chummer_core::sections::GEAR, Some(&sensors[1]));
+        assert_eq!(one.get(&key).map(Vec::len), Some(1));
+    }
 }

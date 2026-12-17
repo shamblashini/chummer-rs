@@ -557,22 +557,6 @@ pub fn damage(dv: i32, physical: bool, modified_armor: i32, soak_hits: u32, limi
     super::exchange::Applied { boxes, physical, to_stun, knockdown, note }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn damage_turns_to_stun_below_armor() {
-        // 8P + 2 net hits = 10P against armor 12 − 1 = 11: Stun (SR5 p. 174).
-        let a = damage(10, true, 11, 3, 6, false);
-        assert!(!a.physical && a.to_stun);
-        assert_eq!(a.boxes, 7);
-        assert!(a.knockdown, "7 boxes over a Physical limit of 6");
-        assert_eq!(parse_damage("10S(e)"), (10, false, "e".into()));
-        assert_eq!(parse_ap("-2"), -2);
-        assert_eq!(parse_ap("-"), 0);
-    }
-}
 
 // ----- vehicles and drones -----
 
@@ -669,4 +653,21 @@ pub fn vehicle_damage(dv: i32, modified_armor: i32, soak_hits: u32) -> super::ex
 /// Willpower + Firewall (SR5 p. 229).
 pub fn feedback_pool(ch: &Character, sheet: &Sheet) -> Formula {
     from_parts(&rigging::biofeedback_pool(sheet, &rigging::rig(ch)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damage_turns_to_stun_below_armor() {
+        // 8P + 2 net hits = 10P against armor 12 − 1 = 11: Stun (SR5 p. 174).
+        let a = damage(10, true, 11, 3, 6, false);
+        assert!(!a.physical && a.to_stun);
+        assert_eq!(a.boxes, 7);
+        assert!(a.knockdown, "7 boxes over a Physical limit of 6");
+        assert_eq!(parse_damage("10S(e)"), (10, false, "e".into()));
+        assert_eq!(parse_ap("-2"), -2);
+        assert_eq!(parse_ap("-"), 0);
+    }
 }
