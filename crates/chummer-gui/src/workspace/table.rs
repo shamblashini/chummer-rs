@@ -62,6 +62,9 @@ pub const MIN_NAME: f32 = 200.0;
 pub const HEADER_H: f32 = 26.0;
 pub const FOOTER_H: f32 = 30.0;
 pub const ROW_H: f32 = 28.0;
+/// A group row: a thin overline that labels the rows under it (they are
+/// what matters; folding a group is rare).
+const GROUP_H: f32 = 22.0;
 const EMPTY_H: f32 = 58.0;
 
 /// Where a cell's content sits.
@@ -1042,7 +1045,7 @@ impl<'a> Table<'a> {
                 .body(|body| {
                     let heights = lines.iter().map(|l| match l.node.value.kind {
                         Kind::Item => self.row_h,
-                        Kind::Group => ROW_H,
+                        Kind::Group => GROUP_H,
                         Kind::Empty => EMPTY_H,
                         Kind::Detail => self.detail_height_of(&ctx, &l.node.key),
                     });
@@ -1157,13 +1160,26 @@ impl<'a> Table<'a> {
                             egui::Popup::open_id(&ctx, Table::menu_id(id, key));
                         }
                         if v.kind == Kind::Group || v.kind == Kind::Item {
+                            // R18: a click selects, a double click opens. A
+                            // click on the selected row lets it go, but only
+                            // once no second click follows (else a double
+                            // click would let go and select again).
+                            let release_id = id.with("release");
                             if toggle_hit || (!l.node.children.is_empty() && v.kind == Kind::Group && resp.clicked()) {
                                 toggled = Some(key.to_owned());
-                            } else if resp.clicked() && v.selectable {
-                                events.push(Event::Select(key.to_owned()));
-                            }
-                            if resp.double_clicked() && v.selectable {
+                            } else if resp.double_clicked() && v.selectable {
+                                ctx.data_mut(|d| d.remove::<(String, f64)>(release_id));
+                                if !selected {
+                                    events.push(Event::Select(key.to_owned()));
+                                }
                                 events.push(Event::Open(key.to_owned()));
+                            } else if resp.clicked() && v.selectable {
+                                if selected {
+                                    let now = ctx.input(|i| i.time);
+                                    ctx.data_mut(|d| d.insert_temp(release_id, (key.to_owned(), now)));
+                                } else {
+                                    events.push(Event::Select(key.to_owned()));
+                                }
                             }
                             if v.selectable {
                                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1172,6 +1188,19 @@ impl<'a> Table<'a> {
                     });
                 });
             ctx.data_mut(|d| d.insert_temp(header_shadow_id, out.state.offset.y > 0.5));
+            // A click on the selected row that no second click followed.
+            let release_id = id.with("release");
+            if let Some((key, at)) = ctx.data(|d| d.get_temp::<(String, f64)>(release_id)) {
+                let (now, wait) = (ctx.input(|i| i.time), ctx.options(|o| o.input_options.max_double_click_delay));
+                if now - at > wait {
+                    ctx.data_mut(|d| d.remove::<(String, f64)>(release_id));
+                    if states.selected == Some(key.as_str()) {
+                        events.push(Event::Select(key));
+                    }
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait - (now - at) + 0.01));
+                }
+            }
             over_table |= payload.is_some() && ui.rect_contains_pointer(Rect::from_min_size(start, egui::vec2(total_w, self.height)));
 
             // The whole-table empty card.
@@ -1330,9 +1359,10 @@ impl<'a> Table<'a> {
             return toggle_hit;
         }
         let dim = v.dim.is_some();
-        let ink = if dim { ws.muted } else { ws.text };
-        let name = if lay.folded.is_empty() || group { v.name.clone() } else { folded_name(v, &lay.folded) };
-        let font = if group || selected { widgets::bold(12.5) } else { FontId::proportional(12.5) };
+        let ink = if dim || group { ws.muted } else { ws.text };
+        // A group's name is an overline (R11): small, muted, upper case.
+        let name = if group { v.name.to_uppercase() } else if lay.folded.is_empty() { v.name.clone() } else { folded_name(v, &lay.folded) };
+        let font = if group { widgets::bold(10.5) } else if selected { widgets::bold(12.5) } else { FontId::proportional(12.5) };
         let two_line = v.sub.is_some();
         let name_y = if two_line { inner.top() + inner.height() / 2.0 - 8.0 } else { mid };
         let mut tags: Vec<Tag> = v.tags.clone();
@@ -1386,6 +1416,10 @@ impl<'a> Table<'a> {
         let mut tx = x + gw + 6.0;
         for t in &tags {
             tx += paint_tag(&p, ws, egui::pos2(tx, name_y), t) + 6.0;
+        }
+        // A group's hairline runs on to the cell's end.
+        if group && tx + 4.0 < inner.right() {
+            p.line_segment([egui::pos2(tx + 2.0, name_y + 0.5), egui::pos2(inner.right(), name_y + 0.5)], Stroke::new(1.0_f32, ws.divider));
         }
         if let Some(sub) = &v.sub {
             let sub = match &v.dim {
@@ -1543,7 +1577,7 @@ pub(crate) fn drag_chip(ctx: &egui::Context, ws: &WsPalette, pos: egui::Pos2, la
 fn row_height_of(kind: Kind, row_h: f32, detail_h: f32) -> f32 {
     match kind {
         Kind::Item => row_h,
-        Kind::Group => ROW_H,
+        Kind::Group => GROUP_H,
         Kind::Empty => EMPTY_H,
         Kind::Detail => detail_h,
     }
@@ -1564,7 +1598,7 @@ fn paint_row_back(ui: &Ui, ws: &WsPalette, full: Rect, kind: Kind, selected: boo
     let p = ui.painter();
     let fill = if selected {
         Some(ws.selection)
-    } else if kind == Kind::Group || kind == Kind::Detail {
+    } else if kind == Kind::Detail || (kind == Kind::Group && hovered) {
         Some(ws.ground)
     } else if added {
         Some(teal_wash(ws))
@@ -1576,7 +1610,7 @@ fn paint_row_back(ui: &Ui, ws: &WsPalette, full: Rect, kind: Kind, selected: boo
     if let Some(f) = fill {
         p.rect_filled(full, CornerRadius::ZERO, f);
     }
-    if kind == Kind::Group || kind == Kind::Detail {
+    if kind == Kind::Detail {
         p.rect_filled(Rect::from_min_size(full.min, egui::vec2(full.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         p.rect_filled(Rect::from_min_size(egui::pos2(full.left(), full.bottom() - 1.0), egui::vec2(full.width(), 1.0)), CornerRadius::ZERO, ws.divider);
     }

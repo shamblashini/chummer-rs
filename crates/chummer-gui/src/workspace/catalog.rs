@@ -261,6 +261,10 @@ pub struct Catalog {
     slots: Vec<Slot>,
     search: String,
     filters: Filters,
+    /// Adding into an item: the categories it takes (empty = any). Not a
+    /// filter: what it cannot take is not offered, and the category
+    /// filter picks among these from "All".
+    scope: BTreeSet<String>,
     selected: Option<(usize, usize)>,
     purchase: Purchase,
     /// Add whatever the availability (paid as usual); the item is marked.
@@ -312,6 +316,7 @@ impl Catalog {
             slots,
             search: String::new(),
             filters: Filters { fits: true, ..Filters::none() },
+            scope: BTreeSet::new(),
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
@@ -380,6 +385,7 @@ impl Catalog {
     fn kind_changed(&mut self) {
         self.selected = None;
         self.filters.categories.clear();
+        self.scope.clear();
         self.preview = None;
         self.rows = None;
         self.table = None;
@@ -654,6 +660,7 @@ impl CharacterView {
         let key = hash_of((
             &c.search,
             &c.filters,
+            &c.scope,
             c.slots.iter().map(|s| (s.kind.tag, s.on)).collect::<Vec<_>>(),
             &c.purchase.grade,
             &c.purchase.parent,
@@ -689,9 +696,13 @@ impl CharacterView {
                 if !slot.on {
                     continue;
                 }
+                let category = r.category();
+                // What the target cannot take is not offered at all.
+                if !c.scope.is_empty() && !c.scope.contains(&category) {
+                    continue;
+                }
                 out.total += 1;
                 let name = lang.data_name(slot.kind.file, &r.id(), &r.name());
-                let category = r.category();
                 let shown_category = if category.is_empty() { String::new() } else { lang.data_name(slot.kind.file, "", &category) };
                 let rank = if needle.is_empty() {
                     0
@@ -1340,13 +1351,15 @@ impl CharacterView {
         let fresh = c.anchor.as_deref().is_none_or(|a| !a.eq_ignore_ascii_case(guid)) || c.shown() != Some(want);
         c.set_kinds(&tags, Some(want), &store);
         if fresh {
-            // The categories it takes, as the data spells them.
+            // The categories it takes, as the data spells them: the scope;
+            // the category filter starts from "All" of them.
             c.filters.categories.clear();
+            c.scope.clear();
             if let Some(slot) = c.slots.iter().find(|s| s.on) {
                 let recs = data::records(&slot.doc, slot.kind.data_container, slot.kind.data_item);
                 for w in &cats {
                     if let Some(r) = recs.iter().find(|r| r.category().eq_ignore_ascii_case(w)) {
-                        c.filters.categories.insert(r.category());
+                        c.scope.insert(r.category());
                     }
                 }
             }
@@ -1364,6 +1377,7 @@ impl CharacterView {
         let store = self.store.clone();
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         let tags = page_kinds(super::ws_items::page_container(c.page));
+        c.scope.clear();
         if c.anchor.take().is_some() && !tags.is_empty() {
             c.set_kinds(tags, None, &store);
             c.filters.categories.clear();

@@ -1717,7 +1717,12 @@ fn workspace_cyberware_selected_adds_gear_into_it() {
     clear_target(&mut h);
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["cyberware", "bioware"], Some("cyberware")));
-    // The inspector's "+ Gear…" (the implant is still selected).
+    // The details' "+ Gear…" (a double click opens them).
+    h.frames(12);
+    let row = inventory_row(&h, "Commlink").center();
+    h.click_at(row);
+    h.click_at(row);
+    h.frames(2);
     let gear = format!("{}…", h.app.lang.tr("Gear"));
     h.click_text(&gear);
     h.frames(2);
@@ -1755,8 +1760,14 @@ fn workspace_weapon_selected_adds_accessories() {
 /// Target chip) lets it go, and the catalog adds at the top level.
 fn clear_target(h: &mut Harness) {
     let target = h.app.lang.tr("Target");
+    // Apart from any click just before (two quick clicks are a double
+    // click).
+    h.frames(12);
     let chip = h.find_where(|t| t.ends_with(&target)).unwrap_or_else(|| panic!("the Target chip: {:?}", h.on_screen()));
     h.click_at(chip.center());
+    // A click on the selected row lets it go once no second click can
+    // follow (the double-click window, 0.3 s).
+    h.frames(12);
 }
 
 /// The catalog's Source cell takes the click (no other cell over it):

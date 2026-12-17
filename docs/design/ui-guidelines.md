@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R30)
+## 6. Screens, tables and actions (R15 to R32)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -544,7 +544,10 @@ filled with the selection colour, so the whole panel looked selected.
 
 A click selects. A double click, Enter or a named button opens (details,
 an editor). Esc steps back one level at a time: it closes what is open,
-then drops the selection. A click on the selected row lets it go.
+then drops the selection. A click on the selected row lets it go, but only
+once the double-click time has passed with no second click: a double click
+never lets go and selects again on the way. The whole row answers the same
+way, name or any other cell, selected before or not.
 
 *Mistake:* every click on a vehicle opened its large details panel.
 
@@ -661,3 +664,24 @@ tile takes as many grid columns as it needs, so its edges stay on the grid
 
 *Mistakes:* long item names in the catalog could not be read anywhere. An
 ammo value ran past its tile ("External So").
+
+### R31. Group rows label; they do not compete
+
+A group row in a table (a category, a kind) only labels the rows under it.
+It is a thin overline: small, muted, upper case, with its count and a
+hairline to the cell's end. No fill, no bands, no bold text. Folding it is
+rare, so its chevron stays small and muted.
+
+*Mistake:* category rows had a filled band and bold text, so they looked
+more important than the items in them.
+
+### R32. A target's limits are a scope, not ticked filters
+
+When the screen works on a target (adding into a weapon mount), what the
+target cannot take is not offered at all, and the counts are of what it
+can take. Do not show the target's limits as ticked filters: the person's
+own filters start from "All" of what is offered (R28), so picking one
+category is one click.
+
+*Mistake:* adding into a weapon mount ticked every category it takes, so
+seeing only lasers meant unticking all the others.

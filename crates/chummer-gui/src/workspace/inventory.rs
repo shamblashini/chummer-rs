@@ -642,8 +642,17 @@ impl CharacterView {
                         }
                     }
                 }
-                // Double click, Enter or the row's button: its details.
-                Event::Open(k) | Event::Action(k, "details", _) => {
+                // Double click or Enter: its details, open (Esc closes
+                // them). The row's button toggles them.
+                Event::Open(k) => {
+                    if edit::find(&self.doc, &k).is_some() {
+                        if self.item_editor.as_ref().is_none_or(|(g, _)| *g != k) {
+                            self.ws_select_item(page, &k);
+                        }
+                        self.ws_gear.details = Some(k);
+                    }
+                }
+                Event::Action(k, "details", _) => {
                     if edit::find(&self.doc, &k).is_some() {
                         let open = self.ws_gear.details.as_deref() == Some(k.as_str()) && self.item_editor.as_ref().is_some_and(|(g, _)| *g == k);
                         self.ws_select_item(page, &k);
