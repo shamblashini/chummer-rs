@@ -425,6 +425,29 @@ pub fn reloadable(ch: &Character, store: Option<&DataStore>, weapon_guid: &str) 
         return Vec::new();
     }
     let Some(pool) = pool(ch, weapon_guid) else { return Vec::new() };
+    fitting(ch, store, w, pool)
+}
+
+/// The vehicle a weapon is on: it reloads from that vehicle's gear, not
+/// the character's.
+pub fn vehicle_for(ch: &Character, weapon_guid: &str) -> Option<String> {
+    vehicle_of(&ch.doc, weapon_guid)
+}
+
+/// Ammunition for a weapon on a vehicle that the character carries
+/// instead (in their own gear, where the weapon cannot reach it).
+/// Returns (guid, name, quantity); empty for a weapon not on a vehicle.
+pub fn stowed_elsewhere(ch: &Character, store: Option<&DataStore>, weapon_guid: &str) -> Vec<(String, String, f64)> {
+    let Some(w) = weapon(ch, weapon_guid) else { return Vec::new() };
+    if !requires_ammo(w) || vehicle_of(&ch.doc, weapon_guid).is_none() {
+        return Vec::new();
+    }
+    let Some(pool) = ch.doc.child("gears") else { return Vec::new() };
+    fitting(ch, store, w, pool)
+}
+
+/// Equipped, unloaded gear under `pool` that loads into weapon `w`.
+fn fitting(ch: &Character, store: Option<&DataStore>, w: &Element, pool: &Element) -> Vec<(String, String, f64)> {
     let loaded = loaded_ids(&ch.doc);
     let cat = ammo_category(w);
     let wtype = weapon_type(store, w);

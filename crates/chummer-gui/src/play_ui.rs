@@ -158,6 +158,9 @@ struct Fires {
     ids: Vec<String>,
     names: Vec<String>,
     category: String,
+    /// The vehicle it is on (guid, name): it reloads from that
+    /// vehicle's gear.
+    vehicle: Option<(String, String)>,
 }
 
 /// Buy ammunition for a weapon: the records it fires, the weapon
@@ -167,6 +170,9 @@ pub struct BuyAmmo {
     pub ids: Vec<String>,
     pub category: String,
     pub weapon: String,
+    /// A weapon on a vehicle: bought into that vehicle (guid), where it
+    /// reloads from.
+    pub vehicle: Option<String>,
 }
 
 impl PlayPanel {
@@ -183,13 +189,22 @@ impl PlayPanel {
             // Creation: what it fires, and buying more (firing and
             // reloading are for play).
             self.for_weapon(&e.get("guid"));
-            self.find_fires(store, lang, &e);
+            self.find_fires(ch, store, lang, &e);
             ui.add_space(6.0);
             ui.label(RichText::new(lang.tr("Ammunition")).strong());
             ui.horizontal_wrapped(|ui| {
                 self.takes_label(ui, lang, &e);
                 self.buy_button(ui, lang, &e);
             });
+            // On a vehicle, with its ammunition in the character's gear.
+            let guid = e.get("guid");
+            let vehicle = self.fires.as_ref().and_then(|f| f.vehicle.clone());
+            if vehicle.is_some() && ammo::reloadable(ch, Some(store), &guid).is_empty() {
+                let stowed = ammo::stowed_elsewhere(ch, Some(store), &guid);
+                ui.horizontal_wrapped(|ui| {
+                    changed |= missing_ammo(ui, ch, lang, &e, vehicle.as_ref(), &stowed, false, status);
+                });
+            }
         }
         if choke::has_choke(&e) {
             changed |= choke_ui(ui, ch, lang, &e);
@@ -246,7 +261,7 @@ impl PlayPanel {
             // What it fires: its capacity and the kind of ammunition, the
             // kinds named on hover.
             if ammo::requires_ammo(w) {
-                self.find_fires(store, lang, w);
+                self.find_fires(ch, store, lang, w);
                 if self.fires.is_some() {
                     ui.label(lang.tr("Takes:"));
                     self.takes_label(ui, lang, w);
@@ -352,7 +367,10 @@ impl PlayPanel {
     /// "15(c), ammunition for Heavy Pistols"; the kinds on hover.
     fn takes_label(&self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
         let Some(f) = &self.fires else { return };
-        let what = lang.tr_fmt("{0}, ammunition for {1}", &[&w.get("ammo"), &lang.data_name("weapons.xml", "", &f.category)]);
+        let mut what = lang.tr_fmt("{0}, ammunition for {1}", &[&w.get("ammo"), &lang.data_name("weapons.xml", "", &f.category)]);
+        if let Some((_, v)) = &f.vehicle {
+            what = format!("{what}, {}", lang.tr_fmt("from the gear in {0}", &[v]));
+        }
         let r = ui.label(what);
         if !f.names.is_empty() {
             r.on_hover_text(f.names.join("\n"));
@@ -363,31 +381,42 @@ impl PlayPanel {
     fn buy_button(&mut self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
         let guid = w.get("guid");
         let Some(f) = self.fires.as_ref().filter(|f| f.weapon == guid && !f.ids.is_empty()) else { return };
-        let tip = lang.tr_fmt("Open the gear catalog with only the ammunition {0} fires", &[&w.get("name")]);
+        let tip = match &f.vehicle {
+            Some((_, v)) => lang.tr_fmt("Open the catalog buying into {0}, with only the ammunition {1} fires", &[v, &w.get("name")]),
+            None => lang.tr_fmt("Open the gear catalog with only the ammunition {0} fires", &[&w.get("name")]),
+        };
         if widgets::button(ui, Some(icons::SHOPPING_CART), &lang.tr("Buy ammunition…"), Look::Secondary, BUTTON_H).on_hover_text(tip).clicked() {
-            self.buy_ammo = Some(BuyAmmo { ids: f.ids.clone(), category: f.category.clone(), weapon: w.get("name") });
+            self.buy_ammo = Some(BuyAmmo { ids: f.ids.clone(), category: f.category.clone(), weapon: w.get("name"), vehicle: f.vehicle.as_ref().map(|(g, _)| g.clone()) });
         }
     }
 
     /// What weapon `w` fires, from the data (once per weapon).
-    fn find_fires(&mut self, store: &DataStore, lang: &Language, w: &Element) {
+    fn find_fires(&mut self, ch: &Doc, store: &DataStore, lang: &Language, w: &Element) {
         let guid = w.get("guid");
         if self.fires.as_ref().is_some_and(|f| f.weapon == guid) {
             return;
         }
+        let vehicle = ammo::vehicle_for(ch, &guid).map(|v| {
+            let name = chummer_core::items::edit::find(ch, &v).map(|e| e.get("name")).unwrap_or_default();
+            (v, lang.data_name("vehicles.xml", "", &name))
+        });
         let (ids, category) = ammo::buyable(store, w);
         let ix = store.index("gear.xml", "gears", "gear").ok();
         let names = ids.iter().filter_map(|id| ix.as_ref().and_then(|ix| ix.find(id)).map(|r| lang.data_name("gear.xml", id, &r.name()))).collect();
-        self.fires = Some(Fires { weapon: guid, ids, names, category });
+        self.fires = Some(Fires { weapon: guid, ids, names, category, vehicle });
     }
 
     /// `Weapon.Reload` / `Unload` for a weapon that needs ammunition, and
     /// "Buy ammunition…".
     pub(crate) fn reload_ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, w: &Element, status: &mut Option<(String, bool)>) -> bool {
-        self.find_fires(store, lang, w);
+        self.find_fires(ch, store, lang, w);
         let guid = w.get("guid");
         let mut changed = false;
         let choices = ammo::reloadable(ch, Some(store), &guid);
+        let vehicle = self.fires.as_ref().and_then(|f| f.vehicle.clone());
+        // On a vehicle, ammunition in the character's own gear does not
+        // reach it: say so, and offer to move it in.
+        let stowed = if choices.is_empty() && vehicle.is_some() { ammo::stowed_elsewhere(ch, Some(store), &guid) } else { Vec::new() };
         let all_counts = ammo::reload_counts(ch, w);
         let external = all_counts.iter().any(|c| c == "External Source");
         let counts: Vec<String> = all_counts.into_iter().filter(|c| c.trim().parse::<i32>().is_ok()).collect();
@@ -408,7 +437,7 @@ impl PlayPanel {
         };
         ui.horizontal_wrapped(|ui| {
             if choices.is_empty() && !external {
-                ui.weak(lang.tr_fmt("You do not have any Ammunition for {0} remaining!", &[&w.get("name")]));
+                changed |= missing_ammo(ui, ch, lang, w, vehicle.as_ref(), &stowed, true, status);
             } else {
                 let cur = self.ammo.clone().unwrap_or_default();
                 crate::combo::Combo::from_id_salt(("reload_ammo", &guid)).selected_text(label(&cur)).show_ui(ui, |ui| {
@@ -440,6 +469,35 @@ impl PlayPanel {
         });
         changed
     }
+}
+
+/// No ammunition the weapon can reach: on a vehicle, what of it is in
+/// the character's own gear, with a button that moves it in (or that the
+/// vehicle has none); else, in play, that there is none left. Returns
+/// true if the character changed.
+#[allow(clippy::too_many_arguments)]
+fn missing_ammo(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element, vehicle: Option<&(String, String)>, stowed: &[(String, String, f64)], play: bool, status: &mut Option<(String, bool)>) -> bool {
+    let mut changed = false;
+    match vehicle {
+        Some((vg, vn)) if !stowed.is_empty() => {
+            let names: Vec<String> = stowed.iter().map(|s| format!("{} ×{}", s.1, chummer_core::improvement::fmt_num(s.2))).collect();
+            ui.weak(lang.tr_fmt("Its ammunition is in your gear, not in {0}: {1}", &[vn, &names.join(", ")]));
+            let tip = lang.tr_fmt("Move it into {0}'s gear, where {1} reloads from", &[vn, &w.get("name")]);
+            if widgets::button(ui, Some(icons::ARROW_BEND_DOWN_RIGHT), &lang.tr_fmt("Move into {0}", &[vn]), Look::Secondary, BUTTON_H).on_hover_text(tip).clicked() {
+                for (g, _, _) in stowed {
+                    changed |= ch.run(Command::MoveItem { item: g.clone(), to: chummer_core::items::place::Dest::Item(vg.clone()) }, status).is_some();
+                }
+            }
+        }
+        Some((_, vn)) => {
+            ui.weak(lang.tr_fmt("There is no ammunition for {0} in {1}.", &[&w.get("name"), vn]));
+        }
+        None if play => {
+            ui.weak(lang.tr_fmt("You do not have any Ammunition for {0} remaining!", &[&w.get("name")]));
+        }
+        None => {}
+    }
+    changed
 }
 
 /// A vehicle's physical condition monitor.

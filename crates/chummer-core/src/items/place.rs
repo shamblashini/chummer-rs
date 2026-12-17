@@ -284,7 +284,8 @@ pub fn check(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &Dest
                 return Err(Misfit::NeedsParent);
             }
             if let Some(g) = owned {
-                if root_container(ch, g) != Some(container) {
+                let from = root_container(ch, g);
+                if from != Some(container) && !gear_crosses(store, item, &tag, from, Some(container)) {
                     return Err(Misfit::OtherList);
                 }
             }
@@ -312,7 +313,8 @@ pub fn check(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &Dest
                 if inside.iter().any(|x| x.eq_ignore_ascii_case(pg)) {
                     return Err(Misfit::Itself);
                 }
-                if root_container(ch, g) != host.root {
+                let from = root_container(ch, g);
+                if from != host.root && !gear_crosses(store, item, &tag, from, host.root) {
                     return Err(Misfit::OtherList);
                 }
                 here = edit::parent(ch, g).is_some_and(|p| p.get_eq_ignore_case("guid", pg));
@@ -329,6 +331,21 @@ pub fn check(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &Dest
             host.takes(&tag, data, item, rating, enforce, here)
         }
     }
+}
+
+/// Gear moves between the character's gear and a vehicle's
+/// (`Gear.MoveToVehicle` and back: ammunition for a mounted weapon, a
+/// toolkit stowed in a car), when nothing in it grants a bonus (those
+/// would follow the character or the vehicle differently).
+fn gear_crosses(store: &DataStore, item: Option<&Element>, tag: &str, from: Option<&str>, to: Option<&str>) -> bool {
+    if tag != "gear" || !matches!((from, to), (Some("gears"), Some("vehicles")) | (Some("vehicles"), Some("gears"))) {
+        return false;
+    }
+    fn plain(store: &DataStore, e: &Element) -> bool {
+        let d = data_of(store, e);
+        d.child("bonus").is_none() && d.child("wirelessbonus").is_none() && e.child("children").is_none_or(|c| c.children_named("gear").all(|k| plain(store, k)))
+    }
+    item.is_some_and(|e| plain(store, e))
 }
 
 /// A parent item with what the checks need from it, looked up once (the

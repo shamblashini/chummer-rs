@@ -138,3 +138,35 @@ fn catalog_opened_after_selecting_adds_into_it() {
     h.frames(3);
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(car.as_str()), "the catalog adds into the selected car: {:?}", h.on_screen());
 }
+
+/// A weapon on a vehicle reloads from the vehicle's gear: ammunition in
+/// the character's own gear is named with a button that moves it in, and
+/// "Buy ammunition…" buys into the vehicle.
+#[test]
+fn vehicle_weapon_ammo_comes_from_the_vehicle() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    // Creation (buying is not limited by the nuyen on hand).
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(2);
+    let drone = buy_item(&mut h, i, "vehicle", "Steel Lynx Combat Drone (Large)", None, None);
+    let mount = chummer_core::items::edit::children(h.app.views[i].ch(), &drone).into_iter().find(|(_, t, _)| t == "weaponmount").map(|(g, _, _)| g).expect("the drone's weapon mount");
+    let gun = buy_item(&mut h, i, "weapon", "Ares Predator V", Some(&mount), None);
+    // Ammunition for it, in the character's own gear.
+    let ammo = buy_item(&mut h, i, "gear", "Ammo: Regular Ammo", None, Some("Heavy Pistols"));
+    h.app.views[i].ws_open_details(&gun);
+    h.frames(4);
+    let moved = h.app.lang.tr_fmt("Move into {0}", &[&"Steel Lynx Combat Drone (Large)"]);
+    assert!(h.find_text(&moved).is_some(), "the move button: {:?}", h.on_screen());
+    h.shot("dark-vehicle-weapon-ammo");
+    h.click_text(&moved);
+    h.frames(3);
+    assert_eq!(parent_guid(&h, i, &ammo).as_deref(), Some(drone.as_str()), "moved into the drone ({:?})", h.app.status);
+    assert!(!chummer_core::play::ammo::reloadable(h.app.views[i].ch(), None, &gun).is_empty(), "now it can reload");
+    // Buying more: into the drone.
+    h.click_text(&h.app.lang.tr("Buy ammunition…"));
+    h.frames(4);
+    assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(drone.as_str()), "buys into the drone: {:?}", h.on_screen());
+    h.shot("dark-vehicle-weapon-buy-ammo");
+}

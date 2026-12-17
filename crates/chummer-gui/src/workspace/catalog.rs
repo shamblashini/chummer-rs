@@ -633,8 +633,24 @@ impl CharacterView {
     /// "Buy ammunition…" of a weapon: the Gear page's catalog, offering
     /// only what the weapon fires, the weapon category preset.
     pub(crate) fn ws_buy_ammo(&mut self, b: crate::play_ui::BuyAmmo, lang: &Language) {
-        self.ws_go(crate::workspace::Section::Gear(0));
-        self.ws_open_catalog((super::Tab::StreetGear, 0), "gear");
+        match &b.vehicle {
+            // A weapon on a vehicle reloads from the vehicle's gear: the
+            // Vehicles page, buying gear into it.
+            Some(v) => {
+                let page = (super::Tab::Vehicles, 0);
+                self.ws_go(crate::workspace::Section::Page(super::Tab::Vehicles));
+                self.ws_open_catalog(page, "vehicle");
+                self.item_editor = Some((v.clone(), crate::item_editor::ItemEditor));
+                self.ws_gear.scroll_to = Some(v.clone());
+                if !self.ws_catalog_into(page, v, Some("gear")) {
+                    return;
+                }
+            }
+            None => {
+                self.ws_go(crate::workspace::Section::Gear(0));
+                self.ws_open_catalog((super::Tab::StreetGear, 0), "gear");
+            }
+        }
         if let Some(c) = self.ws_gear.catalog.as_mut() {
             c.only = Some(Only { label: lang.tr_fmt("Ammunition for {0}", &[&b.weapon]), ids: b.ids.iter().map(|i| i.to_lowercase()).collect(), answer: Some(b.category).filter(|a| !a.is_empty()) });
             // Ammunition is not bought into the selected item.
