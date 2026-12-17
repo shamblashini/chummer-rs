@@ -29,9 +29,9 @@ fn boards_page(kind: ThemeKind) -> Harness {
 
 /// The battle map's place menu (Ctrl+K): type `query`, Enter.
 fn place(h: &mut Harness, query: &str) {
-    h.key(Key::K, Modifiers::COMMAND);
+    h.key(Key::A, Modifiers::SHIFT);
     h.frames(1);
-    assert!(h.app.gm.as_ref().unwrap().battle.canvas.place.open, "Ctrl+K opens the place menu on a battle map");
+    assert!(h.app.gm.as_ref().unwrap().battle.canvas.place.open, "Shift+A opens the add menu on a battle map");
     h.type_text(query);
     h.frames(1);
     h.key(Key::Enter, Modifiers::NONE);
@@ -956,7 +956,7 @@ fn battle_place_menu() {
     };
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
     // All options at once, in any order, one misspelt.
-    h.key(Key::K, Modifiers::COMMAND);
+    h.key(Key::A, Modifiers::SHIFT);
     h.frames(1);
     h.type_text("token ground decker hostlie");
     h.frames(1);
@@ -971,7 +971,7 @@ fn battle_place_menu() {
     assert_eq!(tok(&h), vec![(Side::Hostile, Domain::Ground, Icon::Decker)]);
     assert_eq!(h.app.gm.as_ref().unwrap().battle.canvas.tool, Tool::Select, "back to Select");
     // "token armed": the icon is set; side and domain are asked for.
-    h.key(Key::K, Modifiers::COMMAND);
+    h.key(Key::A, Modifiers::SHIFT);
     h.frames(1);
     h.type_text("token armed");
     h.frames(1);
@@ -1004,7 +1004,7 @@ fn battle_place_menu() {
     drag(&mut h, view.center() - Vec2::new(0.0, 150.0), view.center() - Vec2::new(-80.0, 150.0));
     assert!(battle(&h).objects.iter().any(|o| matches!(o.kind, Kind::Template { kind: TemplateKind::Spell, .. })), "a spell's area");
     // Esc closes the menu; nothing typed that matches: nothing but the app search.
-    h.key(Key::K, Modifiers::COMMAND);
+    h.key(Key::A, Modifiers::SHIFT);
     h.frames(1);
     h.type_text("qqqq");
     h.frames(1);
@@ -1247,7 +1247,7 @@ fn battle_combat_exchange_and_rigger_console() {
     let tc = cam.to_screen(view, [toks[1].x, toks[1].y]);
     h.frame(vec![egui::Event::PointerMoved(tc)]);
     h.frames(2);
-    assert!(h.find_where(|t| t.contains("dice [")).is_some(), "the odds by the target: {:?}", h.on_screen());
+    assert!(h.find_where(|t| (t.contains("dice [") || t.contains("die ["))).is_some(), "the odds by the target: {:?}", h.on_screen());
     h.shot("dark-battle-combat-aim");
     h.click_at(tc);
     h.frames(3);
@@ -1651,4 +1651,16 @@ fn shots_battle_turn_record() {
     }
     h.frames(3);
     h.shot("dark-battle-turn-record");
+    // Its stances show under it: prone, good cover.
+    let me = battle(&h).objects.iter().find(|o| o.id == toks[0].id).cloned().unwrap();
+    h.click_at(cam.to_screen(view, [me.x, me.y]));
+    h.frames(3);
+    h.click_text("Drop prone");
+    h.frames(2);
+    h.click_text("Good");
+    h.frames(2);
+    // Let go of it (a click on the empty map): its chips show.
+    h.click_at(view.left_bottom() + Vec2::new(300.0, -80.0));
+    h.frames(3);
+    h.shot("dark-battle-status-chips");
 }

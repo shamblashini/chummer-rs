@@ -2855,11 +2855,13 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
     let ws = theme::ws(ui);
     let mut s = spec.clone();
     let mut changed = false;
-    ui.add_visible_ui(header, |ui| ui.horizontal(|ui| {
+    if header {
+        ui.horizontal(|ui| {
         ui.label(icons::icon(icons::PENCIL_SIMPLE, 13.0, ws.accent));
         ui.label(RichText::new(lang.tr("Your custom item")).font(widgets::bold(12.5)).color(ws.text));
         ui.label(RichText::new(lang.tr("Saved with the character; Add buys it as any item")).size(11.0).color(ws.muted));
-    }));
+        });
+    }
     // Rows of label and field, two to a line, labels on one line each.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     let label_w = 96.0;

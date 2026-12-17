@@ -468,7 +468,10 @@ impl CombatUi {
             let sw = if state.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(state.to_owned(), egui::FontId::monospace(11.5), ws.accent).size().x + 8.0 };
             28.0 + tw + sw + if undo { 22.0 } else { 0.0 } + 12.0
         };
-        let widths_r: Vec<f32> = right.iter().map(|k| if *k == 2 { 26.0 + 2.0 * 70.0 + 28.0 } else { pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo) }).chain(weapons.iter().map(|w| pill_w(&w.get("name"), "000P SA · 00", false) + 14.0)).collect();
+        // The right column's rows: Attack…, its weapons under it while it
+        // is open, then the other actions.
+        let width_of = |k: &usize| if *k == 2 { 26.0 + 2.0 * 70.0 + 28.0 } else { pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo) };
+        let widths_r: Vec<f32> = right.iter().take(1).map(width_of).chain(weapons.iter().map(|w| pill_w(&w.get("name"), "000P SA · 00", false) + 14.0)).chain(right.iter().skip(1).map(width_of)).collect();
         let widths_l: Vec<f32> = left.iter().map(|k| pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo)).collect();
         let covers = |r: f32| -> bool {
             let mut any = false;
@@ -552,7 +555,9 @@ impl CombatUi {
         for (side, list, rows) in [(true, &right, rows_r), (false, &left, left.len())] {
             for (slot, &k) in list.iter().enumerate() {
                 let b = &buttons[k];
-                let at = at_ring(slot, rows, side);
+                // Under Attack…, its weapons first (they come out of it).
+                let row = if side && slot > 0 { slot + weapons.len() } else { slot };
+                let at = at_ring(row, rows, side);
                 if k == 2 {
                     // Cover: one control. The shield, then its two levels as
                     // parts (the one on is filled; a click on it clears),
@@ -620,7 +625,8 @@ impl CombatUi {
         if !weapons.is_empty() {
             let sheet = cx.sheets.sheet(member).map(|(_, s)| s);
             for (j, w) in weapons.iter().enumerate() {
-                let at = at_ring(right.len() + j, rows_r, true) + Vec2::new(14.0, 0.0);
+                // Each weapon right under Attack…, set in from it.
+                let at = at_ring(1 + j, rows_r, true) + Vec2::new(22.0, 0.0);
                 let melee = plan::is_melee(w);
                 let (label, state) = match sheet {
                     Some(sh) => {

@@ -353,20 +353,67 @@ impl CombatUi {
             }
             p.text(c, egui::Align2::CENTER_CENTER, &b.name, font.clone(), ws.physical.gamma_multiply(fade));
         }
+        // What each token is doing or has on it, as chips under it: its
+        // stances (prone, cover, full defense...), aim, sprint, grapple,
+        // then the marks.
+        let turn = cx.scene.turn;
+        let now_turn = |t: u32| turn > 0 && t == turn;
+        // (Not on the token whose action ring is open: its pills say it.)
+        let ringed = cx.selection.first().copied().filter(|_| cx.selection.len() == 1 && self.wheel_for.is_some() && !cx.picking && self.aim.is_none());
         for t in cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)) {
-            let mut words: Vec<String> = t.state.marks.iter().filter(|m| m.live(cx.scene.turn)).map(|m| if m.dice != 0 { format!("{} {}", m.label, m.dice) } else { m.label.clone() }).collect();
-            if let Some((by, grip)) = t.state.held_by(cx.scene, t.o.id) {
-                let name = tok(cx.scene, by).map(|b| b.name()).unwrap_or_default();
-                words.insert(0, cx.lang.tr_fmt("Held by {0} ({1})", &[&name, &grip]));
-            }
-            if words.is_empty() {
+            if ringed == Some(t.o.id) && self.wheel_for == Some(t.o.id) {
                 continue;
             }
-            let c = cx.cam.to_screen(cx.view, t.at()) + Vec2::new(0.0, cx.cam.len(t.o.h / 2.0) + 4.0);
-            let g = p.layout_no_wrap(words.join(" \u{b7} "), font.clone(), ws.warning);
-            let r = egui::Rect::from_center_size(c + Vec2::new(0.0, g.size().y / 2.0 + 2.0), g.size() + Vec2::new(8.0, 2.0));
-            p.rect_filled(r, egui::CornerRadius::same(4), ws.ground.gamma_multiply(0.85));
-            p.galley(r.min + Vec2::new(4.0, 1.0), g, ws.warning);
+            let st = &t.state;
+            let lang = cx.lang;
+            let mut chips: Vec<(&str, String, egui::Color32)> = Vec::new();
+            if st.prone {
+                chips.push((icons::ARROW_LINE_DOWN, lang.tr("Prone"), ws.text));
+            }
+            if st.cover != chummer_core::combat::Cover::None {
+                chips.push((icons::SHIELD, lang.tr(st.cover.label()), ws.text));
+            }
+            if now_turn(st.full_defense_turn) {
+                chips.push((icons::SHIELD_CHECKERED, lang.tr("Full defense"), ws.accent));
+            }
+            if now_turn(st.full_offense_turn) {
+                chips.push((icons::SWORD, lang.tr("Full offense"), ws.warning));
+            }
+            if st.aims > 0 {
+                chips.push((icons::CROSSHAIR_SIMPLE, format!("{} +{}", lang.tr("Aim"), st.aims), ws.accent));
+            }
+            if now_turn(st.sprint_turn) {
+                chips.push((icons::PERSON_SIMPLE_RUN, format!("+{} m", st.sprint_metres), ws.text));
+            }
+            if let Some((by, grip)) = st.held_by(cx.scene, t.o.id) {
+                let name = tok(cx.scene, by).map(|b| b.name()).unwrap_or_default();
+                chips.push((icons::HAND_GRABBING, lang.tr_fmt("Held by {0} ({1})", &[&name, &grip]), ws.warning));
+            }
+            if st.holding.is_some() {
+                chips.push((icons::HAND_GRABBING, lang.tr("Holding"), ws.text));
+            }
+            if st.shocked_until >= turn && turn > 0 {
+                chips.push((icons::LIGHTNING, lang.tr("Shocked"), ws.warning));
+            }
+            for m in st.marks.iter().filter(|m| m.live(turn)) {
+                chips.push((icons::WARNING, if m.dice != 0 { format!("{} {}", m.label, m.dice) } else { m.label.clone() }, ws.warning));
+            }
+            if chips.is_empty() {
+                continue;
+            }
+            // Side by side, centred under the token.
+            let gs: Vec<_> = chips.iter().map(|(_, s, c)| p.layout_no_wrap(s.clone(), font.clone(), *c)).collect();
+            let widths: Vec<f32> = gs.iter().map(|g| g.size().x + 26.0).collect();
+            let total = widths.iter().sum::<f32>() + 4.0 * (widths.len() as f32 - 1.0);
+            let c = cx.cam.to_screen(cx.view, t.at()) + Vec2::new(0.0, cx.cam.len(t.o.h / 2.0) + 6.0);
+            let mut x = c.x - total / 2.0;
+            for ((glyph, _, color), (g, w)) in chips.iter().zip(gs.into_iter().zip(widths)) {
+                let r = egui::Rect::from_min_size(egui::pos2(x, c.y), egui::vec2(w, 18.0));
+                p.rect(r, egui::CornerRadius::same(9), ws.raised.gamma_multiply(0.92), Stroke::new(1.0_f32, color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                icons::paint(&p, egui::Rect::from_min_size(egui::pos2(r.left() + 5.0, r.top() + 2.0), egui::vec2(14.0, 14.0)), glyph, 11.0, *color);
+                p.galley(egui::pos2(r.left() + 21.0, r.center().y - g.size().y / 2.0), g, *color);
+                x += w + 4.0;
+            }
         }
     }
 }

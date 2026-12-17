@@ -37,17 +37,10 @@ struct DocTab {
 impl App {
     /// A frame of the Workspace layout.
     pub(crate) fn workspace_update(&mut self, ctx: &egui::Context) {
+        // Ctrl+K: the app's search, everywhere (a battle map adds with
+        // Shift+A).
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
-            // On a battle map: its place menu (it can search the app too).
-            let battle = !self.ws.palette.open && self.ws_doc() == DocKey::Campaign && self.gm.as_ref().is_some_and(|g| matches!(g.page, crate::gm_screen::drawer::GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _)));
-            if battle {
-                let place = &mut self.gm.as_mut().expect("gm").battle.canvas.place;
-                if place.open {
-                    place.open = false;
-                } else {
-                    place.show();
-                }
-            } else if self.ws.palette.open {
+            if self.ws.palette.open {
                 self.ws.palette.close();
             } else {
                 self.ws.palette.show();

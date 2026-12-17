@@ -261,6 +261,11 @@ impl PlaceMenu {
         *self = PlaceMenu { open: true, focus: true, ..Default::default() };
     }
 
+    /// Open with `query` typed ("token ", "blast ").
+    pub fn show_with(&mut self, query: &str) {
+        *self = PlaceMenu { open: true, focus: true, query: query.to_owned(), ..Default::default() };
+    }
+
     /// The rows for what is typed.
     fn rows(&self, all: &[Placeable], members: &[Member], lang: &Language) -> Vec<Row> {
         let words: Vec<&str> = self.query.split_whitespace().collect();
@@ -319,7 +324,9 @@ impl PlaceMenu {
     }
 
     /// Draw the menu over the canvas; what was chosen.
-    pub fn ui(&mut self, ctx: &egui::Context, members: &[Member], lang: &Language) -> Option<Chosen> {
+    /// The menu, its top left at `at` (beside the map's tools; the middle
+    /// of the screen when `None`).
+    pub fn ui(&mut self, ctx: &egui::Context, members: &[Member], lang: &Language, at: Option<egui::Pos2>) -> Option<Chosen> {
         if !self.open {
             return None;
         }
@@ -363,7 +370,7 @@ impl PlaceMenu {
         let mut pick: Option<usize> = enter.then_some(self.selected);
         let screen = ctx.content_rect();
         let width = 460.0_f32.min(screen.width() - 32.0);
-        let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 90.0);
+        let pos = at.unwrap_or_else(|| egui::pos2(screen.center().x - width / 2.0, screen.top() + 90.0));
         egui::Area::new(egui::Id::new("battle place menu")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.set_width(width);

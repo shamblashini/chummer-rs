@@ -336,6 +336,9 @@ pub struct Canvas {
     shift: bool,
     /// The place menu (battle maps).
     pub place: place::PlaceMenu,
+    /// Where the second floater (add, undo, zoom) was drawn last frame:
+    /// the add menu opens out of it.
+    tools2: Option<Rect>,
     /// The campaign's characters the place menu offers: set by the caller.
     pub members: Vec<place::Member>,
     /// What the template tools make next (from the place menu).
@@ -380,7 +383,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), tools2: None, members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
     }
 }
 
@@ -1164,9 +1167,23 @@ impl Canvas {
 
         // ----- the floating bars -----
         self.toolbar(ui, view, scene, who, editable, u, lang, &mut out);
+        // Shift+A: the add menu, whatever has the keys but a text box (no
+        // click on the map first).
+        // (Any focused widget "wants the keys" in egui, the map too: only a
+        // text box in focus keeps Shift+A as a capital A.)
+        let typing = ui.ctx().memory(|m| m.focused()).is_some_and(|f| egui::TextEdit::load_state(ui.ctx(), f).is_some());
+        if editable && scene.kind == SceneKind::Battle && !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::A)) {
+            if self.place.open {
+                self.place.open = false;
+            } else {
+                self.place.show();
+            }
+        }
         if editable {
             let members = self.members.clone();
-            if let Some(c) = self.place.ui(ui.ctx(), &members, lang) {
+            // Out of the right side of the second floater.
+            let at = self.tools2.map(|r| egui::pos2(r.right() + 6.0, r.top()));
+            if let Some(c) = self.place.ui(ui.ctx(), &members, lang, at) {
                 self.chosen(c);
             }
         }
@@ -1852,18 +1869,32 @@ impl Canvas {
                             self.tool = t;
                         }
                     }
-                    if editable && scene.kind == SceneKind::Battle {
-                        ui.add_space(4.0);
-                        if tool_button(ui, icons::PLUS, self.place.open).on_hover_text(lang.tr("Place a token, a tree, a building, a blast… (Ctrl+K)")).clicked() {
-                            if self.place.open {
-                                self.place.open = false;
-                            } else {
-                                self.place.show();
+                });
+            });
+        });
+        // Under the tools: adding things, undo, and the view (zoom); Add
+        // (Shift+A) opens the add menu out of its right side.
+        let tools_rect = ui.ctx().memory(|m| m.area_rect(ui.id().with("canvas_tools")));
+        let at2 = tools_rect.map_or(at + Vec2::new(0.0, 330.0), |r| r.left_bottom() + Vec2::new(0.0, 8.0));
+        let mut zoom: Option<f64> = None;
+        let mut fit = false;
+        let mut quick: Option<&str> = None;
+        let r = egui::Area::new(ui.id().with("canvas_tools2")).order(egui::Order::Middle).fixed_pos(at2).show(ui.ctx(), |ui| {
+            widgets::card(&ws, None).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                ui.vertical(|ui| {
+                    if editable {
+                        if scene.kind == SceneKind::Battle {
+                            if tool_button(ui, icons::PLUS, self.place.open).on_hover_text(lang.tr("Add: a token, a tree, a building, a blast… (Shift+A)")).clicked() {
+                                quick = Some("");
+                            }
+                            if tool_button(ui, icons::USER_CIRCLE, false).on_hover_text(lang.tr("Add a token")).clicked() {
+                                quick = Some("token ");
+                            }
+                            if tool_button(ui, icons::CIRCLE_DASHED, false).on_hover_text(lang.tr("Add a blast")).clicked() {
+                                quick = Some("blast ");
                             }
                         }
-                    }
-                    if editable {
-                        ui.add_space(4.0);
                         if tool_button(ui, icons::IMAGE, false).on_hover_text(lang.tr("Add a picture (or paste one, or drop files here)")).clicked() {
                             crate::bg::dialog(ui.ctx(), "canvas:picture", || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_files());
                         }
@@ -1875,10 +1906,36 @@ impl Canvas {
                         if ui.add_enabled_ui(can_redo, |ui| tool_button(ui, icons::ARROW_CLOCKWISE, false)).inner.on_hover_text(format!("{} (Ctrl+Shift+Z)", lang.tr("Redo"))).clicked() {
                             undo = Some(false);
                         }
+                        ui.add_space(4.0);
+                    }
+                    if tool_button(ui, icons::MAGNIFYING_GLASS_PLUS, false).on_hover_text(lang.tr("Zoom in")).clicked() {
+                        zoom = Some(1.25);
+                    }
+                    let pct = (self.cam.zoom * unit(scene) * 100.0).round();
+                    if ui.add(egui::Button::new(widgets::mono(format!("{pct}%"), 10.5, ws.muted)).frame(false).min_size(egui::vec2(28.0, 22.0))).on_hover_text(lang.tr("Actual size")).clicked() {
+                        zoom = Some(1.0 / unit(scene) / self.cam.zoom);
+                    }
+                    if tool_button(ui, icons::MAGNIFYING_GLASS_MINUS, false).on_hover_text(lang.tr("Zoom out")).clicked() {
+                        zoom = Some(0.8);
+                    }
+                    if tool_button(ui, icons::CORNERS_OUT, false).on_hover_text(format!("{} (Shift+1)", lang.tr("Show everything"))).clicked() {
+                        fit = true;
                     }
                 });
             });
         });
+        self.tools2 = Some(r.response.rect);
+        if let Some(f) = zoom {
+            self.cam.zoom_at(view, view.center(), f);
+        }
+        if fit {
+            self.fit(scene, view);
+        }
+        match quick {
+            Some("") if self.place.open => self.place.open = false,
+            Some(q) => self.place.show_with(q),
+            None => {}
+        }
         match undo {
             Some(true) => self.undo(scene, who, out),
             Some(false) => self.redo(scene, who, out),
@@ -1956,6 +2013,10 @@ impl Canvas {
 
     fn zoom_bar(&mut self, ui: &mut egui::Ui, view: Rect, scene: &Scene, lang: &Language) {
         let ws = theme::ws(ui);
+        // Only the plan's steps now (the zoom is under the tools).
+        if scene.objects.iter().all(|o| o.step == 0) {
+            return;
+        }
         // Bottom left: the app's notices come up bottom right.
         let at = view.left_bottom() + Vec2::new(12.0, -12.0);
         egui::Area::new(ui.id().with("canvas_zoom")).order(egui::Order::Middle).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
@@ -1964,7 +2025,10 @@ impl Canvas {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     // The plan, step by step (when it has steps).
                     let last = scene.objects.iter().map(|o| o.step).max().unwrap_or(0);
-                    if last > 0 {
+                    if last == 0 {
+                        return;
+                    }
+                    {
                         let label = if self.step_view == 0 { lang.tr("Whole plan") } else { lang.tr_fmt("Step {0} of {1}", &[&self.step_view, &last]) };
                         if tool_button(ui, icons::CARET_LEFT, false).on_hover_text(lang.tr("The step before")).clicked() {
                             self.step_view = self.step_view.saturating_sub(1);
@@ -1976,20 +2040,6 @@ impl Canvas {
                             self.step_view = (self.step_view + 1).min(last);
                         }
                         widgets::divider(ui, Some(20.0));
-                    }
-                    if tool_button(ui, icons::MINUS, false).on_hover_text(lang.tr("Zoom out")).clicked() {
-                        self.cam.zoom_at(view, view.center(), 0.8);
-                    }
-                    let pct = (self.cam.zoom * unit(scene) * 100.0).round();
-                    if ui.add(egui::Button::new(widgets::mono(format!("{pct}%"), 11.5, ws.muted)).frame(false).min_size(egui::vec2(48.0, 26.0))).on_hover_text(lang.tr("Actual size")).clicked() {
-                        let f = 1.0 / unit(scene) / self.cam.zoom;
-                        self.cam.zoom_at(view, view.center(), f);
-                    }
-                    if tool_button(ui, icons::PLUS, false).on_hover_text(lang.tr("Zoom in")).clicked() {
-                        self.cam.zoom_at(view, view.center(), 1.25);
-                    }
-                    if tool_button(ui, icons::CORNERS_OUT, false).on_hover_text(format!("{} (Shift+1)", lang.tr("Show everything"))).clicked() {
-                        self.fit(scene, view);
                     }
                 });
             });
@@ -2111,6 +2161,31 @@ impl Canvas {
                                     }
                                     o
                                 }).collect();
+                            }
+                        }
+                        // Its size in squares (a car 2×3, a large drone 2×2).
+                        if scene.kind == SceneKind::Battle {
+                            if let [o] = &objs[..] {
+                                let sq = scene.grid.size.max(0.5);
+                                let (mut w, mut h) = (((o.w / 0.92) / sq).round().max(1.0) as i32, ((o.h / 0.92) / sq).round().max(1.0) as i32);
+                                let (w0, h0) = (w, h);
+                                widgets::divider(ui, Some(20.0));
+                                ui.label(egui::RichText::new(lang.tr("Size")).size(11.5).color(theme::ws(ui).muted)).on_hover_text(lang.tr("Squares it takes, across and down"));
+                                widgets::num_stepper(ui, ("token_w", o.id), &mut w, 1, 12, &lang.tr("Narrower"), &lang.tr("Wider"));
+                                ui.label(egui::RichText::new("×").color(theme::ws(ui).muted));
+                                widgets::num_stepper(ui, ("token_h", o.id), &mut h, 1, 12, &lang.tr("Shorter"), &lang.tr("Longer"));
+                                if (w, h) != (w0, h0) {
+                                    let mut n = o.clone();
+                                    n.w = f64::from(w) * sq * 0.92;
+                                    n.h = f64::from(h) * sq * 0.92;
+                                    // Its centre moves to fit the squares it now takes.
+                                    let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
+                                    let fit = |at: f64, g: f64, k: i32| if k % 2 == 1 { ((at - g) / sq).floor() * sq + g + sq / 2.0 } else { ((at - g) / sq).round() * sq + g };
+                                    n.x = fit(o.x, gx, w);
+                                    n.y = fit(o.y, gy, h);
+                                    changes = vec![n];
+                                }
+                                widgets::divider(ui, Some(20.0));
                             }
                         }
                         if tool_button(ui, icons::IMAGE_SQUARE, false).on_hover_text(lang.tr("Choose its picture…")).clicked() {
@@ -2448,8 +2523,15 @@ fn move_delta(scene: &Scene, ids: &[ObjectId], start: World, now: World) -> Worl
         if let Some(o) = ids.iter().filter_map(|id| scene.get(*id)).find(|o| matches!(o.kind, Kind::Token { .. })) {
             let s = scene.grid.size;
             let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
-            dx = ((o.x + dx - gx) / s).floor() * s + gx + s / 2.0 - o.x;
-            dy = ((o.y + dy - gy) / s).floor() * s + gy + s / 2.0 - o.y;
+            // A token an odd number of squares across lands in the middle
+            // of a square; an even one on the lines between (2×2: on a
+            // corner).
+            let snap = |at: f64, g: f64, size: f64| {
+                let n = (size / s).round().max(1.0) as i64;
+                if n % 2 == 1 { ((at - g) / s).floor() * s + g + s / 2.0 } else { ((at - g) / s).round() * s + g }
+            };
+            dx = snap(o.x + dx, gx, o.w) - o.x;
+            dy = snap(o.y + dy, gy, o.h) - o.y;
         }
     }
     [dx, dy]
