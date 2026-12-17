@@ -86,6 +86,9 @@ impl CharacterView {
                 self.ws_add_into(page, &parent, Some(k.tag));
             }
         }
+        if let Some(b) = res.buy_ammo.take() {
+            self.ws_buy_ammo(b, lang);
+        }
         if let Some(g) = res.select.take() {
             // Its details stay open, now for that item.
             if self.ws_gear.details.is_some() {
@@ -384,6 +387,7 @@ impl WsItemEditor {
         let play = &mut self.play;
         let status = &mut res.status;
         res.changed |= egui::ScrollArea::horizontal().id_salt(("ws_item_play", guid)).show(ui, |ui| play.ui(ui, ch, store, lang, guid, status)).inner;
+        res.buy_ammo = play.buy_ammo.take();
 
         // Notes.
         ui.add_space(2.0);

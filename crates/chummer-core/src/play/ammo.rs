@@ -364,6 +364,36 @@ fn gear_field(store: Option<&DataStore>, g: &Element, field: &str, f: impl FnOnc
     f(&rec.and_then(|r| r.el().child(field)).map(Element::text_ref).unwrap_or_default())
 }
 
+/// What a weapon fires, to buy more: the ids of the gear records that
+/// load into it (by `ammoforweapontype`, flechette ammunition for a
+/// flechette weapon, or the gear of its own name for a thrown one), and
+/// the weapon category to buy ammunition for (the answer to the
+/// "Weapon category for" choice). No ids when it needs no ammunition.
+pub fn buyable(store: &DataStore, w: &Element) -> (Vec<String>, String) {
+    let cat = ammo_category(w);
+    if !requires_ammo(w) {
+        return (Vec::new(), cat);
+    }
+    let Ok(doc) = store.doc("gear.xml") else { return (Vec::new(), cat) };
+    let wtype = weapon_type(Some(store), w);
+    let flechette = w.get("damage").contains("(f)");
+    let w_name = w.get("name");
+    let ids = crate::data::records(&doc, "gears", "gear")
+        .into_iter()
+        .filter(|r| {
+            let el = r.el();
+            if cat == "Gear" {
+                return r.name() == w_name;
+            }
+            let for_type = el.get("ammoforweapontype").split(',').map(str::trim).any(|t| t == wtype);
+            let fl = crate::xml::parse_bool(&el.get("isflechetteammo"));
+            for_type && (!flechette || fl)
+        })
+        .map(|r| r.id())
+        .collect();
+    (ids, cat)
+}
+
 /// `Weapon.AmmoCategory`: the saved one, else the weapon's category.
 fn ammo_category(w: &Element) -> String {
     let a = w.get("ammocategory");

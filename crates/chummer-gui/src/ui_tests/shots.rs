@@ -215,3 +215,40 @@ fn shots_rigging() {
     h.frames(6);
     h.shot("dark-play-rigging");
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_buy_ammo() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Gear(2));
+    h.frames(2);
+    buy_item(&mut h, i, "weapon", "Ares Predator V", None, None);
+    h.frames(2);
+    // A double click opens its details.
+    let row = inventory_row(&h, "Ares Predator V").center();
+    h.click_at(row);
+    h.click_at(row);
+    h.frames(4);
+    h.shot("dark-weapon-ammo");
+    h.click_text(&h.app.lang.tr("Buy ammunition…"));
+    h.frames(6);
+    h.shot("dark-weapon-buy-ammo");
+    // The weapon category is preset on what is picked.
+    super::catalog_search(&mut h, i, "Regular Ammo");
+    h.frames(6);
+    h.shot("dark-weapon-buy-ammo-card");
+    // Career: the play section has it too.
+    let j = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = j;
+    h.app.views[j].ws_go(Section::Gear(2));
+    h.frames(4);
+    let row = inventory_row(&h, "Defiance EX Shocker").center();
+    h.click_at(row);
+    h.click_at(row);
+    h.frames(4);
+    h.shot("dark-weapon-ammo-career");
+}

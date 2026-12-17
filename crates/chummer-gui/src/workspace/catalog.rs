@@ -220,6 +220,18 @@ fn pick(set: &mut BTreeSet<String>, v: &str) {
     }
 }
 
+/// The records offered while buying for something.
+#[derive(Debug, Clone, Hash)]
+struct Only {
+    /// What it is for, in the head ("Ammunition for Krime Calliope").
+    label: String,
+    /// Record ids, lower case.
+    ids: BTreeSet<String>,
+    /// The answer its records ask for (the weapon category of the
+    /// ammunition), preset on each one picked.
+    answer: Option<String>,
+}
+
 /// The rows for the current filters.
 #[derive(Default)]
 struct Rows {
@@ -265,6 +277,9 @@ pub struct Catalog {
     /// filter: what it cannot take is not offered, and the category
     /// filter picks among these from "All".
     scope: BTreeSet<String>,
+    /// Buying for something (ammunition for a weapon): only these
+    /// records are offered. Named in the head, where × leaves it.
+    only: Option<Only>,
     selected: Option<(usize, usize)>,
     purchase: Purchase,
     /// Add whatever the availability (paid as usual); the item is marked.
@@ -317,6 +332,7 @@ impl Catalog {
             search: String::new(),
             filters: Filters { fits: true, ..Filters::none() },
             scope: BTreeSet::new(),
+            only: None,
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
@@ -427,7 +443,7 @@ impl Catalog {
         if self.selected != Some((slot, index)) {
             self.selected = Some((slot, index));
             self.purchase.rating = rating;
-            self.purchase.answer = None;
+            self.purchase.answer = self.only.as_ref().and_then(|o| o.answer.clone());
             self.choices = None;
         }
     }
@@ -602,6 +618,18 @@ impl CharacterView {
         self.ws_gear.focus_catalog = true;
     }
 
+    /// "Buy ammunition…" of a weapon: the Gear page's catalog, offering
+    /// only what the weapon fires, the weapon category preset.
+    pub(crate) fn ws_buy_ammo(&mut self, b: crate::play_ui::BuyAmmo, lang: &Language) {
+        self.ws_go(crate::workspace::Section::Gear(0));
+        self.ws_open_catalog((super::Tab::StreetGear, 0), "gear");
+        if let Some(c) = self.ws_gear.catalog.as_mut() {
+            c.only = Some(Only { label: lang.tr_fmt("Ammunition for {0}", &[&b.weapon]), ids: b.ids.iter().map(|i| i.to_lowercase()).collect(), answer: Some(b.category).filter(|a| !a.is_empty()) });
+            // Ammunition is not bought into the selected item.
+            c.filters.categories.clear();
+        }
+    }
+
     /// Go to the page that buys `tag` items and open its catalog at the
     /// record `id` (searched by its `name`). False when there is no such
     /// page or record.
@@ -661,6 +689,7 @@ impl CharacterView {
             &c.search,
             &c.filters,
             &c.scope,
+            &c.only,
             c.slots.iter().map(|s| (s.kind.tag, s.on)).collect::<Vec<_>>(),
             &c.purchase.grade,
             &c.purchase.parent,
@@ -699,6 +728,9 @@ impl CharacterView {
                 let category = r.category();
                 // What the target cannot take is not offered at all.
                 if !c.scope.is_empty() && !c.scope.contains(&category) {
+                    continue;
+                }
+                if c.only.as_ref().is_some_and(|o| !o.ids.contains(&r.id().to_lowercase())) {
                     continue;
                 }
                 out.total += 1;
@@ -848,7 +880,17 @@ impl CharacterView {
                 hu.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 13.0, ws.accent)).on_hover_text(&tip);
                 hu.label(icons::icon(kind_icon(tag), 15.0, ws.accent)).on_hover_text(&tip);
             }
-            hu.add(egui::Label::new(RichText::new(kinds.join(" & ")).size(11.0).color(ws.muted)).truncate());
+            // Buying for something: what it is for, in place of the kinds;
+            // × offers everything again.
+            if let Some(o) = &c.only {
+                hu.add(egui::Label::new(RichText::new(&o.label).size(11.0).color(ws.accent)).truncate());
+                if widgets::icon_button(&mut hu, icons::X, 18.0).on_hover_text(lang.tr("Show everything again")).clicked() {
+                    c.only = None;
+                    c.purchase.answer = None;
+                }
+            } else {
+                hu.add(egui::Label::new(RichText::new(kinds.join(" & ")).size(11.0).color(ws.muted)).truncate());
+            }
             hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let glyph = if stacked { icons::CARET_UP } else { icons::CARET_DOUBLE_LEFT };

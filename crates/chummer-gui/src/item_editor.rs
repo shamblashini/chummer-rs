@@ -14,6 +14,8 @@ pub struct EditorResult {
     pub removed: bool,
     /// A message for the status bar: (text, is error).
     pub status: Option<(String, bool)>,
+    /// "Buy ammunition…" was clicked in its details.
+    pub buy_ammo: Option<crate::play_ui::BuyAmmo>,
 }
 
 /// Marks an item as selected in `CharacterView::item_editor`; the

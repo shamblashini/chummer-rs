@@ -16,6 +16,7 @@ use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 use crate::view::cm_track;
+use crate::workspace::icons;
 use crate::workspace::widgets::{self, Look};
 
 /// Height of the item pane's play buttons.
@@ -143,6 +144,29 @@ pub struct PlayPanel {
     charges: i32,
     /// A "Not enough Ammunition" question waiting for Yes/No.
     confirm: Option<String>,
+    /// What the weapon fires, from the data (kept for the weapon):
+    /// record ids, their names, the weapon category to buy for.
+    fires: Option<Fires>,
+    /// "Buy ammunition" was clicked: the caller opens the catalog on it.
+    pub buy_ammo: Option<BuyAmmo>,
+}
+
+/// The ammunition records a weapon fires.
+#[derive(Clone, Default)]
+struct Fires {
+    weapon: String,
+    ids: Vec<String>,
+    names: Vec<String>,
+    category: String,
+}
+
+/// Buy ammunition for a weapon: the records it fires, the weapon
+/// category the ammunition is for, and the weapon's name.
+#[derive(Clone, Debug)]
+pub struct BuyAmmo {
+    pub ids: Vec<String>,
+    pub category: String,
+    pub weapon: String,
 }
 
 impl PlayPanel {
@@ -155,6 +179,17 @@ impl PlayPanel {
         }
         if e.name == "weapon" && ch.created && ammo::uses_ammo(&e) {
             changed |= self.weapon_ui(ui, ch, store, lang, &e, status);
+        } else if e.name == "weapon" && ammo::requires_ammo(&e) {
+            // Creation: what it fires, and buying more (firing and
+            // reloading are for play).
+            self.for_weapon(&e.get("guid"));
+            self.find_fires(store, lang, &e);
+            ui.add_space(6.0);
+            ui.label(RichText::new(lang.tr("Ammunition")).strong());
+            ui.horizontal_wrapped(|ui| {
+                self.takes_label(ui, lang, &e);
+                self.buy_button(ui, lang, &e);
+            });
         }
         if choke::has_choke(&e) {
             changed |= choke_ui(ui, ch, lang, &e);
@@ -208,6 +243,16 @@ impl PlayPanel {
             ui.label(lang.tr("Current Ammo:"));
             ui.label(format!("{} × {}", left, loaded.unwrap_or_else(|| names[slot - 1].clone())));
             ui.end_row();
+            // What it fires: its capacity and the kind of ammunition, the
+            // kinds named on hover.
+            if ammo::requires_ammo(w) {
+                self.find_fires(store, lang, w);
+                if self.fires.is_some() {
+                    ui.label(lang.tr("Takes:"));
+                    self.takes_label(ui, lang, w);
+                    ui.end_row();
+                }
+            }
         });
 
         // Fire buttons (`cmsAmmoExpense`).
@@ -304,8 +349,42 @@ impl PlayPanel {
         changed
     }
 
-    /// `Weapon.Reload` / `Unload` for a weapon that needs ammunition.
+    /// "15(c), ammunition for Heavy Pistols"; the kinds on hover.
+    fn takes_label(&self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
+        let Some(f) = &self.fires else { return };
+        let what = lang.tr_fmt("{0}, ammunition for {1}", &[&w.get("ammo"), &lang.data_name("weapons.xml", "", &f.category)]);
+        let r = ui.label(what);
+        if !f.names.is_empty() {
+            r.on_hover_text(f.names.join("\n"));
+        }
+    }
+
+    /// More of what it fires: the gear catalog, offering only that.
+    fn buy_button(&mut self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
+        let guid = w.get("guid");
+        let Some(f) = self.fires.as_ref().filter(|f| f.weapon == guid && !f.ids.is_empty()) else { return };
+        let tip = lang.tr_fmt("Open the gear catalog with only the ammunition {0} fires", &[&w.get("name")]);
+        if widgets::button(ui, Some(icons::SHOPPING_CART), &lang.tr("Buy ammunition…"), Look::Secondary, BUTTON_H).on_hover_text(tip).clicked() {
+            self.buy_ammo = Some(BuyAmmo { ids: f.ids.clone(), category: f.category.clone(), weapon: w.get("name") });
+        }
+    }
+
+    /// What weapon `w` fires, from the data (once per weapon).
+    fn find_fires(&mut self, store: &DataStore, lang: &Language, w: &Element) {
+        let guid = w.get("guid");
+        if self.fires.as_ref().is_some_and(|f| f.weapon == guid) {
+            return;
+        }
+        let (ids, category) = ammo::buyable(store, w);
+        let ix = store.index("gear.xml", "gears", "gear").ok();
+        let names = ids.iter().filter_map(|id| ix.as_ref().and_then(|ix| ix.find(id)).map(|r| lang.data_name("gear.xml", id, &r.name()))).collect();
+        self.fires = Some(Fires { weapon: guid, ids, names, category });
+    }
+
+    /// `Weapon.Reload` / `Unload` for a weapon that needs ammunition, and
+    /// "Buy ammunition…".
     pub(crate) fn reload_ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, w: &Element, status: &mut Option<(String, bool)>) -> bool {
+        self.find_fires(store, lang, w);
         let guid = w.get("guid");
         let mut changed = false;
         let choices = ammo::reloadable(ch, Some(store), &guid);
@@ -357,6 +436,7 @@ impl PlayPanel {
             if ui.add_enabled_ui(can_unload, |ui| widgets::button(ui, None, &lang.tr("Unload"), Look::Secondary, BUTTON_H)).inner.clicked() {
                 changed |= ch.set(Command::Unload { weapon: guid.clone() });
             }
+            self.buy_button(ui, lang, w);
         });
         changed
     }

@@ -866,6 +866,22 @@ pub fn rating_stepper(ui: &mut Ui, value: &mut i32, min: i32, max: i32, lower_ti
 /// optional small note after it ("was 8 + 1d6", "≤ 12 ok").
 pub fn value_row(ui: &mut Ui, label: &str, value: &str, color: Color32, note: &str) {
     let ws = theme::ws(ui);
+    // Too long for one line: the value under its label, wrapped (never
+    // over the label, never cut).
+    let width = |t: &str, f: FontId| ui.painter().layout_no_wrap(t.to_owned(), f, Color32::PLACEHOLDER).size().x;
+    let need = width(label, FontId::proportional(12.5)) + width(value, FontId::monospace(12.5)) + if note.is_empty() { 0.0 } else { width(note, FontId::proportional(11.0)) + 8.0 } + 16.0;
+    if need > ui.available_width() {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(label).size(12.5).color(ws.muted));
+            ui.add(egui::Label::new(mono(value, 12.5, color)).wrap());
+            if !note.is_empty() {
+                ui.label(RichText::new(note).size(11.0).color(ws.muted));
+            }
+        });
+        ui.add_space(2.0);
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(22.0);
         ui.label(RichText::new(label).size(12.5).color(ws.muted));

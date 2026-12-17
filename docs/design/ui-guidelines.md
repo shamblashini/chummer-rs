@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R32)
+## 6. Screens, tables and actions (R15 to R33)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -662,8 +662,12 @@ people decide on (R21: a weapon's DV, a vehicle's stats) is never cut: its
 tile takes as many grid columns as it needs, so its edges stay on the grid
 (R8), and wraps inside the row only when even a whole row is too short.
 
+In a label and value row, a value too long for the line goes under its
+label and wraps (`widgets::value_row`); it never runs over the label.
+
 *Mistakes:* long item names in the catalog could not be read anywhere. An
-ammo value ran past its tile ("External So").
+ammo value ran past its tile ("External So"). A weapon's free mounts were
+written over their label.
 
 ### R31. Group rows label; they do not compete
 
@@ -685,3 +689,14 @@ category is one click.
 
 *Mistake:* adding into a weapon mount ticked every category it takes, so
 seeing only lasers meant unticking all the others.
+
+### R33. Where something is missing, offer the way to get it
+
+When the screen says something is missing or used up (no ammunition, no
+room), show what would fix it and the action that gets it, in the same
+place: what the weapon takes, and "Buy ammunition…" that opens the
+catalog offering only that (a scope, R32, named in the catalog's head with
+× to leave it), with its choices preset.
+
+*Mistake:* a weapon's details said there was no ammunition, but not which
+ammunition it takes, and gave no way to buy any.

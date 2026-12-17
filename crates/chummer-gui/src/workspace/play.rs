@@ -956,6 +956,9 @@ impl CharacterView {
             self.play.ammo.for_weapon(&guid);
             let w = w.clone();
             changed |= if ammo::requires_ammo(&w) { self.play.ammo.reload_ui(ui, &mut self.doc, &self.store, lang, &w, status) } else { self.play.ammo.charges_ui(ui, &mut self.doc, lang, &w) };
+            if let Some(b) = self.play.ammo.buy_ammo.take() {
+                self.ws_buy_ammo(b, lang);
+            }
             if changed {
                 self.play.reloading = None;
             }
