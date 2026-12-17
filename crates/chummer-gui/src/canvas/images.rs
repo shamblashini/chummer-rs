@@ -70,6 +70,13 @@ impl Images {
         }
     }
 
+    /// `id` has just come into the store: load it now if it was missing.
+    pub fn arrived(&mut self, id: &BlobId) {
+        if matches!(self.slots.get(id), Some(Slot::Missing)) {
+            self.slots.remove(id);
+        }
+    }
+
     /// The texture of `image`, loading it in the background the first time.
     pub fn get(&mut self, ctx: &egui::Context, image: &BlobRef) -> Shown {
         if let Some(s) = self.slots.get(&image.id) {
@@ -133,30 +140,61 @@ pub fn decode_tiles(bytes: &[u8], tile: u32) -> Option<Vec<(egui::ColorImage, eg
     Some(out)
 }
 
-/// Put a picture's file into the image store. Only PNG and JPEG files
-/// (what every client can show) are kept as they are; anything else must
-/// come through [`import_rgba`].
+/// Pictures up to this size are kept as they come (PNG or JPEG).
+const KEEP_UNDER: usize = 1 << 20;
+
+/// The largest side a picture is stored with: more than any map needs
+/// (a battle map of 100 squares is 80 pixels a square).
+const STORE_SIDE: u32 = 8192;
+
+/// How well a large picture is kept as JPEG (out of 100).
+const JPEG_QUALITY: u8 = 88;
+
+/// Put a picture's file into the image store. Small PNG and JPEG files
+/// are kept as they are; anything else, and large pictures, through
+/// [`compact`]: every player downloads it, so a 3 MB map sent as 600 kB
+/// shows five times sooner.
 pub fn import_file(bytes: &[u8]) -> Result<BlobRef, String> {
     let format = image::guess_format(bytes).map_err(|_| "Not a picture".to_owned())?;
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
-        let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-        let rgba = img.to_rgba8();
-        return import_rgba(rgba.width(), rgba.height(), rgba.as_raw());
-    }
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_dimensions().map_err(|e| e.to_string())?;
+    let as_is = matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) && width.max(height) <= STORE_SIDE;
     let store = Store::user().ok_or("No folder for pictures")?;
-    let id = store.put(bytes).map_err(|e| e.to_string())?;
-    Ok(BlobRef { id, width, height })
+    if as_is && bytes.len() <= KEEP_UNDER {
+        let id = store.put(bytes).map_err(|e| e.to_string())?;
+        return Ok(BlobRef { id, width, height });
+    }
+    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let (out, w, h) = compact(img)?;
+    // Made no smaller (a JPEG already well packed): the file as it came.
+    let (out, w, h) = if as_is && out.len() >= bytes.len() { (bytes.to_vec(), width, height) } else { (out, w, h) };
+    let id = store.put(&out).map_err(|e| e.to_string())?;
+    Ok(BlobRef { id, width: w, height: h })
 }
 
-/// Store raw RGBA pixels (a pasted screenshot) as a PNG.
+/// Store raw RGBA pixels (a pasted screenshot): as [`compact`] makes it.
 pub fn import_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<BlobRef, String> {
     let img = image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or("Bad picture data")?;
-    let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let (out, w, h) = compact(image::DynamicImage::ImageRgba8(img))?;
     let store = Store::user().ok_or("No folder for pictures")?;
-    let id = store.put(&png).map_err(|e| e.to_string())?;
-    Ok(BlobRef { id, width, height })
+    let id = store.put(&out).map_err(|e| e.to_string())?;
+    Ok(BlobRef { id, width: w, height: h })
+}
+
+/// A picture made small to store and send: no side over [`STORE_SIDE`];
+/// JPEG when nothing in it is see-through (a map, a photo), else PNG (a
+/// token cut out). Returns the file and its size in pixels.
+pub fn compact(img: image::DynamicImage) -> Result<(Vec<u8>, u32, u32), String> {
+    let img = if img.width().max(img.height()) > STORE_SIDE { img.resize(STORE_SIDE, STORE_SIDE, image::imageops::FilterType::Lanczos3) } else { img };
+    let (w, h) = (img.width(), img.height());
+    let clear = img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] < 255);
+    let mut out = Vec::new();
+    if clear {
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    } else {
+        let rgb = img.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).encode_image(&rgb).map_err(|e| e.to_string())?;
+    }
+    Ok((out, w, h))
 }
 
 /// A picture on the system clipboard, stored: `None` when the clipboard
@@ -185,3 +223,4 @@ pub fn paste_from_clipboard() -> Option<Result<BlobRef, String>> {
 pub fn is_picture(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&e.to_ascii_lowercase().as_str()))
 }
+

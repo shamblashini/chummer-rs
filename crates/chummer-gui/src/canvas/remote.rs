@@ -10,16 +10,28 @@ use chummer_core::blob::{BlobId, Store};
 use chummer_sync::PlayerSession;
 use eframe::egui;
 
-/// How long to wait before trying a picture again after a failure.
-const RETRY: f64 = 10.0;
+/// How many pictures move at once (each its own request on one kept
+/// connection).
+const AT_ONCE: usize = 4;
+
+/// How long to wait before trying a picture again after its `n`th
+/// failure in a row: soon at first (a picture asked for a moment before
+/// its upload finished), then less often.
+fn retry_after(n: u32) -> f64 {
+    (0.5 * f64::from(1u32 << n.min(5))).min(15.0)
+}
 
 #[derive(Default)]
 struct State {
     token: Option<(String, u64)>,
+    /// One client for every transfer: its connections are kept open.
+    client: Option<reqwest::Client>,
     busy: HashSet<BlobId>,
     /// Pictures the server has (checked or uploaded).
     on_server: HashSet<BlobId>,
     retry_at: HashMap<BlobId, f64>,
+    /// Failures in a row, by picture.
+    failures: HashMap<BlobId, u32>,
     /// Why the last transfer failed, not shown yet ([`BlobSync::problem`]).
     problem: Option<String>,
     /// The last problem shown (the same one is not shown again).
@@ -45,60 +57,80 @@ fn url(session: &PlayerSession, id: Option<&BlobId>) -> String {
     }
 }
 
+/// Which way a picture goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Down,
+    Up,
+}
+
 impl BlobSync {
     /// Fetch what `want` lacks here; upload what `mine` (pictures this
     /// user added) lacks on the server. Call every frame; work runs in the
-    /// background.
+    /// background, [`AT_ONCE`] pictures at a time (uploads first: others
+    /// are waiting for them).
     pub fn tick(&self, ctx: &egui::Context, session: &PlayerSession, want: &[BlobId], mine: &[BlobId]) {
         let Some(store) = Store::user() else { return };
         let now = ctx.input(|i| i.time);
         let mut st = self.state.lock().expect("blob sync");
-        let mut down: Vec<BlobId> = Vec::new();
-        for id in want {
-            if !store.has(id) && !st.busy.contains(id) && st.retry_at.get(id).is_none_or(|t| now >= *t) {
-                down.push(id.clone());
-            }
-        }
-        let mut up: Vec<BlobId> = Vec::new();
-        for id in mine {
-            if store.has(id) && !st.on_server.contains(id) && !st.busy.contains(id) && st.retry_at.get(id).is_none_or(|t| now >= *t) {
-                up.push(id.clone());
-            }
-        }
-        if down.is_empty() && up.is_empty() {
+        let free = AT_ONCE.saturating_sub(st.busy.len());
+        if free == 0 {
             return;
         }
-        for id in down.iter().chain(&up) {
+        let due = |st: &State, id: &BlobId| !st.busy.contains(id) && st.retry_at.get(id).is_none_or(|t| now >= *t);
+        let mut work: Vec<(BlobId, Way)> = Vec::new();
+        for id in mine {
+            if work.len() < free && store.has(id) && !st.on_server.contains(id) && due(&st, id) && !work.iter().any(|(w, _)| w == id) {
+                work.push((id.clone(), Way::Up));
+            }
+        }
+        for id in want {
+            if work.len() < free && !store.has(id) && due(&st, id) && !work.iter().any(|(w, _)| w == id) {
+                work.push((id.clone(), Way::Down));
+            }
+        }
+        for (id, _) in &work {
             st.busy.insert(id.clone());
         }
         drop(st);
-        let me = self.clone();
-        let s = session.clone();
-        let ctx = ctx.clone();
-        session.run(async move {
-            let result = me.transfer(&s, &store, &down, &up).await;
-            let now = ctx.input(|i| i.time);
-            let mut st = me.state.lock().expect("blob sync");
-            for id in down.iter().chain(&up) {
-                st.busy.remove(id);
-            }
-            match result {
-                Ok(failed) => {
-                    for id in failed {
-                        st.retry_at.insert(id, now + RETRY);
+        for (id, way) in work {
+            let me = self.clone();
+            let s = session.clone();
+            let ctx = ctx.clone();
+            let store = store.clone();
+            session.run(async move {
+                let result = me.transfer(&s, &store, &id, way).await;
+                let now = ctx.input(|i| i.time);
+                let mut st = me.state.lock().expect("blob sync");
+                st.busy.remove(&id);
+                match result {
+                    Ok(()) => {
+                        st.failures.remove(&id);
+                        st.retry_at.remove(&id);
+                    }
+                    Err(e) => {
+                        let n = st.failures.entry(id.clone()).or_insert(0);
+                        *n += 1;
+                        let wait = retry_after(*n);
+                        st.retry_at.insert(id.clone(), now + wait);
+                        // A picture not there yet is no problem to show
+                        // while it is tried again soon.
+                        if let Some(e) = e {
+                            eprintln!("chummer-rs: pictures: {e}");
+                            st.problem = Some(e);
+                        }
                     }
                 }
-                Err(e) => {
-                    eprintln!("chummer-rs: pictures: {e}");
-                    st.problem = Some(format!("Pictures: {e}"));
-                    for id in down.iter().chain(&up) {
-                        st.retry_at.insert(id.clone(), now + RETRY);
+                drop(st);
+                if way == Way::Down {
+                    // Shown at once, not at the next look for missing ones.
+                    if let Ok(mut images) = super::images::Images::of(&ctx).lock() {
+                        images.arrived(&id);
                     }
                 }
-            }
-            drop(st);
-            ctx.request_repaint();
-        });
+                ctx.request_repaint();
+            });
+        }
     }
 
     /// A picture transfer that failed since the last call, with the
@@ -130,69 +162,58 @@ impl BlobSync {
         Ok(t)
     }
 
-    /// Returns the pictures that failed.
-    async fn transfer(&self, session: &PlayerSession, store: &Store, down: &[BlobId], up: &[BlobId]) -> Result<Vec<BlobId>, String> {
-        let client = http(session)?;
-        let token = self.token(session).await?;
-        let mut failed = Vec::new();
-        let problem = |what: String| {
-            eprintln!("chummer-rs: {what}");
-            self.state.lock().expect("blob sync").problem = Some(what);
-        };
-        for id in down {
-            let r = client.get(url(session, Some(id))).bearer_auth(&token).send().await;
-            match r {
-                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                    Ok(b) if chummer_core::blob::BlobId::of(&b) == *id => {
-                        if let Err(e) = store.put(&b) {
-                            problem(format!("A picture could not be kept on this computer: {e}"));
-                            failed.push(id.clone());
+    fn client(&self, session: &PlayerSession) -> Result<reqwest::Client, String> {
+        let mut st = self.state.lock().expect("blob sync");
+        if let Some(c) = &st.client {
+            return Ok(c.clone());
+        }
+        let c = http(session)?;
+        st.client = Some(c.clone());
+        Ok(c)
+    }
+
+    /// One picture down or up. `Err(None)`: not there yet (tried again
+    /// soon, nothing to show); `Err(Some(why))`: a problem to show.
+    async fn transfer(&self, session: &PlayerSession, store: &Store, id: &BlobId, way: Way) -> Result<(), Option<String>> {
+        let client = self.client(session).map_err(Some)?;
+        let token = self.token(session).await.map_err(Some)?;
+        match way {
+            Way::Down => {
+                let resp = client.get(url(session, Some(id))).bearer_auth(&token).send().await.map_err(|e| Some(format!("A picture could not be downloaded: {e}")))?;
+                if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                    // Its upload may not have finished yet.
+                    return Err(None);
+                }
+                if !resp.status().is_success() {
+                    return Err(Some(format!("The server would not send a picture: {}", resp.status())));
+                }
+                let b = resp.bytes().await.map_err(|e| Some(format!("A picture's download broke off: {e}")))?;
+                if BlobId::of(&b) != *id {
+                    return Err(Some("A picture from the server arrived damaged; trying again.".into()));
+                }
+                store.put(&b).map_err(|e| Some(format!("A picture could not be kept on this computer: {e}")))?;
+                Ok(())
+            }
+            Way::Up => {
+                // Already there (another device, or before): nothing to send.
+                let there = client.head(url(session, Some(id))).bearer_auth(&token).send().await.is_ok_and(|r| r.status().is_success());
+                if !there {
+                    let Some(bytes) = store.get(id) else { return Ok(()) };
+                    let mb = bytes.len() as f64 / 1_048_576.0;
+                    match client.put(url(session, None)).bearer_auth(&token).body(bytes).send().await {
+                        Ok(r) if r.status().is_success() => {}
+                        Ok(r) => {
+                            // 413 from a proxy in front of the server: its upload limit.
+                            let hint = if r.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE { " (a proxy in front of the server may limit uploads: allow at least 50 MB)" } else { "" };
+                            return Err(Some(format!("The server refused a picture of {mb:.1} MB: {}{hint}", r.status())));
                         }
+                        Err(e) => return Err(Some(format!("A picture of {mb:.1} MB could not be uploaded: {e}"))),
                     }
-                    Ok(_) => {
-                        problem("A picture from the server arrived damaged; trying again.".into());
-                        failed.push(id.clone());
-                    }
-                    Err(e) => {
-                        problem(format!("A picture's download broke off: {e}"));
-                        failed.push(id.clone());
-                    }
-                },
-                Ok(resp) => {
-                    problem(format!("The server would not send a picture: {}", resp.status()));
-                    failed.push(id.clone());
                 }
-                Err(e) => {
-                    problem(format!("A picture could not be downloaded: {e}"));
-                    failed.push(id.clone());
-                }
+                self.state.lock().expect("blob sync").on_server.insert(id.clone());
+                Ok(())
             }
         }
-        for id in up {
-            // Already there (another device, or before): nothing to send.
-            let there = client.head(url(session, Some(id))).bearer_auth(&token).send().await.is_ok_and(|r| r.status().is_success());
-            if !there {
-                let Some(bytes) = store.get(id) else { continue };
-                let mb = bytes.len() as f64 / 1_048_576.0;
-                match client.put(url(session, None)).bearer_auth(&token).body(bytes).send().await {
-                    Ok(r) if r.status().is_success() => {}
-                    Ok(r) => {
-                        // 413 from a proxy in front of the server: its upload limit.
-                        let hint = if r.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE { " (a proxy in front of the server may limit uploads: allow at least 50 MB)" } else { "" };
-                        problem(format!("The server refused a picture of {mb:.1} MB: {}{hint}", r.status()));
-                        failed.push(id.clone());
-                        continue;
-                    }
-                    Err(e) => {
-                        problem(format!("A picture of {mb:.1} MB could not be uploaded: {e}"));
-                        failed.push(id.clone());
-                        continue;
-                    }
-                }
-            }
-            self.state.lock().expect("blob sync").on_server.insert(id.clone());
-        }
-        Ok(failed)
     }
 }
 
