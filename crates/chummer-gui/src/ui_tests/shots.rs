@@ -131,6 +131,12 @@ fn shots_catalog() {
     h.click_where("the Filters button", |t| t.starts_with("Filters"));
     h.frames(4);
     h.shot("dark-catalog-filters");
+    // Key tiles with long values (a grenade's damage) and a long name
+    // in the table.
+    egui::Popup::close_all(&h.ctx);
+    super::catalog_search(&mut h, i, "Grenade: Flash-Bang, Aerodynamic");
+    h.frames(6);
+    h.shot("dark-catalog-card-tiles");
     // The purchase card under a selected record.
     egui::Popup::close_all(&h.ctx);
     h.app.views[i].ws_go(Section::Gear(0));

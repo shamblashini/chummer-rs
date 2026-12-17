@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R29)
+## 6. Screens, tables and actions (R15 to R30)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -650,3 +650,14 @@ categories, with a find field on top) in the left column and the short
 groups beside it. What a filter is set to shows as a chip with ×. Values
 that change what is shown but hide nothing (a grade, a rating) are not
 filters: they belong to the purchase, on its card.
+
+### R30. Cut text shows whole; deciding values are never cut
+
+A name or cell that is too long for its column ends in "…" and shows the
+whole text on hover (before the row's own hover text, if any). A value
+people decide on (R21: a weapon's DV, a vehicle's stats) is never cut: its
+tile takes as many grid columns as it needs, so its edges stay on the grid
+(R8), and wraps inside the row only when even a whole row is too short.
+
+*Mistakes:* long item names in the catalog could not be read anywhere. An
+ammo value ran past its tile ("External So").

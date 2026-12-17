@@ -2005,22 +2005,43 @@ fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, lang: &Language) {
     if tiles.is_empty() {
         return;
     }
+    // A grid of equal columns. A tile whose value is too long for one
+    // takes as many columns as it needs (its edges stay on the grid); one
+    // longer than the whole row wraps inside it. Values are never cut.
     let gap = 6.0;
-    let per = if ui.available_width() >= 420.0 { 5 } else { 4 };
-    let w = ((ui.available_width() - (per - 1) as f32 * gap) / per as f32).floor();
+    let full = ui.available_width();
+    let per = if full >= 420.0 { 5 } else { 4 };
+    let w = ((full - (per - 1) as f32 * gap) / per as f32).floor();
+    let value_font = egui::FontId::monospace(14.0);
+    let mut rows: Vec<Vec<(String, std::sync::Arc<egui::Galley>, usize)>> = vec![Vec::new()];
+    let mut used = 0;
+    for (label, v) in &tiles {
+        let v = if v.is_empty() { "—".to_owned() } else { v.clone() };
+        let need = ui.painter().layout_no_wrap(v.clone(), value_font.clone(), ws.text).size().x + 16.0;
+        let span = (1..=per).find(|k| *k as f32 * w + (*k - 1) as f32 * gap >= need).unwrap_or(per);
+        if used + span > per {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        let tile_w = span as f32 * w + (span - 1) as f32 * gap;
+        let galley = ui.painter().layout(v, value_font.clone(), ws.text, tile_w - 16.0);
+        rows.last_mut().expect("a row").push((label.clone(), galley, span));
+        used += span;
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-        for row in tiles.chunks(per) {
+        for row in rows.into_iter().filter(|r| !r.is_empty()) {
+            let h = row.iter().map(|(_, g, _)| 6.0 + 13.0 + 2.0 + g.size().y + 5.0).fold(40.0_f32, f32::max);
             ui.horizontal(|ui| {
-                for (label, v) in row {
-                    let v = if v.is_empty() { "—".to_owned() } else { v.clone() };
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 40.0), egui::Sense::hover());
+                for (label, g, span) in row {
+                    let tile_w = span as f32 * w + (span - 1) as f32 * gap;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile_w, h), egui::Sense::hover());
                     let p = ui.painter();
                     p.rect(rect, egui::CornerRadius::same(6), ws.well, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
-                    let clip = p.with_clip_rect(rect.shrink(2.0));
-                    clip.text(egui::pos2(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(10.5), ws.muted);
-                    clip.text(egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0), egui::Align2::LEFT_BOTTOM, &v, egui::FontId::monospace(14.0), ws.text);
-                    resp.on_hover_text(format!("{label}: {v}"));
+                    p.text(egui::pos2(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, &label, egui::FontId::proportional(10.5), ws.muted);
+                    let text = g.text().to_owned();
+                    p.galley(egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0 - g.size().y), g, ws.text);
+                    resp.on_hover_text(format!("{label}: {text}"));
                 }
             });
         }
@@ -2418,6 +2439,9 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         }
     });
 
+    // Two checks can find the same problem; say it once.
+    let mut seen = BTreeSet::new();
+    problems.retain(|(_, t, _)| seen.insert(t.clone()));
     for (g, t, col) in &problems {
         widgets::icon_line(ui, g, t, *col, ws.text);
     }

@@ -1117,7 +1117,9 @@ impl<'a> Table<'a> {
                                             if c.sum {
                                                 if let Some(s) = subtotal(l.node, ci) {
                                                     let text = cell.filter(|c| !c.text.is_empty()).map_or_else(|| fmt_sum(c.key, s), |c| c.text.clone());
-                                                    paint_text(ui, inner, c.align, &text, c.mono, ws.muted, false);
+                                                    if paint_text(ui, inner, c.align, &text, c.mono, ws.muted, false) {
+                                                        ui.interact(inner, ui.id().with(("cut", &l.node.key, c.key)), Sense::hover()).on_hover_text(&text);
+                                                    }
                                                 }
                                             }
                                         } else if let Some(cell) = cell {
@@ -1224,7 +1226,9 @@ impl<'a> Table<'a> {
                         Some(t) if c.key == "actions" => {
                             p.with_clip_rect(rect).text(egui::pos2(inner.right(), inner.center().y), Align2::RIGHT_CENTER, t, FontId::proportional(11.0), ws.muted);
                         }
-                        Some(t) => paint_text(ui, inner, c.align, &t, true, ws.text, false),
+                        Some(t) => {
+                            paint_text(ui, inner, c.align, &t, true, ws.text, false);
+                        }
                         None => {}
                     }
                 }
@@ -1366,10 +1370,18 @@ impl<'a> Table<'a> {
         job.wrap = egui::text::TextWrapping { max_width: (room - tags_w).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
         let g = p.layout_job(job);
         let gw = g.size().x;
+        let elided = g.elided;
         let name_rect = Rect::from_min_size(egui::pos2(x, name_y - g.size().y / 2.0), g.size());
         p.galley(name_rect.min, g, ink);
-        if !v.hover.trim().is_empty() {
-            ui.interact(name_rect.intersect(inner), ui.id().with(("name", &l.node.key)), Sense::hover()).on_hover_text(&v.hover);
+        // A cut name shows whole on hover, above the row's own hover text.
+        let tip = match (elided, v.hover.trim().is_empty()) {
+            (true, true) => v.name.clone(),
+            (true, false) => format!("{}\n\n{}", v.name, v.hover),
+            (false, false) => v.hover.clone(),
+            (false, true) => String::new(),
+        };
+        if !tip.is_empty() {
+            ui.interact(name_rect.intersect(inner), ui.id().with(("name", &l.node.key)), Sense::hover()).on_hover_text(tip);
         }
         let mut tx = x + gw + 6.0;
         for t in &tags {
@@ -1591,8 +1603,9 @@ pub fn teal_wash(ws: &WsPalette) -> Color32 {
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
-/// Paint text in a cell, aligned; too long, it ends in "…".
-fn paint_text(ui: &Ui, inner: Rect, align: Align, text: &str, mono: bool, color: Color32, bold: bool) {
+/// Paint text in a cell, aligned; too long, it ends in "…" (true is
+/// returned then, for a tooltip with the whole text).
+fn paint_text(ui: &Ui, inner: Rect, align: Align, text: &str, mono: bool, color: Color32, bold: bool) -> bool {
     let font = if mono {
         FontId::monospace(12.0)
     } else if bold {
@@ -1604,6 +1617,7 @@ fn paint_text(ui: &Ui, inner: Rect, align: Align, text: &str, mono: bool, color:
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
     job.wrap = egui::text::TextWrapping { max_width: (inner.width() + 2.0 * PAD - 2.0).max(8.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let g = p.layout_job(job);
+    let elided = g.elided;
     let size = g.size();
     let x = match align {
         Align::Left => inner.left(),
@@ -1612,6 +1626,7 @@ fn paint_text(ui: &Ui, inner: Rect, align: Align, text: &str, mono: bool, color:
     };
     let x = x.max(inner.left() - PAD);
     p.with_clip_rect(inner.expand2(egui::vec2(PAD, 0.0)).intersect(ui.clip_rect())).galley(egui::pos2(x, inner.center().y - size.y / 2.0), g, color);
+    elided
 }
 
 /// A tag's text: its icon, then its words (a chip shrunk to its icon has
@@ -1713,9 +1728,15 @@ fn edit_cell(ui: &mut Ui, ws: &WsPalette, inner: Rect, c: &Col, cell: &Cell, liv
             None
         }
         _ => {
-            paint_text(ui, inner, c.align, &cell.text, c.mono, color, false);
-            if !cell.tip.is_empty() {
-                ui.interact(inner, ui.id().with(("tip", c.key)), Sense::hover()).on_hover_text(&cell.tip);
+            let cut = paint_text(ui, inner, c.align, &cell.text, c.mono, color, false);
+            let tip = match (cut, cell.tip.is_empty()) {
+                (true, true) => cell.text.clone(),
+                (true, false) => format!("{}\n\n{}", cell.text, cell.tip),
+                (false, false) => cell.tip.clone(),
+                (false, true) => String::new(),
+            };
+            if !tip.is_empty() {
+                ui.interact(inner, ui.id().with(("tip", c.key)), Sense::hover()).on_hover_text(tip);
             }
             None
         }
