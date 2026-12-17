@@ -817,7 +817,12 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         return said(format!("Added {} for free", record.name));
     }
     let kind = items::kind(tag).ok_or_else(|| Rejected::new(format!("unknown item kind {tag}")))?;
-    with_record(store, kind.file, kind.data_container, kind.data_item, record, |rec| {
+    // A custom item: its record made from what the player gave.
+    let custom = match &purchase.custom {
+        Some(spec) => Some(items::custom::record(tag, kind.data_item, spec).map_err(|e| Rejected::new(format!("A custom item needs: {e}")))?),
+        None => None,
+    };
+    let mut body = |rec: Record<'_>| {
         let name = rec.name();
         // A quality's requirements and how many copies it allows.
         let quality_slots = if tag == "quality" { quality_slots(ch, engine, rec)? } else { None };
@@ -905,7 +910,11 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
             }
         }
         said(msg)
-    })
+    };
+    match &custom {
+        Some(el) => body(Record(el)),
+        None => with_record(store, kind.file, kind.data_container, kind.data_item, record, body),
+    }
 }
 
 /// Whether the player may take the quality `rec` (`SelectionShared.

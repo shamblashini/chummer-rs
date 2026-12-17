@@ -17,6 +17,7 @@
 
 pub mod aiprogram;
 pub mod armor;
+pub mod custom;
 pub mod cyberware;
 pub mod drug;
 pub mod edit;
@@ -57,6 +58,10 @@ pub struct Purchase {
     /// goes into: one command for the Workspace's "+ add into" a location.
     #[serde(default)]
     pub location: Option<String>,
+    /// A custom item: the record is made from this ([`custom`]), not
+    /// looked up in the data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<custom::CustomSpec>,
 }
 
 impl Purchase {

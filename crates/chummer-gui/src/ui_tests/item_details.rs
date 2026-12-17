@@ -219,3 +219,46 @@ fn place_field_picks_or_creates() {
     h.frames(3);
     assert!(parent_guid(&h, i, &ammo).is_none() && place(&h).is_none(), "out again ({:?})", h.app.status);
 }
+
+/// Custom items from the catalog: "Make a custom vehicle…" opens its
+/// card with its parameters; renamed and bought, it is on the sheet with
+/// them. Selected, it is the target: a custom mod made then goes into it.
+#[test]
+fn custom_vehicle_and_mod_from_the_catalog() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(2);
+    h.app.views[i].ws_open_catalog((Tab::Vehicles, 0), "vehicle");
+    h.frames(3);
+    h.click_where("the custom row", |t| t.starts_with("Make a custom vehicle"));
+    h.frames(4);
+    assert!(h.find_text("Your custom item").is_some() && h.find_text("Mod slots").is_some(), "the custom card: {:?}", h.on_screen());
+    // Its name: the field showing "Custom vehicle".
+    let name_field = h.texts.iter().filter(|(t, _)| t == "Custom vehicle").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the name field");
+    h.click_at(name_field.center());
+    h.frames(1);
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("Homebuilt Van");
+    h.key(Key::Tab, Modifiers::NONE);
+    h.frames(4);
+    h.shot("dark-custom-vehicle-card");
+    h.click_where("Add", |t| t == "Add");
+    h.frames(4);
+    let van = h.app.views[i].ch().items("vehicles", "vehicle").iter().find(|v| v.get("name") == "Homebuilt Van").map(|v| v.get("guid"));
+    let van = van.unwrap_or_else(|| panic!("bought ({:?})", h.app.status));
+    assert!(chummer_core::items::custom::is_custom(chummer_core::items::edit::find(h.app.views[i].ch(), &van).unwrap()));
+    // Selected: the catalog adds into it; a custom mod goes in.
+    h.frames(12);
+    h.click_at(inventory_row(&h, "Homebuilt Van").center());
+    h.frames(4);
+    assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(van.as_str()));
+    h.click_where("the custom mod row", |t| t.starts_with("Make a custom vehicle mod"));
+    h.frames(4);
+    h.shot("dark-custom-mod-card");
+    h.click_where("Add", |t| t == "Add");
+    h.frames(4);
+    let kids = chummer_core::items::edit::children(h.app.views[i].ch(), &van);
+    assert!(kids.iter().any(|(_, t, n)| t == "mod" && n.starts_with("Custom vehicle mod")), "the mod is in the van: {kids:?} ({:?})", h.app.status);
+}

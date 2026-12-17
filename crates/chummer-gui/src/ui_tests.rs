@@ -1942,7 +1942,8 @@ fn workspace_catalog_drag_onto_a_location_and_a_container() {
     let car = chummer_core::items::edit::locations(h.app.views[i].ch(), &gear_guid(&h, "Psyche"))[0].0.clone();
     let count = gear_count(&h);
     let from = catalog_row(&h, "Flashlight").center();
-    let to = inventory_row(&h, "Car").center();
+    // (Group rows are overlines: upper case.)
+    let to = inventory_row(&h, "CAR").center();
     drag(&mut h, from, to);
     assert_eq!(gear_count(&h), count + 1, "bought ({:?})", h.app.status);
     let new = h.app.views[i].ch().items("gears", "gear").into_iter().rev().find(|g| g.get("name") == "Flashlight").unwrap().get("location");
@@ -1981,11 +1982,12 @@ fn workspace_inventory_group_by() {
     crate::workspace::table::set_group(&h.ctx, id, crate::workspace::table::GroupBy::Category);
     h.frames(2);
     assert!(h.find_text(&selected).is_none());
-    assert!(h.find_text("Vision Devices").is_some() && h.find_text("Commlinks").is_some(), "category groups: {:?}", h.on_screen());
+    // (Group rows are overlines: upper case.)
+    assert!(h.find_text("VISION DEVICES").is_some() && h.find_text("COMMLINKS").is_some(), "category groups: {:?}", h.on_screen());
     assert!(h.find_text("Flare Compensation").is_some(), "children stay with their parent");
     crate::workspace::table::set_group(&h.ctx, id, crate::workspace::table::GroupBy::None);
     h.frames(2);
-    assert!(h.find_text("Vision Devices").is_none() && h.find_text("Glasses").is_some());
+    assert!(h.find_text("VISION DEVICES").is_none() && h.find_text("Glasses").is_some());
     assert_eq!(crate::workspace::table::group_of(&h.ctx, id), crate::workspace::table::GroupBy::None);
 }
 
@@ -3564,26 +3566,23 @@ fn workspace_vehicle_catalog_stats() {
     if std::env::var_os("CHUMMER_SHOTS").is_some() {
         h.shot("vehicle-catalog");
     }
-    // The filters: Sort by and At least, for vehicles.
+    // The filters: Stats at least, for vehicles.
     let filters = h.app.lang.tr("Filters");
     h.click_where("the Filters button", |t| t.starts_with(filters.as_str()));
     h.frames(3);
-    for t in ["Sort by", "At least"] {
-        // (Headings are in capitals.)
-        assert!(h.find_text(&h.app.lang.tr(t).to_uppercase()).is_some(), "{t} in the filters: {:?}", h.on_screen());
-    }
-    // Seats, highest first: the table sorts by the Seats column.
-    // (The "Seats" nearest below the Sort by heading: its sort list comes
-    // before the stepper; the item's tile in the card is not it.)
-    let head = h.find_text(&h.app.lang.tr("Sort by").to_uppercase()).expect("Sort by");
-    let seats = h
-        .texts
-        .iter()
-        .filter(|(t, r)| t.trim() == "Seats" && r.top() > head.top())
-        .map(|(_, r)| *r)
-        .min_by(|a, b| (a.top() - head.top() + (a.left() - head.left()).abs()).total_cmp(&(b.top() - head.top() + (b.left() - head.left()).abs())))
-        .expect("Seats to sort by");
-    h.click_at(seats.center());
+    assert!(h.find_text(&h.app.lang.tr("Stats at least").to_uppercase()).is_some(), "Stats at least in the filters: {:?}", h.on_screen());
+    egui::Popup::close_all(&h.ctx);
+    h.frames(2);
+    // Seats, highest first: from Sort by (the catalog is too narrow for
+    // the Seats column).
+    let filters = h.app.lang.tr("Filters");
+    h.click_where("the Filters button", |t| t.starts_with(filters.as_str()));
+    h.frames(3);
+    let best = h.app.lang.tr("Best match");
+    h.click_where("Sort by's menu", |t| t.starts_with(&best));
+    h.frames(3);
+    let most = h.app.lang.tr_fmt("{0}, highest first", &[&h.app.lang.tr("Seats")]);
+    h.click_where("Seats", |t| t == most);
     h.frames(3);
     let id = crate::workspace::table::table_id(("ws_catalog", Tab::Vehicles as u8, 0usize, "vehicle"));
     assert_eq!(crate::workspace::table::sort_of(&h.ctx, id), Some(("x7".to_owned(), false)), "sorted by Seats, highest first");

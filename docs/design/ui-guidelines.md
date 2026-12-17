@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R40)
+## 6. Screens, tables and actions (R15 to R41)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -658,7 +658,9 @@ Filters people switch all the time sit on the search as inbuilt switches
 categories, with a find field on top) in the left column and the short
 groups beside it. What a filter is set to shows as a chip with ×. Values
 that change what is shown but hide nothing (a grade, a rating) are not
-filters: they belong to the purchase, on its card.
+filters: they belong to the purchase, on its card. Sorting is by the
+column heads; where a column may not fit (a vehicle's stats in a narrow
+catalog), Filters also offers Sort by (R23).
 
 ### R30. Cut text shows whole; deciding values are never cut
 
@@ -805,3 +807,14 @@ primary one.
 
 *Mistakes:* the aiming bar's Blind, Moving vehicle and Off hand read as
 labels; the chase actions in the rigger console read as text.
+
+### R41. Make your own where you buy
+
+Custom items are made in the catalog, as its first row ("Make a custom
+vehicle…"), and bought with its card: the card shows the kind's
+parameters to fill in (a weapon's damage and modes, a vehicle's stats and
+mod slots, a mod's slots), with the price, rating, Free, Ignore
+availability, the preview and the target's checks as for any record. A
+custom item is a record of its own and takes its place in what it goes
+into (a custom mod takes a vehicle's slots). No separate dialog, no
+"Custom Item" that is only a name and a price.

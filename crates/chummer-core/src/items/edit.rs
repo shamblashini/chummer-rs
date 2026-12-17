@@ -276,6 +276,10 @@ fn record_in<'a>(ix: &'a data::RecordIndex, saved: &Element) -> Option<Record<'a
 
 /// Run `f` with the data record of a saved item, if it has one.
 pub(crate) fn with_record<T>(store: &DataStore, e: &Element, f: impl FnOnce(Record<'_>) -> T) -> Option<T> {
+    // A custom item is its own record (a data record of its name is not).
+    if super::custom::is_custom(e) {
+        return None;
+    }
     let (file, container, item) = match tag_of(e) {
         "gear" => {
             let ix = store.index("gear.xml", "gears", "gear").ok()?;

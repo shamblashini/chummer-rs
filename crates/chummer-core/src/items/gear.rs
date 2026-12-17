@@ -256,6 +256,9 @@ pub fn record_of<'a>(doc: &'a Element, saved: &Element) -> Option<Record<'a>> {
 
 /// [`record_of`] from the store's index of `gear.xml` (no scan).
 pub fn record_of_indexed<'a>(ix: &'a crate::data::RecordIndex, saved: &Element) -> Option<Record<'a>> {
+    if super::custom::is_custom(saved) {
+        return None;
+    }
     let id = saved.child_text("sourceid").filter(|s| !s.is_empty()).or_else(|| saved.child_text("id")).unwrap_or_default();
     if !id.is_empty() {
         if let Some(g) = ix.by_id(&id) {

@@ -95,6 +95,8 @@ struct Row {
     owned: Option<String>,
     /// Goes into the target container (always, without one).
     fits: bool,
+    /// A custom item made here (listed first).
+    mine: bool,
 }
 
 /// What the catalog hides. One place for every filter: the rows' key
@@ -312,6 +314,15 @@ pub struct Catalog {
     target_note: Option<(place::Misfit, String, String)>,
     /// What the target was last worked out for.
     retarget_key: u64,
+    /// The custom items made here: (their record's id, what was given).
+    /// Their records are in the slot's data (a copy), so the rows, the
+    /// card and Add treat them as any record.
+    customs: Vec<(String, items::custom::CustomSpec)>,
+    /// Bumped when a custom record changes (the rows are worked out again).
+    custom_rev: u64,
+    /// A custom item changed on the card: applied once the card is drawn
+    /// (it holds the data the change replaces).
+    custom_edit: Option<(usize, String, items::custom::CustomSpec)>,
 }
 
 impl Catalog {
@@ -349,6 +360,9 @@ impl Catalog {
             anchor: None,
             target_note: None,
             retarget_key: 0,
+            customs: Vec::new(),
+            custom_rev: 0,
+            custom_edit: None,
         })
     }
 
@@ -437,6 +451,60 @@ impl Catalog {
         }
         let want = self.purchase.grade.as_deref().unwrap_or("Standard");
         slot.grades.iter().find(|g| g.name == want).or_else(|| slot.grades.iter().find(|g| g.name == "Standard")).cloned()
+    }
+
+    /// A new custom item of slot `si`'s kind: its record (every field at
+    /// its default) put in the slot's data, selected, its card open.
+    fn new_custom(&mut self, si: usize, lang: &Language) {
+        let Some(slot) = self.slots.get(si) else { return };
+        let (tag, item, container) = (slot.kind.tag, slot.kind.data_item, slot.kind.data_container);
+        // In the category picked, else the first there is.
+        let cat = self.filters.categories.iter().next().cloned().or_else(|| data::records(&slot.doc, container, item).iter().map(|r| r.category()).find(|c| !c.is_empty())).unwrap_or_default();
+        let name = lang.tr_fmt("Custom {0}", &[&kind_noun(lang, slot.kind.label)]);
+        let spec = items::custom::blank(tag, &name, &cat);
+        let Ok(rec) = items::custom::record(tag, item, &spec) else { return };
+        let id = rec.get("id");
+        let doc = Arc::make_mut(&mut self.slots[si].doc);
+        let Some(list) = doc.child_mut(container) else { return };
+        list.push(rec);
+        let index = data::records(&self.slots[si].doc, container, item).len() - 1;
+        self.customs.push((id, spec));
+        self.custom_rev += 1;
+        self.rows = None;
+        self.table = None;
+        self.selected = None;
+        self.select(si, index, 0);
+        self.scroll_card = true;
+    }
+
+    /// What was given for the custom record `id`, if it is one.
+    fn custom_spec(&self, id: &str) -> Option<&items::custom::CustomSpec> {
+        self.customs.iter().find(|(i, _)| i.eq_ignore_ascii_case(id)).map(|(_, s)| s)
+    }
+
+    /// Change custom record `id` of slot `si` to `spec`: its record made
+    /// again (same id, same place) when the spec is whole; the spec kept
+    /// either way (the card says what is missing).
+    fn set_custom(&mut self, si: usize, id: &str, spec: items::custom::CustomSpec) {
+        let Some(slot) = self.slots.get(si) else { return };
+        let (tag, item, container) = (slot.kind.tag, slot.kind.data_item, slot.kind.data_container);
+        if let Ok(mut rec) = items::custom::record(tag, item, &spec) {
+            rec.set_child_text("id", id);
+            let doc = Arc::make_mut(&mut self.slots[si].doc);
+            if let Some(list) = doc.child_mut(container) {
+                if let Some(old) = list.elements_mut().find(|e| e.name == item && e.get_eq_ignore_case("id", id)) {
+                    *old = rec;
+                }
+            }
+            self.custom_rev += 1;
+            self.rows = None;
+            self.table = None;
+            self.preview = None;
+            self.choices = None;
+        }
+        if let Some(x) = self.customs.iter_mut().find(|(i, _)| i.eq_ignore_ascii_case(id)) {
+            x.1 = spec;
+        }
     }
 
     fn select(&mut self, slot: usize, index: usize, rating: i32) {
@@ -579,6 +647,11 @@ fn owned_line(list: Option<&Vec<(i32, String)>>, lang: &Language) -> Option<Stri
 /// Whether a record of kind `tag` is one to buy: weapon mounts by their
 /// size (the other `weaponmount` records are a mount's options).
 fn listed(tag: &str, r: Record<'_>) -> bool {
+    // The data's "Custom Item" (a name and a price) gives way to "Make a
+    // custom gear…" (R15); items bought with it still load.
+    if tag == "gear" && r.name() == "Custom Item" {
+        return false;
+    }
     tag != "weaponmount" || r.category() == "Size"
 }
 
@@ -724,6 +797,7 @@ impl CharacterView {
             &c.anchor,
             self.doc.revision(),
             &lang.code,
+            c.custom_rev,
         ));
         if c.rows.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
@@ -747,7 +821,10 @@ impl CharacterView {
             let cols: Vec<&str> = select::columns(slot.kind.tag).iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
             let kind_label = lang.tr(slot.kind.label);
             for (i, r) in data::records(&slot.doc, slot.kind.data_container, slot.kind.data_item).into_iter().enumerate() {
-                if r.hidden() || (!books.is_empty() && !r.source().is_empty() && !books.contains(&r.source())) || !listed(slot.kind.tag, r) {
+                // A custom item made here shows whatever the filters (it
+                // is what the player is making).
+                let mine = items::custom::is_custom(r.el());
+                if r.hidden() || (!mine && ((!books.is_empty() && !r.source().is_empty() && !books.contains(&r.source())) || !listed(slot.kind.tag, r))) {
                     continue;
                 }
                 if !slot.on {
@@ -755,7 +832,7 @@ impl CharacterView {
                 }
                 let category = r.category();
                 // What the target cannot take is not offered at all.
-                if !c.scope.is_empty() && !c.scope.contains(&category) {
+                if !mine && !c.scope.is_empty() && !c.scope.contains(&category) {
                     continue;
                 }
                 if c.only.as_ref().is_some_and(|o| !o.ids.contains(&r.id().to_lowercase())) {
@@ -789,16 +866,16 @@ impl CharacterView {
                     _ => None,
                 };
                 // Filters (counted as hidden).
-                let mut hide = !f.legality[legality_index(avail.as_ref())];
-                hide |= f.fits && (over.is_some() || ess.is_some_and(|e| e > essence) || !why.is_empty());
-                hide |= f.affordable && cost.is_some_and(|v| v > nuyen);
+                let mut hide = !mine && !f.legality[legality_index(avail.as_ref())];
+                hide |= !mine && f.fits && (over.is_some() || ess.is_some_and(|e| e > essence) || !why.is_empty());
+                hide |= !mine && f.affordable && cost.is_some_and(|v| v > nuyen);
                 // Vehicle stats at least (a stat it lacks counts as 0).
                 hide |= slot.kind.tag == "vehicle" && f.at_least.iter().any(|(k, m)| first_num(&r.get(k)).unwrap_or(0.0) < f64::from(*m));
                 // Each category counts what every other filter lets
                 // through, and so does each book.
                 let source = r.source();
-                let book_ok = f.books.is_empty() || f.books.contains(&source);
-                let cat_ok = f.categories.is_empty() || f.categories.contains(&category);
+                let book_ok = mine || f.books.is_empty() || f.books.contains(&source);
+                let cat_ok = mine || f.categories.is_empty() || f.categories.contains(&category);
                 if !hide && book_ok {
                     *out.categories.entry(category.clone()).or_default() += 1;
                 }
@@ -825,12 +902,13 @@ impl CharacterView {
                 let owned = owned_line(owned.get(&r.id().to_lowercase()).or_else(|| owned.get(&r.name().to_lowercase())), lang);
                 let sub = if several { [kind_label.clone(), shown_category].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { shown_category };
                 let extra = cols.iter().map(|f| r.get(f)).collect();
-                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: select::rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits });
+                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: select::rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
             }
         }
         out.list.sort_by_key(|r| r.rank);
-        // What fits the target first.
+        // What fits the target first; the custom items made here before all.
         out.list.sort_by_key(|r| !r.fits);
+        out.list.sort_by_key(|r| !r.mine);
         if let Some(c) = self.ws_gear.catalog.as_mut() {
             c.rows = Some((key, out));
         }
@@ -1132,6 +1210,32 @@ impl CharacterView {
                     }
                 });
             }
+            ui.add_space(8.0);
+            // Sort by a stat: the catalog's columns may be too narrow to
+            // show it (R23: the way stays open).
+            let sort_id = table::table_id(("ws_catalog", c.page.0 as u8, c.page.1, "vehicle"));
+            let sort_now = table::sort_of(ui.ctx(), sort_id);
+            let fields: Vec<&str> = select::columns("vehicle").iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
+            let mut opts: Vec<(Option<(String, bool)>, String)> = vec![(None, lang.tr("Best match"))];
+            for (field, label) in VEHICLE_STATS {
+                if let Some(k) = fields.iter().position(|x| *x == field) {
+                    opts.push((Some((EXTRA_KEYS[k].to_owned(), false)), lang.tr_fmt("{0}, highest first", &[&lang.tr(label)])));
+                }
+            }
+            opts.push((Some(("cost".to_owned(), true)), lang.tr("Cost, lowest first")));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(lang.tr("Sort by")).size(12.5).color(ws.text));
+                let cur = opts.iter().find(|(s, _)| *s == sort_now).map_or_else(|| lang.tr("By column"), |(_, l)| l.clone());
+                // A submenu: a combo box would close the popup.
+                ui.menu_button(format!("{cur}  \u{25be}"), |ui| {
+                    for (sv, label) in &opts {
+                        if ui.selectable_label(sort_now == *sv, label).clicked() {
+                            table::set_sort(ui.ctx(), sort_id, sv.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            });
             ui.add_space(12.0);
         }
         let every = f.legality == [true; 3];
@@ -1665,6 +1769,31 @@ impl CharacterView {
         self.ws_catalog_table_rows(&cols, sort, stacked);
         let c = self.ws_gear.catalog.as_mut()?;
         let (key, mut rows) = c.table.take()?;
+        // "Custom …" first, for each kind shown that has custom items
+        // (while the search is empty or asks for it).
+        let needle = c.search.trim().to_lowercase();
+        let pinned: Vec<table::Row> = c
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.on && items::custom::has_custom(s.kind.tag) && c.only.is_none())
+            .filter(|_| needle.is_empty() || lang.tr("Custom").to_lowercase().contains(&needle) || "custom".contains(&needle))
+            .map(|(si, s)| {
+                table::Row::new(
+                    format!("custom:{si}"),
+                    RowData {
+                        kind: RowKind::Item,
+                        name: lang.tr_fmt("Make a custom {0}…", &[&kind_noun(lang, s.kind.label)]),
+                        icon: Some(icons::PLUS),
+                        sub: Some(Tag::text(lang.tr("Your own: its stats, price and rating"), Tone::Muted)),
+                        selectable: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let n_pinned = pinned.len();
+        rows.splice(0..0, pinned);
         let selected = c.selected.map(|(s, i)| format!("{s}:{i}"));
         let scroll = std::mem::take(&mut c.scroll);
         let scroll_card = std::mem::take(&mut c.scroll_card);
@@ -1705,8 +1834,12 @@ impl CharacterView {
         if let Some(i) = detail_at {
             rows[i].children.clear();
         }
+        rows.drain(0..n_pinned);
         let c = self.ws_gear.catalog.as_mut()?;
         c.table = Some((key, rows));
+        if let Some((si, id, spec)) = c.custom_edit.take() {
+            c.set_custom(si, &id, spec);
+        }
         let mut out = strip_add.then_some(false);
         let rating_of = |c: &Catalog, k: &str| -> Option<(usize, usize, i32)> {
             let (s, i) = k.split_once(':')?;
@@ -1715,6 +1848,13 @@ impl CharacterView {
             Some((s, i, r.rating))
         };
         for e in events {
+            // "Custom …": a new custom item of that kind.
+            if let Event::Select(k) | Event::Open(k) = &e {
+                if let Some(si) = k.strip_prefix("custom:").and_then(|s| s.parse::<usize>().ok()) {
+                    c.new_custom(si, lang);
+                    continue;
+                }
+            }
             match e {
                 Event::Select(k) => {
                     if let Some((s, i, r)) = rating_of(c, &k) {
@@ -1765,6 +1905,16 @@ impl CharacterView {
             return false;
         }
         let mut purchase = c.purchase.clone();
+        // A custom item: made from what was given (whole, or Add says
+        // what is missing).
+        if let Some(spec) = c.custom_spec(&rec.get("id")).cloned() {
+            let missing = items::custom::problems(tag, &spec);
+            if !missing.is_empty() {
+                *status = Some((lang.tr_fmt("The custom item needs: {0}", &[&missing.join(", ")]), true));
+                return false;
+            }
+            purchase.custom = Some(spec);
+        }
         // The bonus selection is answered in the card; Add without an
         // answer (Enter, a drop) says what is missing.
         if tag != "weaponmount" {
@@ -1893,11 +2043,14 @@ impl CharacterView {
     pub(crate) fn ws_catalog_preview(&mut self, engine: &Engine) {
         let Some(c) = self.ws_gear.catalog.as_ref() else { return };
         let Some((slot, r)) = c.record() else { return };
-        let p = &c.purchase;
-        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, &p.parent, &p.answer, self.doc.revision()));
+        // A custom item: bought from what was given, as Add does.
+        let mut p = c.purchase.clone();
+        p.custom = c.custom_spec(&r.id()).cloned();
+        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, &p.parent, &p.answer, self.doc.revision(), c.custom_rev));
         if c.preview.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
+        let p = &p;
         let result = crate::trace::time("catalog preview (clone+apply+compute)", || preview(&self.doc, &self.sheet, self.settings.as_ref(), engine, slot.kind.tag, r.el(), p));
         if let Some(c) = self.ws_gear.catalog.as_mut() {
             c.preview = Some((key, result));
@@ -2255,6 +2408,25 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
 
     // Labels wrap (the table's cells truncate).
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    // A custom item: what it is, to change here (the rest of the card
+    // follows it: its tiles, price, what it does to the sheet).
+    if items::custom::is_custom(r.el()) {
+        if let Some(spec) = c.custom_spec(&r.id()).cloned() {
+            let cats: Vec<String> = {
+                let mut v: Vec<String> = recs.iter().map(|x| x.category()).filter(|x| !x.is_empty()).collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            if let Some(new) = custom_form(ui, tag, &spec, &cats, file, lang) {
+                // Shown at once; its record is made again after drawing.
+                if let Some(x) = c.customs.iter_mut().find(|(i, _)| i.eq_ignore_ascii_case(&r.id())) {
+                    x.1 = new.clone();
+                }
+                c.custom_edit = Some((slot_i, r.id(), new));
+            }
+        }
+    }
     key_tiles(ui, tag, r, lang);
     comes_with(ui, r, lang);
 
@@ -2673,4 +2845,80 @@ mod tests {
         let one = owned_items(&ch, &chummer_core::sections::GEAR, Some(&sensors[1]));
         assert_eq!(one.get(&key).map(Vec::len), Some(1));
     }
+}
+
+/// The fields of a custom item on its card: its name and category, then
+/// its kind's parameters (two to a line), what is missing under them.
+/// Returns the spec when something changed.
+fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, cats: &[String], file: &str, lang: &Language) -> Option<items::custom::CustomSpec> {
+    use items::custom::{check_field, fields, FieldKind};
+    let ws = theme::ws(ui);
+    let mut s = spec.clone();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(icons::icon(icons::PENCIL_SIMPLE, 13.0, ws.accent));
+        ui.label(RichText::new(lang.tr("Your custom item")).font(widgets::bold(12.5)).color(ws.text));
+        ui.label(RichText::new(lang.tr("Saved with the character; Add buys it as any item")).size(11.0).color(ws.muted));
+    });
+    // Rows of label and field, two to a line, labels on one line each.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    let label_w = 96.0;
+    let field_w = ((ui.available_width() - 2.0 * label_w - 30.0) / 2.0).clamp(90.0, 200.0);
+    let caption = |ui: &mut egui::Ui, t: &str| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, 24.0), Sense::hover());
+        ui.painter().text(egui::pos2(r.left(), r.center().y), egui::Align2::LEFT_CENTER, t, FontId::proportional(11.5), ws.muted);
+    };
+    ui.horizontal(|ui| {
+        caption(ui, &lang.tr("Name"));
+        changed |= widgets::text_field(ui, &mut s.name, &lang.tr("Name"), field_w).changed();
+        ui.add_space(10.0);
+        caption(ui, &lang.tr("Category"));
+        let shown = if s.category.is_empty() { lang.tr("None") } else { lang.data_name(file, "", &s.category) };
+        crate::combo::Combo::from_id_salt(("ws_custom_cat", tag)).selected_text(shown).width(field_w).show_ui(ui, |ui| {
+            for cat in cats {
+                if crate::combo::selectable_label(ui, s.category == *cat, lang.data_name(file, "", cat)).clicked() {
+                    s.category = cat.clone();
+                    changed = true;
+                }
+            }
+        });
+    });
+    for pair in fields(tag).chunks(2) {
+        ui.horizontal(|ui| {
+            for (j, fl) in pair.iter().enumerate() {
+                if j == 1 {
+                    ui.add_space(10.0);
+                }
+                caption(ui, &lang.tr(fl.label));
+                let mut v = s.get(fl.key).to_owned();
+                let bad = check_field(fl, &v).is_some();
+                match fl.kind {
+                    FieldKind::Choice(opts) => {
+                        let items: Vec<(&str, &str)> = opts.iter().map(|o| (*o, "")).collect();
+                        let at = opts.iter().position(|o| *o == v).unwrap_or(0);
+                        if let Some(i) = widgets::segmented(ui, &items, at, 22.0) {
+                            v = opts[i].to_owned();
+                        }
+                    }
+                    _ => {
+                        let r = widgets::text_field(ui, &mut v, fl.default, field_w);
+                        let r = if fl.hint.is_empty() { r } else { r.on_hover_text(lang.tr(fl.hint)) };
+                        if bad {
+                            ui.painter().rect_stroke(r.rect.expand(1.0), CornerRadius::same(5), egui::Stroke::new(1.0_f32, ws.error), egui::StrokeKind::Outside);
+                        }
+                    }
+                }
+                if v != s.get(fl.key) {
+                    s.set(fl.key, v);
+                    changed = true;
+                }
+            }
+        });
+    }
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    for p in items::custom::problems(tag, &s) {
+        widgets::icon_line(ui, icons::WARNING, &lang.tr(&p), ws.warning, ws.text);
+    }
+    ui.add_space(4.0);
+    changed.then_some(s)
 }
