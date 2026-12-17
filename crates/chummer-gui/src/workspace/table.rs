@@ -773,6 +773,9 @@ pub struct Table<'a> {
     /// frame), else `detail_h`.
     drag: bool,
     row_menu: bool,
+    /// A double click opens (Event::Open); without it a click on the
+    /// selected row lets it go at once.
+    opens: bool,
     /// The linked PDFs, for book cells ([`Edit::Book`]).
     books: Option<&'a chummer_core::sources::SourcebookLibrary>,
 }
@@ -788,7 +791,7 @@ struct Line<'n> {
 
 impl<'a> Table<'a> {
     pub fn new(salt: impl std::hash::Hash, cols: &'a [Col]) -> Table<'a> {
-        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, drag: false, row_menu: false, books: None }
+        Table { id: table_id(salt), cols, height: 300.0, row_h: ROW_H, footer: None, empty: None, focused: false, tree: true, detail_h: 52.0, drag: false, row_menu: false, opens: true, books: None }
     }
 
     /// The whole table's height (header, rows and footer).
@@ -835,6 +838,13 @@ impl<'a> Table<'a> {
     /// The height of a details row.
     fn detail_height_of(&self, _ctx: &egui::Context, _key: &str) -> f32 {
         self.detail_h
+    }
+
+    /// A click is all a row takes (what it shows follows the selection):
+    /// no double click, so a click on the selected row lets it go at once.
+    pub fn select_only(mut self) -> Self {
+        self.opens = false;
+        self
     }
 
     /// Book cells open the definition or the PDF ([`Event::Source`]).
@@ -1149,16 +1159,27 @@ impl<'a> Table<'a> {
                             // once no second click follows (else a double
                             // click would let go and select again).
                             let release_id = id.with("release");
+                            // egui counts two quick clicks anywhere as a
+                            // double click: only on the same row here.
+                            let same_row = ctx.data(|d| d.get_temp::<String>(id.with("last_click"))).as_deref() == Some(key);
+                            if resp.clicked() {
+                                ctx.data_mut(|d| d.insert_temp(id.with("last_click"), key.to_owned()));
+                            }
                             if toggle_hit || (!l.node.children.is_empty() && v.kind == Kind::Group && resp.clicked()) {
                                 toggled = Some(key.to_owned());
-                            } else if resp.double_clicked() && v.selectable {
-                                ctx.data_mut(|d| d.remove::<(String, f64)>(release_id));
-                                if !selected {
-                                    events.push(Event::Select(key.to_owned()));
+                            } else if resp.double_clicked() && v.selectable && same_row {
+                                // Without opening (select_only), the second
+                                // click of a double click changes nothing: a
+                                // habitual double click selects, as one click.
+                                if self.opens {
+                                    ctx.data_mut(|d| d.remove::<(String, f64)>(release_id));
+                                    if !selected {
+                                        events.push(Event::Select(key.to_owned()));
+                                    }
+                                    events.push(Event::Open(key.to_owned()));
                                 }
-                                events.push(Event::Open(key.to_owned()));
                             } else if resp.clicked() && v.selectable {
-                                if selected {
+                                if selected && self.opens {
                                     let now = ctx.input(|i| i.time);
                                     ctx.data_mut(|d| d.insert_temp(release_id, (key.to_owned(), now)));
                                 } else {

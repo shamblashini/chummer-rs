@@ -197,7 +197,7 @@ impl CharacterView {
                 changed |= self.ws_catalog_panel(ui, at, false, fold, engine, lang, pdfs, status);
                 ui.set_clip_rect(saved);
             } else if crate::workspace::controls::strip(ui, left, ("ws_catalog_strip", page.0 as u8, page.1), icons::STOREFRONT, &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
-                self.ws_open_catalog(page, kinds[0]);
+                self.ws_open_catalog_here(page, kinds[0]);
             }
             changed |= self.ws_inventory_panel(ui, right, page, &sec, false, engine, lang, pdfs, status);
         } else if open {
@@ -277,13 +277,7 @@ impl CharacterView {
             });
         });
         if let Some(tag) = buy {
-            // Into the selected item when it takes that kind; else at the
-            // top level (a vehicle selected and "Add vehicle": a vehicle).
-            let parent = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::accepts(&self.doc, &self.store, g).iter().any(|k| k.tag == tag));
-            self.ws_open_catalog(page, tag);
-            if let Some(g) = parent {
-                self.ws_catalog_into(page, &g, Some(tag));
-            }
+            self.ws_open_catalog_here(page, tag);
         }
         if close {
             self.ws_gear.catalog = None;
@@ -452,7 +446,7 @@ impl CharacterView {
             let target = target.or_else(|| self.ws_gear.catalog.as_ref().and_then(|c| c.location.as_ref()).map(|(g, _)| format!("{}/loc/{g}", sec.container)));
             let drops = self.ws_gear.drops.take();
             let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d) };
-            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().books(pdfs);
+            let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().select_only().books(pdfs);
             let t = t.empty(empty);
             events = t.show(&mut tu, shown_rows, &states, lang, |_, _| {});
             drop(states);

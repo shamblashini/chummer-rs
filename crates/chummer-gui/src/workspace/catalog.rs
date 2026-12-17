@@ -610,6 +610,18 @@ fn hash_of(v: impl Hash) -> u64 {
 impl CharacterView {
     /// Open the inline catalog on `page` for kind `tag` (of the page's
     /// kinds), at the top level.
+    /// Open the catalog from the page (its strip or its switch): adding
+    /// into the selected item when it takes anything (in the kind `tag`
+    /// when it takes that), as if it had been selected with the catalog
+    /// open; else at the top level, in `tag`.
+    pub(crate) fn ws_open_catalog_here(&mut self, page: Page, tag: &str) {
+        self.ws_open_catalog(page, tag);
+        let container = super::ws_items::page_container(page);
+        let Some(g) = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::root_container(&self.doc, g) == Some(container)) else { return };
+        let prefer = place::accepts(&self.doc, &self.store, &g).iter().find(|k| k.tag == tag).map(|k| k.tag);
+        self.ws_catalog_into(page, &g, prefer);
+    }
+
     pub(crate) fn ws_open_catalog(&mut self, page: Page, tag: &str) {
         let container = super::ws_items::page_container(page);
         let kinds = page_kinds(container);

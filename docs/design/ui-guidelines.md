@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R35)
+## 6. Screens, tables and actions (R15 to R36)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -548,6 +548,12 @@ then drops the selection. A click on the selected row lets it go, but only
 once the double-click time has passed with no second click: a double click
 never lets go and selects again on the way. The whole row answers the same
 way, name or any other cell, selected before or not.
+
+Where what a row shows follows the selection (the item pages' details
+dock, R34), there is nothing to open: a click selects, a click on the
+selected row lets it go at once, and the second click of a double click
+changes nothing (a habitual double click selects). The catalog keeps its
+double click: it adds.
 
 *Mistake:* every click on a vehicle opened its large details panel.
 
@@ -735,3 +741,13 @@ paint a part in another surface to set it apart; weight comes from type
 *Mistake:* a table's footer and the catalog's key hints were painted in
 the frame colour, so with the details dock's handle they read as a thick
 dark border inside the card.
+
+
+### R36. The order of steps does not change the result
+
+The same state gives the same screen, whichever came first. An item
+selected and then the catalog opened is the same as the catalog open and
+then the item selected: the catalog adds into the item.
+
+*Mistake:* opening the catalog with a vehicle already selected bought at
+the top level; selecting it with the catalog open bought into it.

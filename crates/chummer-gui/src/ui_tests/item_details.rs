@@ -118,3 +118,23 @@ fn item_details_career_sell() {
     assert!(chummer_core::items::edit::find(h.app.views[i].ch(), &v).is_none(), "sold: {:?}", h.app.status);
     assert!(nuyen(&h) > before, "the money came in");
 }
+
+/// An item selected first, then the catalog opened from the page's
+/// switch: the catalog adds into it, as when it is selected with the
+/// catalog open (R36).
+#[test]
+fn catalog_opened_after_selecting_adds_into_it() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(2);
+    let car = buy_item(&mut h, i, "vehicle", "Ford Americar (Sedan)", None, None);
+    h.frames(2);
+    h.click_at(inventory_row(&h, "Ford Americar (Sedan)").center());
+    h.frames(2);
+    assert!(h.app.views[i].ws_catalog_target_guid().is_none(), "no catalog yet");
+    h.click_text("Side by side");
+    h.frames(3);
+    assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(car.as_str()), "the catalog adds into the selected car: {:?}", h.on_screen());
+}

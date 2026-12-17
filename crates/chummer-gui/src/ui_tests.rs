@@ -1717,7 +1717,7 @@ fn workspace_cyberware_selected_adds_gear_into_it() {
     clear_target(&mut h);
     h.frames(2);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["cyberware", "bioware"], Some("cyberware")));
-    // The details' "+ Gear…" (a double click opens them).
+    // The dock's "+ Gear…" (a double click selects, as one click).
     h.frames(12);
     let row = inventory_row(&h, "Commlink").center();
     h.click_at(row);
