@@ -177,7 +177,7 @@ impl LifestyleEditor {
         ui.horizontal(|ui| {
             ui.strong(format!("{} ({})", lang.tr("Lifestyle qualities"), quals.len()));
             // Free is a part of the button, for the next quality only.
-            let mut parts = [widgets::SplitToggle { on: &mut self.free_quality, glyph: icons::GIFT, tip: lang.tr("Free: the next quality costs nothing"), usable: true }];
+            let mut parts = [widgets::InbuiltSwitch { on: &mut self.free_quality, glyph: icons::GIFT, tip: lang.tr("Free: the next quality costs nothing"), usable: true }];
             if widgets::split_button(ui, icons::PLUS, &lang.tr("Add Quality…"), true, &mut parts, 24.0).clicked() {
                 self.picker = Some((guid.clone(), Picker::new(lang.tr("Add lifestyle quality"), "lifestyles.xml", "qualities", "quality", cx.books())));
             }

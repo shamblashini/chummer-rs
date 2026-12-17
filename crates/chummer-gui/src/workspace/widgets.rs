@@ -111,19 +111,22 @@ pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// One on/off part of a [`split_button`]: its state, icon and tooltip;
-/// `usable` false greys it out.
-pub struct SplitToggle<'a> {
+/// An inbuilt button switch: an icon-only on/off part joined to the side
+/// of a button or a field (Free and Ignore availability by Add, the fit
+/// filters by the catalog search). On: the selection fill, the accent
+/// icon and a primary border; `usable` false greys it out.
+pub struct InbuiltSwitch<'a> {
     pub on: &'a mut bool,
     pub glyph: &'static str,
     pub tip: String,
     pub usable: bool,
 }
 
-/// A primary button with on/off parts on its right, as one control: the
-/// parts set how the action is done before it is clicked (they stay
-/// usable while the action is disabled). Returns the action's response.
-pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: &mut [SplitToggle<'_>], height: f32) -> Response {
+/// A primary button with inbuilt switches on its right, as one control:
+/// the switches set how the action is done before it is clicked (they
+/// stay usable while the action is disabled). Returns the action's
+/// response.
+pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: &mut [InbuiltSwitch<'_>], height: f32) -> Response {
     let ws = theme::ws(ui);
     let r = 5;
     let font = bold(12.0);
@@ -142,10 +145,31 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
     p.rect(rect, left, fill, Stroke::new(1.0_f32, if enabled { ws.primary } else { ws.divider }), StrokeKind::Inside);
     icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 14.0, color);
     p.galley(egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    let strip = egui::Rect::from_min_max(egui::pos2(rect.right(), rect.top()), whole.max);
+    switch_strip(ui, strip, own.id, parts);
+    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+}
+
+/// Inbuilt switches on the right of a field or button that has square
+/// right corners; `height` is the field's. They take `height + 2` each.
+pub fn inbuilt_switches(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], height: f32) {
+    let (rect, own) = ui.allocate_exact_size(egui::vec2((height + 2.0) * parts.len() as f32, height), Sense::hover());
+    switch_strip(ui, rect, own.id, parts);
+}
+
+/// The switches side by side in `rect`, left to right; the last one has
+/// the rounded right corners.
+fn switch_strip(ui: &mut Ui, rect: egui::Rect, id: egui::Id, parts: &mut [InbuiltSwitch<'_>]) {
+    let ws = theme::ws(ui);
+    let r = 5;
     let n = parts.len();
+    if n == 0 {
+        return;
+    }
+    let part_w = rect.width() / n as f32;
     for (k, t) in parts.iter_mut().enumerate() {
-        let pr = egui::Rect::from_min_size(egui::pos2(rect.right() + part_w * k as f32, rect.top()), egui::vec2(part_w, height));
-        let presp = ui.interact(pr, own.id.with(("split_part", k)), if t.usable { Sense::click() } else { Sense::hover() });
+        let pr = egui::Rect::from_min_size(egui::pos2(rect.left() + part_w * k as f32, rect.top()), egui::vec2(part_w, rect.height()));
+        let presp = ui.interact(pr, id.with(("switch", k)), if t.usable { Sense::click() } else { Sense::hover() });
         let ph = t.usable && presp.hovered();
         let on = *t.on && t.usable;
         let fill = if on { ws.selection } else if ph { ws.hover } else { ws.raised };
@@ -163,7 +187,6 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
             presp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
     }
-    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
 /// An issue count pill: warning or error colour.

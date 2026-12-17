@@ -319,7 +319,7 @@ fn rolls_here(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, token: chummer_
 /// Edge rating to add when it is on and the button was clicked.
 fn roll_button(c: &mut CombatUi, ui: &mut egui::Ui, key: (u64, Which), edge: i32, label: &str, lang: &chummer_core::lang::Language) -> Option<Option<i32>> {
     let mut on = c.cards.push.contains(&key);
-    let mut parts = [widgets::SplitToggle { on: &mut on, glyph: icons::LIGHTNING, tip: lang.tr_fmt("Push the Limit: +{0} Edge dice, sixes roll again, no limit (spends 1 Edge)", &[&edge]), usable: edge > 0 }];
+    let mut parts = [widgets::InbuiltSwitch { on: &mut on, glyph: icons::LIGHTNING, tip: lang.tr_fmt("Push the Limit: +{0} Edge dice, sixes roll again, no limit (spends 1 Edge)", &[&edge]), usable: edge > 0 }];
     let clicked = widgets::split_button(ui, icons::DICE_FIVE, label, true, &mut parts, 28.0).clicked();
     if on {
         c.cards.push.insert(key);
