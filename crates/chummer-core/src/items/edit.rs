@@ -718,6 +718,77 @@ pub fn total_cost(ch: &Character, store: &DataStore, guid: &str) -> f64 {
     }
 }
 
+/// Whether the item was added for free (its saved cost set to 0). Karma
+/// purchases added for free are not items here.
+pub fn added_free(e: &Element) -> bool {
+    ITEM_TAGS.contains(&e.name.as_str()) && e.get_bool("addedfree").unwrap_or(false)
+}
+
+/// Whether the item or anything in it was added for free.
+pub fn holds_free(e: &Element) -> bool {
+    added_free(e) || e.elements().any(holds_free)
+}
+
+/// The cost expression an item added for free had: the one kept when it
+/// was added (`listcost`), else its catalog record's.
+fn list_cost_expr(store: &DataStore, e: &Element) -> Option<String> {
+    if let Some(c) = e.child_text("listcost").filter(|c| !c.is_empty()) {
+        return Some(c);
+    }
+    if super::custom::is_custom(e) {
+        return None;
+    }
+    let k = super::kind(tag_of(e))?;
+    let ix = store.index(k.file, k.data_container, k.data_item).ok()?;
+    let id = e.child_text("sourceid").filter(|s| !s.is_empty()).or_else(|| e.child_text("id")).unwrap_or_default();
+    let rec = ix.by_id(&id).or_else(|| ix.named(&e.get("name")).next())?;
+    Some(rec.el().get("cost")).filter(|c| !c.trim().is_empty())
+}
+
+/// The character as if nothing had been added for free: every such item
+/// with its list price back. `None` when nothing was. For
+/// [`total_cost`] at list prices ("what it is worth").
+pub fn at_list_prices(ch: &Character, store: &DataStore) -> Option<Character> {
+    if !holds_free(&ch.doc) {
+        return None;
+    }
+    fn restore(store: &DataStore, e: &mut Element) {
+        if added_free(e) {
+            if let Some(c) = list_cost_expr(store, e) {
+                e.set_child_text("cost", c);
+            }
+        }
+        for k in e.elements_mut() {
+            restore(store, k);
+        }
+    }
+    let mut list = ch.clone();
+    restore(store, &mut list.doc);
+    Some(list)
+}
+
+/// The items directly inside `e`, in any of its lists.
+fn inner_items(e: &Element) -> Vec<&Element> {
+    let mut out = Vec::new();
+    for c in e.elements() {
+        if is_item(c) {
+            out.push(c);
+        } else {
+            out.extend(inner_items(c));
+        }
+    }
+    out
+}
+
+/// [`total_cost`] less what the items directly inside hold: the item's
+/// own part of it. Ware inside ware is priced at its parent's grade, so
+/// for ware use [`cyberware::cost_shares`] instead.
+pub fn own_cost(ch: &Character, store: &DataStore, guid: &str) -> f64 {
+    let Some(e) = find(ch, guid) else { return 0.0 };
+    let inner: f64 = inner_items(e).iter().map(|k| total_cost(ch, store, &k.get("guid"))).sum();
+    (total_cost(ch, store, guid) - inner).max(0.0)
+}
+
 /// How many of the item there are through the stacks it sits in: the
 /// product of the quantities of the gear above it. A plugin in a stack of
 /// 10 commlinks is in each of them (`Gear.TotalCost` counts the plugins

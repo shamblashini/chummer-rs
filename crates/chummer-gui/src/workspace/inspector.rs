@@ -338,7 +338,22 @@ impl WsItemEditor {
         let tag = tag.to_owned();
         let e = e.clone();
         let rules = engine.rules_for(ch);
-        widgets::value_row(ui, &lang.tr("Cost"), &format::nuyen(edit::total_cost(ch, store, guid)), ws.text, "");
+        // With what it holds; at list price too when anything in it was
+        // added for free.
+        let paid = edit::total_cost(ch, store, guid);
+        let holds = e.elements().any(|c| edit::is_item(c) || c.elements().any(edit::is_item));
+        let free = edit::holds_free(&e);
+        let label = if holds { lang.tr("Cost with contents") } else { lang.tr("Cost") };
+        let paid_text = if edit::added_free(&e) && !holds { lang.tr_fmt("{0} (free)", &[&format::nuyen(paid)]) } else { format::nuyen(paid) };
+        widgets::value_row(ui, &label, &paid_text, ws.text, "");
+        if free {
+            if let Some(list) = edit::at_list_prices(ch, store) {
+                let worth = edit::total_cost(&list, store, guid);
+                if (worth - paid).abs() > 0.5 {
+                    widgets::value_row(ui, &lang.tr("List price"), &format::nuyen(worth), ws.text, "");
+                }
+            }
+        }
         let avail = edit::availability(ch, store, guid);
         if !avail.is_empty() {
             widgets::value_row(ui, &lang.tr("Availability"), &avail, ws.text, "");

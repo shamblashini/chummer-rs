@@ -322,6 +322,33 @@ fn free_items_cost_nothing_and_are_recorded() {
     assert_eq!(ch.nuyen, 0.0, "nothing paid");
     let marked = ch.to_xml_string().matches("<addedfree>True</addedfree>").count();
     assert_eq!(marked, 3, "each item is marked");
+    // What they are worth: their list price, kept on the item or, for
+    // items saved before it was, from the catalog.
+    use chummer_core::items::edit;
+    let list = edit::at_list_prices(&ch, &engine.store).expect("free items");
+    let free: Vec<String> = ch.to_xml_string().split("<guid>").skip(1).map(|g| g[..g.find('<').unwrap()].to_owned()).filter(|g| edit::find(&ch, g).is_some_and(edit::added_free)).collect();
+    assert_eq!(free.len(), 3);
+    for g in &free {
+        assert_eq!(edit::total_cost(&ch, &engine.store, g), 0.0);
+        let worth = edit::total_cost(&list, &engine.store, g);
+        assert!(worth > 0.0, "{g} {:?}", edit::find(&list, g).map(|e| (e.name.clone(), e.get("name"), e.get("cost"), e.get("listcost"))));
+        let old = Character::from_str(&without_list_prices(&ch.to_xml_string())).unwrap();
+        let from_catalog = edit::at_list_prices(&old, &engine.store).unwrap();
+        assert_eq!(edit::total_cost(&from_catalog, &engine.store, g), worth, "{g}");
+    }
+}
+
+/// The saved character without the kept list prices (as saved before).
+fn without_list_prices(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<listcost>") {
+        out.push_str(&rest[..i]);
+        let j = rest[i..].find("</listcost>").unwrap() + i + "</listcost>".len();
+        rest = &rest[j..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Free karma purchases: in career mode the karma comes back and the

@@ -166,6 +166,11 @@ struct Ctx<'a> {
     /// name: (location guid, label), "No location" first. The same for
     /// every row of the kind.
     moves: std::cell::RefCell<std::collections::HashMap<String, Arc<Moves>>>,
+    /// The character with what was added for free at its list price
+    /// (`edit::at_list_prices`), when anything was: what things are worth.
+    list: Option<chummer_core::character::Character>,
+    /// [`Ctx::shares`] at list prices.
+    list_shares: std::cell::RefCell<std::collections::HashMap<String, f64>>,
 }
 
 impl CharacterView {
@@ -178,7 +183,7 @@ impl CharacterView {
             // Every row looks its item up by guid (cost, rating range,
             // included): from an index, not a search each (quadratic).
             chummer_core::items::edit::with_index(&self.doc, || {
-            let cx = Ctx { v: self, sec, cols, lang, marks: self.item_marks(lang), career: self.doc.created, shares: Default::default(), moves: Default::default() };
+            let cx = Ctx { v: self, sec, cols, lang, marks: self.item_marks(lang), career: self.doc.created, shares: Default::default(), moves: Default::default(), list: chummer_core::items::edit::at_list_prices(&self.doc, &self.store), list_shares: Default::default() };
             let rows = if sec.container == "drugs" {
                 self.doc.items("drugs", "drug").iter().map(|d| cx.item(d, d.get("guid"), true, &[])).collect()
             } else {
@@ -248,6 +253,11 @@ impl Ctx<'_> {
             Entry::Item { el, top } => {
                 if *top && el.name == "cyberware" {
                     self.shares.borrow_mut().extend(chummer_core::items::cyberware::cost_shares(&self.v.doc, &self.v.store, el));
+                    if let Some(l) = self.list.as_ref().filter(|_| edit::holds_free(el)) {
+                        if let Some(e) = edit::find(l, &el.get("guid")) {
+                            self.list_shares.borrow_mut().extend(chummer_core::items::cyberware::cost_shares(l, &self.v.store, e));
+                        }
+                    }
                 }
                 let kids: Vec<Row> = n.children.iter().map(|c| self.node(c)).collect();
                 self.item(el, n.key.clone(), *top, &kids).with_children(kids)
@@ -274,6 +284,16 @@ impl Ctx<'_> {
             Some(v) => v,
             None => (total - item_children(kids).iter().map(|k| row_total(k, self)).sum::<f64>()).max(0.0),
         };
+        // At list prices: the item's own part when it was added for free,
+        // and with what it holds when anything in it was.
+        let free = edit::added_free(el);
+        let list = self.list.as_ref().filter(|_| !guid.is_empty() && edit::holds_free(el));
+        let worth = list.map(|l| edit::total_cost(l, &v.store, &guid));
+        let own_list = match list.filter(|_| free) {
+            Some(l) => self.list_shares.borrow().get(&guid).copied().or_else(|| (el.name != "cyberware").then(|| edit::own_cost(l, &v.store, &guid))),
+            None => None,
+        };
+        let holds = !item_children(kids).is_empty();
         let weapon = (el.name == "weapon").then(|| v.weapon_stats(el, true));
         let vstats = (el.name == "vehicle").then(|| chummer_core::items::vehicle::stats_with(el, &v.sheet.vehicle_rules));
         let mut cells = Vec::with_capacity(self.cols.len());
@@ -350,11 +370,26 @@ impl Ctx<'_> {
                     }
                 }
                 "cost" => {
-                    if included || (own == 0.0 && !top) {
+                    let mut tips = Vec::new();
+                    let cell = if free && !included {
+                        if let Some(p) = own_list {
+                            tips.push(lang.tr_fmt("Added for free. Its list price is {0}.", &[&format::nuyen(p)]));
+                        } else {
+                            tips.push(lang.tr("Added for free."));
+                        }
+                        Cell::num(lang.tr("free"), Some(0.0)).tone(Tone::Muted)
+                    } else if included || (own == 0.0 && !top) {
                         Cell::num(lang.tr("incl."), Some(0.0)).tone(Tone::Muted)
                     } else {
                         Cell::num(format::nuyen(own), Some(own)).tone(if top { Tone::Normal } else { Tone::Muted })
+                    };
+                    if holds {
+                        tips.push(lang.tr_fmt("With what it holds: {0}", &[&format::nuyen(total)]));
                     }
+                    if let Some(w) = worth.filter(|w| (w - total).abs() > 0.5) {
+                        tips.push(lang.tr_fmt("At list price: {0}", &[&format::nuyen(w)]));
+                    }
+                    if tips.is_empty() { cell } else { cell.tip(tips.join("\n")) }
                 }
                 "source" => match SourceRef::of(el) {
                     Some(r) => Cell::text(format!("{} {}", r.book, r.page)).tone(Tone::Muted).edit(table::Edit::Book { src: r, find: crate::knowledge_ui::Find::item(el) }),

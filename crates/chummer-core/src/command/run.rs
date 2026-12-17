@@ -891,6 +891,9 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         // Free: at no cost whatever its price or availability, marked on
         // the item and, in career mode, in the ledger (a 0¥ entry).
         if purchase.free && nuyen_kind {
+            // Its record's price kept for what it is worth
+            // (`edit::at_list_prices`; the builders may have set it to 0).
+            edit::set_text(ch, &guid, "listcost", &rec.el().get("cost"));
             edit::set_text(ch, &guid, "cost", "0");
             edit::set_text(ch, &guid, "addedfree", "True");
             if ch.created {
