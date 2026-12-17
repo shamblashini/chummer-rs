@@ -26,7 +26,8 @@ use crate::keys::{PublicKey, Signature};
 /// (checked there at compile time): a change to the sync messages is a
 /// change to the protocol, refused at the handshake with a message that
 /// says whose app is older. 7: authority servers (WebSockets). 9: boards.
-pub const PROTOCOL_VERSION: u32 = 10;
+/// 11: custom items (`Purchase::custom`).
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
 /// workspace's version).
