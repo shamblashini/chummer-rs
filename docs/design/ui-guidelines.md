@@ -775,7 +775,8 @@ and a separate "New location / Add" line under it.
 A ring of actions round a token shows each action's name next to its icon
 (the rules and costs stay in the tooltip). An action that sets a state
 shows the state ("Take aim +2", "Sprint +4 m") and a × that takes it
-back; a state with levels shows them as parts ("Cover · Partial · Good"),
+back; a state with levels is one control with them as parts (the shield,
+then Partial and Good, and a × while it is on),
 not a button that cycles. The ring grows until no pill lies on another
 token, and leaves out what a window lies over.
 

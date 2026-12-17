@@ -468,7 +468,7 @@ impl CombatUi {
             let sw = if state.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(state.to_owned(), egui::FontId::monospace(11.5), ws.accent).size().x + 8.0 };
             28.0 + tw + sw + if undo { 22.0 } else { 0.0 } + 12.0
         };
-        let widths_r: Vec<f32> = right.iter().map(|k| pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo) + if *k == 2 { 2.0 * 66.0 + 4.0 } else { 0.0 }).chain(weapons.iter().map(|w| pill_w(&w.get("name"), "000P SA · 00", false) + 14.0)).collect();
+        let widths_r: Vec<f32> = right.iter().map(|k| if *k == 2 { 26.0 + 2.0 * 70.0 + 28.0 } else { pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo) }).chain(weapons.iter().map(|w| pill_w(&w.get("name"), "000P SA · 00", false) + 14.0)).collect();
         let widths_l: Vec<f32> = left.iter().map(|k| pill_w(&buttons[*k].label, &buttons[*k].state, buttons[*k].undo)).collect();
         let covers = |r: f32| -> bool {
             let mut any = false;
@@ -554,32 +554,56 @@ impl CombatUi {
                 let b = &buttons[k];
                 let at = at_ring(slot, rows, side);
                 if k == 2 {
-                    // Cover: its two levels as parts of the pill.
-                    let (_, _, shown) = pill(ui, egui::Id::new(("combat_wheel", k)), at, side, b.glyph, &b.label, "", b.on, false, &b.tip, ws.muted);
-                    if !shown {
+                    // Cover: one control. The shield, then its two levels as
+                    // parts (the one on is filled; a click on it clears),
+                    // and a × while it has cover (R22, R38).
+                    let names = [lang.tr("Partial"), lang.tr("Good")];
+                    let font = egui::FontId::proportional(12.5);
+                    let seg_w: Vec<f32> = names.iter().map(|n| ui.painter().layout_no_wrap(n.clone(), font.clone(), ws.text).size().x + 20.0).collect();
+                    let has = st.cover != Cover::None;
+                    let undo_w = if has { 24.0 } else { 0.0 };
+                    let h = 26.0;
+                    let w = h + seg_w.iter().sum::<f32>() + undo_w + 4.0;
+                    let rect = if side { Rect::from_min_size(Pos2::new(at.x - h / 2.0, at.y - h / 2.0), Vec2::new(w, h)) } else { Rect::from_min_size(Pos2::new(at.x + h / 2.0 - w, at.y - h / 2.0), Vec2::new(w, h)) };
+                    if blocked.is_some_and(|bl| bl.intersects(rect)) {
                         continue;
                     }
-                    let seg_w = 64.0;
-                    for (j, (lvl, name)) in [(Cover::Partial, lang.tr("Partial")), (Cover::Good, lang.tr("Good"))].into_iter().enumerate() {
-                        let label_w = ui.painter().layout_no_wrap(b.label.clone(), egui::FontId::proportional(12.5), ws.text).size().x;
-                        let pill_w = 28.0 + label_w + 12.0;
-                        let x = if side { at.x - 13.0 + pill_w + 4.0 + j as f32 * (seg_w + 2.0) } else { at.x + 13.0 - pill_w - 4.0 - (j as f32 + 1.0) * (seg_w + 2.0) + 2.0 };
-                        let seg = Rect::from_min_size(Pos2::new(x, at.y - 12.0), Vec2::new(seg_w, 24.0));
-                        if blocked.is_some_and(|bl| bl.intersects(seg)) {
-                            continue;
-                        }
-                        let on = st.cover == lvl;
-                        let resp = egui::Area::new(egui::Id::new(("combat_cover", j))).order(egui::Order::Foreground).fixed_pos(seg.min).show(ui.ctx(), |ui| {
-                            let (rect, resp) = ui.allocate_exact_size(seg.size(), egui::Sense::click());
+                    egui::Area::new(egui::Id::new(("combat_wheel", k))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+                        let (rect, whole) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+                        let p = ui.painter();
+                        p.rect(rect, egui::CornerRadius::same(13), ws.raised, Stroke::new(1.0_f32, if has { ws.primary } else { ws.control }), egui::StrokeKind::Inside);
+                        let disc = Pos2::new(rect.left() + h / 2.0, rect.center().y);
+                        p.circle(disc, h / 2.0 - 2.0, if has { ws.primary.gamma_multiply(0.25) } else { ws.well }, Stroke::NONE);
+                        icons::paint(p, Rect::from_center_size(disc, Vec2::splat(16.0)), b.glyph, 14.0, if has { ws.accent } else { ws.muted });
+                        whole.on_hover_text(&b.tip);
+                        let mut x = rect.left() + h;
+                        for (j, lvl) in [Cover::Partial, Cover::Good].into_iter().enumerate() {
+                            let seg = Rect::from_min_size(Pos2::new(x, rect.top() + 2.0), Vec2::new(seg_w[j], h - 4.0));
+                            x += seg_w[j];
+                            let on = st.cover == lvl;
+                            let resp = ui.interact(seg, egui::Id::new(("combat_cover", j)), egui::Sense::click());
                             let hov = resp.hovered();
-                            ui.painter().rect(rect, egui::CornerRadius::same(12), if on { ws.selection } else if hov { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if on { ws.primary } else { ws.control }), egui::StrokeKind::Inside);
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &name, egui::FontId::proportional(12.0), if on { ws.accent } else { ws.text });
-                            resp.on_hover_text(if on { lang.tr("Click again for no cover") } else { lang.tr_fmt("Take {0}", &[&lang.tr(lvl.label())]) }).on_hover_cursor(egui::CursorIcon::PointingHand)
-                        });
-                        if resp.inner.clicked() {
-                            cover_to = Some(if on { Cover::None } else { lvl });
+                            if on || hov {
+                                ui.painter().rect_filled(seg, egui::CornerRadius::same(10), if on { ws.selection } else { ws.hover });
+                            }
+                            ui.painter().text(seg.center(), egui::Align2::CENTER_CENTER, &names[j], font.clone(), if on { ws.accent } else { ws.text });
+                            let tip = if on { lang.tr("Click again for no cover") } else { lang.tr_fmt("Take {0}", &[&lang.tr(lvl.label())]) };
+                            if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                cover_to = Some(if on { Cover::None } else { lvl });
+                            }
                         }
-                    }
+                        if has {
+                            let u = Rect::from_min_size(Pos2::new(x + 2.0, rect.top() + 2.0), Vec2::new(undo_w - 4.0, h - 4.0));
+                            let resp = ui.interact(u, egui::Id::new("combat_cover_x"), egui::Sense::click());
+                            if resp.hovered() {
+                                ui.painter().circle_filled(u.center(), 9.0, ws.hover);
+                            }
+                            icons::paint(ui.painter(), u, icons::X, 11.0, if resp.hovered() { ws.text } else { ws.muted });
+                            if resp.on_hover_text(lang.tr("No cover")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                cover_to = Some(Cover::None);
+                            }
+                        }
+                    });
                     continue;
                 }
                 let (hit, x, _) = pill(ui, egui::Id::new(("combat_wheel", k)), at, side, b.glyph, &b.label, &b.state, b.on, b.undo, &b.tip, ws.muted);
