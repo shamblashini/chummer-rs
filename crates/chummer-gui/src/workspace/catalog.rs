@@ -1063,16 +1063,15 @@ impl CharacterView {
             let was = on;
             let [a, b, d] = &mut on;
             let mut parts = [
-                widgets::InbuiltSwitch { on: a, glyph: icons::SEAL_CHECK, tip: lang.tr("Legal"), usable: true },
-                widgets::InbuiltSwitch { on: b, glyph: icons::IDENTIFICATION_CARD, tip: lang.tr("Restricted: needs a license"), usable: true },
-                widgets::InbuiltSwitch { on: d, glyph: icons::PROHIBIT, tip: lang.tr("Forbidden"), usable: true },
+                widgets::InbuiltSwitch { on: a, glyph: icons::SEAL_CHECK, tip: lang.tr("Show legal items"), usable: true },
+                widgets::InbuiltSwitch { on: b, glyph: icons::IDENTIFICATION_CARD, tip: lang.tr("Show restricted items (they need a license)"), usable: true },
+                widgets::InbuiltSwitch { on: d, glyph: icons::PROHIBIT, tip: lang.tr("Show forbidden items"), usable: true },
             ];
-            widgets::switch_chain(ui, &mut parts, 28.0);
+            let labels = [lang.tr("Legal"), lang.tr("Restricted"), lang.tr("Forbidden")];
+            widgets::switch_chain(ui, &mut parts, &labels, 28.0);
             if let Some(i) = (0..3).find(|i| on[*i] != was[*i]) {
                 f.pick_legality(i);
             }
-            let shown = if f.legality == [true; 3] { lang.tr("Legal, restricted and forbidden") } else { LEGALITY.iter().zip(f.legality).filter(|(_, on)| *on).map(|(l, _)| lang.tr(l)).collect::<Vec<_>>().join(" + ") };
-            ui.label(RichText::new(shown).size(11.5).color(ws.muted));
         });
         if books.len() > 1 || !f.books.is_empty() {
             ui.add_space(12.0);

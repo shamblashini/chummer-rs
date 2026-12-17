@@ -146,7 +146,7 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
     icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 14.0, color);
     p.galley(egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, color);
     let strip = egui::Rect::from_min_max(egui::pos2(rect.right(), rect.top()), whole.max);
-    switch_strip(ui, strip, own.id, parts, false);
+    switch_strip(ui, &even(strip, parts.len()), own.id, parts, &[], false);
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
@@ -154,14 +154,31 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
 /// right corners; `height` is the field's. They take `height + 2` each.
 pub fn inbuilt_switches(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], height: f32) {
     let (rect, own) = ui.allocate_exact_size(egui::vec2((height + 2.0) * parts.len() as f32, height), Sense::hover());
-    switch_strip(ui, rect, own.id, parts, false);
+    switch_strip(ui, &even(rect, parts.len()), own.id, parts, &[], false);
 }
 
-/// Inbuilt switches chained on their own, as one rounded control (the
-/// catalog's legality: one switch per option).
-pub fn switch_chain(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], height: f32) {
-    let (rect, own) = ui.allocate_exact_size(egui::vec2((height + 6.0) * parts.len() as f32, height), Sense::hover());
-    switch_strip(ui, rect, own.id, parts, true);
+/// `rect` cut into `n` equal parts, left to right.
+fn even(rect: egui::Rect, n: usize) -> Vec<egui::Rect> {
+    let w = rect.width() / n.max(1) as f32;
+    (0..n).map(|k| egui::Rect::from_min_size(egui::pos2(rect.left() + w * k as f32, rect.top()), egui::vec2(w, rect.height()))).collect()
+}
+
+/// Inbuilt switches chained on their own, as one rounded control, each
+/// with its icon and `labels` word (the catalog's legality: one switch
+/// per option). A chain has a row to itself, so it has room for words.
+pub fn switch_chain(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], labels: &[String], height: f32) {
+    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), FontId::proportional(12.0), Color32::PLACEHOLDER).size().x + 14.0 + 6.0 + 22.0).collect();
+    let (rect, own) = ui.allocate_exact_size(egui::vec2(widths.iter().sum(), height), Sense::hover());
+    let mut x = rect.left();
+    let rects: Vec<egui::Rect> = widths
+        .iter()
+        .map(|w| {
+            let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(*w, height));
+            x += w;
+            r
+        })
+        .collect();
+    switch_strip(ui, &rects, own.id, parts, labels, true);
 }
 
 /// The "All" of a pick list, as a pill beside its heading: filled while
@@ -180,16 +197,12 @@ pub fn all_pill(ui: &mut Ui, text: &str, on: bool) -> Response {
 /// The switches side by side in `rect`, left to right; the last one has
 /// the rounded right corners, and the first the left ones when
 /// `round_left`.
-fn switch_strip(ui: &mut Ui, rect: egui::Rect, id: egui::Id, parts: &mut [InbuiltSwitch<'_>], round_left: bool) {
+fn switch_strip(ui: &mut Ui, rects: &[egui::Rect], id: egui::Id, parts: &mut [InbuiltSwitch<'_>], labels: &[String], round_left: bool) {
     let ws = theme::ws(ui);
     let r = 5;
     let n = parts.len();
-    if n == 0 {
-        return;
-    }
-    let part_w = rect.width() / n as f32;
     for (k, t) in parts.iter_mut().enumerate() {
-        let pr = egui::Rect::from_min_size(egui::pos2(rect.left() + part_w * k as f32, rect.top()), egui::vec2(part_w, rect.height()));
+        let pr = rects[k];
         let presp = ui.interact(pr, id.with(("switch", k)), if t.usable { Sense::click() } else { Sense::hover() });
         let ph = t.usable && presp.hovered();
         let on = *t.on && t.usable;
@@ -201,7 +214,14 @@ fn switch_strip(ui: &mut Ui, rect: egui::Rect, id: egui::Id, parts: &mut [Inbuil
         let p = ui.painter();
         p.rect(pr, corner, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
         let ic = if !t.usable { ws.divider } else if on { ws.accent } else if ph { ws.text } else { ws.muted };
-        icons::paint(p, pr, t.glyph, 14.0, ic);
+        match labels.get(k) {
+            Some(l) => {
+                let ink = if !t.usable { ws.divider } else if on { ws.text } else if ph { ws.text } else { ws.muted };
+                icons::paint(p, egui::Rect::from_min_size(egui::pos2(pr.left() + 11.0, pr.center().y - 7.0), Vec2::splat(14.0)), t.glyph, 14.0, ic);
+                p.text(egui::pos2(pr.left() + 31.0, pr.center().y), Align2::LEFT_CENTER, l, FontId::proportional(12.0), ink);
+            }
+            None => icons::paint(p, pr, t.glyph, 14.0, ic),
+        }
         let presp = presp.on_hover_text(&t.tip);
         if presp.clicked() {
             *t.on = !*t.on;

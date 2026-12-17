@@ -589,6 +589,8 @@ icon-only parts joined to a button or field, filled with the selection colour
 when on. The same widget serves a few on/off conditions joined to a field
 (the catalog's Fits this build and Affordable on its search), and a short set
 of options chained on their own (`widgets::switch_chain`, the legality).
+Icon-only parts are for space shared with something else. A chain that has
+a row to itself has room, so each part shows its word next to the icon.
 
 ### R23. Every way stays open
 
