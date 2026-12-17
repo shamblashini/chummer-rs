@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R34)
+## 6. Screens, tables and actions (R15 to R35)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -715,3 +715,23 @@ stay in view however tall the details are.
 *Mistake:* the details opened under the selected row. Selecting another
 row closed them, every row below moved up, and the second click of a
 double click landed on a different row.
+
+### R35. Surfaces: a fill is a level, a line is a part
+
+Each surface colour means one level, and only that level:
+
+- `ground`: the page behind the content.
+- `chrome`: the app's frame, docked to the window's edges: the top bar,
+  the sidebar, side panels and drawers, the bar over a board.
+- `raised`: what sits on the page: cards, panels, menus, popups and
+  dialogs, and every part inside them.
+- `well`: sunken fields that take input.
+
+Inside a card, popup or dialog, its parts (head, body, footer, key hints,
+a dock) stay on its surface and are split by one `divider` line. Do not
+paint a part in another surface to set it apart; weight comes from type
+(R6), not from a band. Selection and state colours stay with R9 and R17.
+
+*Mistake:* a table's footer and the catalog's key hints were painted in
+the frame colour, so with the details dock's handle they read as a thick
+dark border inside the card.

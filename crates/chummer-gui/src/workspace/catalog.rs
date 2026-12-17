@@ -931,7 +931,7 @@ impl CharacterView {
             add = Some(a);
         }
         let hints = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - hints_h), inner.max);
-        ui.painter().rect_filled(hints, CornerRadius::ZERO, ws.chrome);
+        // Part of the card: its surface, a divider above (R35).
         ui.painter().rect_filled(egui::Rect::from_min_size(hints.min, egui::vec2(hints.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         // The key hints, as many as fit.
         let row = hints.shrink2(egui::vec2(10.0, 0.0));

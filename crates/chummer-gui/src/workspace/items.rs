@@ -464,8 +464,11 @@ impl CharacterView {
             let handle = Rect::from_min_max(egui::pos2(inner.left(), top), egui::pos2(inner.right(), top + DOCK_HANDLE));
             let dhead = Rect::from_min_max(egui::pos2(inner.left(), handle.bottom()), egui::pos2(inner.right(), handle.bottom() + DOCK_HEAD));
             let body = Rect::from_min_max(egui::pos2(inner.left(), dhead.bottom()), egui::pos2(inner.right(), dhead.bottom() + body_h));
-            let p = ui.painter();
-            p.rect_filled(Rect::from_min_size(handle.min, egui::vec2(handle.width(), 1.0)), CornerRadius::ZERO, ws.divider);
+            // One divider between the table and the dock; the grab bar
+            // sits on it (R35: parts of a card are split by a line, not a
+            // band).
+            let line = handle.center().y.round();
+            ui.painter().rect_filled(Rect::from_min_max(egui::pos2(handle.left(), line), egui::pos2(handle.right(), line + 1.0)), CornerRadius::ZERO, ws.divider);
             if body_h > 0.0 {
                 let r = ui.interact(handle, dock_id.with("handle"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(lang.tr("Resize the list and the details"));
                 let bar = Rect::from_center_size(handle.center(), egui::vec2(36.0, 3.0));

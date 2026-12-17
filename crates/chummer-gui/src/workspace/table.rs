@@ -1206,8 +1206,8 @@ impl<'a> Table<'a> {
             if let Some(f) = &self.footer {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w.max(1.0), FOOTER_H), Sense::hover());
                 let top = rect.top();
+                // Part of the card: its surface, a divider above (R35).
                 let p = ui.painter();
-                p.rect_filled(rect, CornerRadius::ZERO, ws.chrome);
                 p.rect_filled(Rect::from_min_size(rect.min, egui::vec2(rect.width(), 1.0)), CornerRadius::ZERO, ws.divider);
                 let mut x = start.x;
                 for (k, (&ci, w)) in lay.shown.iter().zip(&lay.widths).enumerate() {
