@@ -98,9 +98,8 @@ struct Row {
 }
 
 /// What the catalog hides. One place for every filter: the rows' key
-/// hashes all of it. Fits and Affordable are switches by the search,
-/// the categories a find field under it; the rest are behind Filters,
-/// and show as chips.
+/// hashes all of it. Fits and Affordable are switches on the search;
+/// the rest are behind Filters, and show as chips.
 #[derive(Debug, Clone, Default, Hash, PartialEq, Eq)]
 struct Filters {
     /// Categories shown; empty = all.
@@ -172,11 +171,12 @@ impl Filters {
 
     /// How many of the filters behind the Filters button are set.
     fn behind_button(&self, vehicles: bool) -> usize {
-        usize::from(self.legality != [true; 3]) + usize::from(!self.books.is_empty()) + if vehicles { self.at_least.len() } else { 0 }
+        usize::from(!self.categories.is_empty()) + usize::from(self.legality != [true; 3]) + usize::from(!self.books.is_empty()) + if vehicles { self.at_least.len() } else { 0 }
     }
 
     /// Clear what is behind the Filters button.
     fn clear_behind_button(&mut self) {
+        self.categories.clear();
         self.legality = [true; 3];
         self.books.clear();
         self.at_least.clear();
@@ -861,8 +861,8 @@ impl CharacterView {
         // The rarer filters, in a popup from the head's button.
         if let Some(r) = &filters_button {
             let screen = ui.ctx().content_rect();
-            let width = (screen.width() - 32.0).clamp(280.0, 340.0);
-            let height = (screen.height() - r.rect.bottom() - 80.0).clamp(160.0, 460.0);
+            let width = (screen.width() - 32.0).clamp(380.0, 700.0);
+            let height = (screen.bottom() - r.rect.bottom() - 80.0).clamp(220.0, 560.0);
             egui::Popup::menu(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(width).show(|ui| {
                 ui.set_width(width);
                 self.ws_catalog_filters(ui, height, lang);
@@ -933,21 +933,26 @@ impl CharacterView {
         c.scroll = true;
     }
 
-    /// The rarer filters, in a popup from the head's Filters button:
-    /// legality, the books and (vehicles) the least each stat must be.
-    /// The common ones sit by the search: the Fits and Affordable
-    /// switches and the category field.
+    /// The filters behind the head's Filters button, in a popup of a
+    /// fixed size (it fits the window; long lists scroll in their
+    /// column): the categories on the left (found by typing, ticked with
+    /// what each would show); on the right the least each vehicle stat
+    /// must be, the legality (a chain of switches) and the books. Each
+    /// list's "All" is a pill by its heading: on while nothing is picked.
     fn ws_catalog_filters(&mut self, ui: &mut egui::Ui, height: f32, lang: &Language) {
         let ws = theme::ws(ui);
         let book_names: BTreeMap<String, String> = chummer_core::sources::book_list(&self.store).into_iter().map(|b| (b.code, b.name)).collect();
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
-        let vehicles = c.filter_cx().vehicles;
+        let cx = c.filter_cx();
+        let vehicles = cx.vehicles;
         let any = c.filters.behind_button(vehicles) > 0;
+        // The categories and books listed: every one the other filters let
+        // through, and the chosen ones even when nothing in them does.
+        let (row_cats, row_books) = c.rows.as_ref().map_or_else(Default::default, |(_, r)| (r.categories.clone(), r.books.clone()));
         let f = &mut c.filters;
-        // The books listed: every one the other filters let through, and
-        // the chosen ones even when nothing in them does.
-        let mut books: Vec<(String, usize)> = c.rows.as_ref().map_or_else(Vec::new, |(_, r)| r.books.iter().map(|(k, n)| (k.clone(), *n)).collect());
-        books.extend(f.books.iter().filter(|k| !books.iter().any(|(b, _)| b == *k)).map(|k| (k.clone(), 0)).collect::<Vec<_>>());
+        let mut cats: Vec<(String, String, usize)> = row_cats.iter().map(|(k, n)| (k.clone(), *n)).chain(f.categories.iter().filter(|k| !row_cats.contains_key(*k)).map(|k| (k.clone(), 0))).map(|(k, n)| (if k.is_empty() { lang.tr("Other") } else { lang.data_name(cx.file, "", &k) }, k, n)).collect();
+        cats.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        let mut books: Vec<(String, usize)> = row_books.iter().map(|(k, n)| (k.clone(), *n)).chain(f.books.iter().filter(|k| !row_books.contains_key(*k)).map(|k| (k.clone(), 0))).collect();
         books.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
@@ -956,58 +961,126 @@ impl CharacterView {
             ui.label(icons::icon(icons::FUNNEL, 14.0, ws.muted));
             ui.label(widgets::title(&lang.tr("Filters"), &ws));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add_enabled_ui(any, |ui| widgets::button(ui, None, &lang.tr("Clear"), Look::Ghost, 22.0)).inner;
-                if r.on_hover_text(lang.tr("Show every legality, book and value")).clicked() {
+                let r = ui.add_enabled_ui(any, |ui| widgets::button(ui, None, &lang.tr("Clear all"), Look::Ghost, 22.0)).inner;
+                if r.on_hover_text(lang.tr("Show every category, legality, book and value")).clicked() {
                     f.clear_behind_button();
                 }
             });
         });
-        let section = |ui: &mut egui::Ui, t: &str| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(t.to_uppercase()).size(10.5).strong().color(ws.muted));
-            ui.add_space(2.0);
+        ui.add_space(6.0);
+        let body = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+        ui.allocate_rect(body, Sense::hover());
+        // A heading with its "All" pill; true when the pill is clicked.
+        let heading = |ui: &mut egui::Ui, t: &str, pill: &str, on: bool| -> bool {
+            let mut hit = false;
+            ui.horizontal(|ui| {
+                ui.set_height(22.0);
+                ui.label(RichText::new(t.to_uppercase()).size(10.5).strong().color(ws.muted));
+                ui.add_space(2.0);
+                hit = widgets::all_pill(ui, pill, on).clicked();
+            });
+            ui.add_space(4.0);
+            hit
         };
-        // No scroll around it all: a popup remembers its size, and a
-        // scroll area in it would keep a smaller page's height. Only the
-        // books list scrolls.
-        section(ui, &lang.tr("Legality"));
+
+        // Left: the categories.
+        let show_cats = cats.len() > 1 || !f.categories.is_empty();
+        let left_w = if show_cats { (body.width() * 0.42).clamp(200.0, 280.0) } else { 0.0 };
+        if show_cats {
+            let left = egui::Rect::from_min_size(body.min, egui::vec2(left_w, height));
+            ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(left.right() + 8.0, body.top()), egui::vec2(1.0, height)), CornerRadius::ZERO, ws.divider);
+            let mut lu = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Min)));
+            let ui = &mut lu;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if heading(ui, &lang.tr("Category"), &lang.tr("All"), f.categories.is_empty()) {
+                f.categories.clear();
+            }
+            let find_id = egui::Id::new("ws_catalog_category_find");
+            let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
+            widgets::text_field(ui, &mut find, &lang.tr("Find a category"), left_w);
+            ui.add_space(4.0);
+            let needle = find.trim().to_lowercase();
+            ui.data_mut(|d| d.insert_temp(find_id, find));
+            let list_h = ui.available_height();
+            egui::ScrollArea::vertical().id_salt("ws_catalog_cat_list").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+                let mut shown = 0;
+                for (label, k, n) in &cats {
+                    let on = f.categories.contains(k);
+                    if !on && !needle.is_empty() && !label.to_lowercase().contains(&needle) && !crate::combo::matches(label, &needle) {
+                        continue;
+                    }
+                    shown += 1;
+                    if option_row(ui, on, label, None, Some(*n), false).clicked() {
+                        pick(&mut f.categories, k);
+                    }
+                }
+                if shown == 0 {
+                    ui.label(RichText::new(lang.tr("No category matches")).size(11.5).color(ws.muted));
+                }
+            });
+        }
+
+        // Right: stats, legality, books.
+        let right = egui::Rect::from_min_max(egui::pos2(body.left() + if show_cats { left_w + 17.0 } else { 0.0 }, body.top()), body.max);
+        let mut ru = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
+        let ui = &mut ru;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if vehicles {
+            if heading(ui, &lang.tr("Stats at least"), &lang.tr("Any"), f.at_least.is_empty()) {
+                f.at_least.clear();
+            }
+            // Two to a line.
+            let cell_w = ((right.width() - 12.0) / 2.0).floor();
+            for pair in VEHICLE_STATS.chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for (field, label) in pair {
+                        ui.allocate_ui_with_layout(egui::vec2(cell_w, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_width(cell_w);
+                            ui.label(RichText::new(lang.tr(label)).size(12.5).color(ws.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let mut v = f.at_least.get(field).copied().unwrap_or(0);
+                                widgets::num_stepper(ui, ("ws_catalog_at_least", *field), &mut v, 0, 50, &lang.tr("Lower"), &lang.tr("Higher"));
+                                if v > 0 {
+                                    f.at_least.insert(field, v);
+                                } else {
+                                    f.at_least.remove(field);
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+            ui.add_space(12.0);
+        }
         let every = f.legality == [true; 3];
-        if option_row(ui, every, &lang.tr("All"), None, None, false).clicked() {
+        if heading(ui, &lang.tr("Legality"), &lang.tr("All"), every) {
             f.legality = [true; 3];
         }
-        for (i, l) in LEGALITY.into_iter().enumerate() {
-            if option_row(ui, !every && f.legality[i], &lang.tr(l), None, None, false).clicked() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let mut on = [0, 1, 2].map(|i| !every && f.legality[i]);
+            let was = on;
+            let [a, b, d] = &mut on;
+            let mut parts = [
+                widgets::InbuiltSwitch { on: a, glyph: icons::SEAL_CHECK, tip: lang.tr("Legal"), usable: true },
+                widgets::InbuiltSwitch { on: b, glyph: icons::IDENTIFICATION_CARD, tip: lang.tr("Restricted: needs a license"), usable: true },
+                widgets::InbuiltSwitch { on: d, glyph: icons::PROHIBIT, tip: lang.tr("Forbidden"), usable: true },
+            ];
+            widgets::switch_chain(ui, &mut parts, 28.0);
+            if let Some(i) = (0..3).find(|i| on[*i] != was[*i]) {
                 f.pick_legality(i);
             }
-        }
-        if vehicles {
-            section(ui, &lang.tr("Stats at least"));
-            for (field, label) in VEHICLE_STATS {
-                egui::Sides::new().height(28.0).show(
-                    ui,
-                    |ui| {
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(lang.tr(label)).size(12.5).color(ws.text));
-                    },
-                    |ui| {
-                        let mut v = f.at_least.get(field).copied().unwrap_or(0);
-                        widgets::num_stepper(ui, ("ws_catalog_at_least", field), &mut v, 0, 50, &lang.tr("Lower"), &lang.tr("Higher"));
-                        if v > 0 {
-                            f.at_least.insert(field, v);
-                        } else {
-                            f.at_least.remove(field);
-                        }
-                    },
-                );
-            }
-        }
+            let shown = if f.legality == [true; 3] { lang.tr("Legal, restricted and forbidden") } else { LEGALITY.iter().zip(f.legality).filter(|(_, on)| *on).map(|(l, _)| lang.tr(l)).collect::<Vec<_>>().join(" + ") };
+            ui.label(RichText::new(shown).size(11.5).color(ws.muted));
+        });
         if books.len() > 1 || !f.books.is_empty() {
-            section(ui, &lang.tr("Books"));
-            if option_row(ui, f.books.is_empty(), &lang.tr("All"), None, None, false).clicked() {
+            ui.add_space(12.0);
+            if heading(ui, &lang.tr("Books"), &lang.tr("All"), f.books.is_empty()) {
                 f.books.clear();
             }
-            let list_h = (height - if vehicles { 400.0 } else { 160.0 }).max(140.0).min(books.len() as f32 * 26.0);
-            egui::ScrollArea::vertical().id_salt("ws_catalog_book_list").min_scrolled_height(list_h).max_height(list_h).show(ui, |ui| {
+            let list_h = ui.available_height();
+            egui::ScrollArea::vertical().id_salt("ws_catalog_book_list").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
                 for (b, n) in &books {
                     let label = match book_names.get(b) {
                         Some(name) => format!("{name} ({b})"),
@@ -1020,68 +1093,6 @@ impl CharacterView {
             });
         }
     }
-}
-
-/// The category field: type to find categories; the list under it ticks
-/// as many as wanted (and stays open), with what each would show. Enter
-/// ticks the first match.
-fn category_field(ui: &mut egui::Ui, cats: &[(String, String, usize)], chosen: &mut BTreeSet<String>, lang: &Language) {
-    let ws = theme::ws(ui);
-    let text_id = egui::Id::new("ws_catalog_category_find");
-    let mut find: String = ui.data(|d| d.get_temp(text_id)).unwrap_or_default();
-    let frame = egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(8, 3));
-    let inner = frame.show(ui, |ui| {
-        ui.set_width(170.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(icons::icon(icons::TAG, 12.0, ws.muted));
-            let hint = if chosen.is_empty() { lang.tr("Category") } else { lang.tr("Another category") };
-            let r = ui.add(egui::TextEdit::singleline(&mut find).id(egui::Id::new("ws_catalog_category_edit")).frame(false).hint_text(hint).desired_width(f32::INFINITY));
-            ui.label(icons::icon(icons::CARET_DOWN, 11.0, ws.muted));
-            r
-        })
-        .inner
-    });
-    let edit = inner.inner;
-    let field = inner.response;
-    // A click anywhere on the field types in it.
-    if ui.interact(field.rect, egui::Id::new("ws_catalog_category_frame"), Sense::click()).clicked() {
-        edit.request_focus();
-    }
-    let needle = find.trim().to_lowercase();
-    let matches: Vec<&(String, String, usize)> = cats.iter().filter(|(l, _, _)| needle.is_empty() || l.to_lowercase().contains(&needle) || crate::combo::matches(l, &needle)).collect();
-    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        if let Some((_, k, _)) = matches.first() {
-            chosen.insert(k.clone());
-            find.clear();
-        }
-    }
-    // Open while typing in it; it stays open while ticking.
-    let open = edit.has_focus().then_some(egui::SetOpenCommand::Bool(true));
-    let height = (ui.ctx().content_rect().bottom() - field.rect.bottom() - 24.0).clamp(140.0, 360.0);
-    egui::Popup::from_response(&field)
-        .id(egui::Id::new("ws_catalog_category_list"))
-        .open_memory(open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(260.0)
-        .show(|ui| {
-            ui.set_width(260.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt("ws_catalog_category_scroll").max_height(height).show(ui, |ui| {
-                if needle.is_empty() && option_row(ui, chosen.is_empty(), &lang.tr("All categories"), None, None, false).clicked() {
-                    chosen.clear();
-                }
-                for (label, k, n) in &matches {
-                    if option_row(ui, chosen.contains(k), label, None, Some(*n), false).clicked() {
-                        pick(chosen, k);
-                    }
-                }
-                if matches.is_empty() {
-                    ui.label(RichText::new(lang.tr("No category matches")).size(11.5).color(ws.muted));
-                }
-            });
-        });
-    ui.data_mut(|d| d.insert_temp(text_id, find));
 }
 
 /// An option in a filter list: a check box (or a radio dot for one of
@@ -1224,11 +1235,14 @@ impl CharacterView {
                     widgets::InbuiltSwitch { on: &mut c.filters.affordable, glyph: icons::COINS, tip: lang.tr_fmt("Affordable: hide what costs more than the {0} there is", &[&nuyen]), usable: true },
                 ];
                 ui.spacing_mut().item_spacing.x = 0.0;
-                widgets::inbuilt_switches(ui, &mut parts, SEARCH_H);
+                // As tall as the field they are joined to (measured on
+                // the last frame).
+                let h_id = egui::Id::new("ws_catalog_search_h");
+                let h: f32 = ui.data(|d| d.get_temp(h_id)).unwrap_or(30.0);
+                widgets::inbuilt_switches(ui, &mut parts, h);
                 let field_w = ui.available_width();
                 let field = egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     ui.set_width((field_w - 18.0).max(0.0));
-                    ui.set_height(SEARCH_H - 10.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(icons::icon(icons::MAGNIFYING_GLASS, 13.0, ws.muted));
                         let hint = if total > 0 { lang.tr_fmt("Search {0} {1}", &[&total, &kinds.join(" / ")]) } else { lang.tr_fmt("Search {0}", &[&kinds.join(" / ")]) };
@@ -1239,6 +1253,7 @@ impl CharacterView {
                         }
                     });
                 });
+                ui.data_mut(|d| d.insert_temp(h_id, field.response.rect.height()));
                 // A click anywhere on the field (the icon, the margin) types in it.
                 if ui.interact(field.response.rect, egui::Id::new("ws_catalog_search_frame"), Sense::click()).clicked() {
                     ui.memory_mut(|m| m.request_focus(egui::Id::new("ws_catalog_search")));
@@ -1252,33 +1267,20 @@ impl CharacterView {
         }
     }
 
-    /// The category field (type to find a category, tick as many as
-    /// wanted; each count is what the other filters let through), the
-    /// chips of what is chosen (× turns one off) and how many are hidden.
+    /// What the filters behind the Filters button are set to, as chips
+    /// (× turns one off), and how many are hidden. Nothing when nothing
+    /// is set.
     fn ws_catalog_chips(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
-        let cx = c.filter_cx();
-        let chips = c.filters.active(&cx, lang);
+        let chips = c.filters.active(&c.filter_cx(), lang);
         let hidden = c.rows.as_ref().map_or(0, |(_, r)| r.hidden);
-        let mut cats: Vec<(String, String, usize)> = c
-            .rows
-            .as_ref()
-            .map_or_else(Vec::new, |(_, r)| r.categories.iter().map(|(k, n)| (k.clone(), *n)).collect())
-            .into_iter()
-            .chain(c.filters.categories.iter().filter(|k| c.rows.as_ref().is_none_or(|(_, r)| !r.categories.contains_key(*k))).map(|k| (k.clone(), 0)))
-            .map(|(k, n)| (if k.is_empty() { lang.tr("Other") } else { lang.data_name(cx.file, "", &k) }, k, n))
-            .collect();
-        cats.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-        if cats.len() < 2 && chips.is_empty() && hidden == 0 {
+        if chips.is_empty() && hidden == 0 {
             return;
         }
         let mut drop = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            if cats.len() > 1 || !c.filters.categories.is_empty() {
-                category_field(ui, &cats, &mut c.filters.categories, lang);
-            }
             for (text, off) in &chips {
                 if chip_x(ui, text, &ws) {
                     drop = Some(*off);
@@ -1947,9 +1949,6 @@ fn diff_chip(ui: &mut egui::Ui, label: &str, before: &str, after: &str) {
 
 /// Keys of the kinds' own columns in the results table.
 const EXTRA_KEYS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
-
-/// The search field's height (its switches match it).
-const SEARCH_H: f32 = 28.0;
 
 /// A vehicle's stats the catalog filters on (minimums) and shows as
 /// tiles: (data field, label).

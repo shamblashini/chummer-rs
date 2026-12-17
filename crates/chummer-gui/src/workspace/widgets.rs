@@ -146,7 +146,7 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
     icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 14.0, color);
     p.galley(egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, color);
     let strip = egui::Rect::from_min_max(egui::pos2(rect.right(), rect.top()), whole.max);
-    switch_strip(ui, strip, own.id, parts);
+    switch_strip(ui, strip, own.id, parts, false);
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
@@ -154,12 +154,33 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
 /// right corners; `height` is the field's. They take `height + 2` each.
 pub fn inbuilt_switches(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], height: f32) {
     let (rect, own) = ui.allocate_exact_size(egui::vec2((height + 2.0) * parts.len() as f32, height), Sense::hover());
-    switch_strip(ui, rect, own.id, parts);
+    switch_strip(ui, rect, own.id, parts, false);
+}
+
+/// Inbuilt switches chained on their own, as one rounded control (the
+/// catalog's legality: one switch per option).
+pub fn switch_chain(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], height: f32) {
+    let (rect, own) = ui.allocate_exact_size(egui::vec2((height + 6.0) * parts.len() as f32, height), Sense::hover());
+    switch_strip(ui, rect, own.id, parts, true);
+}
+
+/// The "All" of a pick list, as a pill beside its heading: filled while
+/// nothing is picked (all shown); a click picks nothing again.
+pub fn all_pill(ui: &mut Ui, text: &str, on: bool) -> Response {
+    let ws = theme::ws(ui);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.0), Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 14.0, 18.0), if on { Sense::hover() } else { Sense::click() });
+    let hovered = !on && resp.hovered();
+    let (fill, stroke, ink) = if on { (ws.selection, ws.primary, ws.accent) } else if hovered { (ws.hover, ws.control, ws.text) } else { (Color32::TRANSPARENT, ws.divider, ws.muted) };
+    ui.painter().rect(rect, CornerRadius::same(9), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+    if on { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
 }
 
 /// The switches side by side in `rect`, left to right; the last one has
-/// the rounded right corners.
-fn switch_strip(ui: &mut Ui, rect: egui::Rect, id: egui::Id, parts: &mut [InbuiltSwitch<'_>]) {
+/// the rounded right corners, and the first the left ones when
+/// `round_left`.
+fn switch_strip(ui: &mut Ui, rect: egui::Rect, id: egui::Id, parts: &mut [InbuiltSwitch<'_>], round_left: bool) {
     let ws = theme::ws(ui);
     let r = 5;
     let n = parts.len();
@@ -174,7 +195,9 @@ fn switch_strip(ui: &mut Ui, rect: egui::Rect, id: egui::Id, parts: &mut [Inbuil
         let on = *t.on && t.usable;
         let fill = if on { ws.selection } else if ph { ws.hover } else { ws.raised };
         let stroke = if on { ws.primary } else { ws.divider };
-        let corner = if k + 1 == n { CornerRadius { nw: 0, sw: 0, ne: r, se: r } } else { CornerRadius::ZERO };
+        let left = if round_left && k == 0 { r } else { 0 };
+        let right = if k + 1 == n { r } else { 0 };
+        let corner = CornerRadius { nw: left, sw: left, ne: right, se: right };
         let p = ui.painter();
         p.rect(pr, corner, fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
         let ic = if !t.usable { ws.divider } else if on { ws.accent } else if ph { ws.text } else { ws.muted };

@@ -180,13 +180,6 @@ fn shots_catalog_filters() {
             h.app.views[i].ws_open_catalog(page, kind);
             h.frames(4);
             h.shot(&format!("{tag}-filters-{what}"));
-            // The category list, open from its field.
-            h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("ws_catalog_category_edit")));
-            h.frames(4);
-            h.shot(&format!("{tag}-filters-{what}-category"));
-            egui::Popup::close_all(&h.ctx);
-            h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("ws_catalog_category_edit")));
-            h.frames(2);
             h.click_where("the Filters button", |t| t.starts_with("Filters"));
             h.frames(4);
             h.shot(&format!("{tag}-filters-{what}-more"));

@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R24)
+## 6. Screens, tables and actions (R15 to R29)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -584,6 +584,12 @@ An option that changes one action (buy it free, ignore availability) is a
 toggle part of that action's button, an icon with a tooltip. It resets after
 the action. Do not leave sticky checkboxes on screen.
 
+These toggle parts are **inbuilt button switches** (`widgets::InbuiltSwitch`):
+icon-only parts joined to a button or field, filled with the selection colour
+when on. The same widget serves a few on/off conditions joined to a field
+(the catalog's Fits this build and Affordable on its search), and a short set
+of options chained on their own (`widgets::switch_chain`, the legality).
+
 ### R23. Every way stays open
 
 Removing a control removes a route. Before you remove one, list what it did
@@ -596,3 +602,49 @@ moves somewhere that stays (R15).
 Render the screen (the UI test harness's `shot`, or the debug build) and
 look at it before you report a layout change done. Check both themes and a
 narrow width when the change is about space.
+
+### R25. A control does not take a row of its own
+
+Do not give one small control a whole line. Put it in a row that already
+exists, or behind the button that owns its group. A line that appears only
+to show state (chips) is allowed while it has something to show.
+
+*Mistake:* the catalog's category field sat alone on a line under the
+search, and pushed the results down for one control.
+
+### R26. Joined parts share one height
+
+Parts joined into one control (a field and its inbuilt switches, a split
+button) take their height from the same measure, so no edge sticks out.
+Measure the field and size the parts from it; do not guess a constant.
+
+*Mistake:* the switches on the catalog search were a few pixels shorter
+than the field.
+
+### R27. A popup uses its width and fits the window
+
+A popup with several groups lays them out in columns before it grows
+down. It has a fixed size that fits the window, so nothing is cut off at
+the bottom and it does not jump when the content changes. A long list
+scrolls inside its own column; the popup does not.
+
+*Mistake:* the Filters popup was a narrow single column, ran past the
+bottom of the window, and kept a smaller page's height.
+
+### R28. "All" is a pill beside the heading
+
+In a pick list where nothing picked means everything shown (categories,
+books, legality), "All" is a small pill to the right of the list's
+heading, not the first row of the list. It is on while nothing is picked.
+Picking one entry from "All" shows that entry alone; then each click adds
+or removes one; removing the last returns to "All". A click on the pill
+clears the picks.
+
+### R29. Group the filters by how often they change
+
+Filters people switch all the time sit on the search as inbuilt switches
+(R22). The rest sit behind one Filters button, with the long list (the
+categories, with a find field on top) in the left column and the short
+groups beside it. What a filter is set to shows as a chip with ×. Values
+that change what is shown but hide nothing (a grade, a rating) are not
+filters: they belong to the purchase, on its card.
