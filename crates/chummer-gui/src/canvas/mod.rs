@@ -280,6 +280,11 @@ pub struct Out {
     pub clicked_empty: Option<World>,
     /// A selection box was dragged (Select tool): its corners.
     pub marquee: Option<[World; 2]>,
+    /// Entries to put in the campaign's library (an entry of the same id,
+    /// or of the same member, is replaced).
+    pub library_put: Vec<chummer_core::campaign::scene::Asset>,
+    /// Entries to take out of it (ids).
+    pub library_drop: Vec<u64>,
 }
 
 /// One canvas's view and editing state (the scene itself is the caller's).
@@ -339,6 +344,10 @@ pub struct Canvas {
     /// Where the second floater (add, undo, zoom) was drawn last frame:
     /// the add menu opens out of it.
     tools2: Option<Rect>,
+    /// The campaign's library (set by the caller each frame).
+    pub library: Vec<chummer_core::campaign::scene::Asset>,
+    /// A picture from the library, to put down this frame.
+    pending_picture: Option<chummer_core::campaign::scene::Asset>,
     /// The campaign's characters the place menu offers: set by the caller.
     pub members: Vec<place::Member>,
     /// What the template tools make next (from the place menu).
@@ -383,7 +392,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), tools2: None, members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), tools2: None, library: Vec::new(), pending_picture: None, members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
     }
 }
 
@@ -738,7 +747,8 @@ impl Canvas {
                             let obj = token_object(scene, &spec, w);
                             let id = obj.id;
                             // A character with a portrait: its picture.
-                            if let Some((m, _)) = spec.member.as_ref().filter(|(m, _)| self.token_info.get(m).is_some_and(|i| i.portrait)) {
+                            let kept_picture = matches!(&spec.asset, Some(chummer_core::campaign::scene::Asset { kind: chummer_core::campaign::scene::AssetKind::Token { image: Some(_), .. }, .. }));
+                            if let Some((m, _)) = spec.member.as_ref().filter(|(m, _)| !kept_picture && self.token_info.get(m).is_some_and(|i| i.portrait)) {
                                 self.portrait_wanted.push((id, m.clone()));
                             }
                             if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
@@ -1183,8 +1193,45 @@ impl Canvas {
             let members = self.members.clone();
             // Out of the right side of the second floater.
             let at = self.tools2.map(|r| egui::pos2(r.right() + 6.0, r.top()));
-            if let Some(c) = self.place.ui(ui.ctx(), &members, lang, at) {
-                self.chosen(c);
+            let library = self.library.clone();
+            match self.place.ui(ui.ctx(), &members, &library, lang, at) {
+                Some(place::Chosen::DropAsset(id)) => {
+                    self.library.retain(|a| a.id != id);
+                    out.library_drop.push(id);
+                }
+                Some(c) => self.chosen(c),
+                None => {}
+            }
+            // A picture from the library: in the middle of the view.
+            if let Some(a) = self.pending_picture.take() {
+                if let chummer_core::campaign::scene::AssetKind::Picture { image, w, h } = a.kind {
+                    let c = self.cam.center;
+                    let obj = Object::new(Layer::Objects, c[0], c[1], w, h, Kind::Image { image });
+                    let id = obj.id;
+                    if self.exec(scene, SceneCmd::Add { object: obj, index: None }, who, &mut out) {
+                        self.selection = vec![id];
+                    }
+                }
+            }
+            // The characters' tokens kept in the library as they are set up
+            // (a picture, a look, a size): placed again, they come back so.
+            if scene.kind == SceneKind::Battle && who.is_gm() {
+                let sq = scene.grid.size;
+                for o in &scene.objects {
+                    let Kind::Token { member: Some(m), .. } = &o.kind else { continue };
+                    let have = self.library.iter().find(|a| a.member.as_deref() == Some(m.as_str()));
+                    let id = have.map_or_else(|| chummer_core::campaign::now_ms() as u64 ^ o.id.0, |a| a.id);
+                    let Some(mut now) = chummer_core::campaign::scene::Asset::of(o, sq, id) else { continue };
+                    if let Some(h) = have {
+                        now.name = h.name.clone();
+                        if h.same_as(&now) {
+                            continue;
+                        }
+                    }
+                    self.library.retain(|a| a.member.as_deref() != Some(m.as_str()));
+                    self.library.push(now.clone());
+                    out.library_put.push(now);
+                }
             }
         }
         self.zoom_bar(ui, view, scene, lang);
@@ -1461,6 +1508,8 @@ impl Canvas {
                 self.tool = Tool::Surface;
             }
             Chosen::SearchApp(q) => self.want_search = Some(q),
+            Chosen::Picture(a) => self.pending_picture = Some(a),
+            Chosen::DropAsset(_) => {}
         }
         // The tool's own change does not drop what was just chosen.
         self.route_tool = self.tool;
@@ -2341,6 +2390,28 @@ impl Canvas {
                             widgets::divider(ui, Some(20.0));
                         }
                     }
+                    // Kept in the campaign's library, to place again (a GM's
+                    // asset: a token as set up, a picture).
+                    if who.is_gm() && objs.iter().all(|o| matches!(o.kind, Kind::Token { .. } | Kind::Image { .. })) {
+                        let kept = objs.iter().all(|o| self.library.iter().any(|a| chummer_core::campaign::scene::Asset::of(o, scene.grid.size, a.id).is_some_and(|x| a.same_as(&x))));
+                        let tip = if kept { lang.tr("In the library (Shift+A lists it)") } else { lang.tr("Keep in the library, to place again (Shift+A)") };
+                        if tool_button(ui, icons::BOOKMARK_SIMPLE, kept).on_hover_text(tip).clicked() && !kept {
+                            for o in &objs {
+                                let have = match &o.kind {
+                                    Kind::Token { member: Some(m), .. } => self.library.iter().find(|a| a.member.as_deref() == Some(m.as_str())).map(|a| a.id),
+                                    _ => None,
+                                };
+                                let id = have.unwrap_or_else(|| chummer_core::campaign::now_ms() as u64 ^ o.id.0);
+                                if let Some(a) = chummer_core::campaign::scene::Asset::of(o, scene.grid.size, id) {
+                                    self.library.retain(|x| x.id != a.id);
+                                    self.library.push(a.clone());
+                                    out.library_put.push(a);
+                                }
+                            }
+                            out.status = Some((lang.tr("Kept in the library: Shift+A lists it"), false));
+                        }
+                        widgets::divider(ui, Some(20.0));
+                    }
                     if scene.kind == SceneKind::Battle {
                         // The plan step these belong to.
                         let step = objs[0].step;
@@ -2547,7 +2618,30 @@ fn token_object(scene: &Scene, spec: &place::TokenSpec, w: World) -> Object {
         Some((id, name)) => (Some(id.clone()), name.clone()),
         None => (None, String::new()),
     };
-    Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None })
+    let mut o = Object::new(Layer::Tokens, c[0], c[1], s * 0.92, s * 0.92, Kind::Token { label, color: Rgba::rgb(sc.r(), sc.g(), sc.b()), image: None, member, side: spec.side, domain: spec.domain, icon: spec.icon, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None });
+    // From the library: its look, picture, colour and size (and its name
+    // when it is no character's).
+    if let Some(chummer_core::campaign::scene::Asset { name, member: am, kind: chummer_core::campaign::scene::AssetKind::Token { look: lk, color: cl, image: im, size, vehicle: vh, .. }, .. }) = &spec.asset {
+        o.w = f64::from(size[0].max(1)) * s * 0.92;
+        o.h = f64::from(size[1].max(1)) * s * 0.92;
+        // Its squares: an even size sits on the lines.
+        if scene.kind == SceneKind::Battle {
+            let (gx, gy) = (scene.grid.origin[0], scene.grid.origin[1]);
+            let fit = |at: f64, g: f64, k: u8| if k % 2 == 1 { ((at - g) / s).floor() * s + g + s / 2.0 } else { ((at - g) / s).round() * s + g };
+            o.x = fit(w[0], gx, size[0].max(1));
+            o.y = fit(w[1], gy, size[1].max(1));
+        }
+        if let Kind::Token { label, color, image, look, vehicle, .. } = &mut o.kind {
+            *look = *lk;
+            *color = *cl;
+            *image = im.clone();
+            if am.is_none() {
+                *label = name.clone();
+                *vehicle = vh.clone();
+            }
+        }
+    }
+    o
 }
 
 /// A point snapped to half a grid square on a battle map (Ctrl: free).

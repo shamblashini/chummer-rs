@@ -400,6 +400,61 @@ impl TemplateShape {
     }
 }
 
+/// A thing the GM keeps in the campaign's library to place again: a
+/// token as it was set up (its picture, look, size), or a picture. A
+/// character's token is kept by its member and updated as it changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: u64,
+    pub name: String,
+    /// The campaign member whose token it is.
+    #[serde(default)]
+    pub member: Option<String>,
+    pub kind: AssetKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AssetKind {
+    Token {
+        side: Side,
+        domain: Domain,
+        icon: Icon,
+        look: TokenLook,
+        color: Rgba,
+        image: Option<BlobRef>,
+        /// Squares across and down.
+        size: [u8; 2],
+        /// The vehicle or drone it is, on its character's sheet.
+        #[serde(default)]
+        vehicle: Option<String>,
+    },
+    Picture { image: BlobRef, w: f64, h: f64 },
+}
+
+impl Asset {
+    /// The library entry for token or picture `o` on a map with squares
+    /// of `square` metres (`None` for anything else).
+    pub fn of(o: &Object, square: f64, id: u64) -> Option<Asset> {
+        let sq = square.max(0.5);
+        let squares = |v: f64| ((v / 0.92) / sq).round().clamp(1.0, 12.0) as u8;
+        match &o.kind {
+            Kind::Token { label, color, image, member, side, domain, icon, look, vehicle, .. } => Some(Asset {
+                id,
+                name: if label.trim().is_empty() { icon.noun().to_owned() } else { label.clone() },
+                member: member.clone(),
+                kind: AssetKind::Token { side: *side, domain: *domain, icon: *icon, look: *look, color: *color, image: image.clone(), size: [squares(o.w), squares(o.h)], vehicle: vehicle.clone() },
+            }),
+            Kind::Image { image } => Some(Asset { id, name: "Picture".to_owned(), member: None, kind: AssetKind::Picture { image: image.clone(), w: o.w, h: o.h } }),
+            _ => None,
+        }
+    }
+
+    /// The same thing as the library has it (its id and name aside).
+    pub fn same_as(&self, other: &Asset) -> bool {
+        self.kind == other.kind && self.member == other.member
+    }
+}
+
 /// Whose a token is: shown by its colour only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Side {

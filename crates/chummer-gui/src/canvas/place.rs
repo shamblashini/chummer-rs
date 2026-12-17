@@ -9,6 +9,7 @@ use chummer_core::campaign::scene::{Domain, Icon, Side, Surface, TemplateKind};
 use chummer_core::lang::Language;
 use eframe::egui::{self, Key, RichText, Sense, Stroke};
 
+use chummer_core::campaign::scene::{Asset, AssetKind};
 use super::Tool;
 use crate::theme;
 use crate::workspace::{icons, widgets};
@@ -128,6 +129,8 @@ pub struct TokenSpec {
     pub icon: Icon,
     /// A campaign member's (id, name).
     pub member: Option<(String, String)>,
+    /// From the library: its look, picture and size.
+    pub asset: Option<chummer_core::campaign::scene::Asset>,
 }
 
 /// What the menu chose.
@@ -139,6 +142,10 @@ pub enum Chosen {
     Surface(Surface),
     /// Search the whole app (the normal Ctrl+K) for the text typed.
     SearchApp(String),
+    /// A picture from the library.
+    Picture(chummer_core::campaign::scene::Asset),
+    /// Take this entry (its id) out of the library.
+    DropAsset(u64),
 }
 
 /// A placeable with what is filled so far.
@@ -251,6 +258,9 @@ enum Row {
     Thing(Filling),
     /// A campaign member's token.
     Member(usize),
+    /// An entry of the library (the characters' own tokens are under
+    /// their names).
+    Asset(usize),
     /// An option of the slot being asked.
     Option(Slot, usize),
     SearchApp,
@@ -267,7 +277,7 @@ impl PlaceMenu {
     }
 
     /// The rows for what is typed.
-    fn rows(&self, all: &[Placeable], members: &[Member], lang: &Language) -> Vec<Row> {
+    fn rows(&self, all: &[Placeable], members: &[Member], library: &[Asset], lang: &Language) -> Vec<Row> {
         let words: Vec<&str> = self.query.split_whitespace().collect();
         if let Some(f) = &self.filling {
             // Asking for the first option still open.
@@ -277,7 +287,10 @@ impl PlaceMenu {
             return slot.options().into_iter().filter(|(_, n)| last.is_empty() || word_matches(last, n) || word_matches(last, &lang.tr(n))).map(|(i, _)| Row::Option(slot, i)).collect();
         }
         let mut out = Vec::new();
+        // The library's own (not characters': they are listed by name).
+        let mine: Vec<usize> = (0..library.len()).filter(|i| library[*i].member.is_none()).collect();
         if words.is_empty() {
+            out.extend(mine.iter().copied().map(Row::Asset));
             out.extend((0..all.len()).map(|which| Row::Thing(Filling { which, ..Default::default() })));
             out.extend((0..members.len()).map(Row::Member));
             out.push(Row::SearchApp);
@@ -285,6 +298,11 @@ impl PlaceMenu {
         }
         // Characters by name.
         let q = self.query.trim().to_lowercase();
+        for i in &mine {
+            if library[*i].name.to_lowercase().contains(&q) {
+                out.push(Row::Asset(*i));
+            }
+        }
         for (i, m) in members.iter().enumerate() {
             if m.name.to_lowercase().contains(&q) || words.iter().all(|w| m.name.to_lowercase().split_whitespace().any(|p| p.starts_with(&w.to_lowercase()))) {
                 out.push(Row::Member(i));
@@ -326,7 +344,7 @@ impl PlaceMenu {
     /// Draw the menu over the canvas; what was chosen.
     /// The menu, its top left at `at` (beside the map's tools; the middle
     /// of the screen when `None`).
-    pub fn ui(&mut self, ctx: &egui::Context, members: &[Member], lang: &Language, at: Option<egui::Pos2>) -> Option<Chosen> {
+    pub fn ui(&mut self, ctx: &egui::Context, members: &[Member], library: &[Asset], lang: &Language, at: Option<egui::Pos2>) -> Option<Chosen> {
         if !self.open {
             return None;
         }
@@ -359,7 +377,7 @@ impl PlaceMenu {
             }
             self.selected = 0;
         }
-        let rows = self.rows(&all, members, lang);
+        let rows = self.rows(&all, members, library, lang);
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         if up {
             self.selected = self.selected.saturating_sub(1);
@@ -368,6 +386,7 @@ impl PlaceMenu {
             self.selected += 1;
         }
         let mut pick: Option<usize> = enter.then_some(self.selected);
+        let mut drop_asset: Option<u64> = None;
         let screen = ctx.content_rect();
         let width = 460.0_f32.min(screen.width() - 32.0);
         let pos = at.unwrap_or_else(|| egui::pos2(screen.center().x - width / 2.0, screen.top() + 90.0));
@@ -418,6 +437,10 @@ impl PlaceMenu {
                                 (p.icon, lang.tr(p.name), d)
                             }
                             Row::Member(m) => (icons::USER_CIRCLE, members[*m].name.clone(), lang.tr_fmt("Token · {0}", &[&lang.tr(members[*m].side.noun())])),
+                            Row::Asset(a) => match &library[*a].kind {
+                                AssetKind::Token { side, size, .. } => (icons::BOOKMARK_SIMPLE, library[*a].name.clone(), format!("{} · {} · {}×{}", lang.tr("Library"), lang.tr(side.noun()), size[0], size[1])),
+                                AssetKind::Picture { .. } => (icons::BOOKMARK_SIMPLE, library[*a].name.clone(), format!("{} · {}", lang.tr("Library"), lang.tr("Picture"))),
+                            },
                             Row::Option(s, v) => (icons::CARET_RIGHT, lang.tr(s.options()[*v].1), String::new()),
                             Row::SearchApp => (icons::MAGNIFYING_GLASS, lang.tr("Search the app…"), lang.tr("Commands, characters, items, rules")),
                         };
@@ -430,12 +453,27 @@ impl PlaceMenu {
                         let p = ui.painter();
                         p.text(rect.left_center() + egui::vec2(30.0, 0.0), egui::Align2::LEFT_CENTER, &title, egui::FontId::proportional(13.0), ws.text);
                         if !detail.is_empty() {
-                            p.text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, &detail, egui::FontId::proportional(11.5), ws.muted);
+                            // A library entry keeps room for its ×.
+                            let end = if matches!(row, Row::Asset(_)) { 32.0 } else { 8.0 };
+                            p.text(rect.right_center() - egui::vec2(end, 0.0), egui::Align2::RIGHT_CENTER, &detail, egui::FontId::proportional(11.5), ws.muted);
                         }
                         if on && (up || down) {
                             resp.scroll_to_me(None);
                         }
-                        if resp.clicked() {
+                        // A library entry: × takes it out (on its right end).
+                        let mut dropped = false;
+                        if let Row::Asset(a) = row {
+                            if on || resp.hovered() {
+                                let x = egui::Rect::from_center_size(rect.right_center() - egui::vec2(14.0, 0.0), egui::vec2(20.0, 20.0));
+                                let xr = ui.interact(x, egui::Id::new(("place drop asset", library[*a].id)), Sense::click());
+                                icons::paint(ui.painter(), x, icons::X, 11.0, if xr.hovered() { ws.text } else { ws.muted });
+                                if xr.on_hover_text(lang.tr("Take it out of the library")).clicked() {
+                                    drop_asset = Some(library[*a].id);
+                                    dropped = true;
+                                }
+                            }
+                        }
+                        if resp.clicked() && !dropped {
                             pick = Some(i);
                         }
                     }
@@ -447,8 +485,19 @@ impl PlaceMenu {
                 ui.label(RichText::new(lang.tr("Enter: pick · Backspace: back · Esc: close")).size(11.0).color(ws.muted));
             });
         });
+        if let Some(id) = drop_asset {
+            return Some(Chosen::DropAsset(id));
+        }
         let row = pick.and_then(|i| rows.into_iter().nth(i))?;
         let mut f = match row {
+            Row::Asset(a) => {
+                self.open = false;
+                let x = library[a].clone();
+                return Some(match &x.kind {
+                    AssetKind::Token { side, domain, icon, .. } => Chosen::Token(TokenSpec { side: *side, domain: *domain, icon: *icon, member: None, asset: Some(x.clone()) }),
+                    AssetKind::Picture { .. } => Chosen::Picture(x),
+                });
+            }
             Row::SearchApp => {
                 self.open = false;
                 return Some(Chosen::SearchApp(self.query.clone()));
@@ -456,7 +505,9 @@ impl PlaceMenu {
             Row::Member(m) => {
                 self.open = false;
                 let m = &members[m];
-                return Some(Chosen::Token(TokenSpec { side: m.side, domain: m.domain, icon: m.icon, member: Some((m.id.clone(), m.name.clone())) }));
+                // Its token as the library keeps it, when it does.
+                let asset = library.iter().find(|a| a.member.as_deref() == Some(m.id.as_str())).cloned();
+                return Some(Chosen::Token(TokenSpec { side: m.side, domain: m.domain, icon: m.icon, member: Some((m.id.clone(), m.name.clone())), asset }));
             }
             Row::Thing(f) => f,
             Row::Option(s, v) => {
@@ -482,7 +533,7 @@ impl PlaceMenu {
             Act::Tool(t) => Chosen::Tool(t),
             Act::Template(t, k) => Chosen::Template(t, k),
             Act::Surface => Chosen::Surface(Surface::ALL[f.surface.unwrap_or(0)]),
-            Act::Token => Chosen::Token(TokenSpec { side: Side::ALL[f.side.unwrap_or(3)], domain: Domain::ALL[f.domain.unwrap_or(0)], icon: Icon::ALL[f.icon.unwrap_or(0)], member: None }),
+            Act::Token => Chosen::Token(TokenSpec { side: Side::ALL[f.side.unwrap_or(3)], domain: Domain::ALL[f.domain.unwrap_or(0)], icon: Icon::ALL[f.icon.unwrap_or(0)], member: None, asset: None }),
         })
     }
 }

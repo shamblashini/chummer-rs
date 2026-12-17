@@ -349,6 +349,7 @@ impl GmScreen {
             if kind == SceneKind::Battle {
                 self.battle.canvas.token_info = self.token_infos(env);
                 self.battle.canvas.token_weapons = self.token_weapons(env);
+                self.battle.canvas.library = self.campaign.library.clone();
                 self.battle.canvas.members = self.campaign.members.iter().map(|m| {
                     let (side, domain, icon) = member_symbol(&m.kind);
                     crate::canvas::place::Member { id: m.id.to_string(), name: m.name.clone(), side, domain, icon }
@@ -400,6 +401,17 @@ impl GmScreen {
                 }
             }
             let mut out = out;
+            // The library: what the map kept in it, or took out.
+            if !out.library_put.is_empty() || !out.library_drop.is_empty() {
+                for a in std::mem::take(&mut out.library_put) {
+                    self.campaign.library.retain(|x| x.id != a.id && (a.member.is_none() || x.member != a.member));
+                    self.campaign.library.push(a);
+                }
+                for id in std::mem::take(&mut out.library_drop) {
+                    self.campaign.library.retain(|x| x.id != id);
+                }
+                self.dirty = true;
+            }
             // Combat: the wheel, targeting and the tray, over the map.
             if kind == SceneKind::Battle {
                 let st = &self.battle;

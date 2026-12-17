@@ -415,6 +415,10 @@ pub struct Campaign {
     /// `scenes/<id>.json`, their pictures in the image store ([`crate::blob`]).
     #[serde(default)]
     pub scenes: Vec<scene::Scene>,
+    /// The GM's library: tokens and pictures to place again (a
+    /// character's token kept as it was set up).
+    #[serde(default)]
+    pub library: Vec<scene::Asset>,
 }
 
 /// Where an online campaign runs: its authority server and its id there.

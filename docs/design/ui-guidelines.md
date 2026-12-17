@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R41)
+## 6. Screens, tables and actions (R15 to R43)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -820,3 +820,27 @@ into (a custom mod takes a vehicle's slots). Where a kind is picked in a dialog
 (qualities), the dialog has "Make a custom quality…" with the same form.
 No separate dialog of its own, no
 "Custom Item" that is only a name and a price.
+
+### R42. What is set up once is kept
+
+What the GM sets up to use again is kept, not lost with the map: a token
+with its picture, look and size goes in the campaign's library ("Keep in
+the library"), and a character's token is kept there on its own, so it is
+placed again as it was. The library is listed where things are added
+(Shift+A), each entry with a × that takes it out.
+
+*Mistake:* a player's token, its picture and size had to be set up again
+on every map.
+
+### R43. A shortcut works without a click first
+
+A screen's own shortcut works whenever its screen is shown and no text
+box has the keys; nobody should have to click the screen first to "give
+it focus". It does not take over an app-wide shortcut (Ctrl+K is the
+app's search everywhere; a battle map adds with Shift+A). What a shortcut
+opens appears by the control that opens it (the add menu out of the
+floater with its "+").
+
+*Mistake:* Ctrl+K opened the battle map's add menu only after a click on
+the map, and the app's search not at all there; the menu opened in the
+middle of the screen.

@@ -1664,3 +1664,65 @@ fn shots_battle_turn_record() {
     h.frames(3);
     h.shot("dark-battle-status-chips");
 }
+
+/// The campaign's library: a character's token is kept on its own; a
+/// token the GM set up (2×2) is kept with its button, listed by Shift+A,
+/// and placed again as it was.
+#[test]
+fn battle_library_keeps_tokens() {
+    use chummer_core::campaign::scene::{AssetKind, Kind};
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 950.0);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
+    h.frames(2);
+    place_member(&mut h, &members[0].1.clone());
+    h.frames(3);
+    let lib = |h: &Harness| h.app.gm.as_ref().unwrap().campaign.library.clone();
+    assert!(lib(&h).iter().any(|a| a.member.as_deref() == Some(members[0].0.to_string().as_str())), "the character's token is kept: {:?}", lib(&h));
+    // A GM's drone token, 2×2, kept.
+    place(&mut h, "token hostile drone ground");
+    let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+    h.click_at(view.center() + Vec2::new(200.0, 0.0));
+    h.frames(3);
+    let drone = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. })).cloned().next().expect("the drone");
+    h.app.gm.as_mut().unwrap().battle.canvas.selection = vec![drone.id];
+    h.frames(2);
+    // The size steppers' "+" in the bar along the top: width, then
+    // height (found again after each click: the bar may move).
+    for k in 0..2 {
+        let mut plus: Vec<_> = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::PLUS).map(|(_, r)| *r).filter(|r| r.top() > 80.0 && r.top() < 160.0).collect();
+        plus.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(plus.len() >= 2, "the size steppers: {:?}", h.on_screen());
+        h.click_at(plus[k].center());
+        h.frames(2);
+    }
+    let sized = battle(&h).get(drone.id).cloned().unwrap();
+    assert!(sized.w > drone.w * 1.5 && sized.h > drone.h * 1.5, "2×2: {} {}", sized.w, sized.h);
+    let keep = crate::workspace::icons::BOOKMARK_SIMPLE;
+    h.click_where("Keep in the library", |t| t == keep);
+    h.frames(2);
+    let kept = lib(&h).into_iter().find(|a| a.member.is_none()).expect("kept");
+    assert!(matches!(kept.kind, AssetKind::Token { size: [2, 2], .. }), "{kept:?}");
+    // Shift+A lists it; placed again, it is 2×2.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.gm.as_mut().unwrap().battle.canvas.selection.clear();
+    h.frames(2);
+    h.key(Key::A, Modifiers::SHIFT);
+    h.frames(2);
+    h.shot("dark-battle-add-menu-library");
+    h.click_where("the kept drone", |t| t == kept.name);
+    h.frames(2);
+    h.click_at(view.center() + Vec2::new(-200.0, 120.0));
+    h.frames(3);
+    let again = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. })).count();
+    assert_eq!(again, 2, "placed again");
+    let new = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. }) && o.id != drone.id).cloned().next().unwrap();
+    assert!((new.w - sized.w).abs() < 0.01, "as it was kept");
+}
