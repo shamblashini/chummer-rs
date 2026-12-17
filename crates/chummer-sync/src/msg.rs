@@ -59,8 +59,10 @@ use serde::{Deserialize, Serialize};
 /// administration, history. 9: boards and battle scenes
 /// ([`ClientMessage::Scenes`]), picture downloads ([`ClientMessage::BlobToken`]),
 /// the campaign's knowledge base ([`ClientMessage::Knowledge`]). 11:
-/// commands changed (`Purchase::custom`: custom items).
-pub const SYNC_VERSION: u8 = 11;
+/// commands changed (`Purchase::custom`: custom items). 12: no field is
+/// left out when empty (`Purchase::custom`, `Combatant::adjust`: 11 sent
+/// them so, and messages after them were misread).
+pub const SYNC_VERSION: u8 = 12;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];

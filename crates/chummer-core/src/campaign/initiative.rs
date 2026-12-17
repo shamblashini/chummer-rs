@@ -165,7 +165,8 @@ pub struct Combatant {
     pub track: Option<AdHocTrack>,
     pub notes: String,
     /// Initiative adjustments in effect, in the order added.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    // (Never left out when empty: the wire is postcard, which has no
+    // field names to tell a missing field by.)
     pub adjust: Vec<InitAdjust>,
     /// Its token on a battle map (an object id), when it has no member
     /// (a member's tokens are found by the member).

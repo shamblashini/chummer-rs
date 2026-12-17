@@ -1,4 +1,4 @@
-protocol 11
-sync 11
-types 231
-fingerprint fd586cd2fcf8fcd872c1f86ea76d3e3f9c2860183d102c6f40584108b0669baf
+protocol 12
+sync 12
+types 233
+fingerprint 4245f5318379f303cfb8c4d4f0a9671472927a358035d5279351d6f46663e53c
