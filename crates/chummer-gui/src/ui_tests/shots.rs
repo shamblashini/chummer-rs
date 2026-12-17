@@ -252,3 +252,21 @@ fn shots_buy_ammo() {
     h.frames(4);
     h.shot("dark-weapon-ammo-career");
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_table_scrolled_under_header() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1400.0, 700.0);
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Gear(0));
+    h.frames(4);
+    // Scroll the inventory by part of a row.
+    let at = inventory_row(&h, "Agent").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -40.0), modifiers: Modifiers::NONE }]);
+    h.frames(6);
+    h.shot("dark-table-scrolled");
+}

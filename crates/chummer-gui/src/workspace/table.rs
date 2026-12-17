@@ -958,6 +958,9 @@ impl<'a> Table<'a> {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             // Rows paint their own hover.
             ui.visuals_mut().widgets.hovered.bg_fill = Color32::TRANSPARENT;
+            // The body clips at its edge: egui's margin (3 points) would
+            // let rows scrolled up show through the header's bottom.
+            ui.visuals_mut().clip_rect_margin = 0.0;
             let mut tb = TableBuilder::new(ui)
                 .id_salt(("t", &shown_key))
                 .striped(false)
