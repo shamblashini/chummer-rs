@@ -829,6 +829,12 @@ the library"), and a character's token is kept there on its own, so it is
 placed again as it was. The library is listed where things are added
 (Shift+A), each entry with a × that takes it out.
 
+A character's token, and each of their drones and vehicles, has one
+prototype (as a VTT's prototype or default token): a change to one of its
+tokens (a picture, a size) changes the prototype, and every other token
+of it follows, on every map and however it was put there (the add menu,
+the roster, a drone deployed from the rigger console).
+
 *Mistake:* a player's token, its picture and size had to be set up again
 on every map.
 

@@ -1213,26 +1213,6 @@ impl Canvas {
                     }
                 }
             }
-            // The characters' tokens kept in the library as they are set up
-            // (a picture, a look, a size): placed again, they come back so.
-            if scene.kind == SceneKind::Battle && who.is_gm() {
-                let sq = scene.grid.size;
-                for o in &scene.objects {
-                    let Kind::Token { member: Some(m), .. } = &o.kind else { continue };
-                    let have = self.library.iter().find(|a| a.member.as_deref() == Some(m.as_str()));
-                    let id = have.map_or_else(|| chummer_core::campaign::now_ms() as u64 ^ o.id.0, |a| a.id);
-                    let Some(mut now) = chummer_core::campaign::scene::Asset::of(o, sq, id) else { continue };
-                    if let Some(h) = have {
-                        now.name = h.name.clone();
-                        if h.same_as(&now) {
-                            continue;
-                        }
-                    }
-                    self.library.retain(|a| a.member.as_deref() != Some(m.as_str()));
-                    self.library.push(now.clone());
-                    out.library_put.push(now);
-                }
-            }
         }
         self.zoom_bar(ui, view, scene, lang);
         if scene.kind == SceneKind::Battle && !scene.tracker.rows.is_empty() {
@@ -2392,7 +2372,9 @@ impl Canvas {
                     }
                     // Kept in the campaign's library, to place again (a GM's
                     // asset: a token as set up, a picture).
-                    if who.is_gm() && objs.iter().all(|o| matches!(o.kind, Kind::Token { .. } | Kind::Image { .. })) {
+                    // (A character's token, or their drone's, is kept on its
+                    // own: its prototype, R42.)
+                    if who.is_gm() && objs.iter().all(|o| matches!(o.kind, Kind::Token { member: None, .. } | Kind::Image { .. })) {
                         let kept = objs.iter().all(|o| self.library.iter().any(|a| chummer_core::campaign::scene::Asset::of(o, scene.grid.size, a.id).is_some_and(|x| a.same_as(&x))));
                         let tip = if kept { lang.tr("In the library (Shift+A lists it)") } else { lang.tr("Keep in the library, to place again (Shift+A)") };
                         if tool_button(ui, icons::BOOKMARK_SIMPLE, kept).on_hover_text(tip).clicked() && !kept {

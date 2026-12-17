@@ -463,6 +463,15 @@ impl GmScreen {
                     Err(e) => *env.status = Some((e, true)),
                 }
             }
+            // Characters' tokens (and their drones' and vehicles') look as
+            // their prototypes have them, on every map.
+            if kind == SceneKind::Battle {
+                for cmd in self.prototypes(&scene, &out.applied) {
+                    if scene.apply(&cmd, Author::Gm).is_ok() {
+                        out.applied.push(cmd);
+                    }
+                }
+            }
             if !out.applied.is_empty() {
                 self.board_cmds(open, out.applied, Some(&scene));
             }
@@ -470,6 +479,52 @@ impl GmScreen {
                 *env.status = Some(s);
             }
         });
+    }
+
+    /// Prototype tokens (as Foundry's prototype token, Roll20's default
+    /// token): each character, and each of their drones and vehicles, has
+    /// one look in the campaign's library (picture, look, colour, size in
+    /// squares). A token of it changed here (`applied` replaced it: a
+    /// picture, a size) changes its prototype; any other token of it, new
+    /// or on another map, is made to look as the prototype has it,
+    /// whichever way it came (the add menu, the roster, a deployed drone).
+    /// Returns the commands that bring this map's tokens in line.
+    fn prototypes(&mut self, s: &Scene, applied: &[SceneCmd]) -> Vec<SceneCmd> {
+        use chummer_core::campaign::scene::{token_identity, Asset};
+        let edited: std::collections::HashSet<chummer_core::campaign::scene::ObjectId> = applied.iter().filter_map(|c| match c {
+            SceneCmd::Replace { object } => Some(object.id),
+            _ => None,
+        }).collect();
+        let mut fix = Vec::new();
+        for o in &s.objects {
+            let Some(who) = token_identity(o) else { continue };
+            let at = self.campaign.library.iter().position(|a| a.identity().as_ref() == Some(&who));
+            let id = at.map_or_else(|| chummer_core::campaign::now_ms() as u64 ^ o.id.0, |i| self.campaign.library[i].id);
+            let Some(mut now) = Asset::of(o, s.grid.size, id) else { continue };
+            match at {
+                // The first of it: it is the prototype.
+                None => {
+                    self.campaign.library.push(now);
+                    self.dirty = true;
+                }
+                Some(i) if self.campaign.library[i].same_as(&now) => {}
+                // Changed here: the prototype follows.
+                Some(i) if edited.contains(&o.id) => {
+                    now.name = self.campaign.library[i].name.clone();
+                    self.campaign.library[i] = now;
+                    self.dirty = true;
+                }
+                // Anywhere else: it follows the prototype.
+                Some(i) => {
+                    let mut n = o.clone();
+                    self.campaign.library[i].apply_to(&mut n, s.grid.size);
+                    if n != *o {
+                        fix.push(SceneCmd::Replace { object: n });
+                    }
+                }
+            }
+        }
+        fix
     }
 
     /// What keeps battle map `s` in step with the campaign: tokens' owners

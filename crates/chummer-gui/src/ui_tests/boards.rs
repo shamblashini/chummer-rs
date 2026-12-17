@@ -1726,3 +1726,66 @@ fn battle_library_keeps_tokens() {
     let new = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { member: None, .. }) && o.id != drone.id).cloned().next().unwrap();
     assert!((new.w - sized.w).abs() < 0.01, "as it was kept");
 }
+
+/// Prototype tokens: a character's token sized 2×1 on one map is 2×1 on
+/// a new one; their drone has a prototype of its own (it does not take
+/// the character's, nor give it its own).
+#[test]
+fn battle_prototype_tokens_follow_to_new_maps() {
+    use chummer_core::campaign::scene::Kind;
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 950.0);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let battle = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
+    };
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
+    h.frames(2);
+    place_member(&mut h, &members[0].1.clone());
+    h.frames(2);
+    let me = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { member: Some(_), .. })).cloned().expect("the character");
+    h.app.gm.as_mut().unwrap().battle.canvas.selection = vec![me.id];
+    h.frames(2);
+    // Width +1: 2×1.
+    let mut plus: Vec<_> = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::PLUS).map(|(_, r)| *r).filter(|r| r.top() > 80.0 && r.top() < 160.0).collect();
+    plus.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    h.click_at(plus[0].center());
+    h.frames(3);
+    let wide = battle(&h).get(me.id).cloned().unwrap();
+    assert!(wide.w > wide.h * 1.5, "2×1 here: {} {}", wide.w, wide.h);
+    // Their drone on the map: a prototype of its own.
+    {
+        let gm = h.app.gm.as_mut().unwrap();
+        let id = gm.battle.open.unwrap();
+        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
+        let mut d = wide.clone();
+        d.id = chummer_core::campaign::scene::ObjectId(d.id.0 ^ 0xD0);
+        d.x += 6.0;
+        d.w = me.w;
+        d.h = me.h * 2.0;
+        if let Kind::Token { vehicle, .. } = &mut d.kind {
+            *vehicle = Some("drone-guid".into());
+        }
+        s.objects.push(d);
+    }
+    h.frames(3);
+    let lib = h.app.gm.as_ref().unwrap().campaign.library.clone();
+    let mine = members[0].0.to_string();
+    assert!(lib.iter().any(|a| a.identity() == Some((mine.clone(), None))), "the character's prototype");
+    assert!(lib.iter().any(|a| a.identity() == Some((mine.clone(), Some("drone-guid".into())))), "the drone's own");
+    assert!(battle(&h).get(me.id).unwrap().w > wide.h * 1.5, "the character keeps 2×1");
+    // A new map: placed again, 2×1.
+    h.key(Key::Escape, Modifiers::NONE);
+    new_scene(&mut h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
+    h.frames(2);
+    place_member(&mut h, &members[0].1.clone());
+    h.frames(3);
+    let again = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { member: Some(_), .. })).cloned().expect("placed again");
+    assert!(again.w > again.h * 1.5, "2×1 on the new map: {} {}", again.w, again.h);
+}

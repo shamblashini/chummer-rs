@@ -506,7 +506,7 @@ impl PlaceMenu {
                 self.open = false;
                 let m = &members[m];
                 // Its token as the library keeps it, when it does.
-                let asset = library.iter().find(|a| a.member.as_deref() == Some(m.id.as_str())).cloned();
+                let asset = library.iter().find(|a| a.identity() == Some((m.id.clone(), None))).cloned();
                 return Some(Chosen::Token(TokenSpec { side: m.side, domain: m.domain, icon: m.icon, member: Some((m.id.clone(), m.name.clone())), asset }));
             }
             Row::Thing(f) => f,

@@ -453,6 +453,40 @@ impl Asset {
     pub fn same_as(&self, other: &Asset) -> bool {
         self.kind == other.kind && self.member == other.member
     }
+
+    /// Whose token this is, when it is someone's: the member and, for one
+    /// of their drones or vehicles, its guid. One prototype per identity.
+    pub fn identity(&self) -> Option<(String, Option<String>)> {
+        let m = self.member.clone()?;
+        let v = match &self.kind {
+            AssetKind::Token { vehicle, .. } => vehicle.clone(),
+            AssetKind::Picture { .. } => return None,
+        };
+        Some((m, v))
+    }
+
+    /// Token `o` made to look as this prototype has it (picture, look,
+    /// colour, size on a map of `square` metres), its centre kept.
+    pub fn apply_to(&self, o: &mut Object, square: f64) {
+        let AssetKind::Token { look: lk, color: cl, image: im, size, .. } = &self.kind else { return };
+        let sq = square.max(0.5);
+        o.w = f64::from(size[0].max(1)) * sq * 0.92;
+        o.h = f64::from(size[1].max(1)) * sq * 0.92;
+        if let Kind::Token { look, color, image, .. } = &mut o.kind {
+            *look = *lk;
+            *color = *cl;
+            *image = im.clone();
+        }
+    }
+}
+
+/// Whose token `o` is: (member, its drone or vehicle), when it is a
+/// character's (see [`Asset::identity`]).
+pub fn token_identity(o: &Object) -> Option<(String, Option<String>)> {
+    match &o.kind {
+        Kind::Token { member: Some(m), vehicle, .. } => Some((m.clone(), vehicle.clone())),
+        _ => None,
+    }
 }
 
 /// Whose a token is: shown by its colour only.
