@@ -2418,7 +2418,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 v.dedup();
                 v
             };
-            if let Some(new) = custom_form(ui, tag, &spec, &cats, file, lang) {
+            if let Some(new) = custom_form(ui, tag, &spec, &cats, file, lang, true) {
                 // Shown at once; its record is made again after drawing.
                 if let Some(x) = c.customs.iter_mut().find(|(i, _)| i.eq_ignore_ascii_case(&r.id())) {
                     x.1 = new.clone();
@@ -2850,16 +2850,16 @@ mod tests {
 /// The fields of a custom item on its card: its name and category, then
 /// its kind's parameters (two to a line), what is missing under them.
 /// Returns the spec when something changed.
-fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, cats: &[String], file: &str, lang: &Language) -> Option<items::custom::CustomSpec> {
+pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, cats: &[String], file: &str, lang: &Language, header: bool) -> Option<items::custom::CustomSpec> {
     use items::custom::{check_field, fields, FieldKind};
     let ws = theme::ws(ui);
     let mut s = spec.clone();
     let mut changed = false;
-    ui.horizontal(|ui| {
+    ui.add_visible_ui(header, |ui| ui.horizontal(|ui| {
         ui.label(icons::icon(icons::PENCIL_SIMPLE, 13.0, ws.accent));
         ui.label(RichText::new(lang.tr("Your custom item")).font(widgets::bold(12.5)).color(ws.text));
         ui.label(RichText::new(lang.tr("Saved with the character; Add buys it as any item")).size(11.0).color(ws.muted));
-    });
+    }));
     // Rows of label and field, two to a line, labels on one line each.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     let label_w = 96.0;
@@ -2872,7 +2872,7 @@ fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, c
         caption(ui, &lang.tr("Name"));
         changed |= widgets::text_field(ui, &mut s.name, &lang.tr("Name"), field_w).changed();
         ui.add_space(10.0);
-        caption(ui, &lang.tr("Category"));
+        caption(ui, &lang.tr(if tag == "quality" { "Type" } else { "Category" }));
         let shown = if s.category.is_empty() { lang.tr("None") } else { lang.data_name(file, "", &s.category) };
         crate::combo::Combo::from_id_salt(("ws_custom_cat", tag)).selected_text(shown).width(field_w).show_ui(ui, |ui| {
             for cat in cats {
@@ -2883,9 +2883,10 @@ fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, c
             }
         });
     });
-    for pair in fields(tag).chunks(2) {
+    let (notes, short): (Vec<&items::custom::Field>, Vec<&items::custom::Field>) = fields(tag).iter().partition(|f| f.kind == FieldKind::Note);
+    for pair in short.chunks(2) {
         ui.horizontal(|ui| {
-            for (j, fl) in pair.iter().enumerate() {
+            for (j, fl) in pair.iter().copied().enumerate() {
                 if j == 1 {
                     ui.add_space(10.0);
                 }
@@ -2912,6 +2913,19 @@ fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, c
                     s.set(fl.key, v);
                     changed = true;
                 }
+            }
+        });
+    }
+    // A description: its own lines, the width of the form.
+    for fl in notes {
+        ui.horizontal_top(|ui| {
+            caption(ui, &lang.tr(fl.label));
+            let mut v = s.get(fl.key).to_owned();
+            let w = (ui.available_width() - 4.0).max(200.0);
+            let r = ui.add(egui::TextEdit::multiline(&mut v).desired_rows(3).desired_width(w).hint_text(lang.tr(fl.hint)));
+            if r.changed() {
+                s.set(fl.key, v);
+                changed = true;
             }
         });
     }

@@ -262,3 +262,31 @@ fn custom_vehicle_and_mod_from_the_catalog() {
     let kids = chummer_core::items::edit::children(h.app.views[i].ch(), &van);
     assert!(kids.iter().any(|(_, t, n)| t == "mod" && n.starts_with("Custom vehicle mod")), "the mod is in the van: {kids:?} ({:?})", h.app.status);
 }
+
+/// A custom quality from "Add Quality…": its name, Negative, the karma
+/// and nuyen it gives and a description; Add puts it on the sheet.
+#[test]
+fn custom_quality_from_add_quality() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.size = Vec2::new(1600.0, 2600.0);
+    h.frames(2);
+    h.click_text(&h.app.lang.tr("Add Quality…"));
+    h.frames(2);
+    h.click_where("Make a custom quality", |t| t.starts_with("Make a custom quality"));
+    h.frames(3);
+    let name_field = h.texts.iter().filter(|(t, _)| t == "Custom quality").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the name field: {:?}", h.on_screen()));
+    h.click_at(name_field.center());
+    h.frames(1);
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("Owes the Yakuza");
+    h.key(Key::Tab, Modifiers::NONE);
+    h.frames(3);
+    h.shot("dark-custom-quality");
+    let add = h.app.lang.tr("Add");
+    h.click_where("Add", |t| t == add);
+    h.frames(3);
+    let q = h.app.views[i].doc().items("qualities", "quality").iter().find(|q| q.get("name") == "Owes the Yakuza").map(|q| q.get("bp"));
+    assert!(q.is_some(), "on the sheet ({:?})", h.app.status);
+}

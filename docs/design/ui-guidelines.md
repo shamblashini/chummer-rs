@@ -816,5 +816,7 @@ parameters to fill in (a weapon's damage and modes, a vehicle's stats and
 mod slots, a mod's slots), with the price, rating, Free, Ignore
 availability, the preview and the target's checks as for any record. A
 custom item is a record of its own and takes its place in what it goes
-into (a custom mod takes a vehicle's slots). No separate dialog, no
+into (a custom mod takes a vehicle's slots). Where a kind is picked in a dialog
+(qualities), the dialog has "Make a custom quality…" with the same form.
+No separate dialog of its own, no
 "Custom Item" that is only a name and a price.

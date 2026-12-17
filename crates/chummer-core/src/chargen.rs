@@ -785,7 +785,10 @@ pub fn budget_with(ch: &Character, sheet: &Sheet, rules: &Rules, settings: &Char
     let spent = crate::expr::clamp_int(karma_breakdown(ch, sheet, rules, settings, store).iter().map(|(_, v)| i64::from(*v)).sum());
     b.karma = (start, spent);
 
-    let starting = ch.doc.get_f64("startingnuyen").unwrap_or(0.0) + f64::from(nuyen_bp) * f64::from(settings.int("nuyenperbpwftm", 2000));
+    // Nuyen bonuses (`nuyenamt`: In Debt, a custom quality) add to it;
+    // one with a condition ("Stolen") is a pool of its own.
+    let bonus: f64 = ch.improvements.list.iter().filter(|i| i.enabled && i.kind == "Nuyen" && i.improved_name.is_empty()).map(|i| i.val).sum();
+    let starting = ch.doc.get_f64("startingnuyen").unwrap_or(0.0) + f64::from(nuyen_bp) * f64::from(settings.int("nuyenperbpwftm", 2000)) + bonus;
     b.nuyen = (starting, nuyen_spent(ch, store));
     b
 }

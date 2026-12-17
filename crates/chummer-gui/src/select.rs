@@ -62,7 +62,13 @@ pub(crate) fn optional_parent(tag: &str) -> Option<(&'static str, &'static str)>
 enum Step {
     Pick,
     Answer { index: usize, choices: Vec<Choice>, answer: String },
+    /// Making a custom one ([`items::custom`]).
+    Custom(items::custom::CustomSpec),
 }
+
+/// The index [`Outcome::Done`] gives for a custom item (its purchase
+/// carries what it is).
+pub const CUSTOM: usize = usize::MAX;
 
 /// The dialog's result for this frame.
 pub enum Outcome {
@@ -138,6 +144,28 @@ impl SelectDialog {
         let recs = data::records(&doc, self.kind.data_container, self.kind.data_item);
         let title = lang.tr_fmt("Add {0}", &[&crate::view::kind_noun(lang, self.kind.label)]);
         dialog::window(ctx, ("select_dialog", self.kind.tag), &title, &mut open, egui::vec2(960.0, 640.0), true, |ui| {
+            // A custom one: its fields, then Add.
+            if let Step::Custom(spec) = &mut self.step {
+                dialog::heading(ui, &lang.tr_fmt("Make a custom {0}", &[&crate::view::kind_noun(lang, self.kind.label)]));
+                let cats = data::categories(&doc);
+                if let Some(new) = crate::view::ws_catalog::custom_form(ui, self.kind.tag, spec, &cats, self.kind.file, lang, false) {
+                    *spec = new;
+                }
+                let ok = items::custom::problems(self.kind.tag, spec).is_empty();
+                let mut back = false;
+                dialog::buttons(ui, |ui| {
+                    if ui.add_enabled_ui(ok, |ui| dialog::button(ui, &lang.tr("Add"), true)).inner.clicked() {
+                        let mut p = self.purchase.clone();
+                        p.custom = Some(spec.clone());
+                        result = Outcome::Done { index: CUSTOM, purchase: p };
+                    }
+                    back = dialog::button(ui, &lang.tr("Back"), false).clicked();
+                });
+                if back {
+                    self.step = Step::Pick;
+                }
+                return;
+            }
             if let Step::Answer { index, choices, answer } = &mut self.step {
                 let index = *index;
                 let c = &choices[0];
@@ -173,6 +201,15 @@ impl SelectDialog {
                         });
                 }
                 dialog::check(ui, &mut self.show_unavailable, &lang.tr("Show unavailable"));
+                // Your own: a name, what it costs or gives, what it does.
+                if items::custom::has_custom(self.kind.tag) {
+                    let label = lang.tr_fmt("Make a custom {0}…", &[&crate::view::kind_noun(lang, self.kind.label)]);
+                    if crate::workspace::widgets::button(ui, Some(crate::workspace::icons::PLUS), &label, crate::workspace::widgets::Look::Secondary, 24.0).clicked() {
+                        let cat = if self.category.is_empty() { cats.first().cloned().unwrap_or_default() } else { self.category.clone() };
+                        let name = lang.tr_fmt("Custom {0}", &[&crate::view::kind_noun(lang, self.kind.label)]);
+                        self.step = Step::Custom(items::custom::blank(self.kind.tag, &name, &cat));
+                    }
+                }
             });
             let check = Check { ch, sheet, ignore_quality: None };
             let needle = self.search.to_lowercase();

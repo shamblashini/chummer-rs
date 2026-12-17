@@ -50,6 +50,8 @@ pub enum FieldKind {
     Avail,
     /// One of these.
     Choice(&'static [&'static str]),
+    /// Free text over several lines (a description).
+    Note,
 }
 
 /// One parameter of a custom item: the data field it fills, its label,
@@ -71,7 +73,7 @@ const COST: Field = f("cost", "Cost", FieldKind::Expr, "0", "Nuyen; with a ratin
 const AVAIL: Field = f("avail", "Availability", FieldKind::Avail, "0", "e.g. 4, 6R, 12F or Rating * 2");
 const MOUNTS: &[&str] = &["Top", "Under", "Barrel", "Stock", "Side", "Internal"];
 
-use FieldKind::{Choice, Expr, Int, Text};
+use FieldKind::{Choice, Expr, Int, Note, Text};
 
 const GEAR: &[Field] = &[f("rating", "Highest rating", Int, "0", "0: no rating"), COST, AVAIL, f("capacity", "Capacity", Text, "", "What it holds, or [n]: what it takes in another item")];
 const WEAPON: &[Field] = &[
@@ -104,6 +106,11 @@ const VEHICLE: &[Field] = &[
     COST,
     AVAIL,
 ];
+const QUALITY: &[Field] = &[
+    f("karma", "Karma", Int, "5", "What it costs (a negative quality: what it gives)"),
+    f("nuyen", "Nuyen", Int, "0", "Nuyen it gives at creation (negative: takes)"),
+    f("notes", "Description", Note, "", "What it does, for the table"),
+];
 const MOD: &[Field] = &[f("rating", "Highest rating", Int, "0", "0: no rating"), f("slots", "Slots", Expr, "1", "It takes; e.g. 2 or Rating"), COST, AVAIL];
 
 /// The parameters a custom item of kind `tag` has (empty: the kind has
@@ -118,6 +125,7 @@ pub fn fields(tag: &str) -> &'static [Field] {
         "cyberware" | "bioware" => WARE,
         "vehicle" => VEHICLE,
         "mod" => MOD,
+        "quality" => QUALITY,
         _ => &[],
     }
 }
@@ -135,6 +143,9 @@ pub fn blank(tag: &str, name: &str, category: &str) -> CustomSpec {
 /// What is wrong with value `v` for field `f`, if anything.
 pub fn check_field(fl: &Field, v: &str) -> Option<String> {
     let v = v.trim();
+    if fl.kind == FieldKind::Note {
+        return (v.chars().count() > 2000 || v.contains(['<', '>', '&'])).then(|| format!("{}: up to 2000 letters, no < > &", fl.label));
+    }
     if v.chars().count() > 60 {
         return Some(format!("{}: too long", fl.label));
     }
@@ -153,6 +164,7 @@ pub fn check_field(fl: &Field, v: &str) -> Option<String> {
         }
         FieldKind::Text => (!v.chars().all(|c| !c.is_control() && c != '<' && c != '>' && c != '&')).then(|| format!("{}: no < > &", fl.label)),
         FieldKind::Choice(opts) => (!opts.contains(&v)).then(|| format!("{}: one of {}", fl.label, opts.join(", "))),
+        FieldKind::Note => None,
     }
 }
 
@@ -190,6 +202,22 @@ pub fn record(tag: &str, data_item: &str, spec: &CustomSpec) -> Result<Element, 
     e.push(Element::with_text("id", super::new_guid()));
     e.push(Element::with_text("name", spec.name.trim()));
     e.push(Element::with_text("category", spec.category.trim()));
+    // A quality: its karma (a negative one's given back, so below 0), the
+    // nuyen it gives at creation as its bonus, its description.
+    if tag == "quality" {
+        let k = spec.get("karma").trim().parse::<i32>().unwrap_or(0).abs();
+        e.push(Element::with_text("karma", if spec.category == "Negative" { -k } else { k }.to_string()));
+        let mut bonus = Element::new("bonus");
+        let n = spec.get("nuyen").trim().parse::<i64>().unwrap_or(0);
+        if n != 0 {
+            bonus.push(Element::with_text("nuyenamt", n.to_string()));
+        }
+        e.push(bonus);
+        e.push(Element::with_text("notes", spec.get("notes").trim()));
+        e.push(Element::with_text("source", SOURCE));
+        e.push(Element::with_text("page", "0"));
+        return Ok(e);
+    }
     for fl in fields(tag) {
         let v = spec.get(fl.key).trim();
         if !v.is_empty() {
@@ -227,6 +255,18 @@ pub fn is_custom(e: &Element) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_custom_negative_quality_gives_karma_and_nuyen() {
+        let mut s = blank("quality", "Owes the Yakuza", "Negative");
+        s.set("karma", "8");
+        s.set("nuyen", "10000");
+        s.set("notes", "They want it back.");
+        let e = record("quality", "quality", &s).unwrap();
+        assert_eq!(e.get("karma"), "-8");
+        assert_eq!(e.path("bonus/nuyenamt").map(|n| n.text()), Some("10000".to_owned()));
+        assert_eq!(e.get("notes"), "They want it back.");
+    }
 
     #[test]
     fn a_custom_record_has_the_kinds_fields() {

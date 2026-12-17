@@ -768,8 +768,14 @@ impl CharacterView {
                 false
             }
             select::Outcome::Done { index, purchase } => {
-                let Some(rec) = dlg.record(store, index) else { return false };
-                let record = RecordRef::of(data::Record(&rec));
+                // A custom one is made from what its purchase carries.
+                let record = match &purchase.custom {
+                    Some(spec) if index == select::CUSTOM => RecordRef { id: String::new(), name: spec.name.clone() },
+                    _ => {
+                        let Some(rec) = dlg.record(store, index) else { return false };
+                        RecordRef::of(data::Record(&rec))
+                    }
+                };
                 // Ignore availability: what it adds is marked.
                 let mark = dlg.ignore_avail && !purchase.free;
                 let before = mark.then(|| chummer_core::chargen::issues::gear_guids(&self.doc));
