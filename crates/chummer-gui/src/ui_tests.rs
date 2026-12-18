@@ -2148,11 +2148,12 @@ fn workspace_inventory_sorts_by_column() {
     assert_eq!(costs(&h), unsorted);
 }
 
-/// Workspace: the dialogs the magic page opens are Workspace dialogs
-/// (their own header, Workspace rows and buttons): "Add Spell…", pick a
-/// spell, its options, Add. Escape closes a dialog.
+/// Spells come from the catalog: "Add Spell…" opens it beside the page
+/// (Escape folds it), the card has the spell's options (Limited, the
+/// preparation) and the free spells before → after; Enter learns it,
+/// Limited as picked; one undo.
 #[test]
-fn workspace_spell_dialogs() {
+fn workspace_spells_from_the_catalog() {
     let mut h = Harness::new(ThemeKind::Light);
     let i = h.open(&fixture("Harmony.chum5"));
     h.app.views[i].ws_go(Section::Page(Tab::Magician));
@@ -2161,29 +2162,28 @@ fn workspace_spell_dialogs() {
     let spells = |h: &Harness| h.app.views[i].doc().items("spells", "spell").len();
     let before = spells(&h);
     h.click_text("Add Spell…");
-    h.frames(2);
-    let title = h.app.lang.tr_fmt("Add {0}", &[&crate::view::kind_noun(&h.app.lang, "Spell")]);
-    assert!(h.find_text(&title).is_some(), "{title}; shown: {:?}", h.on_screen());
-    // Escape closes it.
+    h.frames(30);
+    assert!(catalog_shown(&h), "{:?}", h.on_screen());
     h.key(Key::Escape, Modifiers::NONE);
-    h.frames(2);
-    assert!(h.find_text(&title).is_none(), "{:?}", h.on_screen());
+    h.frames(30);
+    assert!(!catalog_shown(&h), "Escape folds it: {:?}", h.on_screen());
     h.click_text("Add Spell…");
+    h.frames(30);
+    catalog_search(&mut h, i, "Stunbolt");
     h.frames(2);
-    h.click_text(&h.app.lang.tr("Search"));
-    h.type_text("Stunbolt");
+    h.click_text(&h.app.lang.tr("Limited"));
     h.frames(2);
-    h.click_text("Stunbolt");
-    h.frames(2);
-    h.click_text(&h.app.lang.tr("Add"));
-    h.frames(2);
-    assert!(h.find_text(&h.app.lang.tr("Spell Options")).is_some(), "{:?}", h.on_screen());
     sizes(&mut h, 2);
     h.size = WIDE;
     h.frames(2);
-    h.click_text(&h.app.lang.tr("Add"));
-    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
     assert_eq!(spells(&h), before + 1, "{:?}", h.app.status);
+    let limited = h.app.views[i].doc().items("spells", "spell").iter().find(|s| s.get("name") == "Stunbolt").map(|s| s.get("limited"));
+    assert_eq!(limited.as_deref(), Some("True"), "Limited as picked");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(2);
+    assert_eq!(spells(&h), before, "one undo");
 }
 
 /// Click the + of the Workspace stepper nearest `label` on its line: the

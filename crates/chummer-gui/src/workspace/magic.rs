@@ -66,7 +66,7 @@ impl CharacterView {
     /// The `magic_ui` editor for a section (spell picker and quickening,
     /// power points, spirit services, metamagic grades, techniques), or
     /// with `None` the mentor and foci, in a card when it draws anything.
-    fn ws_editor_card(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, container: Option<&str>) -> bool {
+    fn ws_editor_card(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, _pdfs: &SourcebookLibrary, status: &mut Status, container: Option<&str>) -> bool {
         if container.is_some_and(|c| !matches!(c, "spells" | "powers" | "spirits" | "metamagics" | "martialarts" | "aiprograms")) {
             return false;
         }
@@ -77,7 +77,7 @@ impl CharacterView {
         {
             let ui = &mut card.content_ui;
             ui.set_min_width(ui.available_width());
-            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
+            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang };
             changed |= match container {
                 None => self.magic_editor.shared_ui(ui, &mut self.doc, &cx, status),
                 Some("aiprograms") => crate::ai_ui::tab(ui, &mut self.doc, engine, lang, status),
@@ -86,6 +86,10 @@ impl CharacterView {
         }
         if card.content_ui.min_rect().height() > 1.0 {
             card.end(ui);
+        }
+        // "Add Spell…": the catalog beside the page.
+        if std::mem::take(&mut self.magic_editor.want_spell_catalog) {
+            self.ws_open_catalog((Tab::Magician, 0), "spell");
         }
         changed
     }

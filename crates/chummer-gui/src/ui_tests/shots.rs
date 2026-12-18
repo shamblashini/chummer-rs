@@ -808,3 +808,9 @@ fn shots_catalog_powers() {
 fn shots_catalog_complex_forms() {
     catalog_page_shots("complexforms", "SCSi.chum5", Tab::Technomancer, "complexform", &["Puppeteer", "Resonance Spike"]);
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_spells() {
+    catalog_page_shots("spells", "Harmony.chum5", Tab::Magician, "spell", &["Stunbolt", "Detect Life"]);
+}

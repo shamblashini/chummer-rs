@@ -330,6 +330,8 @@ pub struct Catalog {
     /// Their records are in the slot's data (a copy), so the rows, the
     /// card and Add treat them as any record.
     customs: Vec<(String, items::custom::CustomSpec)>,
+    /// A spell's options (Limited, Extended, Alchemical), for this one.
+    spell: (bool, bool, bool),
     /// Bumped when a custom record changes (the rows are worked out again).
     custom_rev: u64,
     /// A custom item changed on the card: applied once the card is drawn
@@ -375,6 +377,7 @@ impl Catalog {
             target_note: None,
             retarget_key: 0,
             customs: Vec::new(),
+            spell: (false, false, false),
             custom_rev: 0,
             custom_edit: None,
         })
@@ -1383,7 +1386,19 @@ fn option_row(ui: &mut egui::Ui, on: bool, label: &str, detail: Option<&str>, co
 /// Apply the purchase to a copy of the character and compute its sheet
 /// (and, while creating, the nuyen left).
 /// `before` is the character's current sheet, for the dice pools.
-fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::settings::CharacterSettings>, engine: &Engine, tag: &str, rec: &Element, p: &Purchase) -> Result<Preview, String> {
+/// The command that adds a record of kind `tag`: `AddSpell` for a spell
+/// (with its options, `spell`: Limited, Extended, Alchemical), else
+/// `AddItem`.
+fn add_command(tag: &str, rec: &Element, p: Purchase, spell: (bool, bool, bool)) -> Command {
+    if tag == "spell" {
+        let options = items::magic::spell::SpellOptions { limited: spell.0, extended: spell.1, alchemical: spell.2, free_bonus: p.free, ..Default::default() };
+        return Command::AddSpell { record: RecordRef::of(Record(rec)), answer: p.answer, options };
+    }
+    Command::AddItem { tag: tag.to_owned(), record: RecordRef::of(Record(rec)), purchase: p }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::settings::CharacterSettings>, engine: &Engine, tag: &str, rec: &Element, p: &Purchase, spell: (bool, bool, bool)) -> Result<Preview, String> {
     let mut copy = ch.clone();
     let store = engine.store_for_character(&copy);
     let mut p = p.clone();
@@ -1394,7 +1409,7 @@ fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::setti
             p.answer = Some(first.clone());
         }
     }
-    let cmd = |p: Purchase| Command::AddItem { tag: tag.to_owned(), record: RecordRef::of(Record(rec)), purchase: p };
+    let cmd = |p: Purchase| add_command(tag, rec, p, spell);
     let mut refused = None;
     if let Err(e) = command::apply(&mut copy, engine, &Envelope::new(cmd(p.clone()), 0, 0, "")) {
         // Show what it would do anyway (a refused career purchase).
@@ -2006,7 +2021,8 @@ impl CharacterView {
         let before = super::ws_items::section_guids(&self.doc, &sec);
         let mark = c.ignore_avail && !purchase.free;
         let gear_before = mark.then(|| chummer_core::chargen::issues::gear_guids(&self.doc));
-        match self.doc.apply(Command::AddItem { tag: tag.to_owned(), record: RecordRef::of(Record(&rec)), purchase }) {
+        let spell = c.spell;
+        match self.doc.apply(add_command(tag, &rec, purchase, spell)) {
             Ok(rep) => {
                 *status = rep.message.map(|m| (m, false));
                 if let Some(c) = self.ws_gear.catalog.as_mut() {
@@ -2019,6 +2035,7 @@ impl CharacterView {
                     c.purchase.free = false;
                     c.ignore_avail = false;
                     c.black_market = true;
+                    c.spell = (false, false, false);
                 }
                 // The new item: the one added whose parent is not new too.
                 let after = super::ws_items::section_guids(&self.doc, &sec);
@@ -2124,12 +2141,13 @@ impl CharacterView {
         // A custom item: bought from what was given, as Add does.
         let mut p = c.purchase.clone();
         p.custom = c.custom_spec(&r.id()).cloned();
-        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, p.cost_multiplier.to_bits(), &p.parent, &p.answer, self.doc.revision(), c.custom_rev));
+        let spell = c.spell;
+        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, p.cost_multiplier.to_bits(), &p.parent, &p.answer, self.doc.revision(), c.custom_rev, spell));
         if c.preview.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
         let p = &p;
-        let result = crate::trace::time("catalog preview (clone+apply+compute)", || preview(&self.doc, &self.sheet, self.settings.as_ref(), engine, slot.kind.tag, r.el(), p));
+        let result = crate::trace::time("catalog preview (clone+apply+compute)", || preview(&self.doc, &self.sheet, self.settings.as_ref(), engine, slot.kind.tag, r.el(), p, spell));
         if let Some(c) = self.ws_gear.catalog.as_mut() {
             c.preview = Some((key, result));
         }
@@ -2596,6 +2614,7 @@ pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)]
         "quality" => &[("Karma", "karma"), ("Levels", "limit")],
         "power" => &[("PP", "points"), ("Levels", "levels"), ("Action", "action")],
         "complexform" => &[("Target", "target"), ("Duration", "duration"), ("FV", "fv")],
+        "spell" => &[("Type", "type"), ("Range", "range"), ("Duration", "duration"), ("Drain", "dv")],
         _ => select::columns(tag),
     }
 }
@@ -2758,6 +2777,27 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
             None => c.purchase.rating = 0,
         }
+    }
+    // A spell's options (`SelectSpell`'s checkboxes), for this one.
+    if tag == "spell" {
+        let extended_area = r.get("descriptor").split(',').any(|d| d.trim().eq_ignore_ascii_case("Extended Area"));
+        let can_extend = r.category() == "Detection" && !extended_area;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if widgets::toggle_pill(ui, c.spell.0, &lang.tr("Limited")).on_hover_text(lang.tr("−2 drain, needs a fetish or focus")).clicked() {
+                c.spell.0 = !c.spell.0;
+            }
+            if can_extend {
+                if widgets::toggle_pill(ui, c.spell.1, &lang.tr("Extended")).on_hover_text(lang.tr("Detection spells only: extended area, +2 drain")).clicked() {
+                    c.spell.1 = !c.spell.1;
+                }
+            } else {
+                c.spell.1 = false;
+            }
+            if widgets::toggle_pill(ui, c.spell.2, &lang.tr("Alchemical Preparation")).on_hover_text(lang.tr("Brewed into a preparation instead of cast")).clicked() {
+                c.spell.2 = !c.spell.2;
+            }
+        });
     }
     // A power bought in levels: how many (up to Magic, or its own most).
     if tag == "power" {
@@ -2942,6 +2982,11 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                     };
                     room(lang.tr("Positive qualities"), b.positive_quality_karma, n.positive_quality_karma, b.quality_limit);
                     room(lang.tr("Negative qualities"), b.negative_quality_karma, n.negative_quality_karma, b.quality_limit);
+                    // Free spells (creation): what is left of them.
+                    if b.free_spells.1 != n.free_spells.1 {
+                        let over = n.free_spells.1 > b.free_spells.0;
+                        stat(ui, &lang.tr("Free spells"), widgets::mono(format!("{} → {} / {}", b.free_spells.1, n.free_spells.1, b.free_spells.0), 13.0, if over { ws.warning } else { ws.text }), None, over.then(|| lang.tr("More than are free: the rest cost karma")));
+                    }
                     if let (Some((total, was)), Some((_, now))) = (b.power_points, n.power_points) {
                         if (was - now).abs() > 1e-9 {
                             let f = chummer_core::improvement::fmt_num;

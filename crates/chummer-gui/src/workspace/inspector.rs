@@ -86,7 +86,7 @@ impl CharacterView {
         let mut life_changed = false;
         if edit::find(&self.doc, &guid).is_some_and(|e| edit::tag_of(e) == "lifestyle") {
             ed.folded.clear();
-            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
+            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang };
             life_changed = self.lifestyle_editor.ui_for(ui, &mut self.doc, &cx, status, &guid);
             widgets::rule(ui);
         }

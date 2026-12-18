@@ -10,21 +10,19 @@ use chummer_core::bonus::Choice;
 use chummer_core::calc::Sheet;
 use chummer_core::career;
 use chummer_core::character::Character;
-use chummer_core::command::{Command, RecordRef};
+use chummer_core::command::Command;
 use chummer_core::data::{self, DataStore, Record};
 use chummer_core::engine::Engine;
-use chummer_core::items::magic::{self, account, martialart, mentor, metamagic, power, spell, spirit};
-use chummer_core::items::{self, Purchase};
+use chummer_core::items::magic::{self, account, martialart, mentor, metamagic, power, spirit};
+use chummer_core::items::Purchase;
 use chummer_core::lang::Language;
 use chummer_core::requirements::{self, Check};
 use chummer_core::settings::CharacterSettings;
-use chummer_core::sources::SourcebookLibrary;
 use chummer_core::xml::Element;
 use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
-use crate::select::{self, SelectDialog};
 use crate::workspace::widgets::{self, Look};
 use crate::workspace::{dialog, icons};
 
@@ -35,7 +33,6 @@ pub struct Ctx<'a> {
     pub sheet: &'a Sheet,
     pub settings: Option<&'a CharacterSettings>,
     pub lang: &'a Language,
-    pub pdfs: &'a SourcebookLibrary,
 }
 
 impl Ctx<'_> {
@@ -210,17 +207,11 @@ impl Picker {
 // The magic editor
 // ---------------------------------------------------------------------------
 
-/// A spell picked in the select dialog, waiting for its options.
-struct PendingSpell {
-    rec: Element,
-    answer: Option<String>,
-    opts: spell::SpellOptions,
-}
-
 #[derive(Default)]
 pub struct MagicEditor {
-    spell_dialog: Option<SelectDialog>,
-    pending_spell: Option<PendingSpell>,
+    /// "Add Spell…" was clicked: the page opens the catalog (with the
+    /// spell's options on its card).
+    pub want_spell_catalog: bool,
     metamagic: Option<Picker>,
     /// Career mode: the grade a new metamagic or echo goes to.
     metamagic_grade: Option<i32>,
@@ -261,9 +252,7 @@ impl MagicEditor {
         let lang = cx.lang;
         ui.horizontal(|ui| {
             if add_button(ui, &lang.tr("Add Spell…"), true).clicked() {
-                let max_avail = cx.settings.map_or(12, |s| s.max_availability());
-                self.spell_dialog = SelectDialog::new("spell", cx.store, cx.books(), max_avail, None);
-                self.pending_spell = None;
+                self.want_spell_catalog = true;
             }
             if !ch.created {
                 let c = account::spell_counts(ch, cx.sheet);
@@ -272,81 +261,10 @@ impl MagicEditor {
                 note(ui, lang.tr_fmt("New spell: {0} karma", &[&career::spell_karma_cost(cx.engine, ch, "Spells")]));
             }
         });
-        let ctx = ui.ctx().clone();
-        if let Some(dlg) = self.spell_dialog.as_mut() {
-            let store = cx.store;
-            let chr: &Character = ch;
-            let choices_for = |rec: &Element, p: &Purchase| items::choices("spell", chr, store, Record(rec), p);
-            match dlg.show(&ctx, chr, cx.sheet, cx.lang, cx.pdfs, status, &choices_for) {
-                select::Outcome::None => {}
-                select::Outcome::Cancel => self.spell_dialog = None,
-                select::Outcome::Done { index, purchase } => {
-                    if let Some(rec) = dlg.record(store, index) {
-                        let opts = spell::SpellOptions { free_bonus: purchase.free, ..Default::default() };
-                        self.pending_spell = Some(PendingSpell { rec, answer: purchase.answer, opts });
-                    }
-                    self.spell_dialog = None;
-                }
-            }
-        }
-        changed |= self.spell_options_window(&ctx, ch, cx, status);
         if ch.created {
             changed |= quicken_ui(ui, ch, lang, status);
         }
         changed
-    }
-
-    /// The `SelectSpell` checkboxes for the picked spell, then add it.
-    fn spell_options_window(&mut self, ctx: &egui::Context, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status) -> bool {
-        let Some(p) = self.pending_spell.as_mut() else { return false };
-        let rec = Record(&p.rec);
-        let mut add = false;
-        let mut cancel = false;
-        let mut open = true;
-        let lang = cx.lang;
-        dialog::window(ctx, "spell_options", &lang.tr("Spell Options"), &mut open, egui::vec2(360.0, 0.0), false, |ui| {
-            dialog::heading(ui, &rec.name());
-            dialog::note(ui, format!("{} · {} · DV {}", rec.category(), rec.get("range"), rec.get("dv")));
-            ui.add_space(4.0);
-            let descriptors = rec.get("descriptor");
-            let extended_area = descriptors.split(',').any(|d| d.trim().eq_ignore_ascii_case("Extended Area"));
-            check_box(ui, &mut p.opts.limited, &lang.tr("Limited")).on_hover_text(lang.tr("−2 drain, needs a fetish or focus"));
-            ui.add_enabled_ui(rec.category() == "Detection" && !extended_area, |ui| check_box(ui, &mut p.opts.extended, &lang.tr("Extended")))
-                .inner
-                .on_hover_text(lang.tr("Detection spells only: extended area, +2 drain"));
-            check_box(ui, &mut p.opts.alchemical, &lang.tr("Alchemical Preparation"));
-            check_box(ui, &mut p.opts.free_bonus, &lang.tr("Free")).on_hover_text(lang.tr("Costs no karma and does not count against free spells"));
-            if ch.created && !p.opts.free_bonus {
-                let category = if p.opts.alchemical {
-                    "Preparations"
-                } else if rec.category() == "Rituals" {
-                    "Rituals"
-                } else {
-                    "Spells"
-                };
-                let cost = career::spell_karma_cost(cx.engine, ch, category);
-                let t = RichText::new(lang.tr_fmt("Cost: {0} karma (you have {1})", &[&cost, &ch.karma]));
-                let short = crate::theme::ws(ui).error;
-                ui.label(if cost > ch.karma { t.color(short) } else { t });
-            }
-            dialog::buttons(ui, |ui| {
-                add = dialog::button(ui, &lang.tr("Add"), true).clicked();
-                cancel = dialog::button(ui, &lang.tr("Cancel"), false).clicked();
-            });
-        });
-        if cancel || !open {
-            self.pending_spell = None;
-            return false;
-        }
-        if !add {
-            return false;
-        }
-        let p = self.pending_spell.take().expect("checked above");
-        let rec = Record(&p.rec);
-        let name = rec.name();
-        let cmd = Command::AddSpell { record: RecordRef::of(rec), answer: p.answer.clone(), options: p.opts.clone() };
-        let learned = if ch.created { format!("Learned {name}") } else { format!("Added {name}") };
-        report(status, ch.apply(cmd), |_| learned)
     }
 
     // ----- mentor spirit -----
