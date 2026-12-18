@@ -522,22 +522,6 @@ impl Catalog {
     }
 }
 
-/// Where the availability limit comes from: the settings, then each
-/// Restricted Gear and what uses it.
-pub(crate) fn avail_sources(l: &chummer_core::chargen::issues::AvailLimit, lang: &Language) -> Vec<String> {
-    let mut out = vec![lang.tr_fmt("Character settings: {0}", &[&l.preset])];
-    for r in &l.restricted {
-        let used: Vec<String> = r.used_by.iter().map(|(n, a)| format!("{n} ({a})")).collect();
-        let state = if r.left() > 0 { lang.tr_fmt("{0} of {1} left", &[&r.left(), &r.count]) } else { lang.tr("used") };
-        let mut line = lang.tr_fmt("{0}: up to {1}, {2}", &[&r.source, &r.avail, &state]);
-        if !used.is_empty() {
-            line.push_str(&format!(" — {}", used.join(", ")));
-        }
-        out.push(line);
-    }
-    out
-}
-
 /// `<grades>` of cyberware.xml/bioware.xml (as `select::grades`, with
 /// their cost and availability).
 fn grades(doc: &Element) -> Vec<Grade> {
@@ -1417,7 +1401,6 @@ impl CharacterView {
         let max_avail = self.ws_max_avail();
         let essence = format::essence(self.sheet.essence, self.rules.essence_decimals);
         let nuyen = format::nuyen(self.ws_nuyen_now());
-        let avail_from = self.avail_limit.as_ref().map(|l| avail_sources(l, lang).join(", "));
         let mut switch: Option<&'static str> = None;
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         let shown = c.shown().unwrap_or("");
@@ -1452,10 +1435,7 @@ impl CharacterView {
                 let ware = c.ware();
                 let mut fits_tip = vec![lang.tr("Fits this build: hide what this character cannot take now")];
                 if let Some(m) = max_avail {
-                    fits_tip.push(match avail_from.as_deref().filter(|s| !s.is_empty()) {
-                        Some(from) => lang.tr_fmt("· availability {0} or less ({1})", &[&m, &from]),
-                        None => lang.tr_fmt("· availability {0} or less", &[&m]),
-                    });
+                    fits_tip.push(lang.tr_fmt("· availability {0} or less", &[&m]));
                 }
                 if ware {
                     fits_tip.push(lang.tr_fmt("· Essence {0} or less", &[&essence]));
@@ -2175,7 +2155,6 @@ impl CharacterView {
             target_name,
             misfit,
             mount_opts,
-            limit: self.avail_limit.clone(),
             max_avail: self.ws_max_avail(),
             nuyen_now: self.ws_nuyen_now(),
             creating: !self.doc.created,
@@ -2533,7 +2512,6 @@ struct CardCtx {
     /// Why the record does not go into it.
     misfit: Option<String>,
     mount_opts: Vec<(&'static str, Vec<items::vehicle::MountOption>)>,
-    limit: Option<chummer_core::chargen::issues::AvailLimit>,
     max_avail: Option<i32>,
     nuyen_now: f64,
     creating: bool,
@@ -2744,10 +2722,6 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         Some(a) if a.refused.is_none() => Some(cx.nuyen_now - a.nuyen),
         _ => static_cost,
     };
-    let restricted_for = |v: i32| -> Option<String> {
-        let l = cx.limit.as_ref()?;
-        (v > l.preset).then(|| l.restricted.iter().find(|r| r.left() > 0 && r.avail >= v).map(|r| r.source.clone())).flatten()
-    };
     let stat = |ui: &mut egui::Ui, label: &str, value: RichText, note: Option<RichText>, tip: Option<String>| {
         let r = ui
             .vertical(|ui| {
@@ -2777,10 +2751,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             let over = cx.max_avail.is_some_and(|m| !a.add_to_parent && a.value > m);
             let (mark, tip) = match cx.max_avail {
                 Some(m) if over => (Some(icons::icon(icons::WARNING, 11.0, ws.warning)), lang.tr_fmt("Over the limit of {0}", &[&m])),
-                Some(m) => match restricted_for(a.value) {
-                    Some(src) => (Some(icons::icon(icons::CHECK, 11.0, ws.stun)), lang.tr_fmt("Uses {0}", &[&src])),
-                    None => (Some(icons::icon(icons::CHECK, 11.0, ws.stun)), lang.tr_fmt("Within the limit of {0}", &[&m])),
-                },
+                Some(m) => (Some(icons::icon(icons::CHECK, 11.0, ws.stun)), lang.tr_fmt("Within the limit of {0}", &[&m])),
                 None => (None, String::new()),
             };
             let color = if over {

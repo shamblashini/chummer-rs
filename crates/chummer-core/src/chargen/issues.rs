@@ -131,7 +131,6 @@ pub enum IssueKind {
     HighContact,
     ContactPointsLeft,
     AvailabilityTooHigh,
-    RestrictedGearUsed,
     /// Over the limit, but added free or with "Ignore availability".
     AvailabilityAllowed,
     BannedGrade,
@@ -179,7 +178,6 @@ impl IssueKind {
             HighContact => "You cannot have a contact worth more than 7 points at character generation.",
             ContactPointsLeft => "{0} free Contact points left to spend",
             AvailabilityTooHigh => "{0}: Availability {1} is above the allowed {2}",
-            RestrictedGearUsed => "{0} uses Restricted Gear (Availability {1})",
             AvailabilityAllowed => "{0}: Availability {1} is over the limit, allowed",
             BannedGrade => "{0}: grade {1} is not allowed",
             OverCapacity => "{0} is over its capacity ({1} of {2})",
@@ -188,14 +186,14 @@ impl IssueKind {
         }
     }
 
-    pub const ALL: [IssueKind; 38] = {
+    pub const ALL: [IssueKind; 37] = {
         use IssueKind::*;
         [
             AttributePointsOver, AttributePointsLeft, SpecialPointsOver, SpecialPointsLeft, TooManyAttributesAtMax, SkillPointsOver, SkillPointsLeft,
             SkillGroupPointsOver, SkillGroupPointsLeft, KnowledgePointsLeft, MultipleSpecializations, TooManyNativeLanguages, NativeLanguagesLeft,
             KarmaOver, KarmaCarryOver, NuyenOver, NuyenCarryOver, PositiveQualityLimit, NegativeQualityLimit, MentorPending, PowerPointsOver,
             PowerPointsLeft, FreeSpellsLeft, TooManySpells, NoTradition, NoStream, EssenceTooLow, MartialArtsCount, TechniquesCount, HighContact,
-            ContactPointsLeft, AvailabilityTooHigh, RestrictedGearUsed, AvailabilityAllowed, BannedGrade, OverCapacity, NoMetatype, NoAlias,
+            ContactPointsLeft, AvailabilityTooHigh, AvailabilityAllowed, BannedGrade, OverCapacity, NoMetatype, NoAlias,
         ]
     };
 }
@@ -427,43 +425,18 @@ fn fmt_num(v: f64) -> String {
 /// set with `Command::SetItemText`).
 pub const IGNORE_AVAIL: &str = "ignoreavail";
 
-/// The highest availability an item may have when added while creating,
-/// and where it comes from: the settings' limit, or more while a
-/// Restricted Gear use is left (each allows a number of items up to its
-/// availability; items already over the limit use them up).
+/// The highest availability an item may have when added while creating:
+/// the character settings' "Maximum Availability". Qualities that allow
+/// more (Restricted Gear) are not automated: the GM allows the item and
+/// the player adds it with "Ignore availability", which marks it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AvailLimit {
     pub value: i32,
-    /// The character settings' "Maximum Availability".
-    pub preset: i32,
-    pub restricted: Vec<RestrictedGear>,
-}
-
-/// One `restrictedgear` bonus and the items that use it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RestrictedGear {
-    /// The name of what grants it (the quality).
-    pub source: String,
-    pub avail: i32,
-    /// How many items it allows.
-    pub count: i32,
-    /// The items over the limit that use it: (name, availability).
-    pub used_by: Vec<(String, String)>,
-}
-
-impl RestrictedGear {
-    pub fn left(&self) -> i32 {
-        self.count - self.used_by.len() as i32
-    }
 }
 
 /// See [`AvailLimit`].
-pub fn avail_limit(ch: &Character, settings: &CharacterSettings, store: Option<&DataStore>) -> AvailLimit {
-    let mut scratch = Vec::new();
-    let restricted = gear_checks(ch, settings, store, &mut scratch);
-    let preset = settings.max_availability();
-    let value = restricted.iter().filter(|r| r.left() > 0).map(|r| r.avail).fold(preset, i32::max);
-    AvailLimit { value, preset, restricted }
+pub fn avail_limit(_ch: &Character, settings: &CharacterSettings, _store: Option<&DataStore>) -> AvailLimit {
+    AvailLimit { value: settings.max_availability() }
 }
 
 /// [`avail_limit`]'s value.
@@ -531,29 +504,11 @@ fn total_avail(ch: &Character, store: Option<&DataStore>, e: &Element) -> Option
     crate::items::avail::total(ch, store, e)
 }
 
-/// The gear issues; returns the Restricted Gear uses (see [`avail_limit`]).
-fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&DataStore>, out: &mut Vec<Issue>) -> Vec<RestrictedGear> {
+/// The gear issues: availability over the limit, banned grades,
+/// capacity.
+fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&DataStore>, out: &mut Vec<Issue>) {
     use IssueKind::*;
     let max = settings.max_availability();
-    let mut restricted: Vec<RestrictedGear> = ch
-        .improvements
-        .of_kind("RestrictedGear")
-        .filter(|i| i.rating > 0)
-        .map(|i| RestrictedGear {
-            source: ch
-                .items("qualities", "quality")
-                .into_iter()
-                .find(|q| q.get("guid").eq_ignore_ascii_case(&i.source_name))
-                .or_else(|| crate::items::edit::find(ch, &i.source_name))
-                .map(|q| q.get("name"))
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| i.source.clone()),
-            avail: crate::expr::standard_round(i.val),
-            count: i.rating,
-            used_by: Vec::new(),
-        })
-        .collect();
-    restricted.sort_by_key(|r| (r.avail, r.count));
     let banned: Vec<String> = settings.raw.child("bannedwaregrades").map(|b| b.children_named("grade").map(Element::text).filter(|g| !g.is_empty()).collect()).unwrap_or_default();
     let enforce_capacity = settings.flag("enforcecapacity");
     let mut stack: Vec<(&Element, Area, bool)> = Vec::new();
@@ -578,16 +533,7 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
         if let Some(a) = total_avail(ch, store, e).filter(|a| !a.add_to_parent && a.value > max && allowed) {
             out.push(Issue::new(Severity::Info, AvailabilityAllowed, area, vec![name.clone(), a.to_string()]).on(&guid));
         } else if let Some(a) = total_avail(ch, store, e).filter(|a| !a.add_to_parent && a.value > max) {
-            let qty = crate::expr::standard_round(e.get_f64("qty").unwrap_or(1.0)).max(1);
-            match restricted.iter_mut().find(|r| r.avail >= a.value && r.left() >= qty) {
-                Some(slot) => {
-                    for _ in 0..qty {
-                        slot.used_by.push((name.clone(), a.to_string()));
-                    }
-                    out.push(Issue::new(Severity::Info, RestrictedGearUsed, area, vec![name.clone(), a.to_string()]).on(&guid));
-                }
-                None => out.push(Issue::new(Severity::Error, AvailabilityTooHigh, area, vec![name.clone(), a.to_string(), max.to_string()]).on(&guid)),
-            }
+            out.push(Issue::new(Severity::Error, AvailabilityTooHigh, area, vec![name.clone(), a.to_string(), max.to_string()]).on(&guid));
         }
         if e.name == "cyberware" && top {
             let grade = e.get("grade");
@@ -603,7 +549,6 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
             }
         }
     }
-    restricted
 }
 
 /// What a capacity string consumes of its parent: `[m]` or `n/[m]`, with

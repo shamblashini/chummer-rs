@@ -211,7 +211,7 @@ impl Step {
                 "Technomancers choose complex forms; the priority gives some for free and more cost Karma. Registered sprites can be added here too."
             }
             Step::Cyberware => {
-                "Augmentations cost nuyen and Essence. Essence must stay above zero, and lowering it also lowers Magic and Resonance. Availability is limited to 12 at creation (the Restricted Gear quality allows more)."
+                "Augmentations cost nuyen and Essence. Essence must stay above zero, and lowering it also lowers Magic and Resonance. Availability is limited to 12 at creation; when the GM allows more (the Restricted Gear quality), add the item with Ignore availability."
             }
             Step::Gear => {
                 "Spend your starting nuyen on gear, armor, weapons and a lifestyle. Up to 10 Karma can be traded for 2,000¥ each in the Common tab. At most 5,000¥ carries over when you finish."

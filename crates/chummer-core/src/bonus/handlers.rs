@@ -557,10 +557,11 @@ pub fn apply_node(ctx: &mut Ctx<'_>, node: &Element) -> bool {
         "selectquality" => return select_quality(ctx, node),
         "addcontact" => add_contact(ctx, node),
         "selectcontact" => return select_contact(ctx, node),
+        // A fake license names what it covers: the item's own text
+        // ("Fake License (Ares Predator V)"), nothing the rules count.
         "selectrestricted" => {
             let Some(a) = ctx.answer() else { return false };
-            let i = ctx.imp("Restricted", &a);
-            ctx.push(i);
+            append_selected(ctx, &a);
         }
         "selecttradition" => {
             let Some(a) = ctx.answer() else { return false };
@@ -628,16 +629,6 @@ pub fn apply_node(ctx: &mut Ctx<'_>, node: &Element) -> bool {
         "cyberseeker" => {
             let mut i = ctx.imp("Seeker", &node.text());
             i.rating = 0;
-            ctx.push(i);
-        }
-        "restrictedgear" => {
-            let (value, count) = match node.child_text("amount") {
-                Some(c) => (node.get("availability"), c),
-                None => (node.child_text("availability").unwrap_or_else(|| node.text()), "1".to_owned()),
-            };
-            let mut i = ctx.imp("RestrictedGear", "");
-            i.val = ctx.dec(&value);
-            i.rating = ctx.int(&count);
             ctx.push(i);
         }
         "metageneticlimit" => {
@@ -753,6 +744,9 @@ pub const IGNORED: &[(&str, &str)] = &[
     ("attribute", "drug effect"),
     ("limit", "drug effect"),
     ("quality", "drug effect"),
+    // Restricted Gear raised the availability limit by itself; not
+    // automated (the GM allows the item, "Ignore availability" marks it).
+    ("restrictedgear", "not automated: Ignore availability"),
 ];
 
 // ---------------------------------------------------------------------------
