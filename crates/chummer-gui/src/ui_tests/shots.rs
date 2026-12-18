@@ -270,3 +270,47 @@ fn shots_table_scrolled_under_header() {
     h.frames(6);
     h.shot("dark-table-scrolled");
 }
+
+/// The catalog's comparison for several kinds: two vehicle mods, then a
+/// vehicle with them (mixed kinds), three weapons, ware.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_compare() {
+    for (kind, tag, w) in [(ThemeKind::Dark, "dark", 1600.0), (ThemeKind::Light, "light", 1000.0)] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(w, 1000.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        let keep = |h: &mut Harness, search: &str| {
+            super::catalog_search(h, i, search);
+            h.frames(6);
+            h.click_text(crate::workspace::icons::SCALES);
+            h.frames(4);
+        };
+        h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+        h.app.views[i].ws_open_catalog((Tab::Vehicles, 0), "mod");
+        h.frames(30);
+        keep(&mut h, "Rigger Interface");
+        keep(&mut h, "Manual Operation");
+        h.shot(&format!("{tag}-compare-mods"));
+        let vehicle = h.app.lang.tr("Vehicle");
+        h.click_text(&vehicle);
+        h.frames(4);
+        keep(&mut h, "Ford Americar");
+        h.shot(&format!("{tag}-compare-mixed"));
+        h.app.views[i].ws_go(Section::Gear(2));
+        h.app.views[i].ws_open_catalog((Tab::StreetGear, 2), "weapon");
+        h.frames(30);
+        for w in ["Ares Predator V", "Colt America L36", "Ares Alpha"] {
+            keep(&mut h, w);
+        }
+        h.shot(&format!("{tag}-compare-weapons"));
+        h.app.views[i].ws_go(Section::Page(Tab::Cyberware));
+        h.app.views[i].ws_open_catalog((Tab::Cyberware, 0), "cyberware");
+        h.frames(30);
+        keep(&mut h, "Wired Reflexes");
+        keep(&mut h, "Cybereyes Basic System");
+        h.shot(&format!("{tag}-compare-ware"));
+    }
+}

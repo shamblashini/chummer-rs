@@ -381,6 +381,11 @@ impl WsItemEditor {
                 widgets::value_row(ui, &lang.tr("Slots"), &sl, ws.text, "");
             }
         }
+        // A vehicle mod: the slots it takes of its vehicle, at its rating.
+        if tag == "mod" && !e.get("slots").trim().is_empty() {
+            let n = items::armor::rating_value(&e.get("slots"), e.get_i32("rating").unwrap_or(0));
+            widgets::value_row(ui, &lang.tr("Slots"), &chummer_core::improvement::fmt_num(n), ws.text, "");
+        }
         if tag == "weapon" && !e.get("weaponslots").is_empty() {
             let free = edit::free_mounts(ch, guid);
             widgets::value_row(ui, &lang.tr("Free mounts"), &if free.is_empty() { lang.tr("none") } else { free.join(", ") }, ws.text, "");

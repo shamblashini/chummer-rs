@@ -331,6 +331,12 @@ impl Ctx<'_> {
                         let f = chummer_core::improvement::fmt_num;
                         Cell::num(format!("{}/{}", f(used), f(total)), Some(total - used)).tone(if used > total { Tone::Error } else { Tone::Normal })
                     }
+                    // A vehicle mod or mount: the slots it takes of its
+                    // vehicle (as the vehicle counts them).
+                    None if matches!(el.name.as_str(), "mod" | "weaponmount") && !el.get("slots").trim().is_empty() => {
+                        let n = chummer_core::items::armor::rating_value(&el.get("slots"), rating);
+                        Cell::num(format!("[{}]", chummer_core::improvement::fmt_num(n)), Some(n)).tone(Tone::Muted).tip(lang.tr("Slots it takes"))
+                    }
                     None => {
                         let raw = el.get(if el.name == "armormod" { "armorcapacity" } else { "capacity" });
                         let raw = raw.trim();

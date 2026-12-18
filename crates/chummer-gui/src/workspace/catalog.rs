@@ -259,13 +259,15 @@ struct Preview {
     pools: Vec<pool_diff::Line>,
 }
 
-/// A record kept for comparison.
+/// A record kept for comparison, with the choices it was kept with
+/// (rating, grade): the values that decide buying its kind.
 #[derive(Debug, Clone)]
 struct Compared {
+    tag: &'static str,
+    /// Its name, with the grade.
     name: String,
-    ess: String,
-    init: String,
-    cost: String,
+    rating: i32,
+    stats: Vec<Stat>,
 }
 
 /// The catalog's state: one per character, for one item page.
@@ -816,9 +818,12 @@ impl CharacterView {
         let enforce = self.settings.as_ref().is_none_or(|s| s.flag("enforcecapacity"));
         let f = &c.filters;
         let mut out = Rows::default();
+        // The kind's own columns are the first kind's shown (the table's
+        // head): a row of another kind fills them from its own record.
+        let head = c.slots.iter().find(|s| s.on).map_or("gear", |s| s.kind.tag);
         for (si, slot) in c.slots.iter().enumerate() {
             let grade = c.grade(slot);
-            let cols: Vec<&str> = select::columns(slot.kind.tag).iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
+            let cols: Vec<&str> = select::columns(head).iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
             let kind_label = lang.tr(slot.kind.label);
             for (i, r) in data::records(&slot.doc, slot.kind.data_container, slot.kind.data_item).into_iter().enumerate() {
                 // A custom item made here shows whatever the filters (it
@@ -901,7 +906,17 @@ impl CharacterView {
                 };
                 let owned = owned_line(owned.get(&r.id().to_lowercase()).or_else(|| owned.get(&r.name().to_lowercase())), lang);
                 let sub = if several { [kind_label.clone(), shown_category].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { shown_category };
-                let extra = cols.iter().map(|f| r.get(f)).collect();
+                // Slots at the rating shown, not their formula.
+                let extra = cols
+                    .iter()
+                    .map(|f| match *f {
+                        "slots" => match rated_value(&r.get(f), rating, min) {
+                            Ok(v) => v.map(chummer_core::improvement::fmt_num).unwrap_or_default(),
+                            Err(()) => lang.tr("By vehicle"),
+                        },
+                        _ => r.get(f),
+                    })
+                    .collect();
                 out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: select::rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
             }
         }
@@ -2190,55 +2205,152 @@ const EXTRA_KEYS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
 /// tiles: (data field, label).
 const VEHICLE_STATS: [(&str, &str); 8] = [("handling", "Handling"), ("speed", "Speed"), ("accel", "Acceleration"), ("body", "Body"), ("armor", "Armor"), ("pilot", "Pilot"), ("sensor", "Sensor"), ("seats", "Seats")];
 
-/// The first number in a value ("4/3" is 4, "" is none).
+/// The first number in a value ("4/3" is 4, "+2" is 2, "" is none).
 fn first_num(v: &str) -> Option<f64> {
-    let s = v.trim_start();
+    let s = v.trim_start().trim_start_matches('+');
     let end = s.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(s.len());
     s[..end].parse().ok()
 }
 
-/// The values that matter most for a kind, as tiles: a vehicle's
-/// stats with its mod slots and weapon mounts, a weapon's damage, AP,
-/// accuracy, modes, recoil and ammunition, armor's rating and capacity.
-fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, lang: &Language) {
-    let ws = theme::ws(ui);
+/// Which way a value is better, where that is clear-cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Better {
+    Higher,
+    Lower,
+}
+
+/// A value that decides a purchase (a vehicle's handling, a weapon's AP,
+/// what a mod takes of its vehicle's slots): shown as a tile on the card
+/// and as a line of the comparison. `key` matches the same value across
+/// kinds (a vehicle's and a jacket's armor).
+#[derive(Debug, Clone)]
+struct Stat {
+    key: &'static str,
+    label: String,
+    text: String,
+    /// What the comparison compares (`None`: not a number, e.g. a DV
+    /// with Strength in it).
+    num: Option<f64>,
+    better: Option<Better>,
+}
+
+impl Stat {
+    fn new(key: &'static str, label: String, text: String, better: Option<Better>) -> Stat {
+        let num = first_num(&text);
+        Stat { key, label, text, num, better }
+    }
+}
+
+/// A rated data value ("Rating * 2", "FixedValues(5,14,20)") at
+/// `rating`; `Err(())` when it depends on something the record does not
+/// say (a vehicle's Speed).
+fn rated_value(raw: &str, rating: i32, min: i32) -> Result<Option<f64>, ()> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let rest = raw.replace("FixedValues", "").replace("MinRating", "").replace("Rating", "").replace("number", "");
+    if rest.chars().any(|c| c.is_alphabetic()) {
+        return Err(());
+    }
+    Ok(eval_at(raw, rating, min))
+}
+
+/// The values that decide a purchase of a record of kind `tag`, at
+/// `rating`, in the order shown: a vehicle's stats with its mod slots
+/// and weapon mounts, a weapon's DV, AP, accuracy, modes, recoil and
+/// ammunition, armor's rating and capacity, what a mod or an accessory
+/// takes (slots, a mount, capacity). Not its rating, availability and
+/// cost (the card's choices and price line show them).
+fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Stat> {
+    use Better::{Higher, Lower};
     let get = |f: &str| r.get(f).trim().to_owned();
-    let mut tiles: Vec<(String, String)> = Vec::new();
+    let min = r.el().get_i32("minrating").unwrap_or(0);
+    let mut out: Vec<Stat> = Vec::new();
+    // A plain field, left out when empty (or zero, where zero means none).
+    let field = |out: &mut Vec<Stat>, key: &'static str, f: &str, label: &str, better: Option<Better>, skip_zero: bool| {
+        let v = get(f);
+        if v.is_empty() || (skip_zero && matches!(v.as_str(), "0" | "+0" | "-")) {
+            return;
+        }
+        out.push(Stat::new(key, lang.tr(label), v, better));
+    };
+    // Capacity: what it holds (more is better) and what it takes of
+    // its parent's (`[n]`, less is better), at the rating.
+    let capacity = |out: &mut Vec<Stat>, f: &str| {
+        let raw = get(f);
+        if raw.is_empty() {
+            return;
+        }
+        let (holds, takes) = edit::parse_capacity(&raw, rating);
+        if holds > 0.0 {
+            out.push(Stat { key: "capacity", label: lang.tr("Capacity"), text: chummer_core::improvement::fmt_num(holds), num: Some(holds), better: Some(Higher) });
+        }
+        if takes > 0.0 {
+            out.push(Stat { key: "takes", label: lang.tr("Takes capacity"), text: format!("[{}]", chummer_core::improvement::fmt_num(takes)), num: Some(takes), better: Some(Lower) });
+        }
+    };
+    // A vehicle mod's or mount's slots at the rating.
+    let slots = |out: &mut Vec<Stat>| match rated_value(&get("slots"), rating, min) {
+        Ok(Some(v)) => out.push(Stat { key: "slots", label: lang.tr("Slots"), text: chummer_core::improvement::fmt_num(v), num: Some(v), better: Some(Lower) }),
+        Ok(None) => {}
+        Err(()) => out.push(Stat { key: "slots", label: lang.tr("Slots"), text: lang.tr("By vehicle"), num: None, better: None }),
+    };
     match tag {
         "vehicle" => {
             for (f, label) in VEHICLE_STATS {
-                tiles.push((lang.tr(label), get(f)));
+                out.push(Stat::new(f, lang.tr(label), get(f), Some(Higher)));
             }
             // As the vehicle counts them: `modslots`, else its Body.
             let slots = r.el().get_i32("modslots").or_else(|| r.el().get_i32("body")).unwrap_or(0);
-            tiles.push((lang.tr("Mod Slots"), slots.to_string()));
+            out.push(Stat::new("modslots", lang.tr("Mod Slots"), slots.to_string(), Some(Higher)));
             let mounts = r.el().child("weaponmounts").map_or(0, |m| m.children_named("weaponmount").count());
-            tiles.push((lang.tr("Weapon mounts"), mounts.to_string()));
+            out.push(Stat::new("mounts", lang.tr("Weapon mounts"), mounts.to_string(), Some(Higher)));
         }
         "weapon" => {
-            for (f, label) in [("damage", "DV"), ("ap", "AP"), ("accuracy", "Accuracy"), ("mode", "Mode"), ("rc", "RC"), ("ammo", "Ammo"), ("reach", "Reach"), ("conceal", "Conceal")] {
-                let v = get(f);
-                if !v.is_empty() && !(f == "reach" && v == "0") {
-                    tiles.push((lang.tr(label), v));
+            // A DV with Strength in it is not compared.
+            field(&mut out, "dv", "damage", "DV", Some(Higher), false);
+            // AP: the more negative, the better.
+            field(&mut out, "ap", "ap", "AP", Some(Lower), false);
+            field(&mut out, "accuracy", "accuracy", "Accuracy", Some(Higher), false);
+            field(&mut out, "mode", "mode", "Mode", None, false);
+            field(&mut out, "rc", "rc", "RC", Some(Higher), false);
+            field(&mut out, "ammo", "ammo", "Ammo", None, false);
+            field(&mut out, "reach", "reach", "Reach", Some(Higher), true);
+            // A lower modifier is easier to hide.
+            field(&mut out, "conceal", "conceal", "Conceal", Some(Lower), false);
+        }
+        "accessory" => {
+            let mount = [get("mount"), get("extramount")].into_iter().filter(|m| !m.is_empty() && m != "None").collect::<Vec<_>>().join(" + ");
+            if !mount.is_empty() {
+                out.push(Stat::new("mount", lang.tr("Mount"), mount, None));
+            }
+            field(&mut out, "accuracy", "accuracy", "Accuracy", Some(Higher), true);
+            field(&mut out, "rc", "rc", "RC", Some(Higher), true);
+            field(&mut out, "conceal", "conceal", "Conceal", Some(Lower), true);
+        }
+        "armor" | "armormod" => {
+            match rated_value(&get("armor"), rating, min) {
+                Ok(Some(v)) if v != 0.0 => {
+                    let raw = get("armor");
+                    let text = if raw.starts_with('+') { format!("+{}", chummer_core::improvement::fmt_num(v)) } else { chummer_core::improvement::fmt_num(v) };
+                    out.push(Stat { key: "armor", label: lang.tr("Armor"), text, num: Some(v), better: Some(Higher) });
                 }
+                _ => {}
             }
+            capacity(&mut out, "armorcapacity");
         }
-        "armor" => {
-            for (f, label) in [("armor", "Armor"), ("armorcapacity", "Capacity")] {
-                let v = get(f);
-                if !v.is_empty() {
-                    tiles.push((lang.tr(label), v));
-                }
-            }
-        }
-        "weaponmount" => {
-            let v = get("slots");
-            if !v.is_empty() {
-                tiles.push((lang.tr("Slots"), v));
-            }
-        }
+        "mod" | "weaponmount" => slots(&mut out),
+        "gear" | "cyberware" | "bioware" => capacity(&mut out, "capacity"),
         _ => {}
     }
+    out
+}
+
+/// The values that matter most for a kind ([`kind_stats`]), as tiles.
+fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, rating: i32, lang: &Language) {
+    let ws = theme::ws(ui);
+    let tiles: Vec<(String, String)> = kind_stats(tag, r, rating, lang).into_iter().map(|s| (s.label, s.text)).collect();
     if tiles.is_empty() {
         return;
     }
@@ -2427,7 +2539,12 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
         }
     }
-    key_tiles(ui, tag, r, lang);
+    // The rating the card is at (the stepper below keeps it in range).
+    let rating = match select::rating_max(r) {
+        0 => c.purchase.rating,
+        max => c.purchase.rating.clamp(r.el().get_i32("minrating").unwrap_or(1).clamp(1, max), max),
+    };
+    key_tiles(ui, tag, r, rating, lang);
     comes_with(ui, r, lang);
 
     // The choices, on as few lines as fit.
@@ -2607,10 +2724,6 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         if let Some(n) = nuyen {
             stat(ui, &label, widgets::mono(format::nuyen(n), 13.0, if n < 0.0 { ws.error } else { ws.accent }), None, None);
         }
-        let capacity = r.get("capacity");
-        if !capacity.trim().is_empty() && capacity.trim() != "0" {
-            stat(ui, &lang.tr("Capacity"), widgets::mono(capacity, 13.0, ws.muted), None, None);
-        }
     });
 
     // What stands in the way (nothing shown when all is well).
@@ -2644,11 +2757,14 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             problems.push((icons::X_CIRCLE, lang.tr("Essence would drop below zero."), ws.error));
         }
     }
-    if let Some((_, Err(e))) = &c.preview {
-        // Not blocking: the preview may lack an answer Add has.
-        problems.push((icons::X_CIRCLE, (e).to_string(), ws.error));
-    }
     let needs_parent = select::parent_of(tag).is_some() && c.purchase.parent.is_none();
+    if let Some((_, Err(e))) = &c.preview {
+        // Not blocking: the preview may lack an answer Add has. Without
+        // a parent it fails for want of one, which the line below says.
+        if !needs_parent {
+            problems.push((icons::X_CIRCLE, (e).to_string(), ws.error));
+        }
+    }
     if needs_parent {
         problems.push((icons::INFO, lang.tr("Choose where to install it: select an item in your list."), ws.muted));
     }
@@ -2738,24 +2854,44 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     }
 
     if to_compare {
-        let short = match (c.purchase.rating, &grade) {
-            (r, Some(g)) if r > 0 && g.name != "Standard" => format!("{name} {r} {}", g.name),
-            (r, _) if r > 0 => format!("{name} {r}"),
-            (_, Some(g)) if g.name != "Standard" => format!("{name} {}", g.name),
+        // The rating has a line of its own; the grade goes with the name.
+        let short = match &grade {
+            Some(g) if g.name != "Standard" => format!("{name} ({})", g.name),
             _ => name.clone(),
         };
-        let ess = after.map_or("—".into(), |a| format::essence(sheet.essence - a.sheet.essence, cx.decimals));
-        let init = after.map_or("—".into(), |a| {
+        // The kind's own values, then what it does to the sheet (only
+        // where it does something), then its price.
+        let mut stats = Vec::new();
+        if max_rating > 0 {
+            stats.push(Stat { key: "rating", label: lang.tr("Rating"), text: c.purchase.rating.to_string(), num: None, better: None });
+        }
+        stats.extend(kind_stats(tag, r, c.purchase.rating, lang));
+        let ess = after.map(|a| sheet.essence - a.sheet.essence).filter(|e| !grade_list.is_empty() || e.abs() > 1e-9);
+        if let Some(e) = ess {
+            stats.push(Stat { key: "ess", label: lang.tr("Essence"), text: format::essence(e, cx.decimals), num: Some(e), better: Some(Better::Lower) });
+        }
+        if let Some(a) = after {
             let (d, dd) = (a.sheet.initiative - sheet.initiative, a.sheet.initiative_dice - sheet.initiative_dice);
-            match (d, dd) {
-                (0, 0) => "—".into(),
-                (0, dd) => format!("{dd:+}d6"),
-                (d, 0) => format!("{d:+}"),
-                (d, dd) => format!("{d:+} {dd:+}d6"),
+            let text = match (d, dd) {
+                (0, 0) => None,
+                (0, dd) => Some(format!("{dd:+}d6")),
+                (d, 0) => Some(format!("{d:+}")),
+                (d, dd) => Some(format!("{d:+} {dd:+}d6")),
+            };
+            if let Some(text) = text {
+                // A die is worth 3.5 on average.
+                stats.push(Stat { key: "init", label: lang.tr("Initiative"), text, num: Some(f64::from(d) + 3.5 * f64::from(dd)), better: Some(Better::Higher) });
             }
-        });
-        let entry = Compared { name: short, ess, init, cost: cost.map_or("—".into(), format::nuyen) };
-        c.compare.retain(|x| x.name != entry.name);
+        }
+        if let Some(a) = &avail {
+            // "+1" adds to its parent's: not compared with a whole one.
+            stats.push(Stat { key: "avail", label: lang.tr("Availability"), text: a.to_string(), num: (!a.add_to_parent).then_some(f64::from(a.value)), better: Some(Better::Lower) });
+        }
+        if let Some(v) = cost {
+            stats.push(Stat { key: "cost", label: lang.tr("Cost"), text: format::nuyen(v), num: Some(v), better: Some(Better::Lower) });
+        }
+        let entry = Compared { tag, name: short, rating: c.purchase.rating, stats };
+        c.compare.retain(|x| (x.tag, &x.name, x.rating) != (entry.tag, &entry.name, entry.rating));
         c.compare.push(entry);
     }
     if !c.compare.is_empty() {
@@ -2773,8 +2909,13 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     add
 }
 
-/// The comparison, in the card: name, essence, initiative and cost of
-/// each record kept, with an × to drop it.
+/// The comparison, in the card: the records kept side by side, one
+/// column each (its name, its kind's icon, an × to drop it), and a line
+/// for each value that decides buying them ([`Compared::stats`]). A
+/// line no record has a value for is left out; a record without one
+/// shows "—". Where "better" is clear-cut (less cost, more armor) and
+/// the records differ, the best is marked; values all the same are
+/// muted.
 fn compare_table(ui: &mut egui::Ui, c: &mut Catalog, lang: &Language) {
     let ws = theme::ws(ui);
     let mut clear = false;
@@ -2785,31 +2926,102 @@ fn compare_table(ui: &mut egui::Ui, c: &mut Catalog, lang: &Language) {
             clear = true;
         }
     });
-    let widths = [44.0_f32, 60.0, 76.0, 20.0];
-    let name_w = (ui.available_width() - widths.iter().sum::<f32>() - 5.0 * 4.0 - 4.0).clamp(60.0, 260.0);
-    let cell = |ui: &mut egui::Ui, w: f32, t: RichText| {
+    // The lines: every key in the order the records first give it, the
+    // kinds' own values first, then what they do to the sheet, then
+    // availability and cost (records of different kinds line up).
+    let mut keys: Vec<(&'static str, String)> = Vec::new();
+    for e in &c.compare {
+        for s in &e.stats {
+            if !s.text.is_empty() && !keys.iter().any(|(k, _)| *k == s.key) {
+                keys.push((s.key, s.label.clone()));
+            }
+        }
+    }
+    let rank = |k: &str| match k {
+        "rating" => 0,
+        "ess" | "init" => 2,
+        "avail" => 3,
+        "cost" => 4,
+        _ => 1,
+    };
+    keys.sort_by_key(|(k, _)| rank(k));
+    // Which is better only means something among records of one kind
+    // (a vehicle is not a cheaper mod).
+    let family = |t: &'static str| if t == "bioware" { "cyberware" } else { t };
+    let one_kind = c.compare.iter().all(|e| family(e.tag) == family(c.compare[0].tag));
+    let n = c.compare.len();
+    let gap = 8.0;
+    let label_w = 104.0;
+    let col_w = ((ui.available_width() - label_w - n as f32 * gap - 4.0) / n.max(1) as f32).clamp(72.0, 200.0);
+    let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
         ui.allocate_ui_with_layout(egui::vec2(w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_width(w);
-            ui.add(egui::Label::new(t).truncate());
+            ui.spacing_mut().item_spacing.x = 3.0;
+            add(ui);
         });
     };
+    // Head: each record's name (cut, whole on hover) and its ×.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let h = |t: &str| RichText::new(lang.tr(t)).size(10.5).color(ws.muted);
-        for (t, w) in ["Item", "Ess", "Init", "Cost"].into_iter().zip(std::iter::once(name_w).chain(widths)) {
-            cell(ui, w, h(t));
+        ui.spacing_mut().item_spacing.x = gap;
+        cell(ui, label_w, &mut |_| {});
+        for (i, e) in c.compare.iter().enumerate() {
+            cell(ui, col_w, &mut |ui| {
+                ui.label(icons::icon(kind_icon(e.tag), 12.0, ws.muted));
+                let name_w = (ui.available_width() - 22.0).max(20.0);
+                ui.allocate_ui_with_layout(egui::vec2(name_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(name_w);
+                    ui.add(egui::Label::new(RichText::new(&e.name).size(12.0).color(ws.text)).truncate());
+                });
+                if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Remove")).clicked() {
+                    drop = Some(i);
+                }
+            });
         }
     });
-    for (i, e) in c.compare.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let m = |t: &str| widgets::mono(t, 11.5, ws.text);
-            cell(ui, name_w, RichText::new(&e.name).size(12.0).color(ws.text));
-            cell(ui, widths[0], m(&e.ess));
-            cell(ui, widths[1], m(&e.init));
-            cell(ui, widths[2], m(&e.cost));
-            if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Remove")).clicked() {
-                drop = Some(i);
+    for (k, label) in &keys {
+        let vals: Vec<Option<&Stat>> = c.compare.iter().map(|e| e.stats.iter().find(|s| s.key == *k && !s.text.is_empty())).collect();
+        // The best value, where better is clear-cut and they differ.
+        let nums: Vec<f64> = vals.iter().filter_map(|v| v.and_then(|s| s.num)).collect();
+        let better = vals.iter().flatten().find_map(|s| s.better);
+        let best = match better {
+            Some(b) if one_kind && nums.len() >= 2 && nums.iter().any(|x| (x - nums[0]).abs() > 1e-9) => Some(match b {
+                Better::Higher => nums.iter().copied().fold(f64::MIN, f64::max),
+                Better::Lower => nums.iter().copied().fold(f64::MAX, f64::min),
+            }),
+            _ => None,
+        };
+        let same = n >= 2 && vals.iter().all(|v| v.map(|s| &s.text) == vals[0].map(|s| &s.text));
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            cell(ui, label_w, &mut |ui| {
+                ui.add(egui::Label::new(RichText::new(label).size(11.0).color(ws.muted)).truncate());
+            });
+            for v in &vals {
+                // A value is never cut: it wraps in its column.
+                ui.allocate_ui_with_layout(egui::vec2(col_w, 18.0), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+                    ui.set_width(col_w);
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    match v {
+                        None => {
+                            ui.label(widgets::mono("—", 11.5, ws.muted));
+                        }
+                        Some(s) => {
+                            let top = best.is_some() && s.num.is_some_and(|x| best.is_some_and(|b| (x - b).abs() < 1e-9));
+                            let color = if top {
+                                ws.accent
+                            } else if same {
+                                ws.muted
+                            } else {
+                                ws.text
+                            };
+                            let r = ui.add(egui::Label::new(widgets::mono(&s.text, 11.5, color)).wrap());
+                            if top {
+                                ui.label(icons::icon(icons::STAR, 10.0, ws.accent)).on_hover_text(lang.tr("Best of these"));
+                                r.on_hover_text(lang.tr("Best of these"));
+                            }
+                        }
+                    }
+                });
             }
         });
     }
