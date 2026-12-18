@@ -160,7 +160,8 @@ impl CharacterView {
             add = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Quality…"), Look::Secondary, 24.0).clicked();
         });
         if add {
-            self.open_select("quality", engine);
+            // The catalog, as a drawer beside the page.
+            self.ws_open_catalog((Tab::Common, 0), "quality");
         }
         changed |= self.ws_item_table(ui, &chummer_core::sections::QUALITIES, lang, pdfs, status);
         ui.add_space(6.0);

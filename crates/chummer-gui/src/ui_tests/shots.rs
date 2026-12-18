@@ -745,3 +745,30 @@ fn shots_readme_inventory() {
     h.frames(4);
     h.shot("dark-readme-inventory-weapons");
 }
+
+/// Qualities from the catalog: the drawer beside Attributes & Qualities,
+/// a record picked (its card, the budget strip's karma after).
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_qualities() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for w in [1000.0, 1500.0] {
+            let mut h = Harness::new(kind);
+            h.size = Vec2::new(w, 900.0);
+            let i = h.open(&fixture("Munin.chum5"));
+            h.app.active = i;
+            h.app.home = None;
+            h.app.views[i].ws_go(Section::Page(Tab::Common));
+            h.frames(3);
+            h.app.views[i].ws_open_catalog((Tab::Common, 0), "quality");
+            h.frames(30);
+            h.shot(&format!("{tag}-qualities-{w}-open"));
+            super::catalog_search(&mut h, i, "Toughness");
+            h.frames(8);
+            h.shot(&format!("{tag}-qualities-{w}-picked"));
+            super::catalog_search(&mut h, i, "Allergy");
+            h.frames(8);
+            h.shot(&format!("{tag}-qualities-{w}-choice"));
+        }
+    }
+}

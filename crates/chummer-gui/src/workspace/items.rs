@@ -105,6 +105,8 @@ pub(crate) fn page_kinds(container: &str) -> &'static [&'static str] {
         "weapons" => &["weapon", "accessory"],
         "vehicles" => &["vehicle", "mod"],
         "lifestyles" => &["lifestyle"],
+        // Pages whose Add button opens the catalog (`ws_catalog_page`).
+        "qualities" => &["quality"],
         _ => &[],
     }
 }
@@ -115,6 +117,7 @@ fn page_section(page: Page) -> Option<Sec> {
         Tab::Cyberware => Some(sections::CYBERWARE),
         Tab::Vehicles => Some(sections::VEHICLES),
         Tab::StreetGear => STREET_GEAR.get(page.1).and_then(|(_, s)| *s),
+        Tab::Common => Some(sections::QUALITIES),
         _ => None,
     }
 }
@@ -155,6 +158,18 @@ impl CharacterView {
             Tab::StreetGear => Some((tab, self.gear_tab)),
             _ => None,
         }
+    }
+
+    /// The creation budget (None in career).
+    pub(crate) fn ws_budget(&self) -> Option<&chummer_core::chargen::Budget> {
+        self.budget.as_ref()
+    }
+
+    /// The page the catalog serves on a tab: an item page, or a page whose
+    /// section's Add button opens it (qualities on Attributes &
+    /// Qualities).
+    pub(crate) fn ws_catalog_page(&self, tab: Tab) -> Option<Page> {
+        self.ws_item_page(tab).or_else(|| matches!(tab, Tab::Common).then_some((tab, 0)))
     }
 
     /// Whether the inspector folds away: a narrow window with the catalog

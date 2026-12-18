@@ -472,6 +472,11 @@ impl CharacterView {
         }
         match picked {
             Some(Click::Action(a)) => edits.push(Edit::Action(a)),
+            // A new quality: its page, with the catalog beside it.
+            Some(Click::Select("quality")) => {
+                self.ws_go(crate::workspace::Section::Page(crate::view::Tab::Common));
+                self.ws_open_catalog((crate::view::Tab::Common, 0), "quality");
+            }
             Some(Click::Select(t)) => self.open_select(t, engine),
             None => {}
         }

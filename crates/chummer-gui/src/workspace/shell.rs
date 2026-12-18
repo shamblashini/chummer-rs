@@ -2073,14 +2073,21 @@ pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView
     let after = v.ws_catalog_preview_after();
     let rules = v.rules.essence_decimals;
     let essence_now = v.sheet.essence;
+    // What changes: Essence, Nuyen and Karma, as the chips write them.
+    let (nuyen_now, karma_now, creating) = match v.ws_budget() {
+        Some(b) => (b.nuyen_left(), b.karma_left(), true),
+        None => (v.ch().nuyen, v.ch().karma, false),
+    };
     let nexts: Vec<Option<String>> = chips
         .iter()
         .map(|c| {
-            after.as_ref().and_then(|(ess, nuyen, _)| {
-                if c.label == lang.tr("Essence") && (*ess - essence_now).abs() > 1e-9 {
-                    Some(chummer_core::format::essence(*ess, rules))
-                } else if c.label == lang.tr("Nuyen") {
-                    Some(chummer_core::format::nuyen(*nuyen))
+            after.as_ref().and_then(|a| {
+                if c.label == lang.tr("Essence") && (a.essence - essence_now).abs() > 1e-9 {
+                    Some(chummer_core::format::essence(a.essence, rules))
+                } else if c.label == lang.tr("Nuyen") && (a.nuyen - nuyen_now).abs() > 1e-9 {
+                    Some(chummer_core::format::nuyen(a.nuyen))
+                } else if c.label == lang.tr("Karma") && a.karma != karma_now {
+                    Some(if creating { lang.tr_fmt("{0} left", &[&a.karma]) } else { a.karma.to_string() })
                 } else {
                     None
                 }
@@ -2136,9 +2143,9 @@ pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView
             right(ui);
             // The arrows' reason, on hover (the record is picked in the
             // catalog, in view).
-            if let Some((_, _, what)) = &after {
+            if let Some(a) = &after {
                 ui.add_space(8.0);
-                ui.label(icons::icon(icons::EYE, 14.0, ws.accent)).on_hover_text(lang.tr_fmt("Nuyen and Essence after buying {0}", &[what]));
+                ui.label(icons::icon(icons::EYE, 14.0, ws.accent)).on_hover_text(lang.tr_fmt("What the strip shows after adding {0}", &[&a.what]));
             }
             // The page's hint: what is left to do here (the guide's step).
             if hint {

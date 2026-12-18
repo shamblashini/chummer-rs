@@ -1486,6 +1486,34 @@ fn workspace_catalog_card_asks_the_choice() {
     assert!(soft.contains("Kenchiku"), "the model is stored: {soft:?}");
 }
 
+/// Qualities come from the catalog: Add Quality opens it beside the page
+/// (the page stays put), the card shows the karma, Enter adds, one undo
+/// takes it back.
+#[test]
+fn qualities_from_the_catalog() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 900.0);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.frames(3);
+    let alias = |h: &Harness| h.find_text(&h.app.lang.tr("Alias")).map(|r| r.min);
+    let before = alias(&h);
+    h.app.views[i].ws_open_catalog((Tab::Common, 0), "quality");
+    h.frames(30);
+    assert!(catalog_shown(&h), "the catalog opens");
+    assert_eq!(alias(&h), before, "the page stays put");
+    let n = h.app.views[i].ch().items("qualities", "quality").len();
+    catalog_search(&mut h, i, "Toughness");
+    h.frames(4);
+    assert!(h.find_text(&h.app.lang.tr("Positive qualities").to_uppercase()).is_some(), "the card: {:?}", h.on_screen());
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(h.app.views[i].ch().items("qualities", "quality").len(), n + 1, "{:?}", h.app.status);
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(2);
+    assert_eq!(h.app.views[i].ch().items("qualities", "quality").len(), n, "one undo");
+}
+
 /// Item pages: opening the catalog (beside or under the inventory)
 /// moves none of the inventory's rows; a lifestyle's editor is in its
 /// details.
@@ -2149,31 +2177,25 @@ fn workspace_quality_level_stepper() {
     // A mystic adept without the second-MAG house rule: one Magic row.
     assert!(h.find_text("MAG").is_some() && h.find_text("MAGAdept").is_none(), "shown: {:?}", h.on_screen());
     let level = h.app.lang.tr("Level");
-    let pick = |h: &mut Harness, name: &str| {
-        h.click_text(&h.app.lang.tr("Search"));
-        h.type_text(name);
-        h.frames(2);
-        h.click_text(name);
-        h.frames(2);
-    };
+    // From the catalog beside the page.
     h.click_text(&h.app.lang.tr("Add Quality…"));
+    h.frames(30);
+    catalog_search(&mut h, i, "Ambidextrous");
     h.frames(2);
-    pick(&mut h, "Ambidextrous");
     assert!(h.find_text(&level).is_none(), "no Level for a quality without levels; shown: {:?}", h.on_screen());
-    h.key(Key::Escape, Modifiers::NONE);
+    catalog_search(&mut h, i, "Focused Concentration");
     h.frames(2);
-    h.click_text(&h.app.lang.tr("Add Quality…"));
-    h.frames(2);
-    pick(&mut h, "Focused Concentration");
     assert!(h.find_text(&level).is_some(), "a Level stepper; shown: {:?}", h.on_screen());
-    assert!(h.find_text(&h.app.lang.tr_fmt("{0} karma", &[&4])).is_some(), "level 1 costs 4 karma; shown: {:?}", h.on_screen());
+    let karma = h.app.lang.tr("Karma").to_uppercase();
+    assert!(h.find_text(&karma).is_some(), "the card says the karma; shown: {:?}", h.on_screen());
     click_stepper_plus(&mut h, &level, true);
     click_stepper_plus(&mut h, &level, true);
     h.frames(1);
-    assert!(h.find_text(&h.app.lang.tr_fmt("{0} karma", &[&12])).is_some(), "level 3 costs 12 karma; shown: {:?}", h.on_screen());
-    h.click_text(&h.app.lang.tr("Add"));
+    h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
     assert_eq!(fc(&h), 3, "three levels ({:?})", h.app.status);
+    h.app.views[i].ws_gear_close_catalog();
+    h.frames(30);
     // One row, with the level after the name.
     assert_eq!(h.count("Focused Concentration 3"), 1, "shown: {:?}", h.on_screen());
     click_stepper_plus(&mut h, "Focused Concentration 3", false);

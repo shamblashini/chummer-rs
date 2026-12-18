@@ -252,6 +252,11 @@ struct Rows {
 /// The selected record with the current choices, applied to a copy.
 struct Preview {
     sheet: Sheet,
+    /// Creation: karma left after; career: karma after.
+    karma: i32,
+    /// Creation: the budget after (qualities' karma, free spells, power
+    /// points).
+    budget: Option<chargen::Budget>,
     /// Career: nuyen after; creation: nuyen left after.
     nuyen: f64,
     /// Why Add would be refused (career: not enough nuyen); the sheet is
@@ -756,7 +761,7 @@ impl CharacterView {
 
     /// The catalog has a record selected and is on the page shown.
     pub(crate) fn ws_catalog_has_selection(&self) -> bool {
-        self.ws_gear.catalog.as_ref().is_some_and(|c| c.selected.is_some() && self.ws_item_page(self.tab) == Some(c.page))
+        self.ws_gear.catalog.as_ref().is_some_and(|c| c.selected.is_some() && self.ws_catalog_page(self.tab) == Some(c.page))
     }
 
     /// The nuyen the character can spend: nuyen left while creating.
@@ -808,7 +813,7 @@ impl CharacterView {
         let head = c.slots.iter().find(|s| s.on).map_or("gear", |s| s.kind.tag);
         for (si, slot) in c.slots.iter().enumerate() {
             let grade = c.grade(slot);
-            let cols: Vec<&str> = select::columns(head).iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
+            let cols: Vec<&str> = kind_columns(head).iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
             let kind_label = lang.tr(slot.kind.label);
             for (i, r) in data::records(&slot.doc, slot.kind.data_container, slot.kind.data_item).into_iter().enumerate() {
                 // A custom item made here shows whatever the filters (it
@@ -930,7 +935,7 @@ impl CharacterView {
                         },
                         // What it holds ("4") and takes ("[2]"), at the rating.
                         "capacity" | "armorcapacity" => capacity_text(&r.get(f), rating),
-                        _ => r.get(f),
+                        _ => column_text(f, r, lang),
                     })
                     .collect();
                 out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: select::rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
@@ -1083,7 +1088,8 @@ impl CharacterView {
             Some(t) => lang.tr_fmt("add into {0}", &[t]),
             None => lang.tr("add"),
         };
-        for (k, t) in [("Enter", enter), ("Shift+Enter", lang.tr("add, keep focus")), ("Tab", lang.tr("to the inventory"))] {
+        let tab_to = if self.ws_gear.catalog.as_ref().is_some_and(|c| self.ws_item_page(c.page.0).is_some()) { lang.tr("to the inventory") } else { lang.tr("to the page") };
+        for (k, t) in [("Enter", enter), ("Shift+Enter", lang.tr("add, keep focus")), ("Tab", tab_to)] {
             let need = hu.painter().layout_no_wrap(format!("{k}  {t}"), egui::FontId::proportional(11.0), ws.muted).size().x + 26.0;
             if hu.available_width() < need {
                 break;
@@ -1253,10 +1259,10 @@ impl CharacterView {
             let sort_now = table::sort_of(ui.ctx(), sort_id);
             // "Best match" is the pill by the heading.
             let mut opts: Vec<(Option<(String, bool)>, String)> = Vec::new();
-            let extra = select::columns(head).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating"));
+            let extra = kind_columns(head).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating"));
             for (k, (h, field)) in extra.enumerate().take(EXTRA_KEYS.len()) {
                 // Words are not sorted by size.
-                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target") {
+                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target" | "limit") {
                     continue;
                 }
                 let label = VEHICLE_STATS.iter().find(|(f, _)| f == field).map_or(*h, |(_, l)| *l);
@@ -1398,12 +1404,14 @@ fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::setti
     }
     let rules = engine.rules_for(&copy);
     let sheet = calc::compute(&copy, &rules, Some(&store), Some(&engine.catalog));
-    let nuyen = match (settings, copy.created) {
-        (Some(st), false) => chargen::budget_with(&copy, &sheet, &rules, st, Some(&store)).nuyen_left(),
-        _ => copy.nuyen,
+    let budget = match (settings, copy.created) {
+        (Some(st), false) => Some(chargen::budget_with(&copy, &sheet, &rules, st, Some(&store))),
+        _ => None,
     };
+    let nuyen = budget.as_ref().map_or(copy.nuyen, chargen::Budget::nuyen_left);
+    let karma = budget.as_ref().map_or(copy.karma, chargen::Budget::karma_left);
     let pools = pool_diff::diff((ch, before), (&copy, &sheet));
-    Ok(Preview { sheet, nuyen, refused, pools })
+    Ok(Preview { sheet, karma, budget, nuyen, refused, pools })
 }
 
 /// Attributes the preview compares.
@@ -1459,10 +1467,12 @@ impl CharacterView {
                     fits_tip.push(lang.tr_fmt("· Essence {0} or less", &[&essence]));
                 }
                 fits_tip.push(lang.tr("· its requirements met"));
-                let mut parts = [
-                    widgets::InbuiltSwitch { on: &mut c.filters.fits, glyph: icons::USER_CHECK, tip: fits_tip.join("\n"), usable: true },
-                    widgets::InbuiltSwitch { on: &mut c.filters.affordable, glyph: icons::COINS, tip: lang.tr_fmt("Affordable: hide what costs more than the {0} there is", &[&nuyen]), usable: true },
-                ];
+                // Affordable: only for what costs nuyen.
+                let priced = c.slots.iter().any(|s| s.on && goods(s.kind.tag));
+                let mut parts = vec![widgets::InbuiltSwitch { on: &mut c.filters.fits, glyph: icons::USER_CHECK, tip: fits_tip.join("\n"), usable: true }];
+                if priced {
+                    parts.push(widgets::InbuiltSwitch { on: &mut c.filters.affordable, glyph: icons::COINS, tip: lang.tr_fmt("Affordable: hide what costs more than the {0} there is", &[&nuyen]), usable: true });
+                }
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // As tall as the field they are joined to (measured on
                 // the last frame).
@@ -1698,11 +1708,11 @@ impl CharacterView {
         self.ws_gear.catalog.as_ref().map_or((Vec::new(), None), |c| (c.tags(), c.shown()))
     }
 
-    /// The selected record's preview after the purchase: (essence after,
-    /// nuyen after, what), for the budget strip.
-    pub(crate) fn ws_catalog_preview_after(&self) -> Option<(f64, f64, String)> {
+    /// The selected record's preview after the purchase, for the budget
+    /// strip.
+    pub(crate) fn ws_catalog_preview_after(&self) -> Option<After> {
         let c = self.ws_gear.catalog.as_ref()?;
-        if self.ws_item_page(self.tab) != Some(c.page) {
+        if self.ws_catalog_page(self.tab) != Some(c.page) {
             return None;
         }
         let (slot, r) = c.record()?;
@@ -1710,7 +1720,7 @@ impl CharacterView {
         let name = r.name();
         let what = if c.purchase.rating > 0 && select::rating_max(r) > 0 { format!("{name} {}", c.purchase.rating) } else { name };
         let _ = slot;
-        Some((p.sheet.essence, p.nuyen, what))
+        Some(After { essence: p.sheet.essence, nuyen: p.nuyen, karma: p.karma, what })
     }
 
     /// The results as table rows (kept until the rows or the sort change).
@@ -1786,7 +1796,7 @@ impl CharacterView {
         let (cols, salt) = {
             let c = self.ws_gear.catalog.as_ref()?;
             let first = c.slots.iter().find(|s| s.on).map(|s| s.kind.tag).unwrap_or("gear");
-            let extra: Vec<(&str, &str)> = select::columns(first).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating")).copied().collect();
+            let extra: Vec<(&str, &str)> = kind_columns(first).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating")).copied().collect();
             let mut cols = vec![Col::name(lang.tr("Name"))];
             // Only where something shown has a rating (not a column of
             // "—" for vehicles).
@@ -1809,8 +1819,11 @@ impl CharacterView {
             if c.ware() {
                 cols.push(Col::new("ess", lang.tr("Ess")).px(40.0).num().prio(80));
             }
-            cols.push(Col::new("avail", lang.tr("Avail")).px(40.0).num().prio(60));
-            cols.push(Col::new("cost", lang.tr("Cost")).px(72.0).num().prio(90));
+            // Karma and points are the kind's own columns.
+            if goods(first) {
+                cols.push(Col::new("avail", lang.tr("Avail")).px(40.0).num().prio(60));
+                cols.push(Col::new("cost", lang.tr("Cost")).px(72.0).num().prio(90));
+            }
             cols.push(Col::new("source", lang.tr("Source")).px(60.0).prio(55));
             (cols, ("ws_catalog", c.page.0 as u8, c.page.1, first))
         };
@@ -2197,6 +2210,10 @@ impl CharacterView {
             mount_opts,
             max_avail: self.ws_max_avail(),
             nuyen_now: self.ws_nuyen_now(),
+            karma_now: self.budget.as_ref().map_or(self.doc.karma, chargen::Budget::karma_left),
+            budget: self.budget.clone(),
+            career: self.doc.created,
+            quality_taken: if slot.kind.tag == "quality" { items::quality::taken(&self.doc, r) } else { 0 },
             decimals: self.rules.essence_decimals,
         })
     }
@@ -2536,6 +2553,46 @@ fn chip_x(ui: &mut egui::Ui, text: &str, ws: &theme::WsPalette) -> bool {
     resp.on_hover_text(text).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+/// The budget strip's values after the catalog's picked record is added.
+pub(crate) struct After {
+    pub essence: f64,
+    /// Creation: nuyen left; career: nuyen.
+    pub nuyen: f64,
+    /// Creation: karma left; career: karma.
+    pub karma: i32,
+    /// The record (with its rating).
+    pub what: String,
+}
+
+/// Kinds whose records have an availability and a price (gear and the
+/// like); the others (qualities, powers, spells…) cost karma or points.
+pub(crate) fn goods(tag: &str) -> bool {
+    matches!(tag, "gear" | "cyberware" | "bioware" | "armor" | "armormod" | "weapon" | "accessory" | "vehicle" | "mod" | "weaponmount" | "drug" | "lifestyle")
+}
+
+/// The extra columns of a kind's results (header, data field), after the
+/// name: what decides buying it. Avail, cost, essence and rating have
+/// columns of their own.
+pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)] {
+    match tag {
+        "quality" => &[("Karma", "karma"), ("Levels", "limit")],
+        _ => select::columns(tag),
+    }
+}
+
+/// A record's value for a column of [`kind_columns`], as shown.
+fn column_text(field: &str, r: Record<'_>, lang: &Language) -> String {
+    match field {
+        // A quality's levels: none said for one, "any" for no limit.
+        "limit" => match r.get("limit").trim() {
+            "" | "1" => String::new(),
+            "False" => lang.tr("any"),
+            n => n.to_owned(),
+        },
+        f => r.get(f),
+    }
+}
+
 /// What the purchase card needs from the view, worked out before the
 /// results table borrows the catalog.
 struct CardCtx {
@@ -2547,6 +2604,14 @@ struct CardCtx {
     mount_opts: Vec<(&'static str, Vec<items::vehicle::MountOption>)>,
     max_avail: Option<i32>,
     nuyen_now: f64,
+    /// Creation: karma left; career: karma.
+    karma_now: i32,
+    /// Creation: the budget now.
+    budget: Option<chargen::Budget>,
+    /// Career mode (a quality's levels go further).
+    career: bool,
+    /// A quality's levels already taken.
+    quality_taken: i32,
     decimals: u32,
     /// The room it takes in the item it goes into: (used, total, needed,
     /// the Rigger 5 category, the target is a vehicle).
@@ -2651,6 +2716,25 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     stat_tiles(ui, &tiles);
     comes_with(ui, r, lang);
 
+    // A quality with levels: the level to reach (`SelectQuality`'s
+    // Level), from one above those taken to its limit.
+    if tag == "quality" {
+        match items::quality::level_limit(r.el(), cx.career) {
+            Some(limit) => {
+                let taken = cx.quality_taken;
+                let min = (taken + 1).min(limit);
+                c.purchase.rating = c.purchase.rating.clamp(min, limit);
+                ui.horizontal(|ui| {
+                    caption(ui, &lang.tr("Level"));
+                    widgets::stepper(ui, ("ws_catalog_quality_level", r.id()), &mut c.purchase.rating, min, limit, &lang.tr("Lower level"), &lang.tr("Raise level"));
+                    if taken > 0 {
+                        ui.label(RichText::new(lang.tr_fmt("level {0} taken", &[&taken])).size(11.5).color(ws.muted));
+                    }
+                });
+            }
+            None => c.purchase.rating = 0,
+        }
+    }
     // The choices, on as few lines as fit.
     let max_rating = select::rating_max(r);
     let single = tag == "gear" && items::edit::single_install(&r.category());
@@ -2804,8 +2888,31 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
             _ => (None, note),
         };
-        stat(ui, &lang.tr("Cost"), widgets::mono(cost.map_or("—".into(), format::nuyen), 13.0, ws.text), mark, note);
-        if let Some(a) = &avail {
+        // Karma and points: what it costs and what that leaves of the
+        // limits the budget strip does not show.
+        if !goods(tag) {
+            if let Some(a) = after {
+                let karma = cx.karma_now - a.karma;
+                if karma != 0 {
+                    let label = if karma < 0 { lang.tr("Karma gained") } else { lang.tr("Karma") };
+                    stat(ui, &label, widgets::mono(karma.abs().to_string(), 13.0, ws.text), None, None);
+                }
+                if let (Some(b), Some(n)) = (cx.budget.as_ref(), a.budget.as_ref()) {
+                    let mut room = |label: String, was: i32, now: i32, limit: i32| {
+                        if was != now {
+                            let over = now > limit;
+                            stat(ui, &label, widgets::mono(format!("{was} → {now} / {limit}"), 13.0, if over { ws.error } else { ws.text }), over.then(|| icons::icon(icons::WARNING, 11.0, ws.error)), None);
+                        }
+                    };
+                    room(lang.tr("Positive qualities"), b.positive_quality_karma, n.positive_quality_karma, b.quality_limit);
+                    room(lang.tr("Negative qualities"), b.negative_quality_karma, n.negative_quality_karma, b.quality_limit);
+                }
+            }
+        }
+        if goods(tag) {
+            stat(ui, &lang.tr("Cost"), widgets::mono(cost.map_or("—".into(), format::nuyen), 13.0, ws.text), mark, note);
+        }
+        if let Some(a) = avail.as_ref().filter(|_| goods(tag)) {
             let over = cx.max_avail.is_some_and(|m| !a.add_to_parent && a.value > m);
             let (mark, tip) = match cx.max_avail {
                 Some(m) if over => (Some(icons::icon(icons::WARNING, 11.0, ws.warning)), lang.tr_fmt("Over the limit of {0}", &[&m])),
@@ -2909,21 +3016,22 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             None => lang.tr("Fix the problems above first"),
         };
         let free = c.purchase.free;
-        let parts = [
-            widgets::InbuiltSwitch {
-                on: &mut c.purchase.free,
-                glyph: icons::GIFT,
-                tip: lang.tr("Free: add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it."),
-                usable: true,
-            },
-            widgets::InbuiltSwitch {
+        let priced = goods(tag);
+        let mut parts = vec![widgets::InbuiltSwitch {
+            on: &mut c.purchase.free,
+            glyph: icons::GIFT,
+            tip: if priced { lang.tr("Free: add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it.") } else { lang.tr("Free: add it without paying karma (a GM's gift, a story reward). The history says it was free.") },
+            usable: true,
+        }];
+        // Availability: only what has one.
+        if priced {
+            parts.push(widgets::InbuiltSwitch {
                 on: &mut c.ignore_avail,
                 glyph: icons::PROHIBIT,
                 tip: if free { lang.tr("Free things ignore availability anyway") } else { lang.tr("Ignore availability: add it whatever its availability, at its price (the GM allowed it, or a quality the app does not cover). The history says so, and creation does not count it as an error.") },
                 usable: !free,
-            },
-        ];
-        let mut parts: Vec<widgets::InbuiltSwitch> = parts.into_iter().collect();
+            });
+        }
         if let Some(cat) = &cx.black_market {
             parts.push(widgets::InbuiltSwitch {
                 on: &mut c.black_market,

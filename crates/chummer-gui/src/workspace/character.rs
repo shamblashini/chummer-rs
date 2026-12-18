@@ -351,7 +351,22 @@ impl CharacterView {
                 // Item pages and the inline catalog (`ws_items`); the rest are `ws_tab_page`.
                 match self.ws_items_page(ui, tab, engine, lang, pdfs, status) {
                     Some(c) => changed |= c,
-                    None => changed |= self.ws_tab_page(ui, tab, engine, lang, pdfs, status, roll),
+                    None => match self.ws_catalog_page(tab) {
+                        // A page whose Add button opens the catalog: the
+                        // page stays, the catalog a drawer beside or under it.
+                        Some(page) => {
+                            let rect = ui.available_rect_before_wrap();
+                            let clip = ui.clip_rect();
+                            let rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right().min(clip.right()), rect.bottom().min(clip.bottom()).max(rect.top() + 200.0)));
+                            changed |= self.ws_drawer(ui, rect, page, false, engine, lang, pdfs, status, |v, ui, r, _, status| {
+                                let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)));
+                                cu.set_clip_rect(r.intersect(ui.clip_rect()));
+                                v.ws_tab_page(&mut cu, tab, engine, lang, pdfs, status, roll)
+                            });
+                            ui.allocate_rect(rect, egui::Sense::hover());
+                        }
+                        None => changed |= self.ws_tab_page(ui, tab, engine, lang, pdfs, status, roll),
+                    },
                 }
             }
             _ => {}
