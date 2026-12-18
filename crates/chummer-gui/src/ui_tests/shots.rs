@@ -848,3 +848,9 @@ fn shots_catalog_ai_programs() {
 fn shots_catalog_martial_arts() {
     catalog_page_shots("martialarts", "Munin.chum5", Tab::MartialArts, "martialart", &["Krav Maga", "Capoeira"]);
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_critter_powers() {
+    catalog_page_shots("critterpowers", "Mittens Chargen.chum5", Tab::Critter, "critterpower", &["Natural Weapon", "Fear"]);
+}

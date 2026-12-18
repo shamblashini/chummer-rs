@@ -112,6 +112,7 @@ pub(crate) fn page_kinds(container: &str) -> &'static [&'static str] {
         "spells" => &["spell"],
         "aiprograms" => &["aiprogram"],
         "martialarts" => &["martialart"],
+        "critterpowers" => &["critterpower"],
         _ => &[],
     }
 }
@@ -128,6 +129,7 @@ fn page_section(page: Page) -> Option<Sec> {
         Tab::Magician => Some(sections::SPELLS),
         Tab::AdvancedPrograms => Some(sections::AI_PROGRAMS),
         Tab::MartialArts => Some(sections::MARTIAL_ARTS),
+        Tab::Critter => Some(sections::CRITTER_POWERS),
         _ => None,
     }
 }
@@ -179,7 +181,7 @@ impl CharacterView {
     /// section's Add button opens it (qualities on Attributes &
     /// Qualities).
     pub(crate) fn ws_catalog_page(&self, tab: Tab) -> Option<Page> {
-        self.ws_item_page(tab).or_else(|| matches!(tab, Tab::Common | Tab::Adept | Tab::Technomancer | Tab::Magician | Tab::AdvancedPrograms | Tab::MartialArts).then_some((tab, 0)))
+        self.ws_item_page(tab).or_else(|| matches!(tab, Tab::Common | Tab::Adept | Tab::Technomancer | Tab::Magician | Tab::AdvancedPrograms | Tab::MartialArts | Tab::Critter).then_some((tab, 0)))
     }
 
     /// Whether the inspector folds away: a narrow window with the catalog

@@ -2480,6 +2480,12 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             field(&mut out, "duration", "duration", "Duration", None, false);
             field(&mut out, "fv", "fv", "Fading", None, false);
         }
+        "critterpower" => {
+            field(&mut out, "type", "type", "Type", None, false);
+            field(&mut out, "action", "action", "Action", None, false);
+            field(&mut out, "range", "range", "Range", None, false);
+            field(&mut out, "duration", "duration", "Duration", None, false);
+        }
         // A style: how many techniques it teaches (learned on the page).
         "martialart" => {
             let n = items::magic::martialart::technique_names(r).len();
@@ -2626,6 +2632,7 @@ pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)]
         "aiprogram" => &[],
         // A style's techniques are learned in its row, on the page.
         "martialart" => &[],
+        "critterpower" => &[("Type", "type"), ("Action", "action"), ("Range", "range"), ("Duration", "duration")],
         _ => select::columns(tag),
     }
 }
