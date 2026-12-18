@@ -71,42 +71,11 @@ impl Wizard {
         let karma_build = crate::metatype_ui::karma_build(&settings);
         let mut result = WizardResult::Open;
         let mut open = true;
-        dialog::window(ctx, "new_character", &lang.tr("New Character"), &mut open, egui::vec2(900.0, 720.0), true, |ui| {
-            // The footer (guided creation, Create) stays in view; the
-            // choices scroll above it.
-            egui::TopBottomPanel::bottom("wiz_footer").frame(egui::Frame::NONE).show_separator_line(false).show_inside(ui, |ui| {
-            dialog::rule(ui);
-            if let Some(e) = &self.error {
-                dialog::warning(ui, e.clone());
-            }
-            dialog::check(ui, &mut self.guided, &lang.tr("Guided creation")).on_hover_text(lang.tr("Walk through character creation one step at a time"));
-            dialog::buttons(ui, |ui| {
-                let ok = self.picker.ready(&settings);
-                let create = ui.add_enabled_ui(ok, |ui| dialog::button(ui, &lang.tr("Create character"), true)).inner;
-                if create.clicked() {
-                    let p = &self.picker;
-                    let spec = NewCharacter {
-                        settings_id: settings.key(),
-                        metatype: p.metatype.clone(),
-                        metavariant: (!p.metavariant.is_empty()).then(|| p.metavariant.clone()),
-                        priorities: Priorities(p.priorities),
-                        talent: p.talent.clone(),
-                        talent_skills: p.talent_skills.clone(),
-                        name: if self.name.trim().is_empty() { "New Runner".into() } else { self.name.trim().to_owned() },
-                    };
-                    crate::view::save_guided_preference(self.guided);
-                    match chargen::create_in(engine, &spec, self.scope.as_deref().filter(|_| settings.campaign.is_some())) {
-                        Ok(ch) => result = WizardResult::Created(Box::new(ch)),
-                        Err(e) => self.error = Some(e),
-                    }
-                }
-                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
-                    result = WizardResult::Cancel;
-                }
-            });
-            });
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("wiz_body").auto_shrink([false, false]).show(ui, |ui| {
+        dialog::window(ctx, "new_character", &lang.tr("New Character"), &mut open, egui::vec2(900.0, 0.0), true, |ui| {
+            // As tall as the choices; when the app window is too short they
+            // scroll and the footer (guided creation, Create) stays in view.
+            let body_max = (dialog::max_window_size(ctx).y - 30.0 - 120.0).max(200.0);
+            egui::ScrollArea::vertical().id_salt("wiz_body").max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("wiz_top").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 dialog::label(ui, &lang.tr("Name"));
                 dialog::text_input(ui, &mut self.name, "", 260.0);
@@ -136,6 +105,36 @@ impl Wizard {
             dialog::rule(ui);
             self.picker.ui(ui, engine, &settings, lang);
             });
+            dialog::rule(ui);
+            if let Some(e) = &self.error {
+                dialog::warning(ui, e.clone());
+            }
+            if crate::workspace::widgets::toggle_pill(ui, self.guided, &lang.tr("Guided creation")).on_hover_text(lang.tr("Walk through character creation one step at a time")).clicked() {
+                self.guided = !self.guided;
+            }
+            dialog::buttons(ui, |ui| {
+                let ok = self.picker.ready(&settings);
+                let create = ui.add_enabled_ui(ok, |ui| dialog::button(ui, &lang.tr("Create character"), true)).inner;
+                if create.clicked() {
+                    let p = &self.picker;
+                    let spec = NewCharacter {
+                        settings_id: settings.key(),
+                        metatype: p.metatype.clone(),
+                        metavariant: (!p.metavariant.is_empty()).then(|| p.metavariant.clone()),
+                        priorities: Priorities(p.priorities),
+                        talent: p.talent.clone(),
+                        talent_skills: p.talent_skills.clone(),
+                        name: if self.name.trim().is_empty() { "New Runner".into() } else { self.name.trim().to_owned() },
+                    };
+                    crate::view::save_guided_preference(self.guided);
+                    match chargen::create_in(engine, &spec, self.scope.as_deref().filter(|_| settings.campaign.is_some())) {
+                        Ok(ch) => result = WizardResult::Created(Box::new(ch)),
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                    result = WizardResult::Cancel;
+                }
             });
         });
         if !open {

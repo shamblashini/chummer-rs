@@ -239,29 +239,27 @@ impl ChangeDialog {
         let mut out = ChangeOutcome::None;
         let title = change_label(lang, buildmethod).trim_end_matches('…').to_owned();
         let karma = karma_build(settings);
-        dialog::window(ctx, "change_metatype", &title, &mut open, egui::vec2(900.0, 680.0), true, |ui| {
-            // OK and Cancel stay in view; the choices scroll above them.
-            egui::TopBottomPanel::bottom("change_footer").frame(egui::Frame::NONE).show_separator_line(false).show_inside(ui, |ui| {
-                if let Some(e) = &self.error {
-                    ui.add_space(4.0);
-                    dialog::warning(ui, e.clone());
-                }
-                dialog::buttons(ui, |ui| {
-                    let ok = ui.add_enabled_ui(self.picker.ready(settings), |ui| dialog::button(ui, &lang.tr("OK"), true)).inner;
-                    if ok.clicked() {
-                        out = ChangeOutcome::Apply(self.picker.choice(karma));
-                    }
-                    if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
-                        out = ChangeOutcome::Cancel;
-                    }
-                });
+        dialog::window(ctx, "change_metatype", &title, &mut open, egui::vec2(900.0, 0.0), true, |ui| {
+            // As tall as the choices; OK and Cancel stay in view when they
+            // scroll.
+            let body_max = (dialog::max_window_size(ctx).y - 30.0 - 100.0).max(200.0);
+            egui::ScrollArea::vertical().id_salt("change_body").max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
+                dialog::note(ui, lang.tr("Points, karma and items already spent stay; attributes are cut to the new maximums. Undo takes the change back."));
+                ui.add_space(4.0);
+                self.picker.ui(ui, engine, settings, lang);
             });
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("change_body").auto_shrink([false, false]).show(ui, |ui| {
-                    dialog::note(ui, lang.tr("Points, karma and items already spent stay; attributes are cut to the new maximums. Undo takes the change back."));
-                    ui.add_space(4.0);
-                    self.picker.ui(ui, engine, settings, lang);
-                });
+            if let Some(e) = &self.error {
+                ui.add_space(4.0);
+                dialog::warning(ui, e.clone());
+            }
+            dialog::buttons(ui, |ui| {
+                let ok = ui.add_enabled_ui(self.picker.ready(settings), |ui| dialog::button(ui, &lang.tr("OK"), true)).inner;
+                if ok.clicked() {
+                    out = ChangeOutcome::Apply(self.picker.choice(karma));
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                    out = ChangeOutcome::Cancel;
+                }
             });
         });
         if !open {
@@ -275,6 +273,15 @@ impl ChangeDialog {
 /// (`chargen::CATEGORIES` index, label).
 const GRID_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attributes"), (1, "Magic or Resonance"), (3, "Skills"), (4, "Resources")];
 
+/// A list for a grid cell: up to three whole, else the first two and
+/// "+N more" (the whole list is the cell's hover).
+fn short_list(items: &[String], lang: &Language) -> String {
+    match items.len() {
+        0..=3 => items.join(", "),
+        n => format!("{}  {}", items[..2].join(", "), lang.tr_fmt("+{0} more", &[&(n - 2)])),
+    }
+}
+
 /// What a letter gives a category, for a grid cell: (the line shown,
 /// the whole on hover).
 fn cell_text(engine: &Engine, settings: &CharacterSettings, lang: &Language, cat: &str, letter: char) -> (String, String) {
@@ -286,18 +293,14 @@ fn cell_text(engine: &Engine, settings: &CharacterSettings, lang: &Language, cat
             const CORE: [&str; 5] = ["Human", "Elf", "Dwarf", "Ork", "Troll"];
             h.sort_by_key(|o| CORE.iter().position(|c| *c == o.metatype).unwrap_or(CORE.len()));
             let all: Vec<String> = h.iter().map(|o| format!("{} {}", o.metatype, o.special)).collect();
-            let line = match h.len() {
-                0 => String::new(),
-                1..=3 => all.join(", "),
-                n => format!("{}  {}", all[..2].join(", "), lang.tr_fmt("+{0} more", &[&(n - 2)])),
-            };
+            let line = short_list(&all, lang);
             (line, format!("{}\n{}", lang.tr("Metatypes, with their special attribute points:"), all.join("\n")))
         }
         "Talent" => {
             let t = chargen::talent_options(&engine.store, settings, letter);
             let names: Vec<String> = t.iter().map(|o| lang.tr(&o.value)).collect();
             let full: Vec<String> = t.iter().map(|o| o.display.clone()).collect();
-            (names.join(", "), full.join("\n"))
+            (short_list(&names, lang), full.join("\n"))
         }
         _ => {
             let d = describe(engine, settings, lang, cat, letter);
