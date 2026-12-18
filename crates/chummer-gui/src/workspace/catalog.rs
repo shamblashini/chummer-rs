@@ -2308,8 +2308,8 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             out.push(Stat::new("mounts", lang.tr("Weapon mounts"), mounts.to_string(), Some(Higher)));
         }
         "weapon" => {
-            // A DV with Strength in it is not compared.
-            field(&mut out, "dv", "damage", "DV", Some(Higher), false);
+            // Not marked: 9S(e) is not plainly better than 8P.
+            field(&mut out, "dv", "damage", "DV", None, false);
             // AP: the more negative, the better.
             field(&mut out, "ap", "ap", "AP", Some(Lower), false);
             field(&mut out, "accuracy", "accuracy", "Accuracy", Some(Higher), false);
@@ -2332,9 +2332,14 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
         "armor" | "armormod" => {
             match rated_value(&get("armor"), rating, min) {
                 Ok(Some(v)) if v != 0.0 => {
-                    let raw = get("armor");
-                    let text = if raw.starts_with('+') { format!("+{}", chummer_core::improvement::fmt_num(v)) } else { chummer_core::improvement::fmt_num(v) };
-                    out.push(Stat { key: "armor", label: lang.tr("Armor"), text, num: Some(v), better: Some(Higher) });
+                    // "+2" adds to the armor worn (a helmet, a shield):
+                    // a line of its own, not weighed against a jacket's 12.
+                    let n = chummer_core::improvement::fmt_num(v);
+                    if get("armor").starts_with('+') {
+                        out.push(Stat { key: "armoradd", label: lang.tr("Adds armor"), text: format!("+{n}"), num: Some(v), better: Some(Higher) });
+                    } else {
+                        out.push(Stat { key: "armor", label: lang.tr("Armor"), text: n, num: Some(v), better: Some(Higher) });
+                    }
                 }
                 _ => {}
             }
@@ -2342,6 +2347,13 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
         }
         "mod" | "weaponmount" => slots(&mut out),
         "gear" | "cyberware" | "bioware" => capacity(&mut out, "capacity"),
+        // Lifestyle points to spend on its qualities (Run Faster).
+        "lifestyle" => {
+            if let Some(lp) = r.el().get_i32("lp").filter(|lp| *lp > 0) {
+                out.push(Stat::new("lp", lang.tr("Lifestyle points"), lp.to_string(), Some(Higher)));
+            }
+        }
+        "drug" => field(&mut out, "vectors", "vectors", "Vectors", None, false),
         _ => {}
     }
     out
@@ -3128,6 +3140,41 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The values that decide a purchase are numbers at the rating, not
+    /// formulas: every armor's armor ("+2" too), every mod's slots
+    /// ("Rating * 3", FixedValues), at its lowest and highest rating.
+    #[test]
+    fn kind_stats_are_worked_out() {
+        let store = chummer_core::data::DataStore::discover().unwrap();
+        let lang = Language::default();
+        let mut varies = Vec::new();
+        for tag in ["armor", "armormod", "mod", "weaponmount", "gear", "cyberware", "accessory", "weapon", "vehicle"] {
+            let kind = items::kind(tag).unwrap();
+            let doc = store.doc(kind.file).unwrap();
+            for r in data::records(&doc, kind.data_container, kind.data_item) {
+                let max = select::rating_max(r).max(1);
+                for rating in [r.el().get_i32("minrating").unwrap_or(1).clamp(1, max), max] {
+                    let stats = kind_stats(tag, r, rating, &lang);
+                    for st in &stats {
+                        if st.text == lang.tr("By vehicle") {
+                            varies.push(r.name());
+                            continue;
+                        }
+                        if matches!(st.key, "slots" | "capacity" | "takes" | "armor" | "armoradd") {
+                            assert!(st.num.is_some(), "{tag} {} R{rating}: {} {:?}", r.name(), st.label, st.text);
+                            assert!(!st.text.contains("Rating") && !st.text.contains('('), "{tag} {} R{rating}: {:?}", r.name(), st.text);
+                        }
+                    }
+                    let raw = r.get("armor");
+                    let raw = raw.trim().trim_start_matches('+');
+                    if matches!(tag, "armor" | "armormod") && !raw.is_empty() && raw != "0" && !raw.contains("Rating") {
+                        assert!(stats.iter().any(|s| s.key.starts_with("armor")), "{tag} {} R{rating}: armor {raw:?} not shown", r.name());
+                    }
+                }
+            }
+        }
+    }
 
     /// Adding into a sensor: "Installed" counts what is in that sensor,
     /// not the same function in the character's other sensors.

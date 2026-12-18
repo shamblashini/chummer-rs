@@ -312,5 +312,12 @@ fn shots_compare() {
         keep(&mut h, "Wired Reflexes");
         keep(&mut h, "Cybereyes Basic System");
         h.shot(&format!("{tag}-compare-ware"));
+        h.app.views[i].ws_go(Section::Gear(1));
+        h.app.views[i].ws_open_catalog((Tab::StreetGear, 1), "armor");
+        h.frames(30);
+        keep(&mut h, "Armor Jacket");
+        keep(&mut h, "Lined Coat");
+        keep(&mut h, "Ballistic Shield");
+        h.shot(&format!("{tag}-compare-armor"));
     }
 }
