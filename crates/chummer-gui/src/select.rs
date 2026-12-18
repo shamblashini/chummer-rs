@@ -437,7 +437,11 @@ pub(crate) fn unavailable_reasons(tag: &str, r: Record<'_>, check: &Check<'_>, m
 
 /// The highest rating a record allows (`<rating>`), 0 when it has none.
 pub(crate) fn rating_max(r: Record<'_>) -> i32 {
-    let t = r.get("rating");
+    // Armor mods say `maxrating` (no `rating`).
+    let t = match r.get("rating") {
+        t if t.trim().is_empty() => r.get("maxrating"),
+        t => t,
+    };
     if t.trim().is_empty() {
         return 0;
     }
