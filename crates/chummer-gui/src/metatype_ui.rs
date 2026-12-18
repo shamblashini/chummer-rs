@@ -63,36 +63,19 @@ impl ChoicePicker {
     /// The priorities grid (priority builds), then the metatype list and
     /// the talent with its skills side by side.
     pub fn ui(&mut self, ui: &mut egui::Ui, engine: &Engine, settings: &CharacterSettings, lang: &Language) {
-        let sum_to_ten = settings.build_method() == "SumtoTen";
         let karma_build = karma_build(settings);
         if !karma_build {
             dialog::heading(ui, &lang.tr("Priorities"));
-            egui::Grid::new("wiz_prio").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (ci, cat) in CATEGORIES.iter().enumerate() {
-                    dialog::label(ui, &lang.tr(cat));
-                    let current = self.priorities[ci];
-                    crate::combo::Combo::from_id_salt(("prio", ci)).selected_text(current.to_string()).width(50.0).show_ui(ui, |ui| {
-                        for l in LETTERS {
-                            if crate::combo::selectable_label(ui, current == l, l.to_string()).clicked() && l != current {
-                                if !sum_to_ten {
-                                    // Keep each letter used once: swap with the holder.
-                                    if let Some(j) = self.priorities.iter().position(|x| *x == l) {
-                                        self.priorities[j] = current;
-                                    }
-                                }
-                                self.priorities[ci] = l;
-                            }
-                        }
-                    });
-                    dialog::note(ui, describe(engine, settings, lang, cat, self.priorities[ci]));
-                    ui.end_row();
-                }
-            });
+            priority_grid(ui, "wizard", &mut self.priorities, engine, settings, lang, true);
         }
         let prios = Priorities(self.priorities);
         if !karma_build {
-            if let Err(e) = prios.validate(settings) {
-                dialog::warning(ui, e);
+            // (Sum-to-Ten's sum is under the grid already.)
+            match prios.validate(settings) {
+                Err(e) if settings.build_method() != "SumtoTen" => {
+                    dialog::warning(ui, e);
+                }
+                _ => {}
             }
         } else {
             dialog::note(ui, lang.tr("Everything is bought with karma. Magic and resonance come from qualities (Magician, Adept, Technomancer, ...) added after creation starts."));
@@ -256,22 +239,29 @@ impl ChangeDialog {
         let mut out = ChangeOutcome::None;
         let title = change_label(lang, buildmethod).trim_end_matches('…').to_owned();
         let karma = karma_build(settings);
-        dialog::window(ctx, "change_metatype", &title, &mut open, egui::vec2(760.0, 600.0), true, |ui| {
-            dialog::note(ui, lang.tr("Points, karma and items already spent stay; attributes are cut to the new maximums. Undo takes the change back."));
-            ui.add_space(4.0);
-            self.picker.ui(ui, engine, settings, lang);
-            if let Some(e) = &self.error {
-                ui.add_space(4.0);
-                dialog::warning(ui, e.clone());
-            }
-            dialog::buttons(ui, |ui| {
-                let ok = ui.add_enabled_ui(self.picker.ready(settings), |ui| dialog::button(ui, &lang.tr("OK"), true)).inner;
-                if ok.clicked() {
-                    out = ChangeOutcome::Apply(self.picker.choice(karma));
+        dialog::window(ctx, "change_metatype", &title, &mut open, egui::vec2(900.0, 680.0), true, |ui| {
+            // OK and Cancel stay in view; the choices scroll above them.
+            egui::TopBottomPanel::bottom("change_footer").frame(egui::Frame::NONE).show_separator_line(false).show_inside(ui, |ui| {
+                if let Some(e) = &self.error {
+                    ui.add_space(4.0);
+                    dialog::warning(ui, e.clone());
                 }
-                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
-                    out = ChangeOutcome::Cancel;
-                }
+                dialog::buttons(ui, |ui| {
+                    let ok = ui.add_enabled_ui(self.picker.ready(settings), |ui| dialog::button(ui, &lang.tr("OK"), true)).inner;
+                    if ok.clicked() {
+                        out = ChangeOutcome::Apply(self.picker.choice(karma));
+                    }
+                    if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                        out = ChangeOutcome::Cancel;
+                    }
+                });
+            });
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("change_body").auto_shrink([false, false]).show(ui, |ui| {
+                    dialog::note(ui, lang.tr("Points, karma and items already spent stay; attributes are cut to the new maximums. Undo takes the change back."));
+                    ui.add_space(4.0);
+                    self.picker.ui(ui, engine, settings, lang);
+                });
             });
         });
         if !open {
@@ -279,4 +269,182 @@ impl ChangeDialog {
         }
         out
     }
+}
+
+/// The rows of the priority grid, in the order people read them:
+/// (`chargen::CATEGORIES` index, label).
+const GRID_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attributes"), (1, "Magic or Resonance"), (3, "Skills"), (4, "Resources")];
+
+/// What a letter gives a category, for a grid cell: (the line shown,
+/// the whole on hover).
+fn cell_text(engine: &Engine, settings: &CharacterSettings, lang: &Language, cat: &str, letter: char) -> (String, String) {
+    match cat {
+        "Heritage" => {
+            // The core five first (the data lists A.I.s and others among
+            // them).
+            let mut h = chargen::heritage_options(&engine.store, settings, letter);
+            const CORE: [&str; 5] = ["Human", "Elf", "Dwarf", "Ork", "Troll"];
+            h.sort_by_key(|o| CORE.iter().position(|c| *c == o.metatype).unwrap_or(CORE.len()));
+            let all: Vec<String> = h.iter().map(|o| format!("{} {}", o.metatype, o.special)).collect();
+            let line = match h.len() {
+                0 => String::new(),
+                1..=3 => all.join(", "),
+                n => format!("{}  {}", all[..2].join(", "), lang.tr_fmt("+{0} more", &[&(n - 2)])),
+            };
+            (line, format!("{}\n{}", lang.tr("Metatypes, with their special attribute points:"), all.join("\n")))
+        }
+        "Talent" => {
+            let t = chargen::talent_options(&engine.store, settings, letter);
+            let names: Vec<String> = t.iter().map(|o| lang.tr(&o.value)).collect();
+            let full: Vec<String> = t.iter().map(|o| o.display.clone()).collect();
+            (names.join(", "), full.join("\n"))
+        }
+        _ => {
+            let d = describe(engine, settings, lang, cat, letter);
+            (d.clone(), d)
+        }
+    }
+}
+
+/// The priorities as a 5 × 5 grid: a row per category (Metatype,
+/// Attributes, Magic or Resonance, Skills, Resources), a column per
+/// letter, each cell what that letter gives under the preset. A click (or
+/// the arrows and Enter) gives a row its letter; where each letter is
+/// used once, the row that had it takes the old one, and its mark slides
+/// over to show the swap. Sum-to-Ten lets letters repeat and shows the
+/// running sum against the preset's total. Returns true when the
+/// priorities changed.
+#[allow(clippy::too_many_arguments)]
+pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &mut [char; 5], engine: &Engine, settings: &CharacterSettings, lang: &Language, editable: bool) -> bool {
+    use crate::workspace::{icons, widgets};
+    use egui::{RichText, Sense};
+    let ws = crate::theme::ws(ui);
+    let id = ui.id().with(("priority_grid", id));
+    let sum_to_ten = settings.build_method() == "SumtoTen";
+    let array: Vec<char> = settings.text("priorityarray", "ABCDE").chars().collect();
+    let mut changed = false;
+    // Head: the letters, and for Sum-to-Ten the sum so far.
+    let label_w = 150.0;
+    let gap = 4.0;
+    let cell_w = ((ui.available_width() - label_w - gap * 5.0) / 5.0).clamp(96.0, 230.0);
+    let row_h = 42.0;
+    ui.horizontal(|ui| {
+        ui.add_space(label_w + gap);
+        for (k, l) in LETTERS.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(cell_w, 18.0), Sense::hover());
+            let note = if sum_to_ten { format!("{l}  ·  {}", Priorities::sum_to_ten_value(*l)) } else { l.to_string() };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, note, widgets::bold(12.5), if k == 0 { ws.accent } else { ws.text });
+            if k < 4 {
+                ui.add_space(gap - ui.spacing().item_spacing.x);
+            }
+        }
+    });
+    // Keyboard: Tab reaches the cells; the arrows move
+    // it to the next cell, Enter or Space gives the row that letter.
+    let cell_id = |row: usize, col: usize| id.with(("cell", row, col));
+    let mut assign: Option<(usize, char)> = None;
+    let mut focus_to: Option<(usize, usize)> = None;
+    for (row, (cat_i, label)) in GRID_ROWS.iter().enumerate() {
+        let cat = CATEGORIES[*cat_i];
+        let current = priorities[*cat_i];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let (lr, _) = ui.allocate_exact_size(egui::vec2(label_w, row_h), Sense::hover());
+            ui.painter().text(egui::pos2(lr.left(), lr.center().y), egui::Align2::LEFT_CENTER, lang.tr(label), egui::FontId::proportional(13.0), ws.text);
+            let mut first_cell = egui::Rect::NOTHING;
+            for (col, l) in LETTERS.iter().enumerate() {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(cell_w, row_h), Sense::hover());
+                let resp = ui.interact(rect, cell_id(row, col), if editable { Sense::click() } else { Sense::hover() });
+                let focused = resp.has_focus();
+                if focused {
+                    ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: false }));
+                    ui.input(|i| {
+                        let (mut r, mut c) = (row, col);
+                        if i.key_pressed(egui::Key::ArrowDown) {
+                            r = (r + 1).min(4);
+                        }
+                        if i.key_pressed(egui::Key::ArrowUp) {
+                            r = r.saturating_sub(1);
+                        }
+                        if i.key_pressed(egui::Key::ArrowRight) {
+                            c = (c + 1).min(4);
+                        }
+                        if i.key_pressed(egui::Key::ArrowLeft) {
+                            c = c.saturating_sub(1);
+                        }
+                        if (r, c) != (row, col) {
+                            focus_to = Some((r, c));
+                        }
+                    });
+                }
+                if col == 0 {
+                    first_cell = rect;
+                }
+                let (line, full) = cell_text(engine, settings, lang, cat, *l);
+                let on = current == *l;
+                let hovered = resp.hovered() && editable;
+                ui.painter().rect(rect, egui::CornerRadius::same(6), if hovered && !on { ws.hover } else { ws.raised }, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
+                // (The chosen cell's fill is drawn after the row, where its
+                // mark slides to.)
+                let text_rect = rect.shrink2(egui::vec2(8.0, 5.0)).with_max_x(rect.right() - 20.0);
+                let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), if on { ws.text } else { ws.muted }, text_rect.width());
+                ui.painter().with_clip_rect(text_rect).galley(text_rect.left_top(), galley, ws.text);
+                if focused {
+                    ui.painter().rect_stroke(rect.expand(1.0), egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, ws.primary), egui::StrokeKind::Outside);
+                }
+                let resp = resp.on_hover_text(format!("{} {l}: {}", lang.tr(label), full));
+                // (A focused cell is clicked by Enter and Space too. A
+                // mouse click leaves the keys alone: Ctrl+Z undoes it.)
+                if resp.clicked() {
+                    assign = Some((*cat_i, *l));
+                }
+            }
+            // The mark of the row's letter: it slides to a new column.
+            let target = LETTERS.iter().position(|x| *x == current).unwrap_or(0) as f32;
+            let x = ui.ctx().animate_value_with_time(id.with(("mark", row)), target, 0.22);
+            let mark = egui::Rect::from_min_size(egui::pos2(first_cell.left() + x * (cell_w + gap), first_cell.top()), first_cell.size());
+            ui.painter().rect(mark, egui::CornerRadius::same(6), ws.selection.gamma_multiply(0.55), egui::Stroke::new(1.5_f32, ws.primary), egui::StrokeKind::Inside);
+            if (x - target).abs() < 0.01 {
+                // At rest: the cell's text again over the mark.
+                let (line, _) = cell_text(engine, settings, lang, cat, current);
+                // (Room on the right for the check.)
+                let text_rect = mark.shrink2(egui::vec2(8.0, 5.0)).with_max_x(mark.right() - 20.0);
+                let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), ws.text, text_rect.width());
+                ui.painter().with_clip_rect(text_rect).galley(text_rect.left_top(), galley, ws.text);
+                ui.painter().text(mark.right_top() + egui::vec2(-8.0, 6.0), egui::Align2::RIGHT_TOP, icons::CHECK, egui::FontId::proportional(11.0), ws.accent);
+            } else {
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+    if let Some((r, c)) = focus_to {
+        ui.memory_mut(|m| m.request_focus(cell_id(r, c)));
+    }
+    if let Some((cat_i, l)) = assign.filter(|_| editable) {
+        let old = priorities[cat_i];
+        if old != l {
+            if !sum_to_ten {
+                // Each letter as often as the preset's array has it: the
+                // row that holds one too many takes the old letter.
+                let want = array.iter().filter(|x| **x == l).count();
+                let have = priorities.iter().filter(|x| **x == l).count();
+                if have >= want.max(1) {
+                    if let Some(j) = (0..5).find(|j| *j != cat_i && priorities[*j] == l) {
+                        priorities[j] = old;
+                    }
+                }
+            }
+            priorities[cat_i] = l;
+            changed = true;
+        }
+    }
+    // Sum-to-Ten: the sum against the preset's total.
+    if sum_to_ten {
+        let p = Priorities(*priorities);
+        let want = settings.int("sumtoten", 10);
+        let color = if p.sum() == want { ws.stun } else { ws.warning };
+        ui.add_space(4.0);
+        ui.label(RichText::new(lang.tr_fmt("Priority values add up to {0} of {1}", &[&p.sum(), &want])).size(12.0).color(color));
+    }
+    changed
 }

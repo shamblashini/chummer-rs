@@ -149,7 +149,7 @@ impl CharacterView {
                 changed |= self.life_module_picker(ui, engine, lang, status);
             });
         }
-        changed |= self.ws_priorities(ui, lang, status);
+        changed |= self.ws_priorities(ui, engine, lang, status);
         changed |= self.ws_attribute_table(ui, engine, lang);
         ui.add_space(4.0);
         self.ws_derived(ui, lang);
@@ -234,128 +234,66 @@ impl CharacterView {
         changed
     }
 
-    /// Priority builds in creation: the five letters as cards. Click one,
-    /// then another, to swap their letters (a `ChangeMetatype` command
-    /// with the same metatype and talent); when the swap does not work
-    /// (the metatype or talent is not offered at the new letter) the
-    /// Change Priority Selection dialog opens with the swap and the reason.
-    fn ws_priorities(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status) -> bool {
-        let Some(b) = &self.budget else { return false };
-        if !chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod")) {
+    /// Priority builds in creation: the priorities as the grid
+    /// (`metatype_ui::priority_grid`), where a click gives a category a
+    /// letter (the one that had it takes the old one); the metatype,
+    /// talent and talent skills stay. If that choice is refused (the
+    /// metatype or talent is not offered at its new letter), the Change
+    /// dialog opens with it and the reason. Sum-to-Ten keeps the letters
+    /// as a draft until they add up. (In career the priorities are
+    /// history: not shown.)
+    fn ws_priorities(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, status: &mut Status) -> bool {
+        if self.budget.is_none() || !chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod")) {
             return false;
         }
-        let ws = theme::ws(ui);
-        let talent = self.doc.field("prioritytalent");
-        // (field, category in `chargen::CATEGORIES`, label, value)
-        let rows: [(&str, &str, &str, String); 5] = [
-            ("priorityresources", "Resources", "Resources", format::nuyen(b.nuyen.0)),
-            ("priorityattributes", "Attributes", "Attributes", lang.tr_fmt("{0} points", &[&b.attribute_points.0])),
-            ("prioritymetatype", "Heritage", "Metatype", format!("{} · {}", self.doc.field("metatype"), lang.tr_fmt("{0} special", &[&b.special_points.0]))),
-            ("priorityskills", "Skills", "Skills", format!("{} / {}", b.skill_points.0, lang.tr_fmt("{0} groups", &[&b.skill_group_points.0]))),
-            ("priorityspecial", "Talent", "Magic or Resonance", if talent.is_empty() { lang.tr("Mundane") } else { lang.tr(&talent) }),
-        ];
-        // Older saves write "D,1" (letter, Sum-to-Ten value).
-        let mut rows: Vec<(String, &str, String, String)> = rows.into_iter().filter_map(|(key, cat, l, v)| self.doc.field(key).chars().next().filter(char::is_ascii_uppercase).map(|c| (c.to_string(), cat, lang.tr(l), v))).collect();
-        if rows.is_empty() {
+        let mut choice = chummer_core::chargen::rebuild::Choice::of(&self.doc);
+        let Some(p) = choice.priorities else { return false };
+        let Some(settings) = self.settings.clone() else { return false };
+        if self.doc.created {
             return false;
         }
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
-        let editable = !self.doc.created;
-        // The first card clicked, waiting for the second.
-        let pick_id = egui::Id::new(("ws_priority_swap", self.ws_id));
-        let mut picked: Option<&'static str> = ui.ctx().data(|d| d.get_temp::<&'static str>(pick_id));
-        let note = if !editable {
-            String::new()
-        } else if picked.is_some() {
-            lang.tr("click another to swap them (Esc: cancel)")
-        } else {
-            lang.tr("click two to swap them")
-        };
+        let editable = true;
+        let draft_id = egui::Id::new(("ws_priority_draft", self.ws_id));
+        let draft: Option<[char; 5]> = ui.ctx().data(|d| d.get_temp(draft_id));
+        let note = if draft.is_some() { lang.tr("the values do not add up yet: change another row") } else { lang.tr("click a cell to give that row its letter") };
         let mut open_dialog = false;
         widgets::heading(ui, &lang.tr("Priorities"), &note, 13.0, |ui| {
             if editable {
                 open_dialog = widgets::button(ui, Some(icons::PENCIL_SIMPLE), &crate::metatype_ui::change_label(lang, &self.doc.field("buildmethod")), Look::Ghost, 24.0).clicked();
             }
         });
-        let gap = 6.0;
-        let w = ((ui.available_width() - gap * (rows.len() - 1) as f32) / rows.len() as f32).max(110.0);
-        let mut clicked: Option<&'static str> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-            for (letter, cat, label, value) in &rows {
-                let cat: &'static str = chummer_core::chargen::CATEGORIES.iter().copied().find(|c| c == cat).unwrap_or("Heritage");
-                let selected = picked == Some(cat);
-                let stroke = if selected { egui::Stroke::new(1.5_f32, ws.primary) } else { egui::Stroke::new(1.0_f32, ws.divider) };
-                let resp = egui::Frame::new().fill(if selected { ws.selection } else { ws.raised }).stroke(stroke).corner_radius(5).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    ui.set_width((w - 18.0).max(0.0));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(letter).size(14.0).color(ws.accent));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.add(egui::Label::new(RichText::new(label).size(12.5).color(ws.text)).truncate().selectable(false));
-                            ui.add(egui::Label::new(RichText::new(value).size(11.5).color(ws.muted)).truncate().selectable(false));
-                        });
-                    });
-                });
-                if editable {
-                    let r = ui.interact(resp.response.rect, egui::Id::new(("ws_priority_card", cat)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let r = if selected { r } else { r.on_hover_text(lang.tr_fmt("Swap {0} with another priority", &[label])) };
-                    if r.clicked() {
-                        clicked = Some(cat);
-                    }
-                }
-            }
-        });
+        let mut letters = draft.unwrap_or(p.0);
         let mut changed = false;
-        if editable && picked.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            picked = None;
+        if draft.is_some() && widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Back to the character's priorities"), Look::Ghost, 24.0).clicked() {
+            ui.ctx().data_mut(|d| d.remove_temp::<[char; 5]>(draft_id));
+            return false;
         }
-        if let Some(c) = clicked {
-            match picked {
-                Some(p) if p == c => picked = None,
-                Some(p) => {
-                    picked = None;
-                    changed |= self.swap_priorities(p, c, status);
+        if crate::metatype_ui::priority_grid(ui, ("build", self.ws_id), &mut letters, engine, &settings, lang, editable) {
+            choice.priorities = Some(chummer_core::chargen::Priorities(letters));
+            // Sum-to-Ten: only a sum that adds up is a choice to apply;
+            // until then the letters are a draft.
+            let valid = choice.priorities.is_some_and(|p| p.validate(&settings).is_ok());
+            ui.ctx().data_mut(|d| if valid || letters == p.0 {
+                    d.remove_temp::<[char; 5]>(draft_id);
+                } else {
+                    d.insert_temp(draft_id, letters);
+                });
+            if valid && letters != p.0 {
+                match self.doc.apply(Command::ChangeMetatype { choice: choice.clone() }) {
+                    Ok(r) => {
+                        if r.changed {
+                            *status = Some((r.description, false));
+                        }
+                        changed = r.changed;
+                    }
+                    Err(e) => self.open_change_metatype(Some(choice), Some(e.reason)),
                 }
-                None => picked = Some(c),
             }
         }
-        ui.ctx().data_mut(|d| match picked {
-            Some(p) => d.insert_temp(pick_id, p),
-            None => {
-                d.remove_temp::<&'static str>(pick_id);
-            }
-        });
         if open_dialog {
             self.open_change_metatype(None, None);
         }
         changed
-    }
-
-    /// Swap the letters of two priority categories, keeping the metatype,
-    /// talent and talent skills. If that choice is refused (the metatype or
-    /// talent is not offered at its new letter), the dialog opens with the
-    /// swapped letters and the reason.
-    fn swap_priorities(&mut self, a: &str, b: &str, status: &mut Status) -> bool {
-        let mut choice = chummer_core::chargen::rebuild::Choice::of(&self.doc);
-        let Some(mut p) = choice.priorities else { return false };
-        let idx = |c: &str| chummer_core::chargen::CATEGORIES.iter().position(|x| *x == c);
-        let (Some(i), Some(j)) = (idx(a), idx(b)) else { return false };
-        p.0.swap(i, j);
-        choice.priorities = Some(p);
-        match self.doc.apply(Command::ChangeMetatype { choice: choice.clone() }) {
-            Ok(r) => {
-                if r.changed {
-                    *status = Some((r.description, false));
-                }
-                r.changed
-            }
-            Err(e) => {
-                self.open_change_metatype(Some(choice), Some(e.reason));
-                false
-            }
-        }
     }
 
     /// Open "Change Priority Selection" / "Change Metatype", starting

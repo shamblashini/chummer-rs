@@ -2640,8 +2640,8 @@ fn workspace_relationships_short_window() {
     h.frames(3);
 }
 
-/// Creation, priority build: click two priority cards to swap them
-/// and undo it; "Change Priority Selection…" opens the dialog, and a new
+/// Creation, priority build: a click in the priority grid gives a row a
+/// letter (the row that had it takes the old one), and undo takes it back; "Change Priority Selection…" opens the dialog, and a new
 /// metatype there is applied.
 #[test]
 fn priority_swap_and_change_metatype() {
@@ -2656,12 +2656,9 @@ fn priority_swap_and_change_metatype() {
         (d.field("priorityattributes").chars().next(), d.field("priorityskills").chars().next())
     };
     assert_eq!(letters(&h), (Some('B'), Some('C')));
-    // The cards' second lines: "20 points", "28 / 2 groups".
-    h.click_where("the Attributes card", |t| t.ends_with(" points") && t.chars().next().is_some_and(|c| c.is_ascii_digit()));
-    h.frames(2);
-    assert!(h.find_text("click another to swap them (Esc: cancel)").is_some(), "{:?}", h.on_screen());
-    h.click_where("the Skills card", |t| t.contains(" / ") && t.ends_with(" groups"));
-    h.frames(3);
+    // The grid: Attributes' C cell (Skills has C, and takes the B).
+    h.click_where("Attributes at C", |t| t == "16 attribute points");
+    h.frames(30);
     assert_eq!(letters(&h), (Some('C'), Some('B')), "{:?}", h.app.status);
     h.key(Key::Z, Modifiers::COMMAND);
     h.frames(2);

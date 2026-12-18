@@ -527,3 +527,71 @@ fn shots_rules_ignored() {
         assert!(h.find_where(|t| t.contains("Rules ignored")).is_none());
     }
 }
+
+/// The priority grid: in the new-character wizard (Standard, then
+/// Sum-to-Ten with its sum), and on a priority character's build page.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_priority_grid() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1400.0, 1000.0);
+        h.app.home = None;
+        let engine = h.app.engine.clone();
+        h.app.wizard = Some(crate::wizard::Wizard::with_preset(&engine, chummer_core::settings::STANDARD_ID, None, false));
+        h.frames(6);
+        h.shot(&format!("{tag}-priority-wizard"));
+        // A click: Resources at A (Attributes gives its A away, takes C).
+        h.click_where("450,000¥", |t| t == "450,000¥");
+        h.frames(6);
+        h.shot(&format!("{tag}-priority-wizard-moving"));
+        h.frames(30);
+        h.shot(&format!("{tag}-priority-wizard-swapped"));
+        let sum = engine.settings().presets.iter().find(|p| p.name() == "Sum-to-Ten").map(|p| p.key()).unwrap();
+        h.app.wizard = Some(crate::wizard::Wizard::with_preset(&engine, &sum, None, false));
+        h.frames(6);
+        h.shot(&format!("{tag}-priority-wizard-sum-to-ten"));
+        h.app.wizard = None;
+        let i = h.open(&fixture("Miko.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Common));
+        h.frames(6);
+        h.shot(&format!("{tag}-priority-build-page"));
+    }
+}
+
+/// The priority grid by keyboard: Tab reaches its first cell, the arrows
+/// move, Enter gives the row the letter.
+#[test]
+fn priority_grid_keyboard() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1400.0, 1000.0);
+    let engine = h.app.engine.clone();
+    h.app.wizard = Some(crate::wizard::Wizard::with_preset(&engine, chummer_core::settings::STANDARD_ID, None, false));
+    h.frames(4);
+    // Tab to the first cell (Metatype at A, the row above Attributes at A).
+    let cell = h.find_where(|t| t == "24 attribute points").expect("the cell");
+    let first = cell.center() - Vec2::new(0.0, 46.0);
+    let mut reached = false;
+    for _ in 0..40 {
+        h.key(Key::Tab, Modifiers::NONE);
+        h.frames(1);
+        let on = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id));
+        if on.is_some_and(|r| r.rect.contains(first) && r.rect.width() < 300.0) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the cell");
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.frames(1);
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(20);
+    // Attributes now B; Skills (which had B) took the A.
+    assert!(h.find_where(|t| t == "20 attribute points").is_some());
+    let p = h.app.wizard.as_ref().unwrap().priorities();
+    assert_eq!((p[2], p[3]), ('B', 'A'), "{p:?}");
+}

@@ -50,6 +50,12 @@ impl Wizard {
         Wizard { preset, only: (only && !key.is_empty()).then(|| key.to_owned()), scope, ..Wizard::new() }
     }
 
+    /// The letters chosen (Heritage, Talent, Attributes, Skills, Resources).
+    #[cfg(test)]
+    pub fn priorities(&self) -> [char; 5] {
+        self.picker.priorities
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, lang: &Language) -> WizardResult {
         let presets = offered(engine, self.scope.as_deref(), self.only.as_deref());
         if presets.is_empty() {
@@ -65,35 +71,10 @@ impl Wizard {
         let karma_build = crate::metatype_ui::karma_build(&settings);
         let mut result = WizardResult::Open;
         let mut open = true;
-        dialog::window(ctx, "new_character", &lang.tr("New Character"), &mut open, egui::vec2(760.0, 640.0), true, |ui| {
-            egui::Grid::new("wiz_top").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                dialog::label(ui, &lang.tr("Name"));
-                dialog::text_input(ui, &mut self.name, "", 260.0);
-                ui.end_row();
-                dialog::label(ui, &lang.tr("Rules"));
-                crate::combo::Combo::from_id_salt("wiz_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
-                    for (i, p) in presets.iter().enumerate() {
-                        crate::combo::selectable_value(ui, &mut self.preset, i, format!("{} ({})", crate::ruleset_ui::preset_label(p, lang), p.build_method()));
-                    }
-                });
-                ui.end_row();
-            });
-            dialog::note(ui, lang.tr_fmt(
-                "Build: {0} · {1} karma · availability {2}",
-                &[
-                    &if karma_build {
-                        if settings.build_method() == "LifeModule" { lang.tr("Life modules (karma)") } else { lang.tr("Point buy (karma)") }
-                    } else if sum_to_ten {
-                        format!("{} ({})", lang.tr("Sum-to-Ten"), settings.int("sumtoten", 10))
-                    } else {
-                        lang.tr("Priority")
-                    },
-                    &settings.int("buildpoints", 25),
-                    &settings.max_availability(),
-                ],
-            ));
-            dialog::rule(ui);
-            self.picker.ui(ui, engine, &settings, lang);
+        dialog::window(ctx, "new_character", &lang.tr("New Character"), &mut open, egui::vec2(900.0, 720.0), true, |ui| {
+            // The footer (guided creation, Create) stays in view; the
+            // choices scroll above it.
+            egui::TopBottomPanel::bottom("wiz_footer").frame(egui::Frame::NONE).show_separator_line(false).show_inside(ui, |ui| {
             dialog::rule(ui);
             if let Some(e) = &self.error {
                 dialog::warning(ui, e.clone());
@@ -122,6 +103,39 @@ impl Wizard {
                 if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                     result = WizardResult::Cancel;
                 }
+            });
+            });
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("wiz_body").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("wiz_top").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                dialog::label(ui, &lang.tr("Name"));
+                dialog::text_input(ui, &mut self.name, "", 260.0);
+                ui.end_row();
+                dialog::label(ui, &lang.tr("Rules"));
+                crate::combo::Combo::from_id_salt("wiz_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
+                    for (i, p) in presets.iter().enumerate() {
+                        crate::combo::selectable_value(ui, &mut self.preset, i, format!("{} ({})", crate::ruleset_ui::preset_label(p, lang), p.build_method()));
+                    }
+                });
+                ui.end_row();
+            });
+            dialog::note(ui, lang.tr_fmt(
+                "Build: {0} · {1} karma · availability {2}",
+                &[
+                    &if karma_build {
+                        if settings.build_method() == "LifeModule" { lang.tr("Life modules (karma)") } else { lang.tr("Point buy (karma)") }
+                    } else if sum_to_ten {
+                        format!("{} ({})", lang.tr("Sum-to-Ten"), settings.int("sumtoten", 10))
+                    } else {
+                        lang.tr("Priority")
+                    },
+                    &settings.int("buildpoints", 25),
+                    &settings.max_availability(),
+                ],
+            ));
+            dialog::rule(ui);
+            self.picker.ui(ui, engine, &settings, lang);
+            });
             });
         });
         if !open {
