@@ -66,7 +66,27 @@ impl ChoicePicker {
         let karma_build = karma_build(settings);
         if !karma_build {
             dialog::heading(ui, &lang.tr("Priorities"));
-            priority_grid(ui, "wizard", &mut self.priorities, engine, settings, lang, true);
+            // Beside the grid, when there is room: the priorities as a
+            // pentagon (a decoration that shows the balance; it eases
+            // when rows swap).
+            if ui.available_width() >= 820.0 {
+                let size = 170.0;
+                let w = ui.available_width() - size - 16.0;
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_max_width(w);
+                        priority_grid(ui, "wizard", &mut self.priorities, engine, settings, lang, true);
+                    });
+                    ui.vertical(|ui| {
+                        ui.add_space(24.0);
+                        let names = [(0, "Metatype"), (2, "Attributes"), (1, "Magic"), (3, "Skills"), (4, "Resources")];
+                        let rows: Vec<(String, char)> = names.iter().map(|(i, l)| (lang.tr(l), self.priorities[*i])).collect();
+                        let _ = crate::workspace::radar::show(ui, "wizard_priorities", &crate::workspace::radar::priority_axes(&rows), size, true);
+                    });
+                });
+            } else {
+                priority_grid(ui, "wizard", &mut self.priorities, engine, settings, lang, true);
+            }
         }
         let prios = Priorities(self.priorities);
         if !karma_build {

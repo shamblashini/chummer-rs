@@ -43,6 +43,8 @@ pub struct Axis {
     pub next: String,
     /// The long name, for the hover.
     pub long: String,
+    /// Shown instead of the number by the axis name (a priority letter).
+    pub text: Option<String>,
 }
 
 /// The axes of a character from its sheet (`before`: an earlier sheet,
@@ -60,7 +62,7 @@ pub fn axes(ch: &Character, sheet: &Sheet, before: Option<&Sheet>) -> Vec<Axis> 
             let was = before.and_then(|s| s.attr_values(n));
             let b = was.map(|b| (b.value, b.total)).filter(|b| *b != (v.value, v.total));
             let before_max = was.map(|b| b.total_max).filter(|m| *m != v.total_max && *m > 0);
-            Some(Axis { name: n.to_owned(), natural: v.value, augmented: v.total, min: v.total_min, max: v.total_max, aug_max: v.total_aug_max.max(v.total_max), before: b, before_max, drag: None, next: String::new(), long: n.to_owned() })
+            Some(Axis { name: n.to_owned(), natural: v.value, augmented: v.total, min: v.total_min, max: v.total_max, aug_max: v.total_aug_max.max(v.total_max), before: b, before_max, drag: None, next: String::new(), long: n.to_owned(), text: None })
         })
         .collect()
 }
@@ -75,7 +77,18 @@ pub fn saved_axes(saved: &[(String, i32, i32)]) -> Vec<Axis> {
         .filter_map(|n| find(n))
         .chain(["MAG", "RES", "DEP"].iter().filter_map(|n| find(n)).filter(|(_, v, _)| *v > 0))
         .filter(|(_, _, max)| *max > 0)
-        .map(|(name, v, max)| Axis { name: name.clone(), natural: *v, augmented: *v, min: 1, max: *max, aug_max: *max, before: None, before_max: None, drag: None, next: String::new(), long: name.clone() })
+        .map(|(name, v, max)| Axis { name: name.clone(), natural: *v, augmented: *v, min: 1, max: *max, aug_max: *max, before: None, before_max: None, drag: None, next: String::new(), long: name.clone(), text: None })
+        .collect()
+}
+
+/// The priorities as a pentagon: a letter's weight (A 5 … E 1) per
+/// category, read only, labelled with the letters.
+pub fn priority_axes(rows: &[(String, char)]) -> Vec<Axis> {
+    rows.iter()
+        .map(|(label, l)| {
+            let v = 5 - (*l as i32 - 'A' as i32).clamp(0, 4);
+            Axis { name: label.clone(), natural: v, augmented: v, min: 1, max: 5, aug_max: 5, before: None, before_max: None, drag: None, next: String::new(), long: label.clone(), text: Some(l.to_string()) }
+        })
         .collect()
 }
 
@@ -223,7 +236,11 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, axes: &[Axis], size: f32, lab
         if labels {
             let lp = c + dir(i) * (radius + 18.0);
             let color = if active { ws.text } else { ws.muted };
-            let value = if ax.augmented != ax.natural { format!("{} ({})", ax.natural, ax.augmented) } else { ax.natural.to_string() };
+            let value = match &ax.text {
+                Some(t) => t.clone(),
+                None if ax.augmented != ax.natural => format!("{} ({})", ax.natural, ax.augmented),
+                None => ax.natural.to_string(),
+            };
             painter.text(lp - Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, &ax.name, egui::FontId::proportional(10.5), color);
             painter.text(lp + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, value, egui::FontId::monospace(11.0), if ax.augmented > ax.natural { ws.accent } else { ws.text });
         }
