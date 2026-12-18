@@ -198,10 +198,17 @@ impl WsItemEditor {
             ui.spacing_mut().item_spacing.x = 4.0;
             widgets::tag(ui, label, ws.muted, ws.divider);
             // In the reader's language, as the tables show it.
+            // Only when it says more than the kind ("Armor · Armor").
             let cat = e.get("category");
-            if !cat.is_empty() {
+            let same = |a: &str, b: &str| {
+                let n = |s: &str| s.trim().to_lowercase().trim_end_matches('s').to_owned();
+                n(a) == n(b)
+            };
+            if !cat.is_empty() && !same(&cat, &e.name) && !same(&cat, label) {
                 let shown = items::kind(tag).map_or_else(|| cat.clone(), |k| lang.data_name(k.file, "", &cat));
-                widgets::tag(ui, &shown, ws.muted, ws.divider);
+                if !same(&shown, label) {
+                    widgets::tag(ui, &shown, ws.muted, ws.divider);
+                }
             }
             if tag.ends_with("ware") && !e.get("grade").is_empty() {
                 widgets::tag(ui, &e.get("grade"), ws.accent, ws.primary);

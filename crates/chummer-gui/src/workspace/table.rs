@@ -1117,7 +1117,15 @@ impl<'a> Table<'a> {
                                         if c.key == "actions" {
                                             self.actions_cell(ui, &ws, inner, l, v, hovered || selected, selected, just, lang, &mut events);
                                         } else if v.kind == Kind::Group {
-                                            if c.sum {
+                                            // A group's own value (a vehicle's Rigger 5
+                                            // category room), else a column's subtotal.
+                                            if let Some(cell) = cell.filter(|x| !c.sum && !x.text.is_empty()) {
+                                                let col = match cell.tone {
+                                                    Tone::Error => ws.error,
+                                                    _ => ws.muted,
+                                                };
+                                                paint_text(ui, inner, c.align, &cell.text, c.mono, col, false);
+                                            } else if c.sum {
                                                 if let Some(s) = subtotal(l.node, ci) {
                                                     // Marked as a sum (Σ) and named on hover: a bare
                                                     // number on a group row reads as the group's price.

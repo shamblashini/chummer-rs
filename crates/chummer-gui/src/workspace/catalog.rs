@@ -911,7 +911,16 @@ impl CharacterView {
                     _ => true,
                 };
                 let owned = owned_line(owned.get(&r.id().to_lowercase()).or_else(|| owned.get(&r.name().to_lowercase())), lang);
-                let sub = if several { [kind_label.clone(), shown_category].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { shown_category };
+                // The kind and its category, the category only when it says
+                // more ("Armor", not "Armor · Armor").
+                let same = shown_category.trim().to_lowercase().trim_end_matches('s') == kind_label.trim().to_lowercase().trim_end_matches('s');
+                let sub = if several && same {
+                    kind_label.clone()
+                } else if several {
+                    [kind_label.clone(), shown_category].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+                } else {
+                    shown_category
+                };
                 // Slots at the rating shown, not their formula.
                 let extra = cols
                     .iter()

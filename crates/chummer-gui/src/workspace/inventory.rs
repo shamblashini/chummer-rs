@@ -243,6 +243,19 @@ impl Ctx<'_> {
                         ..Default::default()
                     },
                 );
+                // A Rigger 5 mod category of a vehicle: its used/total in
+                // the Mod slots column.
+                if let (Some(cat), Some(ci)) = (n.key.rsplit_once("/modcat/").map(|(_, c)| c), self.cols.iter().position(|c| c.key == "cap")) {
+                    let vehicle = n.children.iter().find_map(|c| match c.value {
+                        Entry::Item { el, .. } => edit::parent(&self.v.doc, &el.get("guid")).filter(|p| p.name == "vehicle"),
+                        _ => None,
+                    });
+                    if let Some(chummer_core::items::vehicle::Room::Categories(cats)) = vehicle.map(|v| chummer_core::items::vehicle::room(v, &self.v.doc.vehicle_rules())) {
+                        if let Some(c) = cats.iter().find(|c| c.category.eq_ignore_ascii_case(cat)) {
+                            row.value.cells[ci - 1] = Cell::num(format!("{}/{}", c.used, c.total), Some(f64::from(c.total - c.used))).tone(if c.used > c.total { Tone::Error } else { Tone::Normal });
+                        }
+                    }
+                }
                 row.children = n.children.iter().map(|c| self.node(c)).collect();
                 if row.children.is_empty() && is_loc {
                     row.children.push(Node::new(
