@@ -17,6 +17,7 @@ use chummer_core::campaign::damage::Attack;
 use chummer_core::campaign::{MemberId, MemberKind};
 use chummer_core::command::Command;
 use chummer_core::engine::Engine;
+use chummer_core::settings::CharacterSettings;
 use chummer_core::lang::Language;
 use chummer_core::play::{matrix, vehicle};
 use eframe::egui::{self, RichText};
@@ -661,17 +662,16 @@ impl GmScreen {
         }
         if ui.button(lang.tr("New character…")).on_hover_text(lang.tr("Make a character for the campaign, with its settings file for new characters")).clicked() {
             ui.close();
-            self.wizard = Some(crate::wizard::Wizard::with_preset(engine, &self.campaign.default_settings));
+            self.wizard = Some(crate::wizard::Wizard::with_preset(engine, &self.campaign.default_settings, self.rules_scope()));
         }
         if ui.button(lang.tr("New Critter…")).clicked() {
             ui.close();
-            self.critter = Some(crate::gm_ui::CritterWizard::with_preset(engine, &self.campaign.default_settings));
+            self.critter = Some(crate::gm_ui::CritterWizard::with_preset(engine, &self.campaign.default_settings, self.rules_scope()));
         }
         if ui.button(lang.tr("NPC from PACKS Kit…")).clicked() {
             ui.close();
             self.kit = Some(crate::campaign_ui::KitForm::new(engine));
         }
-        controls::submenu(ui, lang.tr("Settings file for new characters"), 16, |ui| self.default_settings_menu(ui, engine, lang));
         let open: Vec<usize> = (0..views.len()).filter(|&i| views[i].campaign_member.is_none()).collect();
         if !open.is_empty() {
             ui.separator();
@@ -695,42 +695,79 @@ impl GmScreen {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(widgets::text(lang.tr("Campaign rules"), widgets::Role::Title, ws.text));
             ui.label(widgets::text(lang.tr("The settings (sourcebooks, house rules) the campaign's characters are made with. Online, they reach the players with the campaign."), widgets::Role::Caption, ws.muted));
+            let scope = self.rules_scope();
             let current = if self.campaign.default_settings.is_empty() {
                 lang.tr("None (the wizard's first)")
             } else {
-                chummer_core::chargen::creation_presets(env.engine).into_iter().find(|p| p.key() == self.campaign.default_settings).map_or_else(|| self.campaign.default_settings.clone(), |p| crate::ruleset_ui::preset_label(&p, lang))
+                let lib = env.engine.settings();
+                let found = match &scope {
+                    Some(s) => lib.find_in(&self.campaign.default_settings, Some(s)),
+                    None => lib.find(&self.campaign.default_settings),
+                };
+                found.map_or_else(|| self.campaign.default_settings.clone(), CharacterSettings::name)
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let engine = env.engine.clone();
-                crate::combo::Combo::from_id_salt("gm_campaign_rules").selected_text(current).width(340.0).show_ui(ui, |ui| self.default_settings_menu(ui, &engine, lang)).response.on_hover_text(lang.tr("Choose the campaign's settings"));
+                crate::combo::Combo::from_id_salt("gm_campaign_rules").selected_text(current).width(340.0).show_ui(ui, |ui| self.default_settings_menu(ui, &engine, scope.as_deref(), lang)).response.on_hover_text(lang.tr("Choose the campaign's settings"));
             });
             ui.add_enabled_ui(!self.campaign.default_settings.is_empty(), |ui| {
                 let mut req = self.campaign.settings_required;
                 if widgets::check(ui, &mut req, &lang.tr("Required for every character")).on_hover_text(lang.tr("Every character in the campaign uses these settings: characters players bring are switched to them, and they cannot switch away.")).changed() {
-                    self.campaign.settings_required = req;
-                    self.dirty = true;
+                    let preset = self.campaign.default_settings.clone();
+                    self.set_rules(env.engine, preset, req);
                 }
             });
+            if scope.is_some() {
+                ui.label(widgets::text(lang.tr("The campaign keeps its own copy of its settings. Edit them in Character Settings, under this campaign: every player gets your changes at once."), widgets::Role::Caption, ws.muted));
+            }
         });
     }
 
     /// The campaign's settings preset for new characters (the wizards
     /// start on it; online, it reaches the players with their characters).
-    fn default_settings_menu(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language) {
-        let mut pick = |ui: &mut egui::Ui, key: String, label: String| {
-            let on = self.campaign.default_settings == key;
+    /// Online: the campaign's own rulesets, then the GM's presets (picking
+    /// one gives the campaign a copy), then the built-ins.
+    fn default_settings_menu(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, scope: Option<&str>, lang: &Language) {
+        let ws = theme::ws(ui);
+        let mut chosen = None;
+        let mut pick = |ui: &mut egui::Ui, key: String, label: String, on: bool| {
             if crate::combo::selectable_label(ui, on, label).clicked() {
                 ui.close();
                 if !on {
-                    self.campaign.default_settings = key;
-                    self.dirty = true;
+                    chosen = Some(key);
                 }
             }
         };
-        pick(ui, String::new(), lang.tr("None (the wizard's first)"));
-        for p in chummer_core::chargen::creation_presets(engine) {
-            pick(ui, p.key(), crate::ruleset_ui::preset_label(&p, lang));
+        let current = self.campaign.default_settings.clone();
+        pick(ui, String::new(), lang.tr("None (the wizard's first)"), current.is_empty());
+        let lib = engine.settings();
+        let creation = |p: &&CharacterSettings| matches!(p.build_method().as_str(), "Priority" | "SumtoTen" | "Karma" | "LifeModule");
+        let campaign: Vec<&CharacterSettings> = scope.map(|s| lib.campaign_presets(s).filter(creation).collect()).unwrap_or_default();
+        let group = |ui: &mut egui::Ui, title: String| {
+            ui.add_space(4.0);
+            ui.label(widgets::text(title, widgets::Role::Caption, ws.muted));
+        };
+        if scope.is_some() {
+            group(ui, lang.tr("This campaign's"));
+            for p in &campaign {
+                pick(ui, p.key(), p.name(), p.key() == current);
+            }
+        }
+        let yours: Vec<&CharacterSettings> = lib.presets.iter().filter(|p| p.is_user()).filter(creation).filter(|p| !campaign.iter().any(|c| c.key() == p.key())).collect();
+        if !yours.is_empty() {
+            group(ui, if scope.is_some() { lang.tr("Yours (the campaign gets a copy)") } else { lang.tr("Yours") });
+            for p in yours {
+                pick(ui, p.key(), p.name(), scope.is_none() && p.key() == current);
+            }
+        }
+        group(ui, lang.tr("Built-in"));
+        for p in lib.presets.iter().filter(|p| p.is_builtin()).filter(creation) {
+            pick(ui, p.key(), p.name(), p.key() == current);
+        }
+        if let Some(key) = chosen {
+            let required = self.campaign.settings_required;
+            self.set_rules(engine, key, required);
         }
     }
 

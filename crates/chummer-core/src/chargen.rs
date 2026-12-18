@@ -326,8 +326,16 @@ pub fn karma_metatypes(store: &DataStore) -> Vec<HeritageOption> {
 /// Build a new creation-mode character (`Character.Create` +
 /// `SelectMetatypePriority.MetatypeSelected` or `SelectMetatypeKarma`).
 pub fn create(engine: &Engine, spec: &NewCharacter) -> Result<Character, String> {
+    create_in(engine, spec, None)
+}
+
+/// [`create`] for campaign `scope`: `spec.settings_id` may name one of
+/// the campaign's rulesets ([`crate::settings::SettingsLibrary::find_in`]),
+/// and the character resolves its preset there.
+pub fn create_in(engine: &Engine, spec: &NewCharacter, scope: Option<&str>) -> Result<Character, String> {
     let store = &engine.store;
-    let settings = engine.settings().resolve(&spec.settings_id).ok_or("unknown settings preset")?.clone();
+    let lib = engine.settings();
+    let settings = lib.find_in(&spec.settings_id, scope).or_else(|| lib.fallback()).ok_or("unknown settings preset")?.clone();
     let karma_build = !crate::character::uses_priority_tables(&settings.build_method());
     if !karma_build {
         spec.priorities.validate(&settings)?;
@@ -556,6 +564,7 @@ pub fn create(engine: &Engine, spec: &NewCharacter) -> Result<Character, String>
         });
     }
     ch.dirty = true;
+    ch.settings_scope = scope.map(str::to_owned);
     Ok(ch)
 }
 

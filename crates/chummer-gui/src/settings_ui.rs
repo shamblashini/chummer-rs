@@ -115,6 +115,15 @@ pub struct SettingsEditor {
     pub(crate) current: Option<String>,
     /// Working copy of the shown user preset.
     draft: Option<Element>,
+    /// For a campaign's ruleset: its hash when the draft began (the
+    /// version the edit starts from, which the server checks).
+    draft_base: Option<[u8; 32]>,
+    /// The engine scopes of the campaigns this app is the GM of: their
+    /// rulesets can be edited here (set each frame by the app).
+    pub(crate) gm_scopes: Vec<String>,
+    /// Campaign rulesets saved here, for the app to send: (scope, key,
+    /// XML, the version the edit started from).
+    pub(crate) outbox: Vec<(String, String, String, Option<[u8; 32]>)>,
     /// The draft differs from the saved preset.
     pub(crate) dirty: bool,
     pub(crate) page: Page,
@@ -147,6 +156,9 @@ impl SettingsEditor {
         SettingsEditor {
             current: None,
             draft: None,
+            draft_base: None,
+            gm_scopes: Vec::new(),
+            outbox: Vec::new(),
             dirty: false,
             page: Page::General,
             dup_name: None,
@@ -263,16 +275,24 @@ impl SettingsEditor {
         }
     }
 
+    /// Whether `p` can be changed here: a preset of the user's own, or a
+    /// ruleset of a campaign this app is the GM of.
+    fn editable(&self, p: &CharacterSettings) -> bool {
+        p.is_user() || p.campaign.as_ref().is_some_and(|c| self.gm_scopes.contains(&c.scope))
+    }
+
     /// Show the preset `key`, dropping the old draft.
     fn show(&mut self, key: Option<String>) {
         self.current = key;
         self.draft = None;
+        self.draft_base = None;
         self.dirty = false;
         self.dup_name = None;
     }
 
     fn revert(&mut self) {
         self.draft = None;
+        self.draft_base = None;
         self.dirty = false;
     }
 
@@ -300,6 +320,27 @@ impl SettingsEditor {
     fn save(&mut self, engine: &Engine) -> bool {
         let lib = engine.settings();
         let Some(preset) = self.current.as_deref().and_then(|k| by_key(&lib, k)) else { return false };
+        // A campaign's ruleset (its GM): to the server, and in use here at
+        // once (the server's answer puts its copy back if it refuses).
+        if let (Some(c), Some(d)) = (preset.campaign.clone(), self.draft.clone()) {
+            if !self.gm_scopes.contains(&c.scope) {
+                return false;
+            }
+            let edited = CharacterSettings { raw: d.clone(), file: None, campaign: None };
+            let hash = edited.content_hash();
+            let presets: Vec<CharacterSettings> = lib
+                .campaign_presets(&c.scope)
+                .map(|p| match &p.campaign {
+                    Some(pc) if pc.key == c.key => CharacterSettings { raw: d.clone(), file: None, campaign: Some(std::sync::Arc::new(settings::CampaignSource { hash, ..(**pc).clone() })) },
+                    _ => p.clone(),
+                })
+                .collect();
+            self.outbox.push((c.scope.clone(), c.key.clone(), d.to_xml_string(), self.draft_base.or(Some(c.hash))));
+            engine.set_campaign_presets(&c.scope, presets);
+            self.message = Some((format!("Saved {}: every player of {} gets it now", d.get("name"), c.campaign), false));
+            self.revert();
+            return false;
+        }
         let (Some(path), Some(d)) = (preset.file.clone(), self.draft.clone()) else { return false };
         match std::fs::write(&path, settings::export_string(&d)) {
             Ok(()) => {
@@ -353,9 +394,10 @@ impl SettingsEditor {
             }
         };
         let preset = by_key(&lib, &key).expect("shown preset").clone();
-        let editable = preset.is_user();
+        let editable = self.editable(&preset);
         if editable && self.draft.is_none() {
             self.draft = Some(preset.raw.clone());
+            self.draft_base = preset.campaign.as_ref().map(|c| c.hash);
             self.dirty = false;
         }
 
@@ -408,7 +450,8 @@ impl SettingsEditor {
         }
         let mut groups: Vec<(String, Vec<&CharacterSettings>, Option<String>)> = vec![(lang.tr("Your presets"), lib.presets.iter().filter(|p| p.is_user()).collect(), Some(lang.tr("None yet: duplicate a preset to make your own.")))];
         for (scope, name) in &campaigns {
-            groups.push((lang.tr_fmt("From campaign {0} (read-only)", &[name]), lib.campaign_presets(scope).collect(), None));
+            let title = if self.gm_scopes.contains(scope) { lang.tr_fmt("Campaign {0} (yours as GM)", &[name]) } else { lang.tr_fmt("From campaign {0} (read-only)", &[name]) };
+            groups.push((title, lib.campaign_presets(scope).collect(), None));
         }
         groups.push((lang.tr("Built-in (read-only)"), lib.presets.iter().filter(|p| p.is_builtin()).collect(), None));
         egui::ScrollArea::vertical().id_salt("settings_preset_list").auto_shrink([false, false]).show(ui, |ui| {
@@ -423,6 +466,7 @@ impl SettingsEditor {
                     }
                     let r = crate::workspace::dialog::list_row(ui, selected, &name, &build_method_label(&p.build_method(), lang), false);
                     let hover = match (&p.campaign, &p.file) {
+                        (Some(c), _) if self.gm_scopes.contains(&c.scope) => lang.tr_fmt("The rules of {0}: its characters use them. Your saved changes reach every player at once.", &[&c.campaign]),
                         (Some(c), _) => lang.tr_fmt("Shared by the GM of {0}. Read-only: duplicate it to make your own.", &[&c.campaign]),
                         (None, Some(f)) => f.display().to_string(),
                         (None, None) => lang.tr("Built-in preset"),
@@ -452,7 +496,9 @@ impl SettingsEditor {
             if let Some(f) = &preset.file {
                 r.on_hover_text(f.display().to_string());
             }
-            if editable {
+            if let Some(c) = preset.campaign.as_ref().filter(|_| editable) {
+                ui.label(RichText::new(lang.tr_fmt("the rules of campaign {0}", &[&c.campaign])).color(muted)).on_hover_text(lang.tr("You are this campaign's GM. Saving sends your changes to the campaign: its characters use them, and every player gets them at once."));
+            } else if editable {
                 ui.label(RichText::new(lang.tr("your preset")).color(muted));
             } else {
                 let (what, why) = match &preset.campaign {
@@ -512,10 +558,11 @@ impl SettingsEditor {
                 self.dup_name = Some(name);
             }
         }
-        let editable = preset.is_user();
+        let editable = self.editable(preset);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let save = ui.add_enabled_ui(editable && self.dirty, |ui| crate::workspace::dialog::button(ui, &lang.tr("Save house rules"), true)).inner;
+            let label = if preset.campaign.is_some() { lang.tr("Save for the campaign") } else { lang.tr("Save house rules") };
+            let save = ui.add_enabled_ui(editable && self.dirty, |ui| crate::workspace::dialog::button(ui, &label, true)).inner;
             let save = if editable {
                 save.on_disabled_hover_text(lang.tr("No changes to save"))
             } else if preset.campaign.is_some() {

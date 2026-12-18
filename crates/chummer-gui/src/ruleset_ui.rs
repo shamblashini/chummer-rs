@@ -190,6 +190,18 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
     picked
 }
 
+/// Campaigns (engine scopes) whose characters must use one preset, and
+/// its key: the app sets them each frame.
+pub fn set_required_rules(ctx: &egui::Context, rules: Vec<(String, String)>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("required_campaign_rules"), std::sync::Arc::new(rules)));
+}
+
+/// The preset campaign `scope` requires, if it does.
+fn required_rules(ctx: &egui::Context, scope: &str) -> Option<String> {
+    let rules: Option<std::sync::Arc<Vec<(String, String)>>> = ctx.data(|d| d.get_temp(egui::Id::new("required_campaign_rules")));
+    rules?.iter().find(|(s, _)| s == scope).map(|(_, k)| k.clone())
+}
+
 /// "Change Settings File": every installed preset; for a campaign's
 /// character, the presets the campaign shared and the built-ins (the GM's
 /// app must know the preset too). In creation mode the presets with
@@ -210,9 +222,18 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
         }
         None => lib.presets.iter().collect(),
     };
+    // The campaign requires its rules: nothing else (the server would
+    // refuse it).
+    let required = ch.settings_scope.as_deref().and_then(|s| required_rules(ui.ctx(), s));
     crate::combo::Combo::from_id_salt("change_settings_file").selected_text(lang.tr("Change Settings File")).width(220.0).show_ui(ui, |ui| {
+        if required.is_some() {
+            ui.label(egui::RichText::new(lang.tr("The campaign's GM requires its rules for every character.")).small().weak());
+        }
         for p in presets {
             let same = current.is_some_and(|c| c.key() == p.key());
+            if required.as_ref().is_some_and(|k| *k != p.key() && !same) {
+                continue;
+            }
             let allowed = ch.created || p.build_method() == bm;
             let label = preset_label(p, lang);
             let r = ui.add_enabled_ui(allowed, |ui| crate::combo::selectable_label(ui, same, label)).inner;

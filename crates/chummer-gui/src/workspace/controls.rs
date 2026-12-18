@@ -185,15 +185,6 @@ pub fn filter_menu<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, default: T
     changed
 }
 
-/// A submenu that scrolls when it is long (at most `max_rows` rows of
-/// 22 points shown), so it fits beside its parent on one side or the
-/// other and never covers it.
-pub fn submenu<R>(ui: &mut Ui, label: impl Into<egui::WidgetText>, max_rows: usize, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    let screen = ui.ctx().content_rect().height();
-    let max_h = (max_rows as f32 * 22.0).min(screen * 0.7).max(120.0);
-    ui.menu_button(label, |ui| egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, add).inner).inner
-}
-
 /// The tooltip of a row or card that holds other controls: shown only
 /// while none of the controls inside it is under the pointer.
 pub fn tip(resp: Response, text: impl Into<egui::WidgetText>) -> Response {

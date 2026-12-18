@@ -5,7 +5,6 @@
 use chummer_core::calc::Sheet;
 use chummer_core::character::Character;
 use chummer_core::command::Command;
-use chummer_core::chargen;
 use chummer_core::data::{self, DataStore};
 use chummer_core::engine::Engine;
 use chummer_core::gm::critter::{self, ForceKind, NewCritter};
@@ -37,6 +36,8 @@ pub struct CritterWizard {
     picks: Vec<String>,
     name: String,
     error: Option<String>,
+    /// The campaign the critter is made for (its rulesets come first).
+    scope: Option<String>,
 }
 
 pub enum CritterResult {
@@ -47,8 +48,8 @@ pub enum CritterResult {
 
 impl CritterWizard {
     /// Starting on the preset `key` names (a campaign's default).
-    pub fn with_preset(engine: &Engine, key: &str) -> Self {
-        CritterWizard { preset: crate::wizard::preset_index(engine, key), ..CritterWizard::new() }
+    pub fn with_preset(engine: &Engine, key: &str, scope: Option<String>) -> Self {
+        CritterWizard { preset: crate::wizard::preset_index(engine, key, scope.as_deref()), scope, ..CritterWizard::new() }
     }
 
     pub fn new() -> Self {
@@ -64,11 +65,12 @@ impl CritterWizard {
             picks: Vec::new(),
             name: String::new(),
             error: None,
+            scope: None,
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, lang: &Language) -> CritterResult {
-        let presets = chargen::creation_presets(engine);
+        let presets = crate::wizard::creation_presets(engine, self.scope.as_deref());
         if presets.is_empty() {
             return CritterResult::Cancel;
         }
@@ -204,7 +206,12 @@ impl CritterWizard {
                         name: if self.name.trim().is_empty() { o.map(|o| o.name.clone()).unwrap_or_default() } else { self.name.trim().to_owned() },
                     };
                     match critter::create_with(&store, &settings, &spec) {
-                        Ok(ch) => result = CritterResult::Created(Box::new(ch)),
+                        Ok(mut ch) => {
+                            if settings.campaign.is_some() {
+                                ch.settings_scope = self.scope.clone();
+                            }
+                            result = CritterResult::Created(Box::new(ch));
+                        }
                         Err(e) => self.error = Some(e),
                     }
                 }

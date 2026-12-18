@@ -3218,6 +3218,58 @@ fn campaign_preset_resolves_and_is_read_only() {
     h.reset();
 }
 
+/// An online campaign keeps its own rules: the GM picks a preset of
+/// theirs (the campaign gets a copy), edits the campaign's copy in
+/// Character Settings and saves it for the campaign; the server has the
+/// change, and the GM's own file is untouched.
+#[test]
+fn gm_edits_the_campaigns_rules() {
+    use chummer_core::settings;
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let engine = h.app.engine.clone();
+    let tag = unique_preset("rules");
+    let key = format!("{}.xml", settings::file_stem_for(&tag));
+    let dir = engine.settings_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut mine = engine.settings().find(settings::STANDARD_ID).unwrap().raw.clone();
+    mine.set_child_text("name", &tag);
+    std::fs::write(dir.join(&key), settings::export_string(&mine)).unwrap();
+    let own_before = std::fs::read(dir.join(&key)).unwrap();
+    engine.reload_settings().unwrap();
+    h.frames(1);
+    // The rules: the GM's preset, given to the campaign.
+    h.app.gm.as_mut().unwrap().set_rules(&engine, key.clone(), false);
+    let server_has = |h: &Harness, f: &dyn Fn(&str) -> bool| gm_session(h).try_replica().and_then(|r| r.membership().and_then(|m| m.presets.iter().find(|p| p.key == key).and_then(|p| p.xml.clone()))).is_some_and(|x| f(&x));
+    frames_until(&mut h, "the rules on the server", |h| gm_session(h).try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.rules.as_ref().is_some_and(|r| r.preset == key))) && server_has(h, &|_| true));
+    let scope = h.app.gm.as_ref().unwrap().rules_scope().expect("joined");
+    let shared = engine.settings().campaign_presets(&scope).find(|p| p.key() == key).cloned().expect("the campaign's copy here");
+    // Character Settings: the campaign's copy, the GM's to edit.
+    h.app.settings_editor.current = Some(crate::settings_ui::ui_key(&shared));
+    h.app.show_settings = true;
+    h.frames(4);
+    let name = h.app.gm.as_ref().unwrap().campaign.name.clone();
+    assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case(&format!("Campaign {name} (yours as GM)"))).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("Duplicate to edit…").is_none(), "editable: {:?}", h.on_screen());
+    let initiation = shared.flag("allowinitiationincreatemode");
+    h.click_text("Options");
+    h.frames(1);
+    h.click_text("Allow initiation in creation");
+    h.frames(1);
+    assert!(h.app.settings_editor.dirty, "edited");
+    h.click_text("Save for the campaign");
+    let want = format!("<allowinitiationincreatemode>{}</allowinitiationincreatemode>", if initiation { "False" } else { "True" });
+    frames_until(&mut h, "the change on the server", |h| server_has(h, &|x| x.contains(&want)));
+    assert_eq!(engine.settings().campaign_presets(&scope).find(|p| p.key() == key).map(|p| p.flag("allowinitiationincreatemode")), Some(!initiation), "in use here");
+    assert_eq!(std::fs::read(dir.join(&key)).unwrap(), own_before, "the GM's own file is untouched");
+    h.app.show_settings = false;
+    let _ = std::fs::remove_file(dir.join(&key));
+    engine.reload_settings().unwrap();
+    assert!(h.app.close_campaign(true));
+    h.frames(1);
+}
+
 /// A campaign's settings file for new characters: the GM screen's
 /// New character and New Critter wizards start on it.
 #[test]
@@ -3226,10 +3278,10 @@ fn campaign_default_preset_starts_the_wizards() {
     let engine = &h.app.engine;
     let presets = chummer_core::chargen::creation_presets(engine);
     let (i, p) = presets.iter().enumerate().find(|(_, p)| p.name() != presets[0].name()).expect("two presets");
-    assert_eq!(crate::wizard::preset_index(engine, &p.key()), i);
+    assert_eq!(crate::wizard::preset_index(engine, &p.key(), None), i);
     // By name too (what older files hold), and the first for none.
-    assert_eq!(crate::wizard::preset_index(engine, &p.name()), i);
-    assert_eq!(crate::wizard::preset_index(engine, ""), 0);
+    assert_eq!(crate::wizard::preset_index(engine, &p.name(), None), i);
+    assert_eq!(crate::wizard::preset_index(engine, "", None), 0);
     let c = chummer_core::campaign::Campaign { default_settings: p.key(), ..Default::default() };
     let back: chummer_core::campaign::Campaign = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back.default_settings, p.key(), "kept in the campaign file");

@@ -459,6 +459,25 @@ impl PlayerSession {
         });
     }
 
+    /// Sends admin requests one after the other in the background (each
+    /// once the one before was answered), stopping at the first refused;
+    /// the answers arrive as events, as [`PlayerSession::admin_now`]'s.
+    pub fn admin_in_order(&self, reqs: Vec<AdminRequest>) {
+        let me = self.clone();
+        self.spawn(async move {
+            for req in reqs {
+                let ev = match me.admin(req).await {
+                    Ok(r) => Event::Admin(r),
+                    Err(e) => {
+                        me.emit(vec![Event::Error(e)]);
+                        return;
+                    }
+                };
+                me.emit(vec![ev]);
+            }
+        });
+    }
+
     /// Sends an admin request and waits for its answer.
     pub async fn admin(&self, req: AdminRequest) -> Result<AdminReply, String> {
         // Not connected right now (sessions connect when they sync):

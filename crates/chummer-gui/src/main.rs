@@ -997,6 +997,19 @@ impl App {
     fn frame(&mut self, ctx: &egui::Context) {
         self.poll_io();
         self.follow_settings();
+        // Which campaigns require their rules (the settings pickers of
+        // their characters offer nothing else).
+        let mut required: Vec<(String, String)> = self.online.joined.iter().filter_map(|j| {
+            let r = j.session.try_replica()?;
+            let rules = r.membership()?.rules.clone().filter(|r| r.required)?;
+            Some((r.presets_scope()?, rules.preset))
+        }).collect();
+        if let Some(g) = self.gm.as_ref() {
+            if let Some(scope) = g.rules_scope().filter(|_| g.campaign.settings_required && !g.campaign.default_settings.is_empty()) {
+                required.push((scope, g.campaign.default_settings.clone()));
+            }
+        }
+        ruleset_ui::set_required_rules(ctx, required);
         let gm_dirty = self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views));
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (gm_dirty || self.views.iter().any(|v| v.ch().dirty)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1093,7 +1106,16 @@ impl App {
             open = true;
             self.settings_editor.start_import(ctx);
         }
+        // The campaign this app is the GM of: its rulesets are edited
+        // here, and go to its server.
+        self.settings_editor.gm_scopes = self.gm.as_ref().and_then(|g| g.rules_scope()).into_iter().collect();
         reload |= self.settings_editor.window(ctx, &self.engine, &self.lang, &mut open);
+        for (scope, key, xml, base) in std::mem::take(&mut self.settings_editor.outbox) {
+            let sent = self.gm.as_mut().filter(|g| g.rules_scope().as_deref() == Some(scope.as_str())).is_some_and(|g| g.send_ruleset(key, xml, base));
+            if !sent {
+                self.status = Some((self.lang.tr("The campaign is not open: the change was not sent"), true));
+            }
+        }
         self.show_settings = open;
         if reload {
             self.reload_settings();

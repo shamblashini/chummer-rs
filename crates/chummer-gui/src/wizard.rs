@@ -24,6 +24,9 @@ pub struct Wizard {
     error: Option<String>,
     /// Open the character with guided creation (saved as the preference).
     guided: bool,
+    /// The campaign the character is made for (its engine scope): its
+    /// rulesets come first.
+    scope: Option<String>,
 }
 
 pub enum WizardResult {
@@ -34,17 +37,17 @@ pub enum WizardResult {
 
 impl Wizard {
     pub fn new() -> Self {
-        Wizard { preset: 0, priorities_for: None, picker: ChoicePicker::default(), name: String::new(), error: None, guided: crate::view::guided_offer() }
+        Wizard { preset: 0, priorities_for: None, picker: ChoicePicker::default(), name: String::new(), error: None, guided: crate::view::guided_offer(), scope: None }
     }
 
     /// Starting on the preset `key` names (a campaign's default), when it
-    /// is one to create with.
-    pub fn with_preset(engine: &Engine, key: &str) -> Self {
-        Wizard { preset: preset_index(engine, key), ..Wizard::new() }
+    /// is one to create with; `scope`: the campaign's (its rulesets).
+    pub fn with_preset(engine: &Engine, key: &str, scope: Option<String>) -> Self {
+        Wizard { preset: preset_index(engine, key, scope.as_deref()), scope, ..Wizard::new() }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, lang: &Language) -> WizardResult {
-        let presets = chargen::creation_presets(engine);
+        let presets = creation_presets(engine, self.scope.as_deref());
         if presets.is_empty() {
             return WizardResult::Cancel;
         }
@@ -66,7 +69,7 @@ impl Wizard {
                 dialog::label(ui, &lang.tr("Rules"));
                 crate::combo::Combo::from_id_salt("wiz_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
                     for (i, p) in presets.iter().enumerate() {
-                        crate::combo::selectable_value(ui, &mut self.preset, i, format!("{} ({})", p.name(), p.build_method()));
+                        crate::combo::selectable_value(ui, &mut self.preset, i, format!("{} ({})", crate::ruleset_ui::preset_label(p, lang), p.build_method()));
                     }
                 });
                 ui.end_row();
@@ -107,7 +110,7 @@ impl Wizard {
                         name: if self.name.trim().is_empty() { "New Runner".into() } else { self.name.trim().to_owned() },
                     };
                     crate::view::save_guided_preference(self.guided);
-                    match chargen::create(engine, &spec) {
+                    match chargen::create_in(engine, &spec, self.scope.as_deref().filter(|_| settings.campaign.is_some())) {
                         Ok(ch) => result = WizardResult::Created(Box::new(ch)),
                         Err(e) => self.error = Some(e),
                     }
@@ -124,9 +127,20 @@ impl Wizard {
     }
 }
 
-/// Where the preset `key` names is in [`chargen::creation_presets`]; the
-/// first when it is not there.
-pub(crate) fn preset_index(engine: &Engine, key: &str) -> usize {
-    let Some(want) = engine.settings().find(key).map(CharacterSettings::key) else { return 0 };
-    chargen::creation_presets(engine).iter().position(|p| p.key() == want).unwrap_or(0)
+/// The presets to create with: campaign `scope`'s rulesets first, then
+/// [`chargen::creation_presets`].
+pub(crate) fn creation_presets(engine: &Engine, scope: Option<&str>) -> Vec<CharacterSettings> {
+    let lib = engine.settings();
+    let mut out: Vec<CharacterSettings> = scope.map(|s| lib.campaign_presets(s).filter(|p| matches!(p.build_method().as_str(), "Priority" | "SumtoTen" | "Karma" | "LifeModule")).cloned().collect()).unwrap_or_default();
+    out.extend(chargen::creation_presets(engine));
+    out
+}
+
+/// Where the preset `key` names (in campaign `scope`) is in
+/// [`creation_presets`]; the first when it is not there.
+pub(crate) fn preset_index(engine: &Engine, key: &str, scope: Option<&str>) -> usize {
+    let lib = engine.settings();
+    let Some(want) = lib.find_in(key, scope).or_else(|| lib.find(key)) else { return 0 };
+    let ui_key = crate::settings_ui::ui_key(want);
+    creation_presets(engine, scope).iter().position(|p| crate::settings_ui::ui_key(p) == ui_key).unwrap_or(0)
 }

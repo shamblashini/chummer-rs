@@ -439,24 +439,17 @@ impl App {
     pub(crate) fn joined_new_character(&mut self, i: usize) {
         let Some(c) = self.online.joined.get(i) else { return };
         self.ws.bring_new = Some(c.key.clone());
+        let scope = c.session.try_replica().and_then(|r| r.presets_scope());
         self.wizard = Some(match self.joined_rules(i) {
-            Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset),
+            Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset, scope),
             None => crate::wizard::Wizard::new(),
         });
     }
 
     pub(crate) fn bring_to(&mut self, i: usize, ch: &chummer_core::character::Character) {
-        // Required campaign rules: the copy uses them (the server would
-        // switch it anyway).
-        let mut ch = ch.clone();
-        let switched = match self.joined_rules(i).filter(|r| r.required && ch.field("settings") != r.preset) {
-            Some(r) => {
-                ch.set_field("settings", r.preset.clone());
-                true
-            }
-            None => false,
-        };
-        let ch = &ch;
+        // Required campaign rules: the server switches it to them (a
+        // logged change, or a refusal saying why).
+        let switched = self.joined_rules(i).is_some_and(|r| r.required && ch.field("settings") != r.preset);
         let me = match self.online.secret() {
             Ok(k) => k.public(),
             Err(e) => {
@@ -468,10 +461,12 @@ impl App {
         let id = chummer_sync::CharacterId::new(chummer_core::campaign::MemberId::random().to_string());
         // Its house rules go first (the server calculates with them).
         let presets = crate::gm_screen::online::presets_for(&self.engine, std::iter::once(ch));
-        if !presets.is_empty() {
-            c.session.admin_now(chummer_sync::msg::AdminRequest::SetPresets(presets));
+        let mut reqs = Vec::new();
+        if !presets.is_empty() && !switched {
+            reqs.push(chummer_sync::msg::AdminRequest::SetPresets(presets));
         }
-        c.session.admin_now(chummer_sync::msg::AdminRequest::AddCharacter { id: id.clone(), owner: Some(me), snapshot: chummer_core::command::snapshot(ch) });
+        reqs.push(chummer_sync::msg::AdminRequest::AddCharacter { id: id.clone(), owner: Some(me), snapshot: chummer_core::command::snapshot(ch) });
+        c.session.admin_in_order(reqs);
         c.session.sync_soon();
         self.ws.open_on_arrival = Some((c.key.clone(), id));
         // Custom data of the player's own is not on the server.

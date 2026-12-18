@@ -259,6 +259,9 @@ impl GmScreen {
         let roll_settings = self.campaign.roll_settings;
         let chars: Vec<(MemberId, Character)> = self.campaign.members.iter().filter_map(|m| super::doc_ref(&self.live, views, m.id).map(|d| (m.id, d.ch().clone()))).collect();
         let presets = presets_for(engine, chars.iter().map(|(_, c)| c));
+        // The campaign's rules go along (their preset first).
+        let rules = (!self.campaign.default_settings.is_empty()).then(|| msg::CampaignRules { preset: self.campaign.default_settings.clone(), required: self.campaign.settings_required });
+        let rules_doc = rules.as_ref().and_then(|r| preset_doc(engine, &r.preset));
         crate::bg::run(put_online_job(&self.campaign.id), "Putting the campaign online…", move || -> PutOnline {
             rt.block_on(async move {
                 let c = connect.await?;
@@ -288,6 +291,9 @@ impl GmScreen {
                     ask(ClientMessage::Admin(AdminRequest::SetPresets(presets))).await?;
                 }
                 ask(ClientMessage::Admin(AdminRequest::SetRollSettings(roll_settings))).await?;
+                if let Some(d) = rules_doc {
+                    ask(ClientMessage::Admin(AdminRequest::SetPresets(vec![d]))).await?;
+                }
                 for (m, ch) in chars {
                     let snapshot = tokio::task::spawn_blocking(move || chummer_core::command::snapshot(&ch)).await.map_err(|e| e.to_string())?;
                     match ask(ClientMessage::Admin(AdminRequest::AddCharacter { id: character_id(m), owner: None, snapshot })).await {
@@ -296,6 +302,9 @@ impl GmScreen {
                             other?;
                         }
                     }
+                }
+                if rules.is_some() {
+                    ask(ClientMessage::Admin(AdminRequest::SetRules(rules))).await?;
                 }
                 Ok(ServerLink { url: url.to_string(), public_url: if public == url { String::new() } else { public.to_string() }, campaign: id.to_string() })
             })
@@ -378,7 +387,16 @@ impl GmScreen {
                 Event::Admin(AdminReply::Reverted { dropped, .. }) => {
                     *status = Some(if dropped.is_empty() { ("Reverted.".into(), false) } else { (format!("Reverted; dropped: {}", dropped.join("; ")), false) });
                 }
-                Event::Error(e) => *status = Some((e, true)),
+                Event::Admin(AdminReply::Rules { unswitched }) if !unswitched.is_empty() => {
+                    *status = Some((format!("Some characters could not switch to the campaign's settings: {}", unswitched.join("; ")), true));
+                }
+                Event::Error(e) => {
+                    *status = Some((e, true));
+                    // A ruleset edit the server refused: back to its copy.
+                    if let Some(r) = o.session.try_replica() {
+                        r.install_presets(o.session.engine());
+                    }
+                }
                 Event::Denied(d) => *status = Some((format!("The campaign's server refused: {d}"), true)),
                 Event::Membership | Event::Updated(_) | Event::Removed(_) => docs = true,
                 _ => {}
@@ -436,24 +454,24 @@ impl GmScreen {
                 }
             }
         }
-        // The campaign's rules changed here (or were never sent): its
-        // preset first, then the rules.
+        // The campaign's rules are the server's: the campaign file takes
+        // them (a change made on another device, or before), unless a
+        // change made here is still on its way ([`GmScreen::set_rules`]).
         {
-            let want = (!self.campaign.default_settings.is_empty()).then(|| msg::CampaignRules { preset: self.campaign.default_settings.clone(), required: self.campaign.settings_required });
-            let o = self.online.as_mut().expect("online");
-            // What the server has, not what we sent: a request lost to a
-            // restart is sent again.
+            let GmScreen { online, campaign, dirty, .. } = &mut *self;
+            let o = online.as_mut().expect("online");
             let has = o.session.try_replica().and_then(|r| r.membership().map(|m| m.rules.clone()));
-            let waiting = o.rules_sent.as_ref().is_some_and(|(r, at)| *r == want && at.elapsed() < std::time::Duration::from_secs(5));
-            // (Not known yet, the replica busy: next frame.)
-            if has.is_some_and(|h| h != want) && !waiting && o.session.is_online() {
-                if let Some(r) = &want {
-                    if let Some(p) = preset_doc(engine, &r.preset) {
-                        o.session.admin_now(AdminRequest::SetPresets(vec![p]));
-                    }
+            if let Some(has) = has {
+                let waiting = o.rules_sent.as_ref().is_some_and(|(r, at)| *r != has && at.elapsed() < std::time::Duration::from_secs(10));
+                let here = (!campaign.default_settings.is_empty()).then(|| msg::CampaignRules { preset: campaign.default_settings.clone(), required: campaign.settings_required });
+                if !waiting && here != has {
+                    campaign.default_settings = has.as_ref().map(|r| r.preset.clone()).unwrap_or_default();
+                    campaign.settings_required = has.as_ref().is_some_and(|r| r.required);
+                    *dirty = true;
                 }
-                o.session.admin_now(AdminRequest::SetRules(want.clone()));
-                o.rules_sent = Some((want, std::time::Instant::now()));
+                if o.rules_sent.as_ref().is_some_and(|(r, _)| *r == has) {
+                    o.rules_sent = None;
+                }
             }
         }
         // The roster changed here: tell the server.
@@ -502,17 +520,51 @@ impl GmScreen {
         self.take_table_rolls();
     }
 
-    /// The settings presets changed: members recompute, and the server
-    /// gets the GM's presets again.
-    pub fn settings_changed(&mut self, engine: &Arc<Engine>) {
+    /// The settings presets changed: members recompute. (A preset file
+    /// of the GM's is not the campaign's: the campaign's rulesets change
+    /// through [`GmScreen::send_ruleset`].)
+    pub fn settings_changed(&mut self, _engine: &Arc<Engine>) {
         self.resync();
-        if let Some(o) = &self.online {
-            let chars: Vec<Character> = self.live.values().filter_map(|l| l.doc.as_ref().map(|d| d.ch().clone())).collect();
-            let presets = presets_for(engine, chars.iter());
-            if !presets.is_empty() {
-                o.session.admin_now(AdminRequest::SetPresets(presets));
+    }
+
+    /// The engine scope of the campaign's rulesets at this GM's app (its
+    /// campaign presets), once joined.
+    pub fn rules_scope(&self) -> Option<String> {
+        self.online.as_ref()?.session.try_replica()?.presets_scope()
+    }
+
+    /// The GM sets the campaign's rules (`preset` empty: none). Online,
+    /// the server is told at once: a preset of the GM's own goes to the
+    /// campaign first (it keeps a copy; the file here stays the GM's).
+    pub fn set_rules(&mut self, engine: &Engine, preset: String, required: bool) {
+        let required = required && !preset.is_empty();
+        if self.campaign.default_settings == preset && self.campaign.settings_required == required {
+            return;
+        }
+        self.campaign.default_settings = preset.clone();
+        self.campaign.settings_required = required;
+        self.dirty = true;
+        let scope = self.rules_scope();
+        let Some(o) = self.online.as_mut() else { return };
+        let rules = (!preset.is_empty()).then(|| msg::CampaignRules { preset: preset.clone(), required });
+        let mut reqs = Vec::new();
+        let campaigns = scope.is_some_and(|s| engine.settings().campaign_presets(&s).any(|p| p.key() == preset));
+        if !campaigns {
+            if let Some(d) = preset_doc(engine, &preset) {
+                reqs.push(AdminRequest::SetPresets(vec![d]));
             }
         }
+        reqs.push(AdminRequest::SetRules(rules.clone()));
+        o.session.admin_in_order(reqs);
+        o.rules_sent = Some((rules, std::time::Instant::now()));
+    }
+
+    /// The GM saved one of the campaign's rulesets in Character Settings:
+    /// to the server, with the version the edit started from (`base`).
+    pub fn send_ruleset(&mut self, key: String, xml: String, base: Option<msg::Hash>) -> bool {
+        let Some(o) = self.online.as_ref() else { return false };
+        o.session.admin_now(AdminRequest::PutRuleset { key, xml, base });
+        true
     }
 
     /// The campaign closes: its session ends.
