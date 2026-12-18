@@ -310,7 +310,9 @@ impl Ctx<'_> {
                         cell
                     }
                     None if rating > 0 => Cell::num(rating.to_string(), Some(rating as f64)),
-                    None => Cell::text("—").tone(Tone::Muted),
+                    // Unrated (a vehicle, a weapon): left empty, not a
+                    // column of dashes.
+                    None => Cell::default(),
                 },
                 "grade" => {
                     let g = el.get("grade");

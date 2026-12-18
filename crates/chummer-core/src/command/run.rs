@@ -240,7 +240,8 @@ impl Overflow {
                     }
                 }
                 let (used, total) = edit::capacity(ch, g).unwrap_or_default();
-                return Err(Rejected::new(format!("{name} does not fit: {place} would use {} of its {} capacity", fmt(used), fmt(total))));
+                let what = if edit::find(ch, g).is_some_and(|e| e.name == "vehicle") { "mod slots" } else { "capacity" };
+                return Err(Rejected::new(format!("{name} does not fit: {place} would use {} of its {} {what}", fmt(used), fmt(total))));
             }
         }
         Ok(())

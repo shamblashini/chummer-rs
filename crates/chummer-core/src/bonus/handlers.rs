@@ -626,11 +626,6 @@ pub fn apply_node(ctx: &mut Ctx<'_>, node: &Element) -> bool {
             i.rating = ctx.src.rating;
             ctx.push(i);
         }
-        "cyberseeker" => {
-            let mut i = ctx.imp("Seeker", &node.text());
-            i.rating = 0;
-            ctx.push(i);
-        }
         "metageneticlimit" => {
             // Old name of metageniclimit.
             let mut i = ctx.imp("MetageneticLimit", "");
@@ -747,6 +742,14 @@ pub const IGNORED: &[(&str, &str)] = &[
     // Restricted Gear raised the availability limit by itself; not
     // automated (the GM allows the item, "Ignore availability" marks it).
     ("restrictedgear", "not automated: Ignore availability"),
+    // What these allow or forbid is not checked anywhere, and they ask
+    // nothing: an improvement no one reads only clutters the list.
+    ("disablebioware", "not automated"),
+    ("disablecyberware", "not automated"),
+    ("disablequality", "not automated"),
+    ("allowcritterpowercategory", "not automated"),
+    ("enablecyberzombie", "not automated"),
+    ("cyberseeker", "not automated"),
 ];
 
 // ---------------------------------------------------------------------------

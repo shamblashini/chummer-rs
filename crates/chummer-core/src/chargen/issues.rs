@@ -541,6 +541,18 @@ fn gear_checks(ch: &Character, settings: &CharacterSettings, store: Option<&Data
                 out.push(Issue::new(Severity::Error, BannedGrade, area, vec![name.clone(), grade]).on(&guid));
             }
         }
+        // A vehicle's mod slots, as the settings count them (by Rigger 5
+        // category, `vehicle::room`), as Chummer's creation check does.
+        if enforce_capacity && e.name == "vehicle" {
+            let rules = crate::items::vehicle::VehicleRules::from_settings(settings, false);
+            let over = match crate::items::vehicle::room(e, &rules) {
+                crate::items::vehicle::Room::Slots { used, total } => (used > total).then_some((used, total)),
+                crate::items::vehicle::Room::Categories(c) => c.iter().find(|c| c.used > c.total).map(|c| (c.used, c.total)),
+            };
+            if let Some((used, total)) = over {
+                out.push(Issue::new(Severity::Error, OverCapacity, area, vec![name.clone(), used.to_string(), total.to_string()]).on(&guid));
+            }
+        }
         if enforce_capacity {
             if let Some((used, total)) = capacity(e) {
                 if used > total + 1e-9 {

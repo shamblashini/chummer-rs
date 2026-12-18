@@ -850,7 +850,12 @@ impl CharacterView {
                 };
                 let rating = rating_for(r, 0);
                 let min = r.el().get_i32("minrating").unwrap_or(0);
-                let avail = avail_at(r, rating, grade.as_ref());
+                // With the character's Availability improvements for it, as
+                // the bought item will total it (`items::avail`).
+                let avail = avail_at(r, rating, grade.as_ref()).map(|mut a| {
+                    a.value = (a.value + expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id())))).max(0);
+                    a
+                });
                 let cost = select::preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost));
                 // As the installed ware will count it: the grade and what
                 // the character's qualities do to ware's essence.
@@ -2146,11 +2151,16 @@ impl CharacterView {
         let room = c.purchase.parent.as_ref().and_then(|g| place::Host::of(&self.doc, &self.store, g)).and_then(|h| {
             let h = h.with_rules(&self.doc.vehicle_rules());
             let vehicle = h.el.name == "vehicle";
+            // A vehicle's room is for its mods and mounts (gear in it takes none).
+            if vehicle && !matches!(slot.kind.tag, "mod" | "weaponmount") {
+                return None;
+            }
             h.room_for(slot.kind.tag, r.el(), None, c.purchase.rating).filter(|(_, total, _, _)| *total > 0.0).map(|(u, t, n, cat)| (u, t, n, cat, vehicle))
         });
         Some(CardCtx {
             room,
             full,
+            avail_bonus: expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id()))),
             check_failures,
             target_name,
             misfit,
@@ -2400,12 +2410,6 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
     out
 }
 
-/// The values that matter most for a kind ([`kind_stats`]), as tiles.
-fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, rating: i32, lang: &Language) {
-    let tiles: Vec<(String, String)> = kind_stats(tag, r, rating, lang).into_iter().map(|s| (s.label, s.text)).collect();
-    stat_tiles(ui, &tiles);
-}
-
 /// Values as tiles of (label, value): the catalog card's, and an owned
 /// item's in its details (what its table cannot show).
 pub(super) fn stat_tiles(ui: &mut egui::Ui, tiles: &[(String, String)]) {
@@ -2521,6 +2525,8 @@ struct CardCtx {
     room: Option<(f64, f64, f64, Option<&'static str>, bool)>,
     /// The target's refusal is only that it is full (the room says so).
     full: bool,
+    /// The character's Availability improvements for the record.
+    avail_bonus: i32,
 }
 
 /// The names of the character's vehicles, drones and weapons (a choice
@@ -2607,7 +2613,9 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         0 => c.purchase.rating,
         max => c.purchase.rating.clamp(r.el().get_i32("minrating").unwrap_or(1).clamp(1, max), max),
     };
-    key_tiles(ui, tag, r, rating, lang);
+    // What it takes of the target's room is said by the room below.
+    let tiles: Vec<(String, String)> = kind_stats(tag, r, rating, lang).into_iter().filter(|s| cx.room.is_none() || !matches!(s.key, "takes" | "slots")).map(|s| (s.label, s.text)).collect();
+    stat_tiles(ui, &tiles);
     comes_with(ui, r, lang);
 
     // The choices, on as few lines as fit.
@@ -2715,7 +2723,10 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
 
     // What it costs and changes, as small stats on one wrapped line.
     let after = c.preview.as_ref().and_then(|(_, p)| p.as_ref().ok());
-    let avail = avail_at(r, c.purchase.rating, grade.as_ref());
+    let avail = avail_at(r, c.purchase.rating, grade.as_ref()).map(|mut a| {
+        a.value = (a.value + cx.avail_bonus).max(0);
+        a
+    });
     let base_cost = select::preview_cost(r, &c.purchase);
     let static_cost = base_cost.map(|b| b * grade.as_ref().map_or(1.0, |g| g.cost));
     let cost = match after {
@@ -2795,7 +2806,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 None if vehicle => lang.tr("Mod slots"),
                 None => lang.tr("Capacity"),
             };
-            let over = used + need > total + 1e-9;
+            // Only what it adds can be refused (Add lets a 0 into a full one).
+            let over = need > 0.0 && used + need > total + 1e-9;
             let text = if need > 0.0 { format!("{} → {} / {}", f(used), f(used + need), f(total)) } else { format!("{} / {}", f(used), f(total)) };
             let target = cx.target_name.clone().unwrap_or_default();
             let tip = lang.tr_fmt("{0}: {1} of {2} used; this takes {3}", &[&target, &f(used), &f(total), &f(need)]);

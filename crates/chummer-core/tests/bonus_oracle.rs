@@ -162,11 +162,14 @@ fn bonus_processor_reproduces_saved_improvements() {
             // - Restricted Gear's limit (`RestrictedGear`) and a fake
             //   license's `Restricted` item are not automated here: the
             //   license names its item in its text instead.
+            // - Improvements nothing reads and nothing asks for (Disable…,
+            //   AllowCritterPowerCategory, EnableCyberzombie, Seeker) are
+            //   not made.
             let item_name = it.get("name");
             let mentor_mask = it.name == "mentorspirit" && it.get_bool("mentormask").unwrap_or(false);
             let mut want: Vec<String> = saved
                 .iter()
-                .filter(|i| !matches!(i.kind.as_str(), "RestrictedGear" | "Restricted"))
+                .filter(|i| !matches!(i.kind.as_str(), "RestrictedGear" | "Restricted" | "DisableBioware" | "DisableCyberware" | "DisableQuality" | "AllowCritterPowerCategory" | "EnableCyberzombie" | "Seeker"))
                 .filter(|i| !(mentor_mask && i.improved_name.is_empty() && matches!((i.kind.as_str(), i.val), ("AdeptPowerPoints", 1.0) | ("DrainValue", -1.0))))
                 .map(|i| {
                     let mut i = (*i).clone();
