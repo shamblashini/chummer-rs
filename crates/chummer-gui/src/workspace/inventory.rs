@@ -82,6 +82,8 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
             Col::new("ammo", t("Ammo")).px(if career { 110.0 } else { 60.0 }).mono().prio(31).unsorted(),
             equipped,
             wireless,
+            // Creation's limit and legality decide it.
+            avail,
             cost.px(64.0),
             Col::new("ranges", t("Ranges")).px(130.0).mono().prio(8).unsorted(),
             source,
@@ -97,7 +99,7 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
             Col::new("pilot", t("Pilot")).px(40.0).num().prio(42),
             Col::new("sensor", t("Sensor")).px(48.0).num().prio(40),
             Col::new("seats", t("Seats")).px(40.0).num().prio(36),
-            Col::new("cap", t("Slots")).px(50.0).num().prio(38),
+            Col::new("cap", t("Mod slots")).px(64.0).num().prio(38),
             avail,
             cost,
             source,
@@ -109,7 +111,7 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
             cost,
             source,
         ]),
-        "drugs" => v.extend([Col::new("grade", t("Grade")).px(90.0).prio(50), Col::new("qty", t("Qty")).px(52.0).num().prio(60), cost, source]),
+        "drugs" => v.extend([Col::new("grade", t("Grade")).px(90.0).prio(50), Col::new("qty", t("Qty")).px(52.0).num().prio(60), avail, cost, source]),
         _ => {}
     }
     v.push(actions);
@@ -335,7 +337,7 @@ impl Ctx<'_> {
                     // vehicle (as the vehicle counts them).
                     None if matches!(el.name.as_str(), "mod" | "weaponmount") && !el.get("slots").trim().is_empty() => {
                         let n = chummer_core::items::armor::rating_value(&el.get("slots"), rating);
-                        Cell::num(format!("[{}]", chummer_core::improvement::fmt_num(n)), Some(n)).tone(Tone::Muted).tip(lang.tr("Slots it takes"))
+                        Cell::num(format!("[{}]", chummer_core::improvement::fmt_num(n)), Some(n)).tone(Tone::Muted).tip(lang.tr("Mod slots it takes"))
                     }
                     None => {
                         let raw = el.get(if el.name == "armormod" { "armorcapacity" } else { "capacity" });

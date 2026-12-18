@@ -55,6 +55,8 @@ struct Slot {
     on: bool,
     /// Cyberware and bioware grades.
     grades: Vec<Grade>,
+    /// Some of its records have a rating (the table's R column).
+    rated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -334,7 +336,8 @@ impl Catalog {
             let kind = *items::kind(t)?;
             let doc = store.doc(kind.file).ok()?;
             let grades = if matches!(kind.tag, "cyberware" | "bioware") { grades(&doc) } else { Vec::new() };
-            slots.push(Slot { kind, doc, on: *t == on || (on == "cyberware" && kind.tag == "bioware"), grades });
+            let rated = data::records(&doc, kind.data_container, kind.data_item).iter().any(|r| select::rating_max(*r) > 0);
+            slots.push(Slot { kind, doc, on: *t == on || (on == "cyberware" && kind.tag == "bioware"), grades, rated });
         }
         if !slots.iter().any(|s| s.on) {
             slots.first_mut()?.on = true;
@@ -1783,7 +1786,12 @@ impl CharacterView {
             let c = self.ws_gear.catalog.as_ref()?;
             let first = c.slots.iter().find(|s| s.on).map(|s| s.kind.tag).unwrap_or("gear");
             let extra: Vec<(&str, &str)> = select::columns(first).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating")).copied().collect();
-            let mut cols = vec![Col::name(lang.tr("Name")), Col::new("rating", "R").px(40.0).num().prio(70)];
+            let mut cols = vec![Col::name(lang.tr("Name"))];
+            // Only where something shown has a rating (not a column of
+            // "—" for vehicles).
+            if c.slots.iter().any(|s| s.on && s.rated) {
+                cols.push(Col::new("rating", "R").px(40.0).num().prio(70));
+            }
             let many = extra.len() > 4;
             for (k, (h, f)) in extra.iter().enumerate().take(EXTRA_KEYS.len()) {
                 // Vehicles: handling, speed and seats stay longest on a
@@ -2318,9 +2326,9 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
     };
     // A vehicle mod's or mount's slots at the rating.
     let slots = |out: &mut Vec<Stat>| match rated_value(&get("slots"), rating, min) {
-        Ok(Some(v)) => out.push(Stat { key: "slots", label: lang.tr("Slots"), text: chummer_core::improvement::fmt_num(v), num: Some(v), better: Some(Lower) }),
+        Ok(Some(v)) => out.push(Stat { key: "slots", label: lang.tr("Takes mod slots"), text: chummer_core::improvement::fmt_num(v), num: Some(v), better: Some(Lower) }),
         Ok(None) => {}
-        Err(()) => out.push(Stat { key: "slots", label: lang.tr("Slots"), text: lang.tr("By vehicle"), num: None, better: None }),
+        Err(()) => out.push(Stat { key: "slots", label: lang.tr("Takes mod slots"), text: lang.tr("By vehicle"), num: None, better: None }),
     };
     match tag {
         "vehicle" => {
@@ -2329,7 +2337,7 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             }
             // As the vehicle counts them: `modslots`, else its Body.
             let slots = r.el().get_i32("modslots").or_else(|| r.el().get_i32("body")).unwrap_or(0);
-            out.push(Stat::new("modslots", lang.tr("Mod Slots"), slots.to_string(), Some(Higher)));
+            out.push(Stat::new("modslots", lang.tr("Mod slots"), slots.to_string(), Some(Higher)));
             let mounts = r.el().child("weaponmounts").map_or(0, |m| m.children_named("weaponmount").count());
             out.push(Stat::new("mounts", lang.tr("Weapon mounts"), mounts.to_string(), Some(Higher)));
         }

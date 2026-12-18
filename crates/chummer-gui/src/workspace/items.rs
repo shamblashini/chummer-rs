@@ -296,7 +296,8 @@ impl CharacterView {
         }
     }
 
-    /// Cyberware & Bioware: the essence left and what the ware takes.
+    /// Cyberware & Bioware: the essence left and what the ware takes
+    /// (initiative and armor are in the stats bar above).
     fn ws_essence_card(&self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         let s = &self.sheet;
@@ -308,8 +309,6 @@ impl CharacterView {
                 widgets::budget_chip(ui, &lang.tr("Essence"), &format::essence(s.essence, d), Some((s.essence / 6.0) as f32), widgets::Tone::Normal);
                 widgets::budget_chip(ui, &lang.tr("Cyberware"), &format::essence(s.cyberware_essence, d), None, widgets::Tone::Normal);
                 widgets::budget_chip(ui, &lang.tr("Bioware"), &format::essence(s.bioware_essence, d), None, widgets::Tone::Normal);
-                widgets::budget_chip(ui, &lang.tr("Initiative"), &format!("{} + {}d6", s.initiative, s.initiative_dice), None, widgets::Tone::Normal);
-                widgets::budget_chip(ui, &lang.tr("Armor"), &s.armor.to_string(), None, widgets::Tone::Normal);
             });
         });
     }

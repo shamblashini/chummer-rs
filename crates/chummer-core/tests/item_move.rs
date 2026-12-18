@@ -115,7 +115,7 @@ fn capacity_counts_what_is_already_inside_at_its_rating() {
     let doc = engine().store.doc("gear.xml").unwrap();
     let rec = chummer_core::data::find(&doc, "gears", "gear", "Thermographic Vision").unwrap();
     let r = place::check(s.ch(), &engine().store, Candidate::Record { tag: "gear", rec: rec.el(), rating: 0 }, &Dest::Item(glasses.clone()), true);
-    assert_eq!(r, Err(Misfit::Full { used: 1.0, total: 1.0, need: 1.0 }));
+    assert_eq!(r, Err(Misfit::Full { used: 1.0, total: 1.0, need: 1.0, slots: false }));
     // Without "Enforce capacity" it fits.
     assert!(place::check(s.ch(), &engine().store, Candidate::Owned(&flare), &Dest::Item(glasses.clone()), false).is_ok());
     // A higher rating has room (capacity = Rating).

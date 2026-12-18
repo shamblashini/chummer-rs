@@ -24,7 +24,7 @@ fn item_details_in_the_dock() {
     h.click_at(row.center());
     h.frames(4);
     assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
-    assert!(h.find_text("Custom name").is_some() && h.find_text("Mod Slots").is_some(), "the dock shows it: {:?}", h.on_screen());
+    assert!(h.find_text("Custom name").is_some() && h.find_text("Mod slots").is_some(), "the dock shows it: {:?}", h.on_screen());
     assert!(h.find_text("Karma Summary").is_none(), "no side panel: {:?}", h.on_screen());
     assert_eq!(inventory_row(&h, "Ford Americar (Sedan)").min, row.min, "nothing moved");
     let field = h.find_text("Custom name").unwrap();
@@ -56,11 +56,11 @@ fn item_details_in_the_dock() {
     let fold = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && r.top() < field.top()).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the dock's chevron: {:?}", h.on_screen()));
     h.click_at(fold.center());
     h.frames(3);
-    assert!(h.find_text("Mod Slots").is_none(), "folded: {:?}", h.on_screen());
+    assert!(h.find_text("Mod slots").is_none(), "folded: {:?}", h.on_screen());
     let open = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::CARET_RIGHT).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the folded chevron");
     h.click_at(open.center());
     h.frames(3);
-    assert!(h.find_text("Mod Slots").is_some(), "open again");
+    assert!(h.find_text("Mod slots").is_some(), "open again");
     // Esc (keys not in a text box) drops the selection.
     h.click_at(inventory_row(&h, "Dodge Scoot (Scooter)").center());
     h.frames(2);

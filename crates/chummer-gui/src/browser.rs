@@ -236,9 +236,75 @@ pub fn field_label(tag: &str) -> String {
     if let Some((_, n)) = NAMES.iter().find(|(t, _)| t.eq_ignore_ascii_case(tag)) {
         return (*n).to_owned();
     }
-    let h = crate::workspace::widgets::humanize(tag);
-    let mut c = h.chars();
+    // Chummer's tags are words run together ("addtoparentess"): split
+    // them where every piece is a known word.
+    let spaced = if tag.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) { split_words(tag).unwrap_or_else(|| tag.to_owned()) } else { crate::workspace::widgets::humanize(tag) };
+    let mut c = spaced.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// A run-together lower-case tag as words ("addtoparentess" is "add to
+/// parent essence"), in as few known words as possible; `None` when some
+/// part is no known word.
+fn split_words(tag: &str) -> Option<String> {
+    // Words of the data's tags, and how a short one reads.
+    const WORDS: &[(&str, &str)] = &[
+        ("add", "add"), ("added", "added"), ("addon", "add-on"), ("to", "to"), ("parent", "parent"), ("ess", "essence"), ("essence", "essence"), ("capacity", "capacity"),
+        ("cost", "cost"), ("rating", "rating"), ("max", "max"), ("min", "min"), ("mod", "mod"), ("mods", "mods"), ("slots", "slots"), ("slot", "slot"), ("weapon", "weapon"),
+        ("weapons", "weapons"), ("mount", "mount"), ("mounts", "mounts"), ("allow", "allow"), ("allowed", "allowed"), ("gear", "gear"), ("category", "category"),
+        ("categories", "categories"), ("sub", "sub"), ("systems", "systems"), ("system", "system"), ("armor", "armor"), ("bonus", "bonus"), ("wireless", "wireless"),
+        ("limit", "limit"), ("limb", "limb"), ("count", "count"), ("inherit", "inherit"), ("attributes", "attributes"), ("attribute", "attribute"), ("required", "required"),
+        ("forbidden", "forbidden"), ("source", "source"), ("for", "for"), ("ammo", "ammo"), ("damage", "damage"), ("accuracy", "accuracy"), ("mode", "mode"), ("modes", "modes"),
+        ("reach", "reach"), ("conceal", "conceal"), ("range", "range"), ("spec", "specialization"), ("skill", "skill"), ("use", "use"), ("extra", "extra"),
+        ("multiplier", "multiplier"), ("additive", "additive"), ("multiplicative", "multiplicative"), ("discount", "discount"), ("grade", "grade"), ("grades", "grades"),
+        ("force", "force"), ("forced", "forced"), ("plugs", "plugs"), ("into", "into"), ("modular", "modular"), ("blocks", "blocks"), ("has", "has"), ("device", "device"),
+        ("attack", "attack"), ("sleaze", "sleaze"), ("data", "data"), ("processing", "processing"), ("firewall", "firewall"), ("program", "program"), ("programs", "programs"),
+        ("handling", "handling"), ("speed", "speed"), ("accel", "acceleration"), ("body", "body"), ("pilot", "pilot"), ("sensor", "sensor"), ("seats", "seats"),
+        ("power", "power"), ("points", "points"), ("per", "per"), ("level", "level"), ("levels", "levels"), ("karma", "karma"), ("type", "type"), ("duration", "duration"),
+        ("target", "target"), ("free", "free"), ("rc", "RC"), ("group", "group"), ("deploy", "deploy"), ("deployable", "deployable"), ("can", "can"), ("is", "is"),
+        ("prototype", "prototype"), ("transhuman", "transhuman"), ("weight", "weight"), ("pair", "pair"), ("include", "include"), ("suite", "suite"), ("unique", "unique"),
+        ("select", "select"), ("text", "text"), ("accessory", "accessory"), ("accessories", "accessories"), ("alternate", "alternate"), ("size", "size"),
+        ("require", "require"), ("requires", "requires"), ("slots", "slots"), ("replace", "replace"), ("multiply", "multiply"), ("firing", "firing"), ("fire", "fire"),
+        ("full", "full"), ("burst", "burst"), ("suppressive", "suppressive"), ("details", "details"), ("lifestyle", "lifestyle"), ("quality", "quality"),
+        ("qualities", "qualities"), ("comforts", "comforts"), ("security", "security"), ("area", "area"), ("months", "months"), ("roommates", "roommates"),
+        ("percentage", "percentage"), ("base", "base"), ("off", "off"), ("road", "road"), ("walk", "walk"), ("run", "run"), ("sprint", "sprint"), ("contains", "contains"),
+        ("cyberware", "cyberware"), ("bioware", "bioware"), ("geneware", "geneware"), ("drone", "drone"), ("optional", "optional"), ("vehicle", "vehicle"),
+        ("vehicles", "vehicles"), ("powertrain", "powertrain"), ("protection", "protection"), ("electromagnetic", "electromagnetic"), ("cosmetic", "cosmetic"),
+        ("smartlink", "smartlink"), ("modify", "modify"), ("increment", "increment"), ("cm", "CM"), ("filled", "filled"), ("matrix", "matrix"), ("physical", "physical"),
+        ("stun", "stun"), ("condition", "condition"), ("monitor", "monitor"), ("overclocked", "overclocked"), ("equipped", "equipped"), ("active", "active"),
+        ("home", "home"), ("node", "node"), ("rename", "rename"), ("bonded", "bonded"), ("dice", "dice"), ("lp", "LP"), ("bp", "BP"), ("dv", "DV"), ("fv", "FV"),
+        ("ap", "AP"), ("label", "label"), ("location", "location"), ("locations", "locations"), ("value", "value"), ("custom", "custom"), ("name", "name"),
+        ("id", "ID"), ("action", "action"), ("descriptors", "descriptors"), ("spell", "spell"), ("augmented", "augmented"), ("aug", "augmented"), ("applied", "applied"),
+        ("apply", "apply"), ("on", "on"), ("in", "in"), ("of", "of"), ("with", "with"), ("double", "double"), ("career", "career"), ("first", "first"),
+        ("stack", "stack"), ("stacked", "stacked"), ("integrated", "integrated"), ("under", "under"), ("barrel", "barrel"), ("underbarrel", "underbarrel"),
+        ("markup", "markup"), ("discounted", "discounted"), ("total", "total"), ("special", "special"), ("contribute", "contribute"), ("visibility", "visibility"),
+        ("flexibility", "flexibility"), ("control", "control"), ("vectors", "vectors"), ("crash", "crash"), ("unarmed", "unarmed"), ("override", "override"),
+    ];
+    let n = tag.len();
+    // best[i]: the fewest words for tag[..i], and where the last starts.
+    let mut best: Vec<Option<(usize, usize, &str)>> = vec![None; n + 1];
+    best[0] = Some((0, 0, ""));
+    for i in 0..n {
+        let Some((k, _, _)) = best[i] else { continue };
+        for (w, shown) in WORDS {
+            if tag[i..].starts_with(w) {
+                let j = i + w.len();
+                if best[j].is_none_or(|(kj, _, _)| k + 1 < kj) {
+                    best[j] = Some((k + 1, i, shown));
+                }
+            }
+        }
+    }
+    best[n]?;
+    let mut words = Vec::new();
+    let mut j = n;
+    while j > 0 {
+        let (_, i, shown) = best[j]?;
+        words.push(shown);
+        j = i;
+    }
+    words.reverse();
+    Some(words.join(" "))
 }
 
 /// A leaf's value: Yes / No for booleans, ✓ for an empty flag.
@@ -249,11 +315,28 @@ fn value_text(c: &Element) -> String {
         "False" | "false" => t = "No".into(),
         _ => {}
     }
-    for (k, v) in &c.attrs {
-        t.push_str(&format!("  [{k}={v}]"));
-    }
     if t.is_empty() {
         t = "✓".into();
     }
     t
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::field_label;
+
+    #[test]
+    fn run_together_tags_are_split() {
+        for (tag, want) in [
+            ("addtoparentess", "Add to parent essence"),
+            ("plugsintomodularmount", "Plugs into modular mount"),
+            ("extraessmultiplicativemultiplier", "Extra essence multiplicative multiplier"),
+            ("limbslotcount", "Limb slot count"),
+            ("offroadspeed", "Off road speed"),
+            ("modslots", "Mod slots"),
+            ("zzqx", "Zzqx"),
+        ] {
+            assert_eq!(field_label(tag), want);
+        }
+    }
 }

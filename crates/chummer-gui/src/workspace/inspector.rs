@@ -189,9 +189,11 @@ impl WsItemEditor {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             widgets::tag(ui, label, ws.muted, ws.divider);
+            // In the reader's language, as the tables show it.
             let cat = e.get("category");
             if !cat.is_empty() {
-                widgets::tag(ui, &cat, ws.muted, ws.divider);
+                let shown = items::kind(tag).map_or_else(|| cat.clone(), |k| lang.data_name(k.file, "", &cat));
+                widgets::tag(ui, &shown, ws.muted, ws.divider);
             }
             if tag.ends_with("ware") && !e.get("grade").is_empty() {
                 widgets::tag(ui, &e.get("grade"), ws.accent, ws.primary);
@@ -363,7 +365,7 @@ impl WsItemEditor {
         }
         if let Some((used, total)) = edit::capacity(ch, guid) {
             let t = format!("{} / {}", chummer_core::improvement::fmt_num(used), chummer_core::improvement::fmt_num(total));
-            widgets::value_row(ui, &if tag == "vehicle" { lang.tr("Mod Slots") } else { lang.tr("Capacity") }, &t, if used > total { ws.error } else { ws.text }, "");
+            widgets::value_row(ui, &if tag == "vehicle" { lang.tr("Mod slots") } else { lang.tr("Capacity") }, &t, if used > total { ws.error } else { ws.text }, "");
         }
         if tag.ends_with("ware") && !e.get("location").is_empty() {
             widgets::value_row(ui, &lang.tr("Side"), &e.get("location"), ws.text, "");
@@ -378,13 +380,13 @@ impl WsItemEditor {
                 widgets::value_row(ui, &lang.tr(&cat), &o.get("name"), ws.text, "");
             }
             if let Some(sl) = e.child_text("slots").filter(|v| !v.is_empty()) {
-                widgets::value_row(ui, &lang.tr("Slots"), &sl, ws.text, "");
+                widgets::value_row(ui, &lang.tr("Takes mod slots"), &sl, ws.text, "");
             }
         }
         // A vehicle mod: the slots it takes of its vehicle, at its rating.
         if tag == "mod" && !e.get("slots").trim().is_empty() {
             let n = items::armor::rating_value(&e.get("slots"), e.get_i32("rating").unwrap_or(0));
-            widgets::value_row(ui, &lang.tr("Slots"), &chummer_core::improvement::fmt_num(n), ws.text, "");
+            widgets::value_row(ui, &lang.tr("Takes mod slots"), &chummer_core::improvement::fmt_num(n), ws.text, "");
         }
         if tag == "weapon" && !e.get("weaponslots").is_empty() {
             let free = edit::free_mounts(ch, guid);
@@ -520,6 +522,8 @@ fn all_data(ui: &mut egui::Ui, e: &chummer_core::xml::Element, lang: &Language) 
         "wirelesson", "equipped", "active", "homenode", "sortorder", "stolen", "vehiclename", "weaponname", "gearname", "canswapattributes", "attributearray",
         "mods", "gears", "weapons", "weaponmounts", "weaponmountoptions", "cyberwares", "children", "accessories", "armormods", "underbarrel", "focusbindings",
         "conditionmonitor", "matrixcmfilled", "physicalcmfilled", "ammoloaded", "clips", "locations", "improvementsource",
+        // Bookkeeping, not facts about the item.
+        "suid", "forced", "forcedvalue", "inheritattributes", "sourcename", "customid", "customgroup", "order", "print", "selecttext", "objectid", "ratinglabel", "hide",
     ];
     let mut shown = chummer_core::xml::Element::new(e.name.clone());
     for c in e.elements() {

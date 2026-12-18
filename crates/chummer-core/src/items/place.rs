@@ -70,8 +70,9 @@ pub enum Misfit {
     NeedsParent,
     /// No free mount on the weapon.
     NoMount,
-    /// Not enough free capacity: used, total, needed.
-    Full { used: f64, total: f64, need: f64 },
+    /// Not enough free capacity: used, total, needed; `slots`: a
+    /// vehicle's mod slots.
+    Full { used: f64, total: f64, need: f64, slots: bool },
     /// The kind has no locations, or that location is gone.
     NoLocation,
 }
@@ -89,7 +90,8 @@ impl Misfit {
             Misfit::Category(c) => ("{1} only takes {2}.", vec![c.join(", ")]),
             Misfit::NeedsParent => ("{0} has to be installed in another item.", vec![]),
             Misfit::NoMount => ("{1} has no free mount for {0}.", vec![]),
-            Misfit::Full { used, total, need } => ("{1} is full ({2}/{3} capacity used; {0} needs {4}).", vec![n(*used), n(*total), n(*need)]),
+            Misfit::Full { used, total, need, slots: true } => ("{1} is full ({2}/{3} mod slots used; {0} needs {4}).", vec![n(*used), n(*total), n(*need)]),
+            Misfit::Full { used, total, need, slots: false } => ("{1} is full ({2}/{3} capacity used; {0} needs {4}).", vec![n(*used), n(*total), n(*need)]),
             Misfit::NoLocation => ("{0} can't be put in a location.", vec![]),
         }
     }
@@ -508,7 +510,7 @@ impl Host {
             if let Some((used, total)) = self.capacity {
                 let need = need_in(&self.el, item.unwrap_or(data), tag, rating);
                 if need > 0.0 && used + need > total + 1e-9 {
-                    return Err(Misfit::Full { used, total, need });
+                    return Err(Misfit::Full { used, total, need, slots: self.tag == "vehicle" });
                 }
             }
         }

@@ -173,8 +173,7 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(icons::icon(icons::SLIDERS_HORIZONTAL, 14.0, ws.muted));
-            ui.label(RichText::new(lang.tr("Settings File:")).size(12.0).color(ws.muted));
-            ui.label(RichText::new(lib.resolve_for(ch).map(|p| preset_label(p, lang)).unwrap_or_default()).font(widgets::bold(12.5)).color(ws.text));
+            ui.label(RichText::new(lang.tr("Settings file")).size(12.0).color(ws.muted));
             picked = picker(ui, ch, engine, lang, lib.find_for(ch));
         });
         ui.add_space(6.0);
@@ -225,7 +224,10 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
     // The campaign requires its rules: nothing else (the server would
     // refuse it).
     let required = ch.settings_scope.as_deref().and_then(|s| required_rules(ui.ctx(), s));
-    crate::combo::Combo::from_id_salt("change_settings_file").selected_text(lang.tr("Change Settings File")).width(220.0).show_ui(ui, |ui| {
+    // Its value is the settings file in use (the caption beside it, or
+    // the missing-file banner, says what it is).
+    let shown = current.map_or_else(|| lang.tr("Choose a settings file…"), |c| preset_label(c, lang));
+    crate::combo::Combo::from_id_salt("change_settings_file").selected_text(shown).width(220.0).show_ui(ui, |ui| {
         if required.is_some() {
             ui.label(egui::RichText::new(lang.tr("The campaign's GM requires its rules for every character.")).small().weak());
         }
