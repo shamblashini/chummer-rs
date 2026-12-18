@@ -240,8 +240,7 @@ impl CharacterView {
     /// talent and talent skills stay. If that choice is refused (the
     /// metatype or talent is not offered at its new letter), the Change
     /// dialog opens with it and the reason. Sum-to-Ten keeps the letters
-    /// as a draft until they add up. (In career the priorities are
-    /// history: not shown.)
+    /// as a draft until they add up.
     fn ws_priorities(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, status: &mut Status) -> bool {
         if self.budget.is_none() || !chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod")) {
             return false;
@@ -249,13 +248,14 @@ impl CharacterView {
         let mut choice = chummer_core::chargen::rebuild::Choice::of(&self.doc);
         let Some(p) = choice.priorities else { return false };
         let Some(settings) = self.settings.clone() else { return false };
+        // (In career there is no budget: the priorities are history.)
         if self.doc.created {
             return false;
         }
         let editable = true;
         let draft_id = egui::Id::new(("ws_priority_draft", self.ws_id));
         let draft: Option<[char; 5]> = ui.ctx().data(|d| d.get_temp(draft_id));
-        let note = if draft.is_some() { lang.tr("the values do not add up yet: change another row") } else { lang.tr("click a cell to give that row its letter") };
+        let note = if draft.is_some() || ui.available_width() < 640.0 { String::new() } else { lang.tr("click a cell to give that row its letter") };
         let mut open_dialog = false;
         widgets::heading(ui, &lang.tr("Priorities"), &note, 13.0, |ui| {
             if editable {
@@ -264,9 +264,16 @@ impl CharacterView {
         });
         let mut letters = draft.unwrap_or(p.0);
         let mut changed = false;
-        if draft.is_some() && widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Back to the character's priorities"), Look::Ghost, 24.0).clicked() {
-            ui.ctx().data_mut(|d| d.remove_temp::<[char; 5]>(draft_id));
-            return false;
+        // A Sum-to-Ten draft: says so, and the way back.
+        if draft.is_some() {
+            let back = ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(lang.tr("Not applied until the values add up.")).size(12.0).color(theme::ws(ui).warning));
+                widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Back to the character's priorities"), Look::Ghost, 24.0).clicked()
+            });
+            if back.inner {
+                ui.ctx().data_mut(|d| d.remove_temp::<[char; 5]>(draft_id));
+                return false;
+            }
         }
         if crate::metatype_ui::priority_grid(ui, ("build", self.ws_id), &mut letters, engine, &settings, lang, editable) {
             choice.priorities = Some(chummer_core::chargen::Priorities(letters));

@@ -151,13 +151,20 @@ or the Attributes page, opens the same choices again on the character,
 as Chummer's menu item does: a new metatype replaces the racial
 qualities and attribute limits (points and karma already spent stay, cut
 to the new maximums), new priorities move their budgets, and a new
-talent replaces its qualities and free skills. In the Workspace, click
-two priority cards on the Attributes page to swap their letters; when
-the metatype or talent is not offered at its new letter, the dialog
-opens with the swap and says why. Each change is one command (Undo,
+talent replaces its qualities and free skills. The priorities are a
+5 × 5 grid (in the wizard, the dialog and on the Attributes page): a row
+per category, a column per letter, each cell what that letter gives
+under the preset. Click a cell (or Tab to the grid, move with the
+arrows, press Enter) to give the row that letter; the row that had it
+takes the old one, and both marks slide over. Letters the preset does
+not have (Street Scum's BCDEE has no A) are shown but not taken.
+Sum-to-Ten lets letters repeat and shows the sum against the preset's
+total; on the Attributes page a sum that does not add up stays a draft.
+When the metatype or talent is not offered at its new letter, the dialog
+opens with the change and says why. Each change is one command (Undo,
 History).
 
-![Priorities on the Attributes page: Attributes picked, click another to swap](docs/screenshots/workspace-priority-swap-dark.png)
+![The priority grid in the New Character wizard](docs/screenshots/workspace-priority-grid-dark.png)
 ![Change Priority Selection, Workspace dark](docs/screenshots/workspace-change-priorities-dark.png)
 
 A Creation panel shows what is left of each budget:
@@ -503,8 +510,8 @@ The parts of the window, for characters, campaigns and data:
   creation (points and karma), rating pips, pools you can click to roll,
   issue marks on the rows, and in career a "+1 · cost" button on every
   attribute, skill, skill group and knowledge skill, greyed when the
-  karma is not there. Attributes & Qualities adds the priorities (click
-  two cards to swap them during creation), the derived values as cards and the qualities; Skills ends with
+  karma is not there. Attributes & Qualities adds the priorities (the
+  grid, during creation), the derived values as cards and the qualities; Skills ends with
   "Other advances" in career (the cheapest attribute raises, initiation,
   new qualities and martial arts). Magic, resonance, critter, A.I. and
   martial arts pages show their summary (tradition and drain, power

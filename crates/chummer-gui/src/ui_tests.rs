@@ -2683,6 +2683,41 @@ fn priority_swap_and_change_metatype() {
     assert_eq!(h.app.views[i].doc().field("metatype"), "Elf");
 }
 
+/// The priority grid by keyboard: Tab reaches its first cell, the arrows
+/// move, Enter gives the row the letter.
+#[test]
+fn priority_grid_keyboard() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1400.0, 1000.0);
+    let engine = h.app.engine.clone();
+    h.app.wizard = Some(crate::wizard::Wizard::with_preset(&engine, chummer_core::settings::STANDARD_ID, None, false));
+    h.frames(4);
+    // Tab to the first cell (Metatype at A, the row above Attributes at A).
+    let cell = h.find_where(|t| t == "24 attribute points").expect("the cell");
+    let first = cell.center() - Vec2::new(0.0, 46.0);
+    let mut reached = false;
+    for _ in 0..40 {
+        h.key(Key::Tab, Modifiers::NONE);
+        h.frames(1);
+        let on = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id));
+        if on.is_some_and(|r| r.rect.contains(first) && r.rect.width() < 300.0) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the cell");
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.frames(1);
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(20);
+    // Attributes now B; Skills (which had B) took the A.
+    assert!(h.find_where(|t| t == "20 attribute points").is_some());
+    let p = h.app.wizard.as_ref().unwrap().priorities();
+    assert_eq!((p[2], p[3]), ('B', 'A'), "{p:?}");
+}
+
 /// Relationships: Sort → By Name and By Connection reorder the contacts
 /// with one undoable command.
 #[test]

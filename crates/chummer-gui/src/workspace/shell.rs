@@ -1081,7 +1081,7 @@ impl App {
                             if c == Cmd::Close {
                                 ui.separator();
                                 // Turned off from the chip it shows.
-                                if ignoring == Some(false) && ui.button(format!("{}  {}", icons::PROHIBIT, self.lang.tr("Ignore the rules…"))).on_hover_text(&ignored_tip).clicked() {
+                                if ignoring == Some(false) && ui.button(format!("{}  {}", icons::PROHIBIT, self.lang.tr("Ignore the rules"))).on_hover_text(&ignored_tip).clicked() {
                                     set_ignore = Some(true);
                                 }
                                 ui.separator();

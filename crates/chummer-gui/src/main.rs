@@ -691,7 +691,15 @@ impl App {
         let Some(p) = &self.pending else { return };
         let (idx, what) = match p {
             Pending::CloseTab(i) => (Some(*i), self.views.get(*i).map(|v| v.ch().display_name()).unwrap_or_default()),
-            Pending::Quit => (None, if self.settings_editor.dirty { "your characters and house rules".to_owned() } else { "your characters".to_owned() }),
+            Pending::Quit => {
+                let chars = self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views)) || self.views.iter().any(|v| v.ch().dirty);
+                let what = match (chars, self.settings_editor.dirty) {
+                    (true, true) => "your characters and house rules",
+                    (false, true) => "your house rules",
+                    _ => "your characters",
+                };
+                (None, what.to_owned())
+            }
             Pending::CloseCampaign => (None, self.gm.as_ref().map(|g| g.campaign.name.clone()).unwrap_or_default()),
         };
         let campaign = matches!(p, Pending::CloseCampaign);
@@ -827,7 +835,7 @@ impl App {
         let _s = trace::span("windows");
         self.windows(ctx);
         self.ux_frame(ctx);
-        if self.updater.ui(ctx, &self.lang, gm_dirty || self.views.iter().any(|v| v.ch().dirty)) {
+        if self.updater.ui(ctx, &self.lang, gm_dirty || self.settings_editor.dirty || self.views.iter().any(|v| v.ch().dirty)) {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

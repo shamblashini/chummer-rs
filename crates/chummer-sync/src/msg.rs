@@ -63,7 +63,8 @@ use serde::{Deserialize, Serialize};
 /// left out when empty (`Purchase::custom`, `Combatant::adjust`: 11 sent
 /// them so, and messages after them were misread). 13: the campaign keeps
 /// its rulesets ([`AdminRequest::PutRuleset`], [`AdminReply::Rules`]).
-pub const SYNC_VERSION: u8 = 13;
+/// 14: commands changed (`RemoveInitiationGrade`, `SetIgnoreRules`).
+pub const SYNC_VERSION: u8 = 14;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];

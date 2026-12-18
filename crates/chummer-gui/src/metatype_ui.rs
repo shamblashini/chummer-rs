@@ -324,16 +324,24 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
     let array: Vec<char> = settings.text("priorityarray", "ABCDE").chars().collect();
     let mut changed = false;
     // Head: the letters, and for Sum-to-Ten the sum so far.
-    let label_w = 150.0;
+    // Narrow (a side-by-side page, a small window): each row's name
+    // above its cells, which then have the whole width.
+    let narrow = ui.available_width() < 640.0;
+    let label_w = if narrow { 0.0 } else { 150.0 };
     let gap = 4.0;
-    let cell_w = ((ui.available_width() - label_w - gap * 5.0) / 5.0).clamp(96.0, 230.0);
-    let row_h = 42.0;
+    let cell_w = ((ui.available_width() - label_w - gap * if narrow { 4.0 } else { 5.0 }) / 5.0).clamp(56.0, 230.0);
+    let row_h = if narrow { 56.0 } else { 42.0 };
+    // Room on the right of the text for the check.
+    let check_w = if narrow { 12.0 } else { 20.0 };
     ui.horizontal(|ui| {
-        ui.add_space(label_w + gap);
+        if !narrow {
+            ui.add_space(label_w + gap);
+        }
         for (k, l) in LETTERS.iter().enumerate() {
             let (r, _) = ui.allocate_exact_size(egui::vec2(cell_w, 18.0), Sense::hover());
             let note = if sum_to_ten { format!("{l}  ·  {}", Priorities::sum_to_ten_value(*l)) } else { l.to_string() };
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, note, widgets::bold(12.5), if k == 0 { ws.accent } else { ws.text });
+            let offered = sum_to_ten || array.contains(l);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, note, widgets::bold(12.5), if offered { ws.text } else { ws.muted.gamma_multiply(0.6) });
             if k < 4 {
                 ui.add_space(gap - ui.spacing().item_spacing.x);
             }
@@ -347,10 +355,16 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
     for (row, (cat_i, label)) in GRID_ROWS.iter().enumerate() {
         let cat = CATEGORIES[*cat_i];
         let current = priorities[*cat_i];
+        if narrow {
+            ui.add_space(2.0);
+            ui.label(RichText::new(lang.tr(label)).size(12.0).color(ws.text));
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            let (lr, _) = ui.allocate_exact_size(egui::vec2(label_w, row_h), Sense::hover());
-            ui.painter().text(egui::pos2(lr.left(), lr.center().y), egui::Align2::LEFT_CENTER, lang.tr(label), egui::FontId::proportional(13.0), ws.text);
+            if !narrow {
+                let (lr, _) = ui.allocate_exact_size(egui::vec2(label_w, row_h), Sense::hover());
+                ui.painter().text(egui::pos2(lr.left(), lr.center().y), egui::Align2::LEFT_CENTER, lang.tr(label), egui::FontId::proportional(13.0), ws.text);
+            }
             let mut first_cell = egui::Rect::NOTHING;
             for (col, l) in LETTERS.iter().enumerate() {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(cell_w, row_h), Sense::hover());
@@ -382,20 +396,27 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
                 }
                 let (line, full) = cell_text(engine, settings, lang, cat, *l);
                 let on = current == *l;
-                let hovered = resp.hovered() && editable;
-                ui.painter().rect(rect, egui::CornerRadius::same(6), if hovered && !on { ws.hover } else { ws.raised }, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
+                // A letter the preset's priorities do not have (Street
+                // Scum's BCDEE has no A): shown, not taken.
+                let offered = sum_to_ten || array.contains(l);
+                let hovered = resp.hovered() && editable && offered;
+                ui.painter().rect(rect, egui::CornerRadius::same(6), if hovered && !on { ws.hover } else if offered { ws.raised } else { ws.well }, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
                 // (The chosen cell's fill is drawn after the row, where its
                 // mark slides to.)
-                let text_rect = rect.shrink2(egui::vec2(8.0, 5.0)).with_max_x(rect.right() - 20.0);
-                let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), if on { ws.text } else { ws.muted }, text_rect.width());
+                let text_rect = rect.shrink2(egui::vec2(if narrow { 5.0 } else { 8.0 }, 5.0)).with_max_x(rect.right() - check_w);
+                let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), if on { ws.text } else if offered { ws.muted } else { ws.muted.gamma_multiply(0.5) }, text_rect.width());
                 ui.painter().with_clip_rect(text_rect).galley(text_rect.left_top(), galley, ws.text);
                 if focused {
                     ui.painter().rect_stroke(rect.expand(1.0), egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, ws.primary), egui::StrokeKind::Outside);
                 }
-                let resp = resp.on_hover_text(format!("{} {l}: {}", lang.tr(label), full));
+                let resp = if offered {
+                    resp.on_hover_text(format!("{} {l}: {}", lang.tr(label), full))
+                } else {
+                    resp.on_hover_text(lang.tr_fmt("This preset's priorities are {0}: no {1}.", &[&array.iter().collect::<String>(), l]))
+                };
                 // (A focused cell is clicked by Enter and Space too. A
                 // mouse click leaves the keys alone: Ctrl+Z undoes it.)
-                if resp.clicked() {
+                if resp.clicked() && offered {
                     assign = Some((*cat_i, *l));
                 }
             }
@@ -408,10 +429,10 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
                 // At rest: the cell's text again over the mark.
                 let (line, _) = cell_text(engine, settings, lang, cat, current);
                 // (Room on the right for the check.)
-                let text_rect = mark.shrink2(egui::vec2(8.0, 5.0)).with_max_x(mark.right() - 20.0);
+                let text_rect = mark.shrink2(egui::vec2(if narrow { 5.0 } else { 8.0 }, 5.0)).with_max_x(mark.right() - check_w);
                 let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), ws.text, text_rect.width());
                 ui.painter().with_clip_rect(text_rect).galley(text_rect.left_top(), galley, ws.text);
-                ui.painter().text(mark.right_top() + egui::vec2(-8.0, 6.0), egui::Align2::RIGHT_TOP, icons::CHECK, egui::FontId::proportional(11.0), ws.accent);
+                ui.painter().text(mark.right_top() + egui::vec2(if narrow { -3.0 } else { -8.0 }, 6.0), egui::Align2::RIGHT_TOP, icons::CHECK, egui::FontId::proportional(if narrow { 10.0 } else { 11.0 }), ws.accent);
             } else {
                 ui.ctx().request_repaint();
             }
