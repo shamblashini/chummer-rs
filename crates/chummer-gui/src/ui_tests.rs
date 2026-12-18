@@ -1535,6 +1535,26 @@ fn powers_from_the_catalog() {
     assert_eq!(h.app.views[i].ch().items("powers", "power").len(), n + 1, "{:?}", h.app.status);
 }
 
+/// Complex forms come from the catalog beside the Technomancer page.
+#[test]
+fn complex_forms_from_the_catalog() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 900.0);
+    let i = h.open(&fixture("SCSi.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Technomancer));
+    h.frames(3);
+    h.click_where("the Add button", |t| t.starts_with("Add complex form"));
+    h.frames(30);
+    assert!(catalog_shown(&h), "the catalog opens: {:?}", h.on_screen());
+    let n = h.app.views[i].ch().items("complexforms", "complexform").len();
+    catalog_search(&mut h, i, "Puppeteer");
+    h.frames(4);
+    assert!(h.find_text(&h.app.lang.tr("Fading")).is_some(), "the card's tiles: {:?}", h.on_screen());
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(h.app.views[i].ch().items("complexforms", "complexform").len(), n + 1, "{:?}", h.app.status);
+}
+
 /// Item pages: opening the catalog (beside or under the inventory)
 /// moves none of the inventory's rows; a lifestyle's editor is in its
 /// details.

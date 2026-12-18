@@ -108,6 +108,7 @@ pub(crate) fn page_kinds(container: &str) -> &'static [&'static str] {
         // Pages whose Add button opens the catalog (`ws_catalog_page`).
         "qualities" => &["quality"],
         "powers" => &["power"],
+        "complexforms" => &["complexform"],
         _ => &[],
     }
 }
@@ -120,6 +121,7 @@ fn page_section(page: Page) -> Option<Sec> {
         Tab::StreetGear => STREET_GEAR.get(page.1).and_then(|(_, s)| *s),
         Tab::Common => Some(sections::QUALITIES),
         Tab::Adept => Some(sections::POWERS),
+        Tab::Technomancer => Some(sections::COMPLEX_FORMS),
         _ => None,
     }
 }
@@ -171,7 +173,7 @@ impl CharacterView {
     /// section's Add button opens it (qualities on Attributes &
     /// Qualities).
     pub(crate) fn ws_catalog_page(&self, tab: Tab) -> Option<Page> {
-        self.ws_item_page(tab).or_else(|| matches!(tab, Tab::Common | Tab::Adept).then_some((tab, 0)))
+        self.ws_item_page(tab).or_else(|| matches!(tab, Tab::Common | Tab::Adept | Tab::Technomancer).then_some((tab, 0)))
     }
 
     /// Whether the inspector folds away: a narrow window with the catalog

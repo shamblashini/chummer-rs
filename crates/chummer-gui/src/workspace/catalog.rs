@@ -1262,7 +1262,7 @@ impl CharacterView {
             let extra = kind_columns(head).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating"));
             for (k, (h, field)) in extra.enumerate().take(EXTRA_KEYS.len()) {
                 // Words are not sorted by size.
-                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target" | "limit" | "levels" | "action") {
+                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target" | "limit" | "levels" | "action" | "duration" | "fv") {
                     continue;
                 }
                 let label = VEHICLE_STATS.iter().find(|(f, _)| f == field).map_or(*h, |(_, l)| *l);
@@ -2452,6 +2452,23 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             }
         }
         "drug" => field(&mut out, "vectors", "vectors", "Vectors", None, false),
+        // What decides taking it (compared side by side).
+        "power" => {
+            field(&mut out, "points", "points", "PP per level", Some(Lower), false);
+            field(&mut out, "action", "action", "Action", None, false);
+        }
+        "complexform" => {
+            field(&mut out, "target", "target", "Target", None, false);
+            field(&mut out, "duration", "duration", "Duration", None, false);
+            field(&mut out, "fv", "fv", "Fading", None, false);
+        }
+        "spell" => {
+            field(&mut out, "type", "type", "Type", None, false);
+            field(&mut out, "range", "range", "Range", None, false);
+            field(&mut out, "duration", "duration", "Duration", None, false);
+            field(&mut out, "damage", "damage", "Damage", None, true);
+            field(&mut out, "dv", "dv", "Drain", None, false);
+        }
         _ => {}
     }
     out
@@ -2578,6 +2595,7 @@ pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)]
     match tag {
         "quality" => &[("Karma", "karma"), ("Levels", "limit")],
         "power" => &[("PP", "points"), ("Levels", "levels"), ("Action", "action")],
+        "complexform" => &[("Target", "target"), ("Duration", "duration"), ("FV", "fv")],
         _ => select::columns(tag),
     }
 }

@@ -802,3 +802,9 @@ fn catalog_page_shots(name: &str, file: &str, tab: Tab, kind: &str, picks: &[&st
 fn shots_catalog_powers() {
     catalog_page_shots("powers", "Harmony.chum5", Tab::Adept, "power", &["Improved Reflexes", "Killing Hands"]);
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_complex_forms() {
+    catalog_page_shots("complexforms", "SCSi.chum5", Tab::Technomancer, "complexform", &["Puppeteer", "Resonance Spike"]);
+}
