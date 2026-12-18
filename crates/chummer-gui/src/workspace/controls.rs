@@ -358,22 +358,6 @@ pub fn flow_sections(ui: &mut Ui, sections: &[(String, Vec<String>)], min_col: f
     });
 }
 
-/// A folded panel: a strip `rect` with an icon and `label` written down
-/// it. Click it to open the panel again (`tip` says so).
-pub fn strip(ui: &mut Ui, rect: egui::Rect, id: impl std::hash::Hash, glyph: &str, label: &str, tip: &str) -> Response {
-    let ws = theme::ws(ui);
-    let resp = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let p = ui.painter_at(rect);
-    p.rect(rect, CornerRadius::same(RADIUS), if resp.hovered() { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
-    let top = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 6.0), egui::vec2(rect.width(), STRIP));
-    icons::paint(&p, top, glyph, 15.0, ws.accent);
-    icons::paint(&p, top.translate(egui::vec2(0.0, STRIP - 6.0)), icons::CARET_DOUBLE_RIGHT, 12.0, ws.muted);
-    let galley = p.layout_no_wrap(label.to_owned(), super::widgets::bold(12.5), ws.text);
-    let pos = egui::pos2(rect.center().x + galley.size().y / 2.0, rect.top() + 2.0 * STRIP + 6.0);
-    p.add(egui::epaint::TextShape::new(pos, galley, ws.text).with_angle(std::f32::consts::FRAC_PI_2));
-    resp
-}
-
 /// The content of a resizable panel, laid out in exactly the room the
 /// panel has: what is inside can never widen it. (A resizable egui panel
 /// keeps the width its content took, so a row a fraction of a pixel too

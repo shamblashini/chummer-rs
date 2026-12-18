@@ -134,7 +134,7 @@ fn catalog_opened_after_selecting_adds_into_it() {
     h.click_at(inventory_row(&h, "Ford Americar (Sedan)").center());
     h.frames(2);
     assert!(h.app.views[i].ws_catalog_target_guid().is_none(), "no catalog yet");
-    h.click_text("Side by side");
+    super::click_catalog_strip(&mut h);
     h.frames(3);
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(car.as_str()), "the catalog adds into the selected car: {:?}", h.on_screen());
 }

@@ -2,15 +2,16 @@
 //! sub-tabs (Gear, Clothing & Armor, Weapons, Drugs, Lifestyles) and
 //! Vehicles & Drones ("D · Purchase & inventory").
 //!
-//! Each page is a toolbar, the page's summary (essence; the lifestyle
-//! editor) and the inventory: the section's items in the item table
+//! Each page is the inventory: the section's items in the item table
 //! (`ws_inventory`, `workspace::table`) in a fixed-height panel that
-//! scrolls itself. "Add …" opens the inline catalog (`ws_catalog`) next to
-//! the inventory, side by side, or above it with a drag handle when the
-//! page is narrow; the inventory stays in view, and what is added shows
-//! there at once, marked, with an inline Undo and the "Added since you
-//! opened this page" tray. A click on an item opens it in the inspector
-//! (`ws_inspector`) and, while the catalog is open, makes it the catalog's
+//! scrolls itself, with the selected item's details docked under it (a
+//! lifestyle's editor among them). The catalog (`ws_catalog`) opens from
+//! its strip beside the inventory, or above it with a drag handle when
+//! the page is narrow; the inventory stays where it is. What is added
+//! shows there at once, marked, with an inline Undo; the head counts what
+//! was added on the page, with Undo all. Nuyen and essence are the budget
+//! bar's (before → after while a catalog record is picked). A click on an
+//! item selects it and, while the catalog is open, makes it the catalog's
 //! target when it can hold what the catalog sells.
 //!
 //! A child module of `view` (declared there with `#[path]`) so it can
@@ -21,7 +22,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use chummer_core::engine::Engine;
-use chummer_core::format;
 use chummer_core::items::{edit, place};
 use chummer_core::lang::Language;
 use chummer_core::sections::{self, Section as Sec};
@@ -69,6 +69,9 @@ pub struct GearState {
     /// The inventory shows no Source column (too narrow): the details
     /// carry the book link.
     pub(super) book_in_details: bool,
+    /// The inventory row of the selected item shows (or edits) these
+    /// itself: its details leave them out (`WsItemEditor::row_controls`).
+    pub(super) row_controls: Vec<&'static str>,
     /// The selected item's values in columns the inventory folded away:
     /// (column name, value), shown as tiles in the details.
     pub(super) folded_stats: Vec<(String, String)>,
@@ -133,6 +136,12 @@ impl CharacterView {
         self.ws_inventory_rows(&sec, &cols, lang, None, table::GroupBy::Default).len()
     }
 
+    /// Closes the item page's catalog.
+    #[cfg(test)]
+    pub(crate) fn ws_gear_close_catalog(&mut self) {
+        self.ws_gear.catalog = None;
+    }
+
     /// Drops the built inventory rows, as a new revision would.
     #[cfg(test)]
     pub(crate) fn ws_inventory_forget(&self) {
@@ -163,18 +172,13 @@ impl CharacterView {
         if self.ws_gear.visit.as_ref().is_none_or(|v| v.page != page) {
             self.ws_gear.visit = Some(Visit { page, adds: Vec::new() });
         }
-        let open = self.ws_gear.catalog.as_ref().is_some_and(|c| c.page == page);
         let mut changed = false;
         ui.spacing_mut().item_spacing.y = 10.0;
-        let wide = ui.available_width().min(ui.clip_rect().width()) >= SIDE_BY_SIDE;
-        self.ws_items_toolbar(ui, page, &sec, open, wide, lang);
-        if !open {
-            match sec.container {
-                "cyberwares" => self.ws_essence_card(ui, lang),
-                "lifestyles" if !self.doc.items("lifestyles", "lifestyle").is_empty() => changed |= self.ws_lifestyle_card(ui, engine, lang, pdfs, status),
-                _ => {}
-            }
-        }
+        // No toolbar or summary cards above the inventory: the budget bar
+        // shows nuyen and essence (before → after while a catalog record
+        // is picked), the catalog opens from its strip, a lifestyle's
+        // editor is in its details. Nothing above the table comes and
+        // goes with the catalog (R16).
         // Within the page (a wide card above may have widened the Ui).
         let rect = ui.available_rect_before_wrap();
         let clip = ui.clip_rect();
@@ -183,153 +187,90 @@ impl CharacterView {
         // Side by side, the catalog slides in from a strip and folds back
         // into it.
         let kinds = page_kinds(sec.container);
-        let side_by_side = rect.width() >= SIDE_BY_SIDE && !kinds.is_empty() && sec.container != "drugs";
+        let shop = !kinds.is_empty() && sec.container != "drugs";
+        let side_by_side = rect.width() >= SIDE_BY_SIDE && shop;
+        let stacked = rect.width() < SIDE_BY_SIDE && shop;
         let anim = crate::workspace::controls::animate(ui.ctx(), ("ws_catalog_open", page.0 as u8, page.1), open, 0.22);
-        if side_by_side && (!open || anim < 1.0) {
-            let full = (rect.width() * 0.47).clamp(380.0, 540.0);
-            let w = crate::workspace::controls::STRIP + (full - crate::workspace::controls::STRIP) * anim;
-            let left = Rect::from_min_size(rect.min, egui::vec2(w, rect.height()));
-            let right = Rect::from_min_max(egui::pos2(left.right() + 12.0, rect.top()), rect.max);
+        if side_by_side {
+            // Wide: the inventory on the left, where it always is; the
+            // catalog a drawer on the right that slides out of its strip
+            // (the inventory's rows keep their place, its right edge gives
+            // way).
             if open {
-                // Sliding in: the catalog at its full width, shown as far
+                // Tab switches between the catalog and the inventory.
+                let keys_free = !ui.ctx().wants_keyboard_input() || ui.ctx().memory(|m| m.has_focus(egui::Id::new("ws_catalog_search")));
+                if keys_free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                    self.ws_gear.focus_catalog = !self.ws_gear.focus_catalog;
+                    ui.memory_mut(|m| m.surrender_focus(egui::Id::new("ws_catalog_search")));
+                }
+            }
+            let strip = crate::workspace::controls::STRIP;
+            let full = (rect.width() * 0.47).clamp(380.0, 540.0);
+            let w = strip + (full - strip) * anim;
+            let right = Rect::from_min_max(egui::pos2(rect.right() - w, rect.top()), rect.max);
+            let left = Rect::from_min_max(rect.min, egui::pos2(right.left() - 12.0, rect.bottom()));
+            changed |= self.ws_inventory_panel(ui, left, page, &sec, false, engine, lang, pdfs, status);
+            if open {
+                // Sliding out: the catalog at its full width, shown as far
                 // as it has come.
                 let fold = self.ws_inspector_folded(ui.ctx().content_rect().width());
                 let saved = ui.clip_rect();
-                ui.set_clip_rect(saved.intersect(left));
-                let at = Rect::from_min_size(egui::pos2(left.right() - full, rect.top()), egui::vec2(full, rect.height()));
+                ui.set_clip_rect(saved.intersect(right));
+                let at = Rect::from_min_size(right.min, egui::vec2(full, rect.height()));
                 changed |= self.ws_catalog_panel(ui, at, false, fold, engine, lang, pdfs, status);
                 ui.set_clip_rect(saved);
-            } else if crate::workspace::controls::strip(ui, left, ("ws_catalog_strip", page.0 as u8, page.1), icons::STOREFRONT, &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
+            } else if strip_side(ui, right, ("ws_catalog_strip", page.0 as u8, page.1), &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
                 self.ws_open_catalog_here(page, kinds[0]);
             }
-            changed |= self.ws_inventory_panel(ui, right, page, &sec, false, engine, lang, pdfs, status);
-        } else if open {
-            // Tab switches between the catalog and the inventory.
-            let keys_free = !ui.ctx().wants_keyboard_input() || ui.ctx().memory(|m| m.has_focus(egui::Id::new("ws_catalog_search")));
-            if keys_free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
-                self.ws_gear.focus_catalog = !self.ws_gear.focus_catalog;
-                ui.memory_mut(|m| m.surrender_focus(egui::Id::new("ws_catalog_search")));
+        } else if stacked {
+            // Narrow: the inventory on top, where it always is; the catalog
+            // a drawer under it that rises from its strip (the inventory's
+            // rows never move, only its bottom gives way).
+            if open {
+                // Tab switches between the catalog and the inventory.
+                let keys_free = !ui.ctx().wants_keyboard_input() || ui.ctx().memory(|m| m.has_focus(egui::Id::new("ws_catalog_search")));
+                if keys_free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                    self.ws_gear.focus_catalog = !self.ws_gear.focus_catalog;
+                    ui.memory_mut(|m| m.surrender_focus(egui::Id::new("ws_catalog_search")));
+                }
             }
-            let fold = self.ws_inspector_folded(ui.ctx().content_rect().width());
-            if rect.width() >= SIDE_BY_SIDE {
-                let cat_w = (rect.width() * 0.47).clamp(380.0, 540.0);
-                let left = Rect::from_min_size(rect.min, egui::vec2(cat_w, rect.height()));
-                let right = Rect::from_min_max(egui::pos2(left.right() + 12.0, rect.top()), rect.max);
-                changed |= self.ws_catalog_panel(ui, left, false, fold, engine, lang, pdfs, status);
-                changed |= self.ws_inventory_panel(ui, right, page, &sec, false, engine, lang, pdfs, status);
-            } else {
-                // Stacked: the catalog above, the inventory below a handle.
-                let id = egui::Id::new(("ws_items_split", page.0 as u8, page.1));
-                let mut inv_h: f32 = ui.ctx().data_mut(|d| d.get_persisted(id)).unwrap_or(318.0);
-                inv_h = inv_h.clamp(120.0, (rect.height() - 180.0).max(120.0));
-                // A record picked: the inventory gives up room for its card
-                // (back to the dragged height when nothing is picked).
-                let wants = self.ws_catalog_wants_height();
-                if wants > 0.0 {
-                    inv_h = inv_h.min((rect.height() - HANDLE_H - wants).max(120.0));
+            let id = egui::Id::new(("ws_items_split", page.0 as u8, page.1));
+            let mut inv_h: f32 = ui.ctx().data_mut(|d| d.get_persisted(id)).unwrap_or(318.0);
+            inv_h = inv_h.clamp(120.0, (rect.height() - 180.0).max(120.0));
+            let strip_h = crate::workspace::controls::STRIP;
+            let full = rect.height() - inv_h - HANDLE_H;
+            let cat_h = strip_h + (full - strip_h) * anim;
+            let bottom = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - cat_h), rect.max);
+            let handle = Rect::from_min_max(egui::pos2(rect.left(), bottom.top() - HANDLE_H), egui::pos2(rect.right(), bottom.top()));
+            let top = Rect::from_min_max(rect.min, egui::pos2(rect.right(), handle.top()));
+            changed |= self.ws_inventory_panel(ui, top, page, &sec, true, engine, lang, pdfs, status);
+            if open {
+                let fold = self.ws_inspector_folded(ui.ctx().content_rect().width());
+                // Rising: the catalog at its full height, shown as far as
+                // it has come.
+                let saved = ui.clip_rect();
+                ui.set_clip_rect(saved.intersect(bottom));
+                let at = Rect::from_min_size(bottom.min, egui::vec2(bottom.width(), full));
+                changed |= self.ws_catalog_panel(ui, at, true, fold, engine, lang, pdfs, status);
+                ui.set_clip_rect(saved);
+                if anim >= 1.0 {
+                    let r = ui.interact(handle, id.with("handle"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(lang.tr("Resize catalog and inventory"));
+                    let ws = theme::ws(ui);
+                    let bar = Rect::from_center_size(handle.center(), egui::vec2(36.0, 4.0));
+                    ui.painter().rect_filled(bar, CornerRadius::same(2), if r.hovered() || r.dragged() { ws.muted } else { ws.control });
+                    if r.dragged() {
+                        inv_h += r.drag_delta().y;
+                        ui.ctx().data_mut(|d| d.insert_persisted(id, inv_h.clamp(120.0, (rect.height() - 180.0).max(120.0))));
+                    }
                 }
-                let top = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - inv_h - HANDLE_H));
-                let handle = Rect::from_min_max(egui::pos2(rect.left(), top.bottom()), egui::pos2(rect.right(), top.bottom() + HANDLE_H));
-                let bottom = Rect::from_min_max(egui::pos2(rect.left(), handle.bottom()), rect.max);
-                changed |= self.ws_catalog_panel(ui, top, true, fold, engine, lang, pdfs, status);
-                let r = ui.interact(handle, id.with("handle"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(lang.tr("Resize catalog and inventory"));
-                let ws = theme::ws(ui);
-                let bar = Rect::from_center_size(handle.center(), egui::vec2(36.0, 4.0));
-                ui.painter().rect_filled(bar, CornerRadius::same(2), if r.hovered() || r.dragged() { ws.muted } else { ws.control });
-                if r.dragged() {
-                    inv_h -= r.drag_delta().y;
-                    ui.ctx().data_mut(|d| d.insert_persisted(id, inv_h.clamp(120.0, (rect.height() - 180.0).max(120.0))));
-                }
-                changed |= self.ws_inventory_panel(ui, bottom, page, &sec, true, engine, lang, pdfs, status);
+            } else if strip_across(ui, bottom, ("ws_catalog_strip", page.0 as u8, page.1), &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
+                self.ws_open_catalog_here(page, kinds[0]);
             }
         } else {
             changed |= self.ws_inventory_panel(ui, rect, page, &sec, false, engine, lang, pdfs, status);
         }
         ui.allocate_rect(rect, Sense::hover());
         Some(changed)
-    }
-
-    /// The page's toolbar: a line about the page, the layout switch while
-    /// the catalog is open, and the "Add …" buttons.
-    fn ws_items_toolbar(&mut self, ui: &mut egui::Ui, page: Page, sec: &Sec, open: bool, wide: bool, lang: &Language) {
-        let ws = theme::ws(ui);
-        let mut buy = None;
-        let mut close = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(self.ws_page_note(sec, lang)).size(12.0).color(ws.muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if sec.container == "drugs" {
-                    if widgets::button(ui, Some(icons::FLASK), &lang.tr("Build custom drug…"), Look::Primary, 26.0).clicked() {
-                        self.drug_builder.open = true;
-                    }
-                    return;
-                }
-                // The catalog beside (or above) the inventory, or not: the
-                // catalog's own kind switch picks what to add.
-                let kinds = page_kinds(sec.container);
-                if let Some(first) = kinds.first() {
-                    let shop = if wide { lang.tr("Side by side") } else { lang.tr("Stacked") };
-                    let tip = lang.tr("With the catalog to add from, or the inventory alone");
-                    match widgets::segmented(ui, &[(&shop, &tip), (&lang.tr("Inventory only"), &tip)], usize::from(!open), 26.0) {
-                        Some(0) if !open => buy = Some(*first),
-                        Some(1) if open => close = true,
-                        _ => {}
-                    }
-                }
-            });
-        });
-        if let Some(tag) = buy {
-            self.ws_open_catalog_here(page, tag);
-        }
-        if close {
-            self.ws_gear.catalog = None;
-        }
-    }
-
-    /// The money there is to spend, in the toolbar ("Nuyen left 2,290¥").
-    /// The table counts the items; the essence card shows the essence.
-    fn ws_page_note(&self, sec: &Sec, lang: &Language) -> String {
-        match sec.container {
-            "cyberwares" => String::new(),
-            _ => match &self.budget {
-                Some(b) => format!("{} {}", lang.tr("Nuyen left"), format::nuyen(b.nuyen_left())),
-                None => format!("{} {}", lang.tr("Nuyen available"), format::nuyen(self.doc.nuyen)),
-            },
-        }
-    }
-
-    /// Cyberware & Bioware: the essence left and what the ware takes
-    /// (initiative and armor are in the stats bar above).
-    fn ws_essence_card(&self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        let s = &self.sheet;
-        let d = self.rules.essence_decimals;
-        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                widgets::budget_chip(ui, &lang.tr("Essence"), &format::essence(s.essence, d), Some((s.essence / 6.0) as f32), widgets::Tone::Normal);
-                widgets::budget_chip(ui, &lang.tr("Cyberware"), &format::essence(s.cyberware_essence, d), None, widgets::Tone::Normal);
-                widgets::budget_chip(ui, &lang.tr("Bioware"), &format::essence(s.bioware_essence, d), None, widgets::Tone::Normal);
-            });
-        });
-    }
-
-    /// Lifestyles: the lifestyle editor in a card of its own height
-    /// (scrolls when long, so the table keeps room).
-    fn ws_lifestyle_card(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        let ws = theme::ws(ui);
-        let mut changed = false;
-        let max_h = (ui.available_height() * 0.45).max(160.0);
-        let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
-        widgets::card_frame(&ws).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical().id_salt("ws_lifestyle_editor").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-                changed |= self.lifestyle_editor.ui(ui, &mut self.doc, &cx, status);
-            });
-        });
-        changed
     }
 
     /// The inventory panel in `rect`: its head (title, count, what was
@@ -349,15 +290,17 @@ impl CharacterView {
         let added: HashSet<String> = self.ws_gear.visit.as_ref().map(|v| v.adds.iter().map(|a| a.guid.clone()).filter(|g| edit::find(&self.doc, g).is_some()).collect()).unwrap_or_default();
         let events;
         let mut undo_all = false;
-        let mut undo_one: Option<String> = None;
         let mut fold_all: Option<bool> = None;
+        let mut build_drug = false;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut child;
         ui.painter().rect(rect, CornerRadius::same(6), ws.raised, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
         ui.set_clip_rect(inner.intersect(ui.clip_rect()));
-        let tray_lines = if compact || !catalog_open { 0 } else { added.len().min(3) };
-        let tray_h = if tray_lines > 0 { 40.0 + tray_lines as f32 * 24.0 } else { 0.0 };
+        // What was bought here is marked in the table and counted in the
+        // head (with Undo all); no tray that grows and pushes the table.
+        let _ = compact;
+        let tray_h = 0.0;
         // Head.
         let head = Rect::from_min_size(inner.min, egui::vec2(inner.width(), HEAD_H));
         ui.painter().rect_filled(Rect::from_min_size(egui::pos2(head.left(), head.bottom() - 1.0), egui::vec2(head.width(), 1.0)), CornerRadius::ZERO, ws.divider);
@@ -387,7 +330,11 @@ impl CharacterView {
                     fold_all = Some(all_open);
                 }
             }
-            if compact && !added.is_empty() {
+            // (An empty list offers it in its empty card instead.)
+            if sec.container == "drugs" && !rows.is_empty() && widgets::button(ui, Some(icons::FLASK), &lang.tr("Build custom drug…"), Look::Secondary, 24.0).clicked() {
+                build_drug = true;
+            }
+            if !added.is_empty() {
                 let online = self.doc.is_online();
                 let r = ui.add_enabled_ui(!online, |ui| widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Undo all"), Look::Ghost, 24.0)).inner;
                 if r.on_hover_text(lang.tr("Take back everything bought on this page")).on_disabled_hover_text(lang.tr(crate::doc::ONLINE_UNDO)).clicked() {
@@ -412,13 +359,10 @@ impl CharacterView {
         // Table.
         let table_rect = Rect::from_min_max(egui::pos2(inner.left(), head.bottom()), egui::pos2(inner.right(), inner.bottom() - tray_h - dock_total));
         let mut tu = ui.new_child(egui::UiBuilder::new().max_rect(table_rect).layout(egui::Layout::top_down(egui::Align::Min)));
-        let essence_left = (sec.container == "cyberwares").then(|| format::essence(self.sheet.essence, self.rules.essence_decimals));
+        // (Essence left is the budget bar's.)
         let footer = Footer {
-            left: match &essence_left {
-                Some(_) => format!("{} · {}", ws_inventory::count_line(lang, &rows), lang.tr("Essence left")),
-                None => ws_inventory::count_line(lang, &rows),
-            },
-            accent: essence_left.unwrap_or_default(),
+            left: ws_inventory::count_line(lang, &rows),
+            accent: String::new(),
             cells: Vec::new(),
             tail: lang.tr("purchase value"),
         };
@@ -431,7 +375,11 @@ impl CharacterView {
         let focused = !catalog_open || !self.ws_gear.focus_catalog;
         // The selected item's details, in a row under it (the side panel
         // is not needed on these pages).
-        let selected = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::root_container(&self.doc, g) == Some(sec.container));
+        // (Lifestyles and drugs are lists of their own, not in the item
+        // places: their items directly.)
+        let selected = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| {
+            place::root_container(&self.doc, g) == Some(sec.container) || self.doc.doc.child(sec.container).is_some_and(|c| c.elements().any(|e| e.get("guid") == *g))
+        });
         let shown_rows: &[Row] = &rows[..];
         self.ws_gear.book_in_details = !table::shows_column(ui.ctx(), id, "source");
         // The selected item's values its table folded away (too narrow):
@@ -454,6 +402,23 @@ impl CharacterView {
                     .unwrap_or_default()
             }
             _ => Vec::new(),
+        };
+        // What the selected row shows itself (its columns in view): the
+        // details leave out the same control (one place per value).
+        self.ws_gear.row_controls = match selected.as_deref().and_then(|g| edit::find(&self.doc, g)) {
+            Some(e) => {
+                let top = edit::parent(&self.doc, &e.get("guid")).is_none();
+                ["rating", "qty", "equipped", "wireless"]
+                    .into_iter()
+                    .filter(|k| table::shows_column(ui.ctx(), id, k))
+                    .filter(|k| match *k {
+                        "wireless" => ws_inventory::has_wireless(e, top),
+                        "equipped" => edit::can_equip(e),
+                        _ => true,
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
         };
         let mut details_changed = false;
         let mut close_details = false;
@@ -572,15 +537,8 @@ impl CharacterView {
         if tu.ui_contains_pointer() && tu.input(|i| i.pointer.any_pressed()) {
             self.ws_gear.focus_catalog = false;
         }
-        // Tray.
-        if tray_lines > 0 {
-            let tray = Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - tray_h), inner.max);
-            ui.painter().rect_filled(Rect::from_min_size(tray.min, egui::vec2(tray.width(), 1.0)), CornerRadius::ZERO, ws.divider);
-            let mut tr = ui.new_child(egui::UiBuilder::new().max_rect(tray.shrink2(egui::vec2(10.0, 8.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-            tr.spacing_mut().item_spacing.y = 2.0;
-            let (a, b) = self.ws_tray(&mut tr, sec, &added, lang);
-            undo_all |= a;
-            undo_one = undo_one.or(b);
+        if build_drug {
+            self.drug_builder.open = true;
         }
         // Events.
         if let Some(close) = fold_all {
@@ -589,9 +547,6 @@ impl CharacterView {
         let mut changed = false;
         let out = self.ws_inventory_events(events, page, sec, lang, pdfs, status);
         changed |= out.changed | details_changed;
-        if let Some(g) = undo_one {
-            changed |= self.ws_undo_added(sec, &g, status);
-        }
         if undo_all {
             let adds: Vec<String> = self.ws_gear.visit.as_ref().map(|v| v.adds.iter().rev().map(|a| a.guid.clone()).collect()).unwrap_or_default();
             for g in adds {
@@ -611,78 +566,6 @@ impl CharacterView {
             self.ws_gear.focus_catalog = true;
         }
         changed
-    }
-
-    /// "Added since you opened this page": a line per item, newest first,
-    /// with its essence and cost and an Undo each. Returns (Undo all,
-    /// Undo one).
-    fn ws_tray(&self, ui: &mut egui::Ui, sec: &Sec, added: &HashSet<String>, lang: &Language) -> (bool, Option<String>) {
-        let ws = theme::ws(ui);
-        let mut all = false;
-        let mut one = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(icons::icon(icons::CLOCK_COUNTER_CLOCKWISE, 13.0, ws.stun));
-            ui.label(RichText::new(lang.tr("Added since you opened this page")).font(widgets::bold(12.0)).color(ws.text));
-            widgets::count_pill(ui, &added.len().to_string(), ws.ground, ws.stun);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if added.len() == 2 { lang.tr("Undo both") } else { lang.tr("Undo all") };
-                let online = self.doc.is_online();
-                let r = ui.add_enabled_ui(!online, |ui| widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &label, Look::Ghost, 22.0)).inner;
-                if r.on_disabled_hover_text(lang.tr(crate::doc::ONLINE_UNDO)).clicked() {
-                    all = true;
-                }
-            });
-        });
-        let Some(v) = &self.ws_gear.visit else { return (all, one) };
-        let last = self.ws_last_added().map(str::to_owned);
-        for a in v.adds.iter().rev().filter(|a| added.contains(&a.guid)).take(3) {
-            let Some(el) = edit::find(&self.doc, &a.guid) else { continue };
-            let mut name = super::display_name(sec, el, lang);
-            if let Some(r) = el.get_i32("rating").filter(|r| *r > 0) {
-                name = format!("{name} {r}");
-            }
-            let g = el.get("grade");
-            if !g.is_empty() && g != "Standard" && g != "None" {
-                name = format!("{name} · {g}");
-            }
-            if let Some(p) = edit::parent(&self.doc, &a.guid) {
-                name = format!("{name} → {}", p.get("name"));
-            }
-            let ess = edit::essence(&self.doc, &self.store, &self.rules, &a.guid).filter(|e| *e > 0.0);
-            let cost = edit::total_cost(&self.doc, &self.store, &a.guid);
-            let latest = last.as_deref() == Some(a.guid.as_str());
-            ui.horizontal(|ui| {
-                ui.set_min_height(22.0);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(icons::icon(icons::PLUS, 12.0, ws.stun));
-                let w = (ui.available_width() - 70.0 - 70.0 - 50.0 - 24.0 - 32.0).max(60.0);
-                let cell = |ui: &mut egui::Ui, w: f32, right: bool, text: RichText| {
-                    let layout = if right { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
-                    ui.allocate_ui_with_layout(egui::vec2(w, 20.0), layout, |ui| {
-                        ui.set_width(w);
-                        ui.add(egui::Label::new(text).truncate());
-                    });
-                };
-                cell(ui, w, false, RichText::new(name).size(12.5).color(ws.text));
-                cell(ui, 70.0, true, widgets::mono(ess.map_or(String::new(), |e| format!("−{} {}", format::essence(e, self.rules.essence_decimals), lang.tr("Ess"))), 11.5, ws.muted));
-                cell(ui, 70.0, true, widgets::mono(format::nuyen(cost), 11.5, ws.text));
-                cell(ui, 50.0, false, RichText::new(if latest { lang.tr("just now") } else { String::new() }).size(11.0).color(ws.muted));
-                let tip = if self.doc.is_online() {
-                    lang.tr(crate::doc::ONLINE_UNDO)
-                } else if self.ws_added_is_latest(&a.guid) {
-                    lang.tr("Undo this purchase (Ctrl+Z)")
-                } else {
-                    lang.tr("Remove it (other changes came after it, so this is not an undo)")
-                };
-                let r = ui.add_enabled_ui(!self.doc.is_online(), |ui| widgets::icon_button(ui, icons::ARROW_COUNTER_CLOCKWISE, 22.0)).inner;
-                let r = r.on_hover_text(&tip).on_disabled_hover_text(&tip);
-                if r.clicked() {
-                    one = Some(a.guid.clone());
-                }
-            });
-        }
-        (all, one)
     }
 
     /// Record an item bought on the page (for the marks, the inline Undo
@@ -730,3 +613,35 @@ const DOCK_HEAD: f32 = 30.0;
 const DOCK_HANDLE: f32 = 6.0;
 const DOCK_MIN: f32 = 120.0;
 const TABLE_MIN: f32 = 140.0;
+
+/// The catalog folded into a strip across the bottom of a narrow item
+/// page ([`strip_side`] lies along the side of a wide one).
+fn strip_across(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash, label: &str, tip: &str) -> egui::Response {
+    let ws = theme::ws(ui);
+    let resp = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter_at(rect);
+    p.rect(rect, CornerRadius::same(6), if resp.hovered() { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
+    let galley = p.layout_no_wrap(label.to_owned(), widgets::bold(12.5), ws.text);
+    let x = rect.left() + 12.0;
+    icons::paint(&p, Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), egui::vec2(16.0, 16.0)), icons::STOREFRONT, 15.0, ws.accent);
+    p.galley(egui::pos2(x + 24.0, rect.center().y - galley.size().y / 2.0), galley.clone(), ws.text);
+    icons::paint(&p, Rect::from_min_size(egui::pos2(x + 30.0 + galley.size().x, rect.center().y - 7.0), egui::vec2(14.0, 14.0)), icons::CARET_DOUBLE_UP, 12.0, ws.muted);
+    resp
+}
+
+/// The catalog folded into a strip down the right of a wide item page:
+/// its icon, « to slide it out, its name written down it.
+fn strip_side(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash, label: &str, tip: &str) -> egui::Response {
+    let ws = theme::ws(ui);
+    let strip = crate::workspace::controls::STRIP;
+    let resp = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter_at(rect);
+    p.rect(rect, CornerRadius::same(6), if resp.hovered() { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
+    let top = Rect::from_min_size(rect.min + egui::vec2(0.0, 6.0), egui::vec2(rect.width(), strip));
+    icons::paint(&p, top, icons::STOREFRONT, 15.0, ws.accent);
+    icons::paint(&p, top.translate(egui::vec2(0.0, strip - 6.0)), icons::CARET_DOUBLE_LEFT, 12.0, ws.muted);
+    let galley = p.layout_no_wrap(label.to_owned(), widgets::bold(12.5), ws.text);
+    let pos = egui::pos2(rect.center().x + galley.size().y / 2.0, rect.top() + 2.0 * strip + 6.0);
+    p.add(egui::epaint::TextShape::new(pos, galley, ws.text).with_angle(std::f32::consts::FRAC_PI_2));
+    resp
+}

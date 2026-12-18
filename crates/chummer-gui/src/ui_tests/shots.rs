@@ -595,3 +595,69 @@ fn shots_priority_grid() {
         h.size = Vec2::new(1400.0, 1000.0);
     }
 }
+
+/// Every item page in both themes at 1000 and 1500 wide, with the
+/// catalog closed, open, and open with a record picked.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_item_pages() {
+    let pages: [(&str, Section, (Tab, usize), &str); 7] = [
+        ("gear", Section::Gear(0), (Tab::StreetGear, 0), "gear"),
+        ("armor", Section::Gear(1), (Tab::StreetGear, 1), "armor"),
+        ("weapons", Section::Gear(2), (Tab::StreetGear, 2), "weapon"),
+        ("drugs", Section::Gear(3), (Tab::StreetGear, 3), ""),
+        ("lifestyles", Section::Gear(4), (Tab::StreetGear, 4), "lifestyle"),
+        ("cyberware", Section::Page(Tab::Cyberware), (Tab::Cyberware, 0), "cyberware"),
+        ("vehicles", Section::Page(Tab::Vehicles), (Tab::Vehicles, 0), "vehicle"),
+    ];
+    let only = std::env::var("ITEM_PAGES").ok();
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for w in [1000.0, 1500.0] {
+            let mut h = Harness::new(kind);
+            h.size = Vec2::new(w, 900.0);
+            let i = h.open(&fixture("Munin.chum5"));
+            h.app.active = i;
+            h.app.home = None;
+            for (name, sec, page, k) in &pages {
+                if only.as_deref().is_some_and(|o| !o.split(',').any(|x| x == *name)) {
+                    continue;
+                }
+                h.app.views[i].ws_go(*sec);
+                h.frames(4);
+                h.shot(&format!("{tag}-items-{name}-{w}-closed"));
+                if k.is_empty() {
+                    continue;
+                }
+                // The inventory's title: where it is, catalog closed.
+                let titles = ["Installed", "Your gear", "Armor", "Weapons", "Lifestyles", "Vehicles & Drones", "Vehicles"];
+                let title = |h: &Harness| h.texts.iter().find(|(t, r)| r.left() > 210.0 && titles.contains(&t.as_str())).map(|(t, r)| (t.clone(), r.min));
+                let before = title(&h);
+                h.app.views[i].ws_open_catalog(*page, k);
+                h.frames(20);
+                h.shot(&format!("{tag}-items-{name}-{w}-open"));
+                assert!(before.is_some(), "{name}: the inventory's title");
+                assert_eq!(title(&h), before, "{name} at {w}: the inventory stays put");
+                // A record picked: its purchase card, the bar's before → after.
+                let pick = match *name {
+                    "cyberware" => Some("Wired Reflexes"),
+                    "gear" => Some("Fake SIN"),
+                    _ => None,
+                };
+                if let Some(q) = pick {
+                    super::catalog_search(&mut h, i, q);
+                    h.frames(8);
+                    h.shot(&format!("{tag}-items-{name}-{w}-picked"));
+                    assert_eq!(title(&h), before, "{name} at {w}: a picked record moves nothing");
+                }
+                // A lifestyle selected: its editor in the details.
+                if *name == "lifestyles" {
+                    h.click_where("the lifestyle row", |t| t == "Coalfield Bellevue apartment");
+                    h.frames(6);
+                    h.shot(&format!("{tag}-items-{name}-{w}-selected"));
+                }
+                h.app.views[i].ws_gear_close_catalog();
+                h.frames(20);
+            }
+        }
+    }
+}

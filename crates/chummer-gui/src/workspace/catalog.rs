@@ -754,13 +754,6 @@ impl CharacterView {
         true
     }
 
-    /// The height the catalog needs to show its selected row's purchase
-    /// card whole (head, search, chips, a row, the card, the key hints);
-    /// 0 without a selection.
-    pub(crate) fn ws_catalog_wants_height(&self) -> f32 {
-        self.ws_gear.catalog.as_ref().filter(|c| c.selected.is_some()).map_or(0.0, |c| 190.0 + 36.0 + c.card_h)
-    }
-
     /// The catalog has a record selected and is on the page shown.
     pub(crate) fn ws_catalog_has_selection(&self) -> bool {
         self.ws_gear.catalog.as_ref().is_some_and(|c| c.selected.is_some() && self.ws_item_page(self.tab) == Some(c.page))
@@ -1037,7 +1030,9 @@ impl CharacterView {
             }
             hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let glyph = if stacked { icons::CARET_UP } else { icons::CARET_DOUBLE_LEFT };
+                // Back into its strip: down (under a narrow page's
+                // inventory) or right (beside a wide one's).
+                let glyph = if stacked { icons::CARET_DOWN } else { icons::CARET_DOUBLE_RIGHT };
                 if widgets::icon_button(ui, glyph, 22.0).on_hover_text(lang.tr("Close the catalog (Esc)")).clicked() {
                     close = true;
                 }
@@ -2202,7 +2197,6 @@ impl CharacterView {
             mount_opts,
             max_avail: self.ws_max_avail(),
             nuyen_now: self.ws_nuyen_now(),
-            creating: !self.doc.created,
             decimals: self.rules.essence_decimals,
         })
     }
@@ -2553,7 +2547,6 @@ struct CardCtx {
     mount_opts: Vec<(&'static str, Vec<items::vehicle::MountOption>)>,
     max_avail: Option<i32>,
     nuyen_now: f64,
-    creating: bool,
     decimals: u32,
     /// The room it takes in the item it goes into: (used, total, needed,
     /// the Rigger 5 category, the target is a vehicle).
@@ -2828,30 +2821,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             };
             stat(ui, &lang.tr("Availability"), widgets::mono(a.to_string(), 13.0, color), mark, (!tip.is_empty()).then_some(tip));
         }
-        if !grade_list.is_empty() || after.is_some_and(|a| (a.sheet.essence - sheet.essence).abs() > 1e-9) {
-            let e = after.map(|a| a.sheet.essence);
-            let text = match e {
-                Some(e) => format!("{} → {}", format::essence(sheet.essence, cx.decimals), format::essence(e, cx.decimals)),
-                None => format::essence(sheet.essence, cx.decimals),
-            };
-            stat(ui, &lang.tr("Essence"), widgets::mono(text, 13.0, if e.is_some_and(|e| e < 0.0) { ws.error } else { ws.accent }), None, None);
-        }
-        let label = if cx.creating { lang.tr("Nuyen left after") } else { lang.tr("Nuyen after") };
-        let nuyen = match after {
-            Some(a) if a.refused.is_some() => cost.map(|c| cx.nuyen_now - c),
-            Some(a) => Some(a.nuyen),
-            None => cost.map(|c| cx.nuyen_now - c),
-        };
-        // Short of nuyen: said here, once (not again as a problem line).
-        if let Some(n) = nuyen {
-            let refused = after.and_then(|a| a.refused.clone()).filter(|_| n < 0.0);
-            let (mark, tip) = match refused {
-                Some(r) => (Some(icons::icon(icons::X_CIRCLE, 11.0, ws.error)), Some(r)),
-                None if n < 0.0 => (Some(icons::icon(icons::WARNING, 11.0, ws.warning)), Some(lang.tr("Not enough nuyen."))),
-                None => (None, None),
-            };
-            stat(ui, &label, widgets::mono(format::nuyen(n), 13.0, if n < 0.0 { ws.error } else { ws.accent }), mark, tip);
-        }
+        // Essence and nuyen before → after are the budget bar's (it shows
+        // them while this record is picked); short of nuyen is said below.
         // The room it takes in what it goes into: "9 → 11 / 15".
         if let Some((used, total, need, cat, vehicle)) = cx.room {
             let f = chummer_core::improvement::fmt_num;
@@ -2871,6 +2842,11 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         }
     });
     let short_of_nuyen = after.is_some_and(|a| a.refused.is_some()) && cost.is_some_and(|c| cx.nuyen_now - c < 0.0);
+    let nuyen_after = match after {
+        Some(a) if a.refused.is_some() => cost.map(|c| cx.nuyen_now - c),
+        Some(a) => Some(a.nuyen),
+        None => cost.map(|c| cx.nuyen_now - c),
+    };
 
     // What stands in the way (nothing shown when all is well).
     let mut blocked = false;
@@ -2892,6 +2868,11 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 blocked = true;
             }
         }
+    }
+    // Short of nuyen: once, with by how much (the bar shows the after).
+    if let Some(n) = nuyen_after.filter(|n| *n < 0.0) {
+        let (icon, color) = if short_of_nuyen { (icons::X_CIRCLE, ws.error) } else { (icons::WARNING, ws.warning) };
+        problems.push((icon, lang.tr_fmt("Not enough nuyen: {0} short.", &[&format::nuyen(-n)]), color));
     }
     if let Some(a) = after {
         if let Some(r) = &a.refused {

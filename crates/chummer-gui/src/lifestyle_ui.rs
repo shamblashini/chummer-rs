@@ -21,49 +21,19 @@ const STYLES: &[&str] = &["Standard", "Advanced", "BoltHole", "Safehouse"];
 
 #[derive(Default)]
 pub struct LifestyleEditor {
-    /// Guid of the lifestyle being edited.
-    selected: Option<String>,
     /// Quality picker for (lifestyle guid).
     picker: Option<(String, Picker)>,
     free_quality: bool,
 }
 
 impl LifestyleEditor {
-    /// Returns true if the character changed.
-    pub fn ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status) -> bool {
-        let lifestyles: Vec<Element> = ch.items("lifestyles", "lifestyle").into_iter().cloned().collect();
-        if lifestyles.is_empty() {
-            return false;
-        }
-        if !self.selected.as_ref().is_some_and(|g| lifestyles.iter().any(|l| &l.get("guid") == g)) {
-            self.selected = Some(lifestyles[0].get("guid"));
-        }
-        let guid = self.selected.clone().unwrap_or_default();
-        let Some(l) = lifestyles.iter().find(|l| l.get("guid") == guid) else { return false };
-        let mut changed = false;
-        {
-            let ws = crate::theme::ws(ui);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(cx.lang.tr("Edit lifestyle")).font(crate::workspace::widgets::bold(13.0)).color(ws.text));
-                if lifestyles.len() == 1 {
-                    ui.label(RichText::new(l.get("name")).size(12.0).color(ws.muted));
-                }
-            });
-            ui.add_space(2.0);
-            if lifestyles.len() > 1 {
-                crate::combo::Combo::from_id_salt("lifestyle_pick").selected_text(l.get("name")).width(260.0).show_ui(ui, |ui| {
-                    for x in &lifestyles {
-                        let g = x.get("guid");
-                        if crate::combo::selectable_label(ui, g == guid, x.get("name")).clicked() {
-                            self.selected = Some(g);
-                        }
-                    }
-                });
-            }
-            changed |= self.options_ui(ui, ch, l, cx.lang, status);
-            ui.add_space(6.0);
-            changed |= self.qualities_ui(ui, ch, cx, l, status);
-        }
+    /// The lifestyle `guid`'s options and qualities, in its details
+    /// (its name is edited there). Returns true if the character changed.
+    pub fn ui_for(&mut self, ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status, guid: &str) -> bool {
+        let Some(l) = ch.items("lifestyles", "lifestyle").into_iter().find(|l| l.get("guid") == guid).cloned() else { return false };
+        let mut changed = self.options_ui(ui, ch, &l, cx.lang, status);
+        ui.add_space(6.0);
+        changed |= self.qualities_ui(ui, ch, cx, &l, status);
         changed
     }
 
@@ -77,9 +47,6 @@ impl LifestyleEditor {
         egui::Grid::new(("lifestyle_opts", &guid)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             let muted = crate::theme::ws(ui).muted;
             let label = |ui: &mut egui::Ui, t: String| ui.label(RichText::new(t).size(12.0).color(muted));
-            label(ui, lang.tr("Name"));
-            crate::workspace::widgets::text_field(ui, &mut o.name, "", 260.0);
-            ui.end_row();
             label(ui, lang.tr("Base lifestyle"));
             ui.label(l.get("baselifestyle"));
             ui.end_row();

@@ -327,6 +327,25 @@ impl CharacterView {
         if self.budget.is_none() {
             return;
         }
+        // The line keeps its room when there is nothing to say (an issue
+        // fixed, the line dismissed), so the page below does not jump
+        // (R16). Its height: the tallest seen, a line's at first.
+        let top = ui.cursor().top();
+        let room_id = egui::Id::new("guide_hint_room");
+        self.page_hint_line(ui, lang, pdfs, status, tab, gear, review);
+        if !review {
+            let used = ui.cursor().top() - top;
+            let room: f32 = ui.ctx().data(|d| d.get_temp(room_id)).unwrap_or(0.0_f32).max(if used > 0.5 { used } else { 0.0 });
+            let room = if room > 0.5 { room } else { 30.0 + ui.spacing().item_spacing.y };
+            ui.ctx().data_mut(|d| d.insert_temp(room_id, room));
+            if used < room {
+                ui.add_space(room - used);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn page_hint_line(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, tab: Tab, gear: Option<usize>, review: bool) {
         if self.guide_shown() {
             self.refresh_steps();
             self.guide_sync(tab, review);

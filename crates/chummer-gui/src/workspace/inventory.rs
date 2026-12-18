@@ -654,7 +654,7 @@ impl Ctx<'_> {
 
 /// Whether the wireless toggle shows: the item has a wireless bonus, or
 /// is a Matrix device of its own (a top-level item with a device rating).
-fn has_wireless(el: &Element, top: bool) -> bool {
+pub(crate) fn has_wireless(el: &Element, top: bool) -> bool {
     ["wirelessbonus", "wirelesspairbonus", "wirelessweaponbonus"].iter().any(|c| el.child(c).is_some_and(|b| !b.children.is_empty() || !b.text().trim().is_empty()))
         || (top && el.get("devicerating").trim().parse::<i32>().is_ok_and(|d| d > 0))
 }

@@ -1392,13 +1392,19 @@ fn gear_catalog_pick(h: &mut Harness, i: usize, search: &str) {
     h.app.views[i].ws_go(Section::Gear(0));
     h.frames(2);
     if !catalog_shown(h) {
-        // The layout switch opens the catalog (it slides in).
-        let open = [h.app.lang.tr("Side by side"), h.app.lang.tr("Stacked")].into_iter().find(|t| h.find_text(t).is_some()).expect("the layout switch");
-        h.click_text(&open);
+        // The catalog's strip opens it (it slides out).
+        click_catalog_strip(h);
         h.frames(30);
     }
     assert!(catalog_shown(h), "Add gear opens the catalog next to the inventory: {:?}", h.on_screen());
     catalog_search(h, i, search);
+}
+
+/// Click the folded catalog's strip (beside or under the inventory).
+fn click_catalog_strip(h: &mut Harness) {
+    let label = h.app.lang.tr("Catalog");
+    let r = h.texts.iter().rev().find(|(t, r)| *t == label && r.left() > 210.0).map(|(_, r)| *r).unwrap_or_else(|| panic!("the catalog's strip: {:?}", h.on_screen()));
+    h.click_at(r.center());
 }
 
 /// Click the inline Undo of the row showing the "Added" chip: left of
@@ -1430,7 +1436,7 @@ fn workspace_inventory_add_then_inline_undo() {
     let added = h.app.views[i].ws_last_added().map(str::to_owned).expect("the add is recorded");
     assert!(h.app.views[i].ws_added_is_latest(&added), "the add is the latest change");
     assert!(catalog_shown(&h), "the catalog stays open");
-    assert!(h.find_text(&h.app.lang.tr("Added since you opened this page")).is_some(), "the tray lists it");
+    assert!(h.find_text(&h.app.lang.tr_fmt("{0} added on this page", &[&1])).is_some(), "the head counts it: {:?}", h.on_screen());
     click_inline_undo(&mut h);
     assert_eq!(gear_count(&h), before, "the inline Undo removes it");
     assert!(h.app.views[i].doc().can_redo(), "it was an undo");
@@ -1480,9 +1486,34 @@ fn workspace_catalog_card_asks_the_choice() {
     assert!(soft.contains("Kenchiku"), "the model is stored: {soft:?}");
 }
 
-/// Workspace inventory: a narrow page stacks the catalog above the
+/// Item pages: opening the catalog (beside or under the inventory)
+/// moves none of the inventory's rows; a lifestyle's editor is in its
+/// details.
+#[test]
+fn item_pages_hold_still() {
+    for w in [1000.0, 1500.0] {
+        let mut h = Harness::new(ThemeKind::Dark);
+        h.size = Vec2::new(w, 900.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.views[i].ws_go(Section::Gear(0));
+        h.frames(3);
+        let row = |h: &Harness| h.texts.iter().find(|(t, r)| t == "Nixdorf Sekretar w/ Liebesekretar" && r.left() > 210.0).map(|(_, r)| r.min).expect("the first row");
+        let before = row(&h);
+        click_catalog_strip(&mut h);
+        h.frames(30);
+        assert!(catalog_shown(&h), "{w}: the strip opens the catalog");
+        assert_eq!(row(&h), before, "{w}: the rows stay put");
+        h.app.views[i].ws_go(Section::Gear(4));
+        h.frames(3);
+        h.click_at(inventory_row(&h, "Coalfield Bellevue apartment").center());
+        h.frames(3);
+        assert!(h.find_text(&h.app.lang.tr("Percentage paid")).is_some() || w < 1200.0, "{w}: the lifestyle's editor in its details: {:?}", h.on_screen());
+    }
+}
+
+/// Workspace inventory: a narrow page stacks the catalog under the
 /// inventory, with the inspector folded into the details strip; a wide
-/// one puts them side by side.
+/// one puts it to the inventory's right.
 #[test]
 fn workspace_inventory_narrow_stacks() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -1491,21 +1522,21 @@ fn workspace_inventory_narrow_stacks() {
     let (cat, inv) = (h.app.lang.tr("Catalog"), h.app.lang.tr("Your gear"));
     let c = h.find_text(&cat).unwrap();
     let v = h.find_text(&inv).unwrap();
-    assert!(c.right() < v.left() && (c.center().y - v.center().y).abs() < 4.0, "side by side at {:?}: {c:?} {v:?}", h.size);
+    assert!(v.right() < c.left() && (c.center().y - v.center().y).abs() < 4.0, "side by side at {:?}: {c:?} {v:?}", h.size);
     assert!(!h.app.views[i].ws_inspector_folded(h.size.x), "the inspector shows when wide");
     h.size = Vec2::new(1000.0, 900.0);
     h.frames(3);
     let c = h.find_text(&cat).unwrap();
     let v = h.find_text(&inv).unwrap();
-    assert!(c.bottom() < v.top(), "stacked at {:?}: {c:?} {v:?}", h.size);
+    assert!(v.bottom() < c.top(), "stacked at {:?}: {c:?} {v:?}", h.size);
     // Below 1180 the inspector folds away; the purchase card under the
     // selected row is there at every width.
-    let strip = h.app.lang.tr("Nuyen left after").to_uppercase();
+    let strip = h.app.lang.tr("Availability").to_uppercase();
     assert!(h.find_text(&strip).is_some(), "purchase card: {:?}", h.on_screen());
     assert!(h.app.views[i].ws_inspector_folded(h.size.x), "the inspector is folded");
     h.size = NARROW;
     h.frames(3);
-    assert!(h.find_text(&cat).unwrap().bottom() < h.find_text(&inv).unwrap().top());
+    assert!(h.find_text(&inv).unwrap().bottom() < h.find_text(&cat).unwrap().top());
 }
 
 /// Workspace inventory: selecting an inventory row that takes other
@@ -1583,10 +1614,10 @@ fn parent_guid(h: &Harness, i: usize, g: &str) -> Option<String> {
 }
 
 /// Click the catalog's kind switch segment `label` (right of the filter
-/// chips: the rightmost such text in the catalog's half).
+/// chips: the rightmost such text in the catalog's half, the right one).
 fn click_into_kind(h: &mut Harness, label: &str) {
     let mid = h.size.x / 2.0;
-    let r = h.texts.iter().filter(|(t, r)| t == label && r.right() < mid).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("{label} in the kind switch: {:?}", h.on_screen()));
+    let r = h.texts.iter().filter(|(t, r)| t == label && r.left() > mid).map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("{label} in the kind switch: {:?}", h.on_screen()));
     h.click_at(r.center());
     h.frames(2);
 }
@@ -1791,21 +1822,21 @@ fn catalog_source_cell_opens_the_book() {
     assert!(msg.contains("PDF") || popup, "the click opened the book (or its entry): {msg:?} {:?}", h.on_screen());
 }
 
-/// The inventory's row of `name`: the rightmost text (the catalog's
-/// rows are left of the inventory).
+/// The inventory's row of `name`: the leftmost text in the page (the
+/// catalog's rows are right of the inventory).
 fn inventory_row(h: &Harness, name: &str) -> Rect {
-    // The inventory is the rightmost list; the details dock under it
-    // names the selected item too, so the topmost of those.
-    let all: Vec<Rect> = h.texts.iter().filter(|(t, _)| t == name).map(|(_, r)| *r).collect();
-    let right = all.iter().map(|r| r.left()).fold(f32::MIN, f32::max);
-    all.into_iter().filter(|r| r.left() > right - 40.0).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{name} in the inventory: {:?}", h.on_screen()))
+    // The inventory is the leftmost list (past the sidebar); the details
+    // dock under it names the selected item too, so the topmost of those.
+    let all: Vec<Rect> = h.texts.iter().filter(|(t, r)| t == name && r.left() > 210.0).map(|(_, r)| *r).collect();
+    let left = all.iter().map(|r| r.left()).fold(f32::MAX, f32::min);
+    all.into_iter().filter(|r| r.left() < left + 40.0).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{name} in the inventory: {:?}", h.on_screen()))
 }
 
-/// The catalog's row of `name`: in the left half, below the search field
-/// (the lowest such text).
+/// The catalog's row of `name`: in the right half, below the search
+/// field (the lowest such text).
 fn catalog_row(h: &Harness, name: &str) -> Rect {
     let mid = h.size.x / 2.0;
-    h.texts.iter().filter(|(t, r)| t == name && r.left() < mid).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{name} in the catalog: {:?}", h.on_screen()))
+    h.texts.iter().filter(|(t, r)| t == name && r.left() > mid).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{name} in the catalog: {:?}", h.on_screen()))
 }
 
 /// Drag with the primary button from `from` to `to` in small steps.

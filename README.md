@@ -616,24 +616,28 @@ The parts of the window, for characters, campaigns and data:
   the pointer says what a drop does or why it cannot ("Glasses is full
   (2/2 capacity used; Flare Compensation needs 1)"); Escape cancels.
   Ratings and quantities get steppers on that row
-  during creation, wireless and equipped are toggle buttons, F2 renames,
+  during creation, wireless and equipped are toggle buttons (the
+  details under the table offer the same control only when its column
+  is folded away), F2 renames,
   Space toggles wireless, + and − change the rating, Del asks before
   removing. Issue marks sit before the name. Every change runs the same
   command as the inspector. The rows are built once per change of the
   character.
 
-  ![Cyberware with the catalog beside it: two items added this visit, a record previewed](docs/screenshots/workspace-inventory-dark.png)
-  ![A narrow window: the catalog above the inventory, the selected record's details under its row, the budget strip's "+4"](docs/screenshots/workspace-inventory-stacked-dark.png)
+  ![Cyberware with the catalog to its right, a record previewed: the budget strip's Nuyen and Essence before → after](docs/screenshots/workspace-inventory-dark.png)
+  ![A narrow window: the catalog risen under the inventory, the handle between them, the budget strip's "+3"](docs/screenshots/workspace-inventory-stacked-dark.png)
   ![Adding into the selected goggles: the Target, its capacity, what does not fit dimmed with the reason](docs/screenshots/workspace-inventory-target-dark.png)
   ![The item table in career: the selected glasses, a hovered mod's Edit and Sell, the ⋯ on every row](docs/screenshots/workspace-inventory-table-dark.png)
   ![A row's ⋯ menu, open on a row that is not selected](docs/screenshots/workspace-inventory-menu-dark.png)
   ![Dragging a vision enhancement onto goggles: the targets outlined, the chip says what the drop does](docs/screenshots/workspace-inventory-drag-dark.png)
   ![Weapons: dice pool, damage, ammunition and the equipped toggles](docs/screenshots/workspace-inventory-weapons-dark.png)
   ![Light: full glasses as the target (2/2 capacity), what does not fit dimmed with the reason, a row's ⋯ menu](docs/screenshots/workspace-inventory-light.png)
-- **Catalog beside the inventory**: "Add …" opens the game data next to
-  the inventory, and the inventory
-  stays in view: side by side, or on a narrow page stacked above it
-  with a handle to drag (the page's switch closes it again, as does Esc).
+- **Catalog beside the inventory**: the catalog's strip (down the
+  right of the page, or across its bottom when the page is narrow) opens
+  the game data next to the inventory, and the inventory stays where it
+  is: the catalog slides out to its right, or rises under it with a
+  handle to drag; its rows never move, only its far edge gives way. The
+  catalog's » (or ⌄) and Esc fold it back into the strip.
   The catalog has the search with the kind (All, Cyber, Bio), the active
   filters as chips with × and every filter behind Filters (category with
   counts, grade, the rating the table shows, what fits the build:
@@ -647,11 +651,12 @@ The parts of the window, for characters, campaigns and data:
   catalog and the inventory. A record can also be dragged from the
   results onto an inventory row or a location: it is bought into that
   place, the same as Add. The budget strip shows essence and nuyen
-  before → after for the selected record, and the inspector the record:
-  rating, grade, quantity, and a preview made by
-  applying the purchase to a copy of the character: essence before and
-  after (with a bar), cost, availability against the limit, nuyen (left)
-  after, and initiative, attributes, armor, limits and condition monitor
+  before → after for the selected record (they are not repeated on the
+  page; an eye in the strip says which record on hover), and the
+  purchase card the record: rating, grade, quantity, and a preview made
+  by applying the purchase to a copy of the character: cost,
+  availability against the limit, short of nuyen (by how much), and
+  initiative, attributes, armor, limits and condition monitor
   where they change; the dice pools it changes ("Pistols 5 → 7": Defense,
   Damage Resistance, Composure, Judge Intentions, Memory, Lift/Carry,
   astral and Matrix initiative, the active skills with their
@@ -661,14 +666,14 @@ The parts of the window, for characters, campaigns and data:
   same command as the dialog (career mode pays for it), with the same
   question for bonus selections; and a comparison of up to three records
   (essence, initiative, cost). Below 1180 px of window the inspector
-  folds into a strip under the selected row (rating, grade, essence,
-  nuyen after, availability, the source, Add).
+  folds into a strip under the selected row (rating, grade,
+  availability, the source, Add).
   What was bought shows in the inventory at once: the latest with a teal
   bar, an "Added" chip and an inline Undo (the normal undo while it is
   the latest change, else a Remove of that item, as its tooltip says;
   online characters keep Undo off and Remove works), earlier ones this
-  visit with the bar, and all of them in "Added since you opened this
-  page" with Undo each and Undo all.
+  visit with the bar; the inventory's head counts them ("2 added on this
+  page") with Undo all. Nothing grows under the table.
   Selecting an inventory row that takes other items makes the catalog
   add into it at once and sell what it takes (`items::place::accepts`,
   the same list the inspector's "Add …" offers): an accent outline and a

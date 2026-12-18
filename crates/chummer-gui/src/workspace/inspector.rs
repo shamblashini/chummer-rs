@@ -39,11 +39,14 @@ pub struct WsItemEditor {
     book: bool,
     /// Inline: the values its table folded away (column, value).
     folded: Vec<(String, String)>,
+    /// Inline: what its table row shows or edits itself ("rating",
+    /// "qty", "equipped", "wireless"); the details leave those out.
+    row_controls: Vec<&'static str>,
 }
 
 impl Default for WsItemEditor {
     fn default() -> Self {
-        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), book: false, folded: Vec::new() }
+        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), book: false, folded: Vec::new(), row_controls: Vec::new() }
     }
 }
 
@@ -76,7 +79,19 @@ impl CharacterView {
         }
         ed.book = self.ws_gear.book_in_details;
         ed.folded = self.ws_gear.folded_stats.clone();
+        ed.row_controls = if inline { self.ws_gear.row_controls.clone() } else { Vec::new() };
+        // A lifestyle: its editor (type, months, roommates, points,
+        // qualities) first, here rather than in a card over the page; its
+        // values are the editor's, not tiles.
+        let mut life_changed = false;
+        if edit::find(&self.doc, &guid).is_some_and(|e| edit::tag_of(e) == "lifestyle") {
+            ed.folded.clear();
+            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang, pdfs };
+            life_changed = self.lifestyle_editor.ui_for(ui, &mut self.doc, &cx, status, &guid);
+            widgets::rule(ui);
+        }
         let mut res = ed.ui(ui, &mut self.doc, &store, engine, lang, pdfs, status, &guid, inline);
+        res.changed |= life_changed;
         self.ws_gear.editor = ed;
         if let Some(s) = res.status.take() {
             *status = Some(s);
@@ -144,7 +159,14 @@ impl WsItemEditor {
             // panels and notes.
             let w = ui.available_width();
             // No first column when there is nothing to choose.
-            let choosing = edit::rating_range(ch, store, guid).is_some() || (matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category"))) || edit::can_equip(&e) || e.child("wirelesson").is_some() || edit::custom_name_field(&tag).is_some() || items::place::has_place(ch, guid);
+            // (Not what its row edits itself.)
+            let row = |k: &str| self.row_controls.contains(&k);
+            let choosing = (edit::rating_range(ch, store, guid).is_some() && !row("rating"))
+                || (matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category")) && !row("qty"))
+                || (edit::can_equip(&e) && !row("equipped"))
+                || (e.child("wirelesson").is_some() && !row("wireless"))
+                || edit::custom_name_field(&tag).is_some()
+                || items::place::has_place(ch, guid);
             let (c1, c2) = (if choosing { 300.0_f32 } else { 0.0 }, 210.0_f32);
             let c3 = (w - c1 - c2 - 48.0).max(180.0);
             ui.horizontal_top(|ui| {
@@ -260,7 +282,8 @@ impl WsItemEditor {
             };
             // Rating and quantity are bought in career mode, not edited
             // (CharacterCareer has no rating/quantity spinners).
-            if let Some((min, max)) = edit::rating_range(ch, store, guid) {
+            let row = |k: &str| self.row_controls.contains(&k);
+            if let Some((min, max)) = edit::rating_range(ch, store, guid).filter(|_| !row("rating")) {
                 caption(ui, &e.child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).filter(|l| !l.starts_with("String_") && !l.starts_with("Label_")).unwrap_or_else(|| lang.tr("Rating")));
                 let mut r = e.get_i32("rating").unwrap_or(min);
                 let resp = ui.add_enabled_ui(!career && !included, |ui| widgets::rating_stepper(ui, &mut r, min, max, &rating_tip(false), &rating_tip(true))).inner;
@@ -269,7 +292,7 @@ impl WsItemEditor {
                 }
                 ui.end_row();
             }
-            if matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category")) {
+            if matches!(e.name.as_str(), "gear" | "drug") && !edit::single_install(&e.get("category")) && !row("qty") {
                 caption(ui, &lang.tr("Quantity"));
                 let mut q = e.get_f64("qty").unwrap_or(1.0);
                 let step = e.get_f64("costfor").filter(|c| *c > 0.0).unwrap_or(1.0);
@@ -282,17 +305,19 @@ impl WsItemEditor {
                 }
                 ui.end_row();
             }
-            if edit::can_equip(&e) || e.child("wirelesson").is_some() {
+            let equip = edit::can_equip(&e) && !row("equipped");
+            let wireless = e.child("wirelesson").is_some() && !row("wireless");
+            if equip || wireless {
                 caption(ui, &lang.tr("State"));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    if edit::can_equip(&e) {
+                    if equip {
                         let mut on = e.get_bool("equipped").unwrap_or(true);
                         if widgets::check(ui, &mut on, &lang.tr("Equipped")).changed() {
                             res.changed |= ch.set(Command::SetItemEquipped { guid: guid.to_owned(), on });
                         }
                     }
-                    if e.child("wirelesson").is_some() {
+                    if wireless {
                         let mut on = e.get_bool("wirelesson").unwrap_or(false);
                         if widgets::check(ui, &mut on, &lang.tr("Wireless")).changed() {
                             res.changed |= ch.set(Command::SetItemWireless { guid: guid.to_owned(), on });
@@ -407,9 +432,7 @@ impl WsItemEditor {
         if tag.ends_with("ware") && !e.get("location").is_empty() {
             widgets::value_row(ui, &lang.tr("Side"), &e.get("location"), ws.text, "");
         }
-        if tag == "lifestyle" {
-            widgets::value_row(ui, &lang.tr("Months"), &e.get("months"), ws.text, "");
-        }
+        // (A lifestyle's months are in its editor, below.)
         // A weapon mount's size, flexibility, control and visibility.
         if tag == "weaponmount" {
             for o in e.child("weaponmountoptions").into_iter().flat_map(|x| x.children_named("weaponmountoption")) {

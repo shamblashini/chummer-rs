@@ -1220,7 +1220,7 @@ impl App {
             let key = [lang.tr("Karma"), lang.tr("Nuyen"), lang.tr("Essence")];
             let n = chips.len();
             let prio: Vec<u8> = chips.iter().enumerate().map(|(k, c)| if key.contains(&c.label) { 255 } else { (n - k).min(200) as u8 }).collect();
-            let preview_w = if after.is_some() { 170.0 } else { 0.0 } + 64.0;
+            let preview_w = if after.is_some() { 30.0 } else { 0.0 } + 64.0;
             let room = (ui.available_width() - preview_w).max(0.0);
             let shown = widgets::fit_chips(&widths, &prio, room, gap, 44.0);
             let hidden: Vec<usize> = (0..n).filter(|k| !shown[*k]).collect();
@@ -1264,10 +1264,11 @@ impl App {
                         let tip = if panel_shown { lang.tr("Hide the side panel") } else if item_page { lang.tr("Show the side panel (karma, issues, history)") } else { lang.tr("Show the side panel (karma, issues, the selected item)") };
                         side = widgets::icon_toggle(ui, icons::SIDEBAR_SIMPLE, panel_shown, 24.0).on_hover_text(tip).clicked();
                     }
+                    // The arrows' reason, on hover (the record is picked in
+                    // the catalog, in view).
                     if let Some((_, _, what)) = &after {
                         ui.add_space(8.0);
-                        ui.add(egui::Label::new(RichText::new(lang.tr_fmt("Previewing {0}", &[what])).size(11.5).color(ws.muted)).truncate());
-                        ui.label(icons::icon(icons::EYE, 13.0, ws.muted));
+                        ui.label(icons::icon(icons::EYE, 14.0, ws.accent)).on_hover_text(lang.tr_fmt("Nuyen and Essence after buying {0}", &[what]));
                     }
                 });
             });
