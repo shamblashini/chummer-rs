@@ -3643,8 +3643,8 @@ fn workspace_vehicle_catalog_stats() {
     let filters = h.app.lang.tr("Filters");
     h.click_where("the Filters button", |t| t.starts_with(filters.as_str()));
     h.frames(3);
-    let best = h.app.lang.tr("Best match");
-    h.click_where("Sort by's menu", |t| t.starts_with(&best));
+    let choose = h.app.lang.tr("Choose a value");
+    h.click_where("Sort by's menu", |t| t.starts_with(&choose));
     h.frames(3);
     let most = h.app.lang.tr_fmt("{0}, highest first", &[&h.app.lang.tr("Seats")]);
     h.click_where("Seats", |t| t == most);
