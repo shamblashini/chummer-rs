@@ -437,27 +437,68 @@ pub struct Encumbrance {
 /// Armor encumbrance (SR5 p. 169, `Character.ArmorEncumbrance`): the
 /// equipped armor accessories (+N, with encumbrance) and their mods add
 /// up; past Strength + 1, Agility and Reaction lose 1 per 2 points by
-/// which they exceed Strength. Off with the house rule "No armor
-/// encumbrance". (Chummer's Custom Fit exception, where a stacking piece
-/// fitted to one armor does not count, is not made.)
+/// which they exceed Strength. As in Chummer, the load is the one on the
+/// armor worn that protects most: a piece Custom Fit (Stack) to that
+/// armor counts its fitted bonus instead. Off with the house rule "No
+/// armor encumbrance".
 pub fn armor_encumbrance(ch: &Character, rules: &Rules, store: Option<&DataStore>) -> Encumbrance {
     if rules.no_armor_encumbrance {
         return Encumbrance::default();
     }
     let signed = |s: &str| matches!(s.trim().chars().next(), Some('+' | '-'));
-    let mut load: i64 = 0;
-    for a in ch.items("armors", "armor").into_iter().filter(|a| a.get_bool("equipped").unwrap_or(false)) {
-        if !signed(&a.get("armor")) || !a.get_bool("encumbrance").unwrap_or(true) {
-            continue;
-        }
-        let own = i64::from(expr::trunc_int(expr::parse_plain(a.get("armor").trim().trim_start_matches('+')).unwrap_or(0.0)));
-        let mods: i64 = a
-            .child("armormods")
-            .map(|m| m.children_named("armormod").filter(|m| m.get_bool("equipped").unwrap_or(true) && m.get_bool("encumbrance").unwrap_or(true)).map(|m| i64::from(expr::value_to_int(&m.get("armor"), m.get_i32("rating").unwrap_or(0), &expr::NoAttributes))).sum())
-            .unwrap_or(0);
-        let damage = if rules.armor_degradation { i64::from(a.get_i32("damage").unwrap_or(0)) } else { 0 };
-        load += (own + mods - damage).max(0);
+    let value = |s: &str| i64::from(expr::trunc_int(expr::parse_plain(s.trim().trim_start_matches('+')).unwrap_or(0.0)));
+    struct Piece {
+        name: String,
+        plus: bool,
+        heavy: bool,
+        /// Armor (own and equipped mods) and what counts for encumbrance.
+        total: i64,
+        load: i64,
+        /// The Custom Fit (Stack) target, and the fitted bonus (+N).
+        fit: String,
+        over_load: Option<i64>,
     }
+    let pieces: Vec<Piece> = ch
+        .items("armors", "armor")
+        .into_iter()
+        .filter(|a| a.get_bool("equipped").unwrap_or(false))
+        .map(|a| {
+            let mods: Vec<&Element> = a.child("armormods").map(|m| m.children_named("armormod").filter(|m| m.get_bool("equipped").unwrap_or(true)).collect()).unwrap_or_default();
+            let mod_armor = |heavy_only: bool| -> i64 { mods.iter().filter(|m| !heavy_only || m.get_bool("encumbrance").unwrap_or(true)).map(|m| i64::from(expr::value_to_int(&m.get("armor"), m.get_i32("rating").unwrap_or(0), &expr::NoAttributes))).sum() };
+            let damage = if rules.armor_degradation { i64::from(a.get_i32("damage").unwrap_or(0)) } else { 0 };
+            let raw = a.get("armor");
+            let over = a.child_text("armoroverride").filter(|o| signed(o));
+            Piece {
+                name: a.get("name"),
+                plus: signed(&raw),
+                heavy: a.get_bool("encumbrance").unwrap_or(true),
+                total: (value(&raw) + mod_armor(false) - damage).max(0),
+                load: if signed(&raw) { (value(&raw) + mod_armor(true) - damage).max(0) } else { 0 },
+                fit: mods.iter().find(|m| m.get("name") == "Custom Fit (Stack)").map(|m| m.get("extra")).unwrap_or_default(),
+                over_load: over.map(|o| (value(&o) + mod_armor(true) - damage).max(0)),
+            }
+        })
+        .collect();
+    // The load on a base armor (or with none, on the body).
+    let load_on = |base: Option<&Piece>| -> i64 {
+        pieces
+            .iter()
+            .filter(|p| p.plus || p.over_load.is_some())
+            .filter(|p| p.heavy)
+            .map(|p| match base {
+                Some(b) if !p.fit.is_empty() && p.fit == b.name => p.over_load.unwrap_or(0),
+                _ if p.plus => p.load,
+                _ => 0,
+            })
+            .sum()
+    };
+    let bases: Vec<&Piece> = pieces.iter().filter(|p| !p.plus).collect();
+    let load = if bases.is_empty() {
+        load_on(None)
+    } else {
+        // The armor that protects most (ties: the lighter load).
+        bases.iter().map(|b| (b.total, -load_on(Some(b)))).max().map_or(0, |(_, l)| -l)
+    };
     if load == 0 {
         return Encumbrance::default();
     }

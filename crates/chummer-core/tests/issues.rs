@@ -348,3 +348,37 @@ fn availability_counts_in_weapon_mounts_and_underbarrels() {
     assert!(!over.contains(&mount) && !over.contains(&car), "the mount and car are within the limit");
 
 }
+
+/// "Allow initiation in creation": a grade taken at creation costs karma
+/// from the build, and taking it back returns it.
+#[test]
+fn initiation_in_creation_counts_in_the_build_and_can_be_taken_back() {
+    use chummer_core::command::{self, Command, Envelope};
+    use chummer_core::settings::{CampaignSource, CharacterSettings};
+    use std::sync::Arc;
+    let engine = Engine::load().unwrap();
+    let mut ch = new_char(&engine, STANDARD, "Human", ['C', 'B', 'A', 'D', 'E'], "Magician");
+    // Without the house rule: refused.
+    assert!(command::apply(&mut ch, &engine, &Envelope::new(Command::Initiate { options: Default::default() }, 1, 0, "")).is_err());
+    // With it (as a campaign's ruleset, so no file is written).
+    let mut raw = engine.settings().resolve(STANDARD).unwrap().raw.clone();
+    raw.set_child_text("allowinitiationincreatemode", "True");
+    let hash = CharacterSettings { raw: raw.clone(), file: None, campaign: None }.content_hash();
+    engine.set_campaign_presets("init-test", vec![CharacterSettings { raw, file: None, campaign: Some(Arc::new(CampaignSource { scope: "init-test".into(), campaign: "Test".into(), key: STANDARD.into(), hash })) }]);
+    ch.settings_scope = Some("init-test".into());
+    let karma = |ch: &Character| {
+        let lib = engine.settings();
+        let st = lib.resolve_for(ch).unwrap();
+        let rules = engine.rules_for(ch);
+        chummer_core::chargen::budget(ch, &engine.sheet(ch), &rules, st).karma_left()
+    };
+    let before = karma(&ch);
+    command::apply(&mut ch, &engine, &Envelope::new(Command::Initiate { options: Default::default() }, 2, 0, "")).unwrap_or_else(|e| panic!("{}", e.reason));
+    assert_eq!(ch.doc.get_i32("initiategrade"), Some(1));
+    let after = karma(&ch);
+    assert!(after < before, "{before} -> {after}");
+    command::apply(&mut ch, &engine, &Envelope::new(Command::RemoveInitiationGrade, 3, 0, "")).unwrap_or_else(|e| panic!("{}", e.reason));
+    assert_eq!(ch.doc.get_i32("initiategrade"), Some(0));
+    assert_eq!(karma(&ch), before);
+    engine.remove_campaign_presets("init-test");
+}

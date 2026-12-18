@@ -111,9 +111,6 @@ pub enum Command {
     BuySpecialization { skill: String, name: String },
     LearnKnowledgeSkill { name: String, kind: String },
     Initiate { options: InitiationOptions },
-    /// At creation (with "Allow initiation in creation"): take back the
-    /// last initiation or submersion grade; its karma returns to the build.
-    RemoveInitiationGrade,
     /// The Karma & Nuyen tab's "Undo" on a ledger entry (a rules-level
     /// refund, not the editor's undo).
     UndoExpense { entry: String },
@@ -246,6 +243,10 @@ pub enum Command {
     /// A shotgun's choke setting ([`crate::play::choke`]); `None` clears
     /// it (slugs).
     SetChoke { weapon: String, choke: Option<Choke> },
+    // (New variants go last: old logs keep their indices.)
+    /// At creation (with "Allow initiation in creation"): take back the
+    /// last initiation or submersion grade; its karma returns to the build.
+    RemoveInitiationGrade,
 }
 
 impl Command {
