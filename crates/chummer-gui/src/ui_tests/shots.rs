@@ -484,3 +484,23 @@ fn shots_settings_page() {
         }
     }
 }
+
+/// Armor encumbrance on the attribute table: Agility and Reaction in the
+/// warning colour with a weight mark.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_encumbrance() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 900.0);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Gear(1));
+    h.frames(2);
+    for _ in 0..2 {
+        super::buy_item(&mut h, i, "armor", "Ballistic Shield", None, None);
+    }
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.frames(6);
+    h.shot("dark-encumbrance");
+}
