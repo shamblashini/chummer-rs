@@ -723,14 +723,26 @@ impl Updater {
     }
 
     /// Help menu entries: "Check for Updates" and the start-up toggle.
-    pub fn menu(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        if ui.button(lang.tr("Check for Updates")).clicked() {
-            ui.close();
+    /// The Settings page's Updates part: where the check stands, and
+    /// Check now. (Whether to check on start is a preference: `Prefs`.)
+    pub fn settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        let ws = crate::theme::ws(ui);
+        let line = match &self.state {
+            State::Idle => lang.tr("Not checked yet this session."),
+            State::Checking => lang.tr("Checking…"),
+            State::UpToDate => lang.tr("This is the newest version."),
+            State::Available(r) => lang.tr_fmt("Version {0} is available (see the card at the bottom right).", &[&r.version]),
+            State::Downloading { .. } => lang.tr("Downloading the update…"),
+            State::Installed { .. } => lang.tr("The update is installed; restart to use it."),
+            State::Failed { error, .. } => lang.tr_fmt("The check failed: {0}", &[error]),
+        };
+        ui.label(egui::RichText::new(line).size(12.5).color(ws.text));
+        ui.add_space(4.0);
+        let busy = matches!(self.state, State::Checking | State::Downloading { .. });
+        let r = ui.add_enabled_ui(!busy && chummer_brand::CHANNEL.updates(), |ui| crate::workspace::widgets::button(ui, Some(crate::workspace::icons::ARROWS_CLOCKWISE), &lang.tr("Check now"), crate::workspace::widgets::Look::Secondary, 26.0)).inner;
+        if r.on_disabled_hover_text(lang.tr("This build is updated another way (a package manager or a local build)")).clicked() {
+            self.dismissed = false;
             self.check(ui.ctx(), true);
-        }
-        let mut on = check_on_start();
-        if ui.checkbox(&mut on, lang.tr("Check for updates on start")).clicked() {
-            crate::theme::save_value(SETTING_KEY, if on { "true" } else { "false" }).ok();
         }
     }
 

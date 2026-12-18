@@ -219,9 +219,15 @@ impl App {
     }
 
     /// Bring a document to the front.
-    fn ws_select(&mut self, d: DocKey) {
+    pub(crate) fn ws_select(&mut self, d: DocKey) {
         match d {
-            DocKey::Home => self.home = Some(if self.ws.home == Some(Section::DataBrowser) { Home::MasterIndex } else { Home::Roster }),
+            DocKey::Home => {
+                self.home = Some(match self.ws.home {
+                    Some(Section::DataBrowser) => Home::MasterIndex,
+                    Some(Section::Settings(_)) => Home::Settings,
+                    _ => Home::Roster,
+                })
+            }
             DocKey::Campaign => self.home = Some(Home::Campaign),
             DocKey::Joined(k) => self.home = Some(Home::Joined(k)),
             DocKey::Character(id) => {
@@ -236,7 +242,13 @@ impl App {
     fn ws_tabs(&self, space: &Space) -> Vec<DocTab> {
         let mut out = Vec::new();
         match space {
-            Space::Library => out.push(DocTab { doc: DocKey::Home, section: None, icon: icons::HOUSE, name: self.lang.tr("Home"), note: String::new(), closable: false }),
+            Space::Library => {
+                out.push(DocTab { doc: DocKey::Home, section: None, icon: icons::HOUSE, name: self.lang.tr("Home"), note: String::new(), closable: false });
+                // Settings, while open: a tab of its own.
+                if let Some(p) = self.ws.settings_part {
+                    out.push(DocTab { doc: DocKey::Home, section: Some(Section::Settings(p)), icon: icons::GEAR_SIX, name: self.lang.tr("Settings"), note: String::new(), closable: true });
+                }
+            }
             Space::Gm => {
                 if self.gm.is_some() {
                     use crate::gm_screen::drawer::GmPage;
@@ -350,8 +362,18 @@ impl App {
                 out = Some(SpaceDo::Run(c));
             }
         }
-        if self.gm.is_some() && ui.add(egui::Button::new(format!("{}  {}", icons::X, self.lang.tr("Close the GM campaign"))).frame(false).min_size(egui::vec2(ui.available_width(), 24.0))).clicked() {
-            out = Some(SpaceDo::CloseCampaign);
+        // The GM campaign's file: save, save as, close.
+        if self.gm.is_some() {
+            let row = |ui: &mut egui::Ui, glyph: &str, text: String, short: &str| ui.add(egui::Button::new(format!("{glyph}  {text}")).shortcut_text(short).frame(false).min_size(egui::vec2(ui.available_width(), 24.0)));
+            if row(ui, icons::FLOPPY_DISK, self.lang.tr("Save the campaign"), "").clicked() {
+                out = Some(SpaceDo::SaveCampaign(false));
+            }
+            if row(ui, icons::FLOPPY_DISK, self.lang.tr("Save the campaign as…"), "").clicked() {
+                out = Some(SpaceDo::SaveCampaign(true));
+            }
+            if row(ui, icons::X, self.lang.tr("Close the GM campaign"), "").clicked() {
+                out = Some(SpaceDo::CloseCampaign);
+            }
         }
         if out.is_some() {
             ui.close();
@@ -394,16 +416,20 @@ impl App {
 
     // ----- sections -----
 
+    /// The section shown now (of the document in front).
+    #[cfg(test)]
+    pub(crate) fn ws_shown_section(&self) -> Section {
+        self.ws_section(self.ws_doc())
+    }
+
     /// The section the document shows.
     fn ws_section(&self, doc: DocKey) -> Section {
         match doc {
-            DocKey::Home => {
-                if self.home == Some(Home::MasterIndex) {
-                    Section::DataBrowser
-                } else {
-                    Section::Home
-                }
-            }
+            DocKey::Home => match self.home {
+                Some(Home::MasterIndex) => Section::DataBrowser,
+                Some(Home::Settings) => Section::Settings(self.ws.settings_part.unwrap_or(crate::settings_page::Part::Appearance)),
+                _ => Section::Home,
+            },
             DocKey::Campaign => match self.gm.as_ref().map(|g| g.page) {
                 Some(p) if p != crate::gm_screen::drawer::GmPage::Table => Section::GmPage(p),
                 _ => Section::Campaign,
@@ -417,7 +443,14 @@ impl App {
     pub(crate) fn ws_go(&mut self, doc: DocKey, s: Section) {
         match doc {
             DocKey::Home => {
-                self.home = Some(if s == Section::DataBrowser { Home::MasterIndex } else { Home::Roster });
+                self.home = Some(match s {
+                    Section::DataBrowser => Home::MasterIndex,
+                    Section::Settings(p) => {
+                        self.ws.settings_part = Some(p);
+                        Home::Settings
+                    }
+                    _ => Home::Roster,
+                });
                 self.ws.home = Some(s);
             }
             DocKey::Campaign => {
@@ -451,6 +484,16 @@ impl App {
     fn ws_nav(&self, doc: DocKey) -> Vec<NavGroup> {
         let item = |s: Section| NavItem { section: s, label: self.lang.tr(s.label()), badge: None, check: None };
         match doc {
+            // On the Settings page: its parts (those the search finds).
+            DocKey::Home if self.home == Some(Home::Settings) => {
+                let dirty = self.settings_editor.dirty;
+                let items = self
+                    .settings_parts()
+                    .into_iter()
+                    .map(|p| NavItem { section: Section::Settings(p), label: self.lang.tr(p.label()), badge: None, check: (p == crate::settings_page::Part::HouseRules && dirty).then_some(false) })
+                    .collect();
+                vec![NavGroup { title: self.lang.tr("Settings"), items }]
+            }
             DocKey::Home => vec![NavGroup { title: self.lang.tr("Library"), items: vec![item(Section::Home)] }, NavGroup { title: self.lang.tr("Reference"), items: vec![item(Section::DataBrowser)] }],
             DocKey::Campaign => vec![NavGroup { title: self.lang.tr("Campaign"), items: vec![item(Section::Campaign)] }],
             DocKey::Joined(_) => Vec::new(),
@@ -484,8 +527,6 @@ impl App {
                 let (glyph, title) = self.ws_space_title(&space);
                 let r = space_button(ui, glyph, &title).on_hover_text(format!("{} · {}", chummer_brand::DISPLAY, self.lang.tr("Switch between your library and your campaigns")));
                 egui::Popup::menu(&r).show(|ui| space_do = self.ws_space_menu(ui, &space));
-                let r = widgets::icon_button(ui, icons::LIST, 26.0).on_hover_text(self.lang.tr("Menu"));
-                egui::Popup::menu(&r).show(|ui| self.menus(ctx, ui));
                 // The tabs start over the page, past the sidebar.
                 let sidebar = if doc == DocKey::Campaign && self.ws_gm_out(crate::gm_screen::workspace::Panel::Chat) {
                     0.0
@@ -503,7 +544,13 @@ impl App {
                 let tabs = self.ws_tabs(&space);
                 let mut rects = Vec::new();
                 for t in &tabs {
-                    let on = t.doc == doc && t.section.is_none_or(|s| s == section);
+                    // (Home's own tab is not on while Settings shows.)
+                    let on = t.doc == doc
+                        && match t.section {
+                            None => !matches!(section, Section::Settings(_)),
+                            Some(Section::Settings(_)) => matches!(section, Section::Settings(_)),
+                            Some(s) => s == section,
+                        };
                     let (r, closed) = doc_tab(ui, t, on, &self.lang.tr("Close"));
                     let k = (t.doc, t.section);
                     if closed {
@@ -714,6 +761,13 @@ impl App {
                         self.ws_go(DocKey::Campaign, Section::Campaign);
                     }
                 }
+                // Settings: the tab goes (a draft of house rules stays).
+                Some(Section::Settings(_)) => {
+                    self.ws.settings_part = None;
+                    if self.home == Some(Home::Settings) {
+                        self.ws_go(DocKey::Home, Section::Home);
+                    }
+                }
                 _ => self.ws_close(d),
             }
         } else if let Some((d, section)) = pick {
@@ -731,6 +785,9 @@ impl App {
             Some(SpaceDo::Run(c)) => self.ws_run(ctx, c),
             Some(SpaceDo::CloseCampaign) => {
                 self.close_campaign(false);
+            }
+            Some(SpaceDo::SaveCampaign(as_new)) => {
+                self.save_campaign(as_new);
             }
             Some(SpaceDo::Bring(i)) => self.ws.bring = Some(super::home::BringForm { campaign: i, search: String::new() }),
             Some(SpaceDo::Leave(i)) => {
@@ -862,7 +919,6 @@ impl App {
         let nav = self.ws_nav(doc);
         let mut go = None;
         let mut open_member = None;
-        let mut sources = false;
         // The campaign chats (GM screen, a joined campaign) are wider.
         let width = if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) { 310.0 } else { SIDEBAR_WIDTH };
         let mut gm_action = None;
@@ -910,10 +966,7 @@ impl App {
                                 }
                             }
                             match doc {
-                                DocKey::Home => {
-                                    if widgets::nav_item(ui, false, icons::BOOK_OPEN, &self.lang.tr("Sourcebooks"), None).on_hover_text(self.lang.tr("Link your sourcebook PDFs")).clicked() {
-                                        sources = true;
-                                    }
+                                DocKey::Home if self.home != Some(Home::Settings) => {
                                     if widgets::nav_item(ui, false, icons::BOOKS, &self.lang.tr("Knowledge base"), None).on_hover_text(self.lang.tr("Definitions and rules from your books, and your house rules")).clicked() {
                                         crate::knowledge_ui::request(ui.ctx(), crate::knowledge_ui::Request::Open);
                                     }
@@ -928,7 +981,7 @@ impl App {
                                         }
                                     }
                                 }
-                                DocKey::Character(_) | DocKey::Joined(_) => {}
+                                DocKey::Character(_) | DocKey::Joined(_) | DocKey::Home => {}
                             }
                             ui.add_space(6.0);
                         });
@@ -945,9 +998,6 @@ impl App {
             self.open_member(id);
         }
         self.gm_action(gm_action);
-        if sources {
-            self.show_sources = true;
-        }
     }
 
     /// The sidebar header: who or what the document is.
@@ -965,6 +1015,7 @@ impl App {
                 Some(gm) => (icons::USERS_THREE.to_owned(), gm.title(&self.views), self.lang.tr_fmt("{0} members", &[&gm.campaign.members.len()]), self.lang.tr("GM Screen")),
                 None => return,
             },
+            DocKey::Home if self.home == Some(Home::Settings) => (icons::GEAR_SIX.to_owned(), self.lang.tr("Settings"), self.lang.tr("This app on this computer"), String::new()),
             DocKey::Home => (icons::HOUSE.to_owned(), self.lang.tr("Home"), self.lang.tr("Your library"), String::new()),
             DocKey::Joined(k) => match self.joined_index(k) {
                 Some(i) => (icons::CLOUD.to_owned(), self.online.joined[i].name(), self.lang.tr("Joined campaign"), self.lang.tr("Player")),
@@ -972,6 +1023,7 @@ impl App {
             },
         };
         let mut pop = false;
+        let mut run = None;
         egui::Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
@@ -980,8 +1032,9 @@ impl App {
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &avatar, widgets::bold(12.0), ws.accent);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    // Room for the campaign's pop-out button only.
-                    ui.set_width(ui.available_width() - if doc == DocKey::Campaign { 26.0 } else { 0.0 });
+                    // Room for the campaign's pop-out button, a character's
+                    // file menu.
+                    ui.set_width(ui.available_width() - if matches!(doc, DocKey::Campaign | DocKey::Character(_)) { 26.0 } else { 0.0 });
                     ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.5)).color(ws.text)).truncate()).on_hover_text(&name);
                     if !about.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&about).size(11.5).color(ws.muted)).truncate()).on_hover_text(&about);
@@ -996,11 +1049,30 @@ impl App {
                     let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, self.lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, self.lang.tr("Pop out the activity feed")) };
                     pop = widgets::icon_button(ui, glyph, 22.0).on_hover_text(tip).clicked();
                 }
+                // A character's file: save, print, export, close (each
+                // once, here; their shortcuts work anywhere).
+                if let DocKey::Character(_) = doc {
+                    let r = widgets::icon_button(ui, icons::DOTS_THREE_VERTICAL, 22.0).on_hover_text(self.lang.tr("Save, print, export, close"));
+                    egui::Popup::menu(&r).show(|ui| {
+                        for c in [Cmd::Save, Cmd::SaveAs, Cmd::Print, Cmd::Export, Cmd::ExportChummer, Cmd::Close] {
+                            if c == Cmd::Close {
+                                ui.separator();
+                            }
+                            if ui.add(egui::Button::new(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).shortcut_text(c.shortcut())).clicked() {
+                                run = Some(c);
+                            }
+                        }
+                    });
+                }
             });
         });
         rule(ui, ws.divider);
         if pop {
             self.ws.pops.toggle(PopKey::new(DocKey::Campaign, PanelId::Activity), ui.ctx());
+        }
+        if let Some(c) = run {
+            let ctx = ui.ctx().clone();
+            self.ws_run(&ctx, c);
         }
     }
 
@@ -1032,19 +1104,12 @@ impl App {
                 if r.clicked() {
                     run = Some(Cmd::Redo);
                 }
-                let r = widgets::icon_button(ui, icons::GEAR_SIX, 26.0).on_hover_text(self.lang.tr("Settings"));
-                egui::Popup::menu(&r).show(|ui| {
-                    for c in [Cmd::CharacterSettings, Cmd::Sourcebooks, Cmd::Knowledge, Cmd::OnlineSettings] {
-                        if ui.button(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).clicked() {
-                            run = Some(c);
-                        }
-                    }
-                    ui.separator();
-                    let mut guided = crate::view::guided_preference();
-                    if widgets::check(ui, &mut guided, &self.lang.tr("Guided creation")).changed() {
-                        run = Some(Cmd::GuidedCreation);
-                    }
-                });
+                // Settings: the page (shown pressed while it shows).
+                let on = self.ws_doc() == DocKey::Home && self.home == Some(Home::Settings);
+                let r = widgets::icon_toggle(ui, icons::GEAR_SIX, on, 26.0).on_hover_text(self.lang.tr("Settings"));
+                if r.clicked() {
+                    run = Some(Cmd::Preferences);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let light = self.appearance.kind() == ThemeKind::Light;
                     let dark_tip = self.lang.tr("Dark");
@@ -1069,6 +1134,30 @@ impl App {
         self.views[i].ws_track_dialogs(ctx);
         let mut changed = crate::trace::time("begin (online refresh)", || self.views[i].ws_begin());
         let mut roll = None;
+        // Inspector (folded into the catalog's details strip on narrow
+        // windows while the catalog is open).
+        let width = ctx.content_rect().width();
+        let folded = self.views[i].ws_inspector_folded(width);
+        // Narrow windows: hidden until something is picked that it shows
+        // (an item, a stat), so a click on a row never seems to do nothing.
+        // Also kept: At the table rolls into it, and creation without the
+        // guide has its Issues and Finish creation only there.
+        let v = &self.views[i];
+        let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
+        let picked = v.ws_has_item() || v.ws_selected().is_some() || at_table || (v.ws_creating() && !v.guided());
+        // The item pages show the selected item under its row: the side
+        // panel waits to be asked for.
+        let item_page = v.ws_item_page(v.ws_tab()).is_some() && !at_table;
+        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else { self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked) };
+        // The page's own buttons (pop it out, the side panel) sit at the
+        // right end of the budget strip: no title row that only says
+        // which section the sidebar already marks.
+        let section = self.ws_section(DocKey::Character(id));
+        let key = PopKey::new(DocKey::Character(id), PanelId::Section(section));
+        let out = self.ws.pops.is_out(key);
+        let mut toggle = false;
+        let mut side = false;
+        let panel_shown = shown;
         // Budget strip.
         let chips = crate::trace::time("budget chips", || self.views[i].ws_budgets(&self.lang));
         // The catalog's selected record: Essence and Nuyen before → after.
@@ -1098,7 +1187,7 @@ impl App {
             let key = [lang.tr("Karma"), lang.tr("Nuyen"), lang.tr("Essence")];
             let n = chips.len();
             let prio: Vec<u8> = chips.iter().enumerate().map(|(k, c)| if key.contains(&c.label) { 255 } else { (n - k).min(200) as u8 }).collect();
-            let preview_w = if after.is_some() { 170.0 } else { 0.0 };
+            let preview_w = if after.is_some() { 170.0 } else { 0.0 } + 64.0;
             let room = (ui.available_width() - preview_w).max(0.0);
             let shown = widgets::fit_chips(&widths, &prio, room, gap, 44.0);
             let hidden: Vec<usize> = (0..n).filter(|k| !shown[*k]).collect();
@@ -1134,30 +1223,22 @@ impl App {
                         }
                     });
                 }
-                if let Some((_, _, what)) = &after {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, lang.tr("Pop this page out into its own window")) };
+                    toggle = widgets::icon_button(ui, glyph, 24.0).on_hover_text(tip).clicked();
+                    if !folded {
+                        let tip = if panel_shown { lang.tr("Hide the side panel") } else if item_page { lang.tr("Show the side panel (karma, issues, history)") } else { lang.tr("Show the side panel (karma, issues, the selected item)") };
+                        side = widgets::icon_toggle(ui, icons::SIDEBAR_SIMPLE, panel_shown, 24.0).on_hover_text(tip).clicked();
+                    }
+                    if let Some((_, _, what)) = &after {
+                        ui.add_space(8.0);
                         ui.add(egui::Label::new(RichText::new(lang.tr_fmt("Previewing {0}", &[what])).size(11.5).color(ws.muted)).truncate());
                         ui.label(icons::icon(icons::EYE, 13.0, ws.muted));
-                    });
-                }
+                    }
+                });
             });
         });
-        // Inspector (folded into the catalog's details strip on narrow
-        // windows while the catalog is open).
-        let width = ctx.content_rect().width();
-        let folded = self.views[i].ws_inspector_folded(width);
-        // Narrow windows: hidden until something is picked that it shows
-        // (an item, a stat), so a click on a row never seems to do nothing.
-        // Also kept: At the table rolls into it, and creation without the
-        // guide has its Issues and Finish creation only there.
-        let v = &self.views[i];
-        let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
-        let picked = v.ws_has_item() || v.ws_selected().is_some() || at_table || (v.ws_creating() && !v.guided());
-        // The item pages show the selected item under its row: the side
-        // panel waits to be asked for.
-        let item_page = v.ws_item_page(v.ws_tab()).is_some() && !at_table;
-        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else { self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked) };
         if !folded && shown {
         egui::SidePanel::right("ws_inspector").default_width(320.0).min_width(240.0).max_width(560.0).resizable(true).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| {
             super::controls::contain(ui, |ui| {
@@ -1167,31 +1248,15 @@ impl App {
             });
         });
         }
+        if side {
+            if item_page {
+                self.ws.inspector_items = Some(!shown);
+            } else {
+                self.ws.inspector = Some(!shown);
+            }
+        }
         // The page.
-        let section = self.ws_section(DocKey::Character(id));
-        let key = PopKey::new(DocKey::Character(id), PanelId::Section(section));
-        let mut toggle = false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 8 })).show(ctx, |ui| {
-            let out = self.ws.pops.is_out(key);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.lang.tr(section.label())).font(widgets::bold(17.0)).color(ws.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, self.lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, self.lang.tr("Pop out into its own window")) };
-                    toggle = widgets::icon_button(ui, glyph, 24.0).on_hover_text(tip).clicked();
-                    if !folded {
-                        let tip = if shown { self.lang.tr("Hide the side panel") } else if item_page { self.lang.tr("Show the side panel (karma, issues, history)") } else { self.lang.tr("Show the side panel (karma, issues, the selected item)") };
-                        let r = widgets::icon_button(ui, icons::SIDEBAR_SIMPLE, 24.0).on_hover_text(tip);
-                        if r.clicked() {
-                            if item_page {
-                                self.ws.inspector_items = Some(!shown);
-                            } else {
-                                self.ws.inspector = Some(!shown);
-                            }
-                        }
-                    }
-                });
-            });
-            ui.add_space(8.0);
             if out {
                 widgets::card_frame(&ws).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1341,7 +1406,10 @@ impl App {
     }
 
     fn ws_home(&mut self, ctx: &egui::Context) {
-        if self.home == Some(Home::MasterIndex) {
+        if self.home == Some(Home::Settings) {
+            let part = self.ws.settings_part.unwrap_or(crate::settings_page::Part::Appearance);
+            self.settings_page(ctx, part);
+        } else if self.home == Some(Home::MasterIndex) {
             let ws = theme::current(ctx).ws;
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin::symmetric(16, 12))).show(ctx, |ui| {
                 ui.label(RichText::new(self.lang.tr("Master Index")).font(widgets::bold(17.0)).color(ws.text));
@@ -1869,18 +1937,18 @@ impl App {
             Cmd::Initiative => self.show_initiative = true,
             Cmd::MasterIndex => self.ws_go(DocKey::Home, Section::DataBrowser),
             Cmd::Roster => self.ws_go(DocKey::Home, Section::Home),
-            Cmd::CharacterSettings => self.show_settings = true,
-            Cmd::Sourcebooks => self.show_sources = true,
+            Cmd::CharacterSettings => self.open_settings(crate::settings_page::Part::HouseRules),
+            Cmd::Sourcebooks => self.open_settings(crate::settings_page::Part::Sourcebooks),
             Cmd::Knowledge => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Open),
             Cmd::NewRule => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::NewRule),
-            Cmd::OnlineSettings => self.online.show_settings = true,
-            Cmd::Preferences => self.ux.show_prefs = true,
+            Cmd::OnlineSettings => self.open_settings(crate::settings_page::Part::Online),
+            Cmd::Preferences => self.open_settings(self.ws.settings_part.unwrap_or(crate::settings_page::Part::Appearance)),
             Cmd::UserFolder => self.open_user_data_folder(),
             Cmd::CrashLogs => self.show_crash_logs(),
             Cmd::Dark => self.set_appearance(ctx, self.appearance.with_kind(ThemeKind::Dark)),
             Cmd::Light => self.set_appearance(ctx, self.appearance.with_kind(ThemeKind::Light)),
             Cmd::GuidedCreation => self.set_guided(!crate::view::guided_preference()),
-            Cmd::About => self.show_about = true,
+            Cmd::About => self.open_settings(crate::settings_page::Part::About),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::Save | Cmd::SaveAs | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => {}
         }
@@ -1929,6 +1997,8 @@ enum SpaceDo {
     OpenFile(std::path::PathBuf),
     Run(Cmd),
     CloseCampaign,
+    /// Save the GM campaign (true: under another name).
+    SaveCampaign(bool),
 }
 
 /// The space switcher's button: the space's icon and name, and a caret.

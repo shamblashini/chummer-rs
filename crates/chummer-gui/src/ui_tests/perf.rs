@@ -88,11 +88,11 @@ fn visit(h: &mut Harness, i: usize, s: Section) -> f64 {
             worst = worst.max(timed_frame(h, ev));
         }
     }
-    if h.count(&label) < 2 {
+    if h.app.ws_shown_section() != s {
         h.palette_pick(&label);
         worst = worst.max(timed_frame(h, Vec::new()));
     }
-    assert!(h.count(&label) >= 2, "went to {label}; shown: {:?}", h.on_screen());
+    assert_eq!(h.app.ws_shown_section(), s, "went to {label}; shown: {:?}", h.on_screen());
     worst
 }
 

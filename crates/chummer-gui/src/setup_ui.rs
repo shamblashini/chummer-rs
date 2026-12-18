@@ -1,6 +1,6 @@
 //! The first-start setup: a short dialog on the very first start
-//! (no gui.ini yet), skippable at every step and re-opened from Help →
-//! First-start setup… or Tools → Preferences. Steps: language, theme,
+//! (no gui.ini yet), skippable at every step and re-opened from Settings →
+//! About & help. Steps: language, theme,
 //! sourcebooks, online name, updates, and a finish page with shortcuts.
 //! Choices apply at once, so the dialog itself turns into the picked
 //! theme.
@@ -264,7 +264,7 @@ impl App {
                     }
                     Step::Sourcebooks => {
                         ui.label(self.lang.tr("Link your sourcebook PDFs to open a rule's page from its reference (\"SR5 p. 143\"). chummer-rs can take the links from Chummer5a or find the books in a folder."));
-                        ui.weak(self.lang.tr("Later: Tools → Sourcebooks (PDFs)."));
+                        ui.weak(self.lang.tr("Later: Settings → Sourcebooks."));
                         ui.add_space(8.0);
                         if self.sources_window.quick_ui(ui, &mut self.pdfs, &self.lang) {
                             if let Err(e) = self.pdfs.save() {
@@ -278,13 +278,13 @@ impl App {
                         ui.label(theme::strong(ui, self.lang.tr("Your name (optional)")));
                         let hint = self.online.display_name();
                         widgets::text_field(ui, &mut s.name, &hint, 320.0);
-                        ui.weak(self.lang.tr("Later: Tools → Online Settings."));
+                        ui.weak(self.lang.tr("Later: Settings → Online."));
                     }
                     Step::Updates => {
                         ui.label(self.lang.tr("chummer-rs can look for a newer version and tell you when there is one."));
                         ui.add_space(8.0);
                         widgets::check(ui, &mut s.check_updates, &self.lang.tr("Check for updates"));
-                        ui.weak(self.lang.tr("Later: Tools → Preferences."));
+                        ui.weak(self.lang.tr("Later: Settings → Files & backups."));
                     }
                     Step::Finish => {
                         ui.label(self.lang.tr("chummer-rs is ready. What would you like to do first?"));
@@ -312,7 +312,7 @@ impl App {
                         if let Some(root) = chummer_core::paths::data_root() {
                             ui.horizontal_wrapped(|ui| {
                                 ui.weak(self.lang.tr_fmt("Your own files (custom data, character sheets, kits) live in {0}.", &[&root.display()]));
-                                open_files |= crate::prefs::open_button(ui, &self.lang, "Open").on_hover_text(self.lang.tr("Later: Tools → Open user data folder.")).clicked();
+                                open_files |= crate::prefs::open_button(ui, &self.lang, "Open").on_hover_text(self.lang.tr("Later: Settings → Files & backups.")).clicked();
                             });
                         }
                     }
@@ -321,7 +321,7 @@ impl App {
             ui.add_space(10.0);
             ui.separator();
             ui.horizontal(|ui| {
-                if !s.is_last() && button(ui, &self.lang.tr("Skip setup"), Look::Ghost).on_hover_text(self.lang.tr("Keep the defaults; Help → First-start setup… opens this again")).clicked() {
+                if !s.is_last() && button(ui, &self.lang.tr("Skip setup"), Look::Ghost).on_hover_text(self.lang.tr("Keep the defaults; Settings → About & help opens this again")).clicked() {
                     outcome = Outcome::Done(None);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

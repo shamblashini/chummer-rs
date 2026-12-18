@@ -60,6 +60,24 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// An [`icon_button`] that shows whether what it opens is shown (the
+/// selection colour behind it, the accent on the glyph).
+pub fn icon_toggle(ui: &mut Ui, glyph: &str, on: bool, size: f32) -> Response {
+    let ws = theme::ws(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        if on {
+            ui.painter().rect_filled(rect, CornerRadius::same(5), ws.selection);
+        } else if hovered {
+            ui.painter().rect_filled(rect, CornerRadius::same(5), ws.hover);
+        }
+        let color = if on { ws.accent } else if hovered { ws.text } else { ws.muted };
+        icons::paint(ui.painter(), rect, glyph, (size * 0.58).round(), color);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Looks of [`button`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {

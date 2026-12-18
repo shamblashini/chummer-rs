@@ -88,7 +88,7 @@ server is.
 
 ## Add it in the app (once)
 
-1. **Tools → Online Settings → Your servers**: the server's address
+1. **Settings → Online → Your servers**: the server's address
    (`https://chummer.example.org`), the setup key, and a name if you
    like. **Add server.**
 2. The app proves it holds its device key and claims the server with the
@@ -99,7 +99,7 @@ You never need the setup key again on this device.
 
 ## Put a campaign online
 
-1. **File → New Campaign**: a name, and the server it runs on (your
+1. **The space switcher → New Campaign**: a name, and the server it runs on (your
    first server is picked already). **Create**: the campaign is made on
    the server and saved in your Campaigns folder; the file names the
    server, and opening it connects.
@@ -111,7 +111,7 @@ You never need the setup key again on this device.
    (`https://chummer.example.org/join/<campaign>/<key>`) to that player
    only. Opened in a browser, the link says how to join.
 
-Players paste the link in **File → Join Campaign…**. The first device
+Players paste the link in **the space switcher → Join Campaign…**. The first device
 that joins with a link keeps it.
 
 ## What the server keeps

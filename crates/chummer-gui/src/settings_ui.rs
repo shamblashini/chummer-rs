@@ -3,7 +3,7 @@
 //! settings file in the user settings directory. Presets can be exported
 //! as standalone Chummer settings files and imported from them.
 //!
-//! The window lists the presets on the left (yours, those online campaigns
+//! It is the Settings page's House rules part. It lists the presets on the left (yours, those online campaigns
 //! shared, then the built-ins; the last two read-only) and shows the selected one's pages on the right; Save,
 //! Duplicate, Export and Import sit in a footer that stays visible. A
 //! written preset is usable at once: the app reloads the presets
@@ -50,8 +50,6 @@ pub(crate) enum Then {
     Duplicate(String),
     /// Pick a settings file to import.
     Import,
-    /// Close the window.
-    Close,
 }
 
 /// The answer to the unsaved-changes prompt.
@@ -86,8 +84,6 @@ pub struct SettingsEditor {
     import: crate::ruleset_ui::ImportFlow,
     /// Waits for the unsaved-changes prompt.
     pub(crate) pending: Option<Then>,
-    /// The window is to close (after the prompt).
-    close: bool,
     /// The prompt was shown last frame.
     asked: bool,
     pub(crate) book_filter: String,
@@ -120,7 +116,6 @@ impl SettingsEditor {
             message: None,
             import: Default::default(),
             pending: None,
-            close: false,
             asked: false,
             book_filter: String::new(),
             option_filter: String::new(),
@@ -135,28 +130,31 @@ impl SettingsEditor {
         self.run(Then::Import, ctx, None);
     }
 
-    /// The Character Settings window. `open` is the window's visibility; closing
-    /// it with unsaved edits asks first. Returns true when presets were
-    /// written and must be reloaded.
-    pub fn window(&mut self, ctx: &egui::Context, engine: &Engine, lang: &Language, open: &mut bool) -> bool {
-        if !*open {
-            return false;
-        }
-        let mut reload = false;
-        let was_open = *open;
-        crate::workspace::dialog::window(ctx, "character_settings_editor", &lang.tr("Character Settings"), open, egui::vec2(940.0, 680.0), true, |ui| {
-            reload |= self.ui(ui, engine, lang);
-        });
-        if was_open && !*open && self.dirty {
-            // Closed with unsaved edits: ask first.
-            *open = true;
-            self.pending = Some(Then::Close);
-        }
-        reload |= self.prompt(ctx, engine, lang);
-        if std::mem::take(&mut self.close) {
-            *open = false;
-        }
+    /// The editor as a part of the Settings page (not a window): its
+    /// draft stays while the page shows something else ("Unsaved changes"
+    /// says so), and switching presets with unsaved edits asks first.
+    /// Returns true when presets were written and must be reloaded.
+    pub fn embedded(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) -> bool {
+        let mut reload = self.ui(ui, engine, lang);
+        reload |= self.prompt(ui.ctx(), engine, lang);
         reload
+    }
+
+    /// Show the options matching the Settings page's search.
+    pub fn find_option(&mut self, query: &str) {
+        let q = query.trim().to_lowercase();
+        let hit = |list: &[crate::settings_defs::Opt]| list.iter().any(|o| crate::combo::matches(&o.label.to_lowercase(), &q));
+        if hit(crate::settings_defs::OPTIONS) {
+            self.page = Page::Options;
+        } else if hit(crate::settings_defs::KARMA) {
+            self.page = Page::KarmaCosts;
+        } else if hit(crate::settings_defs::BUDGET) {
+            self.page = Page::General;
+            return;
+        } else {
+            return;
+        }
+        self.option_filter = query.trim().to_owned();
     }
 
     /// The unsaved-changes prompt while an action waits for it.
@@ -185,7 +183,7 @@ impl SettingsEditor {
                 }
             });
         });
-        // Escape cancels, unless it is the press that closed the window.
+        // Escape cancels (not the press that brought the prompt up).
         if self.asked && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             answer = Some(Answer::Cancel);
         }
@@ -221,10 +219,6 @@ impl SettingsEditor {
             }
             Then::Import => {
                 self.import.start(ctx);
-                false
-            }
-            Then::Close => {
-                self.close = true;
                 false
             }
             Then::Duplicate(name) => engine.is_some_and(|e| self.duplicate(e, &name)),
@@ -925,7 +919,7 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
             }
             let mine = books.iter().filter(|b| linked.contains(&b.code)).count();
             let r = ui.add_enabled_ui(mine > 0, |ui| crate::workspace::dialog::button(ui, &lang.tr("Mine"), false)).inner;
-            if r.on_hover_text(lang.tr("Only the books you have a PDF of (and the core rulebook)")).on_disabled_hover_text(lang.tr("No PDFs linked yet: Tools → Sourcebooks")).clicked() {
+            if r.on_hover_text(lang.tr("Only the books you have a PDF of (and the core rulebook)")).on_disabled_hover_text(lang.tr("No PDFs linked yet: Settings → Sourcebooks")).clicked() {
                 set = books.iter().filter(|b| b.permanent || linked.contains(&b.code)).map(|b| b.code.clone()).collect();
             }
         });
@@ -950,7 +944,7 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let have = linked.contains(&b.code);
-                    let (glyph, color, tip) = if have { (crate::workspace::icons::BOOK_OPEN, ws.accent, lang.tr("You have its PDF")) } else { (crate::workspace::icons::BOOK, ws.divider, lang.tr("No PDF linked (Tools → Sourcebooks)")) };
+                    let (glyph, color, tip) = if have { (crate::workspace::icons::BOOK_OPEN, ws.accent, lang.tr("You have its PDF")) } else { (crate::workspace::icons::BOOK, ws.divider, lang.tr("No PDF linked (Settings → Sourcebooks)")) };
                     ui.label(crate::workspace::icons::icon(glyph, 13.0, color)).on_hover_text(tip);
                     ui.label(&b.name);
                 });

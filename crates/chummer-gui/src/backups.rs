@@ -1,6 +1,6 @@
 //! Backups: saving over an existing file first keeps its previous
 //! version in `backups/<file>-<hash>/` in the state root, the
-//! newest [`crate::prefs::backup_count`] per file. File → Restore
+//! newest [`crate::prefs::backup_count`] per file. Settings → Files & backups → Restore
 //! backup… lists them and opens one as a modified copy of its file.
 //!
 //! The copy is made by the save job on its own thread ([`wrap`]).
@@ -144,7 +144,7 @@ pub fn age(t: SystemTime, now: SystemTime, lang: &chummer_core::lang::Language) 
     }
 }
 
-// ----- File → Restore backup… -----
+// ----- Restore a backup (Settings → Files & backups) -----
 
 const LIST_JOB: &str = "ux:backups-list";
 const OPEN_JOB: &str = "ux:backup-open";
@@ -159,7 +159,7 @@ pub struct RestoreWindow {
 }
 
 impl App {
-    /// File → Restore backup…: list the backups (on another thread).
+    /// Restore a backup: list the backups (on another thread).
     pub(crate) fn show_restore_backup(&mut self) {
         self.ux.restore.open = true;
         self.ux.restore.files = None;

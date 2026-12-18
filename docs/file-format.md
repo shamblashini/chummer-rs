@@ -11,7 +11,7 @@ custom data, settings files, sheets) exactly as Chummer5a has it. For
 
 Both use the same container, described here precisely enough to read and
 write them with other tools. Chummer5a's `.chum5` and `.chum5lz` stay
-fully supported: they open, and File → Export to Chummer5a (or
+fully supported: they open, and Export to Chummer5a (a character's ⋯ menu) (or
 `chummer-cli convert`) writes them.
 
 The code is `crates/chummer-core/src/container.rs` (the container),
@@ -263,7 +263,7 @@ save writes the container.
 
 | File | Read | Written |
 |---|---|---|
-| `.chum5` | yes | File → Export to Chummer5a, Save As, Save (when chosen), `chummer-cli convert` |
+| `.chum5` | yes | Export to Chummer5a (a character's ⋯ menu), Save As, Save (when chosen), `chummer-cli convert` |
 | `.chum5lz` | yes | the same; LZMA "alone" format with Chummer's "Balanced" settings (see `chum5lz.rs`) |
 
 What a file is gets decided by its content: a `.chum5` that is really a

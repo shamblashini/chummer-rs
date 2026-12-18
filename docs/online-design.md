@@ -433,7 +433,7 @@ The apps must say so clearly, and say whose app is older.
   online backend). Roster changes on the GM screen go to the server
   (characters added or removed, owners); the file keeps the roster,
   encounters, notes and a local copy of the characters.
-- **New campaigns** are made with their server (File → New Campaign:
+- **New campaigns** are made with their server (the space switcher → New Campaign:
   the name and the server, or this computer only) and saved in the
   Campaigns folder (`my-campaigns` in the data root), so putting one
   online never waits for a Save As.
@@ -472,10 +472,10 @@ The apps must say so clearly, and say whose app is older.
   (invites, Put online…, the server, who sees rolls), Activity (with
   Revert) and Notes (award and notes) are tabs, then its characters. An NPC's weapon attack offers to
   ask the players for a Defense roll.
-- Players: File → Join Campaign (paste a link), the Campaigns list on
+- Players: the space switcher → Join Campaign (paste a link), the Campaigns list on
   Home, characters as tabs, and the Play screen's Campaign chat with
   Roll buttons on the GM's requests.
-- Tools → Online Settings: name, the GM's servers (address, setup key),
+- Settings → Online: name, the GM's servers (address, setup key),
   trusted certificates (`online.json`).
 
 ## Campaigns

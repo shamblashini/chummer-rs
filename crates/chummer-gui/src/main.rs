@@ -41,6 +41,7 @@ mod safety;
 mod select;
 mod settings_ui;
 mod settings_defs;
+mod settings_page;
 mod setup_ui;
 mod theme;
 mod trace;
@@ -84,6 +85,8 @@ enum Home {
     Campaign,
     /// A joined campaign's overview (its key's [`workspace::space_key`]).
     Joined(u64),
+    /// The Settings page (`settings_page`).
+    Settings,
 }
 
 /// What the MDI tab strip selects.
@@ -109,14 +112,11 @@ struct App {
     /// A home tab in front of the characters, if one is selected.
     home: Option<Home>,
     show_dice: bool,
-    show_about: bool,
-    show_sources: bool,
     /// The Knowledge window (definitions and rules).
     show_knowledge: bool,
     knowledge: knowledge_ui::KnowledgeWindow,
     /// The knowledge base between the GM and the campaigns' players.
     knowledge_sync: knowledge_sync::KnowledgeSync,
-    show_settings: bool,
     show_initiative: bool,
     show_print: bool,
     show_export: bool,
@@ -167,6 +167,10 @@ impl App {
             appearance = appearance.with_kind(k);
         }
         theme::apply(&cc.egui_ctx, &theme::Theme::of(appearance.kind()));
+        // The UI size chosen on the Settings page.
+        if let Some(z) = settings_page::saved_scale() {
+            cc.egui_ctx.set_zoom_factor(z);
+        }
         bg::set_context(&cc.egui_ctx);
         cc.egui_ctx.add_plugin(clipboard_keys::ClipboardKeys::default());
         let lang_dir = data::resource_dir("lang").unwrap_or_default();
@@ -178,11 +182,9 @@ impl App {
             .unwrap_or_default();
         let sources_window = pdf_ui::SourcesWindow::new(&engine.store);
         let mut app = App {
-            show_sources: false,
             show_knowledge: false,
             knowledge: Default::default(),
             knowledge_sync: Default::default(),
-            show_settings: false,
             show_initiative: false,
             show_print: false,
             show_export: false,
@@ -208,7 +210,6 @@ impl App {
             active: 0,
             home: None,
             show_dice: false,
-            show_about: false,
             browser: Default::default(),
             dice: Default::default(),
             recent,
@@ -405,11 +406,11 @@ impl App {
             }
             let note = match (&pick, servers.is_empty()) {
                 (Some(_), _) => lang.tr("Players join with invite links you make on the GM screen. Their characters live on the server, save there by themselves, and every change shows here."),
-                (None, true) => lang.tr("No server yet: the campaign stays here (encounters, initiative, NPCs, rolls). To invite players, add your server in Online Settings; you can put the campaign online later."),
+                (None, true) => lang.tr("No server yet: the campaign stays here (encounters, initiative, NPCs, rolls). To invite players, add your server in Settings → Online; you can put the campaign online later."),
                 (None, false) => lang.tr("The campaign stays here; you can put it online later from the GM screen."),
             };
             workspace::dialog::note(ui, note);
-            if servers.is_empty() && workspace::widgets::button(ui, Some(workspace::icons::CLOUD_CHECK), &lang.tr("Online Settings…"), workspace::widgets::Look::Ghost, 24.0).clicked() {
+            if servers.is_empty() && workspace::widgets::button(ui, Some(workspace::icons::CLOUD_CHECK), &lang.tr("Online settings…"), workspace::widgets::Look::Ghost, 24.0).clicked() {
                 settings = true;
             }
             ui.add_space(8.0);
@@ -546,215 +547,6 @@ impl App {
         if let Some(what) = self.views[i].redo(&engine) {
             self.status = Some((self.lang.tr_fmt("Redone: {0}", &[&what]), false));
         }
-    }
-
-    /// Chummer's main menu (File, Edit, Tools, Special, View, Window,
-    /// Help), shown under the Workspace's menu button.
-    fn menus(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let has = self.current().is_some();
-        ui.menu_button(self.lang.tr("File"), |ui| {
-            if ui.add(egui::Button::new(self.lang.tr("New Character…")).shortcut_text("Ctrl+N")).clicked() {
-                ui.close();
-                self.wizard = Some(wizard::Wizard::new());
-            }
-            if ui.button(self.lang.tr("New Critter…")).clicked() {
-                ui.close();
-                self.critter = Some(gm_ui::CritterWizard::new());
-            }
-            if ui.add(egui::Button::new(self.lang.tr("Open…")).shortcut_text("Ctrl+O")).clicked() {
-                ui.close();
-                self.open_dialog();
-            }
-            ui.separator();
-            if ui.button(self.lang.tr("New Campaign")).on_hover_text(self.lang.tr("A GM screen: players, NPCs, critters, initiative and damage")).clicked() {
-                ui.close();
-                self.new_campaign();
-            }
-            if ui.button(self.lang.tr("Open Campaign…")).clicked() {
-                ui.close();
-                self.open_campaign_dialog();
-            }
-            let has_gm = self.gm.is_some();
-            if ui.add_enabled(has_gm, egui::Button::new(self.lang.tr("Save Campaign"))).clicked() {
-                ui.close();
-                self.save_campaign(false);
-            }
-            if ui.add_enabled(has_gm, egui::Button::new(self.lang.tr("Save Campaign As…"))).clicked() {
-                ui.close();
-                self.save_campaign(true);
-            }
-            if ui.add_enabled(has_gm, egui::Button::new(self.lang.tr("Close Campaign"))).clicked() {
-                ui.close();
-                self.close_campaign(false);
-            }
-            if ui.button(self.lang.tr("Join Campaign…")).on_hover_text(self.lang.tr("Play in a GM's online campaign with an invite link")).clicked() {
-                ui.close();
-                self.online.join = Some((String::new(), self.online.display_name()));
-            }
-            self.ux_file_menu(ui);
-            ui.separator();
-            ui.menu_button(self.lang.tr("Open recent"), |ui| {
-                if self.recent.is_empty() {
-                    ui.weak(self.lang.tr("No recent files"));
-                }
-                for p in self.recent.clone() {
-                    let label = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                    if ui.button(label).on_hover_text(p.display().to_string()).clicked() {
-                        ui.close();
-                        self.open(&p);
-                    }
-                }
-            });
-            ui.separator();
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Save")).shortcut_text("Ctrl+S")).clicked() {
-                ui.close();
-                self.save(self.active, false);
-            }
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Save As…"))).clicked() {
-                ui.close();
-                self.save(self.active, true);
-            }
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Print…")).shortcut_text("Ctrl+P")).clicked() {
-                ui.close();
-                self.show_print = true;
-            }
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Export…"))).clicked() {
-                ui.close();
-                self.show_export = true;
-            }
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Export to Chummer5a (.chum5)…"))).clicked() {
-                ui.close();
-                self.export_chummer(self.active);
-            }
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Close")).shortcut_text("Ctrl+W")).clicked() {
-                ui.close();
-                self.close_tab(self.active, false);
-            }
-            ui.separator();
-            if ui.add(egui::Button::new(self.lang.tr("Exit")).shortcut_text("Ctrl+Q")).clicked() {
-                ui.close();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        });
-        ui.menu_button(self.lang.tr("Edit"), |ui| {
-            let doc = self.current().map(|i| self.views[i].doc());
-            let undo = doc.and_then(|d| d.undo_label()).map(str::to_owned);
-            let redo = doc.and_then(|d| d.redo_label()).map(str::to_owned);
-            let online = doc.is_some_and(doc::Doc::is_online);
-            let undo_text = undo.as_ref().map_or_else(|| self.lang.tr("Undo"), |w| self.lang.tr_fmt("Undo: {0}", &[w]));
-            let redo_text = redo.as_ref().map_or_else(|| self.lang.tr("Redo"), |w| self.lang.tr_fmt("Redo: {0}", &[w]));
-            let r = ui.add_enabled(undo.is_some(), egui::Button::new(undo_text).shortcut_text("Ctrl+Z"));
-            let r = if online { r.on_disabled_hover_text(self.lang.tr(doc::ONLINE_UNDO)) } else { r };
-            if r.clicked() {
-                ui.close();
-                self.undo();
-            }
-            if ui.add_enabled(redo.is_some(), egui::Button::new(redo_text).shortcut_text("Ctrl+Y")).clicked() {
-                ui.close();
-                self.redo();
-            }
-        });
-        ui.menu_button(self.lang.tr("Tools"), |ui| {
-            if ui.button(self.lang.tr("Dice Roller")).clicked() {
-                ui.close();
-                self.show_dice = true;
-            }
-            if ui.button(self.lang.tr("Master Index")).clicked() {
-                ui.close();
-                self.home = Some(Home::MasterIndex);
-            }
-            if ui.button(self.lang.tr("Character Roster")).clicked() {
-                ui.close();
-                self.home = Some(Home::Roster);
-            }
-            if ui.button(self.lang.tr("Initiative tracker")).clicked() {
-                ui.close();
-                self.show_initiative = true;
-            }
-            ui.separator();
-            if ui.button(self.lang.tr("Character Settings…")).clicked() {
-                ui.close();
-                self.show_settings = true;
-            }
-            if ui.button(self.lang.tr("Sourcebooks (PDFs)…")).clicked() {
-                ui.close();
-                self.show_sources = true;
-            }
-            if ui.button(self.lang.tr("Online Settings…")).on_hover_text(self.lang.tr("Your name, relays and the mailbox for online campaigns")).clicked() {
-                ui.close();
-                self.online.show_settings = true;
-            }
-            self.ux_tools_menu(ui);
-        });
-        ui.menu_button(self.lang.tr("Special"), |ui| {
-            let creating = self.current().is_some_and(|i| !self.views[i].ch().created);
-            for (label, mode) in [("Add PACKS Kit…", gm_ui::PacksMode::Add), ("Create PACKS Kit…", gm_ui::PacksMode::Create)] {
-                if ui.add_enabled(creating, egui::Button::new(self.lang.tr(label))).clicked() {
-                    ui.close();
-                    self.views[self.active].open_packs(mode);
-                }
-            }
-        });
-        ui.menu_button(self.lang.tr("View"), |ui| {
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("History"))).on_hover_text(self.lang.tr("This session's changes to the character")).clicked() {
-                ui.close();
-                let id = self.views[self.active].ws_id();
-                self.ws_go(workspace::DocKey::Character(id), workspace::Section::History);
-            }
-            let mut guided = view::guided_preference();
-            if ui.checkbox(&mut guided, self.lang.tr("Guided creation")).on_hover_text(self.lang.tr("Walk through character creation one step at a time")).changed() {
-                self.set_guided(guided);
-            }
-            ui.menu_button(self.lang.tr("Appearance"), |ui| {
-                let a = self.appearance;
-                for k in theme::ThemeKind::ALL {
-                    if crate::combo::selectable_label(ui, a.kind() == k, self.lang.tr(k.label())).clicked() {
-                        ui.close();
-                        self.set_appearance(ctx, a.with_kind(k));
-                    }
-                }
-            });
-            ui.menu_button(self.lang.tr("Language"), |ui| {
-                for (code, name) in self.languages.clone() {
-                    if crate::combo::selectable_label(ui, self.lang.code == code, name).clicked() {
-                        ui.close();
-                        self.set_language(&code);
-                    }
-                }
-            });
-        });
-        ui.menu_button(self.lang.tr("Window"), |ui| {
-            let current = self.mdi();
-            for (m, label) in self.mdi_tabs() {
-                if crate::combo::selectable_label(ui, current == m, label).clicked() {
-                    ui.close();
-                    self.select(m);
-                }
-            }
-            ui.separator();
-            if ui.add_enabled(has, egui::Button::new(self.lang.tr("Close"))).clicked() {
-                ui.close();
-                self.close_tab(self.active, false);
-            }
-        });
-        ui.menu_button(self.lang.tr("Help"), |ui| {
-            if ui.button(self.lang.tr("About")).clicked() {
-                ui.close();
-                self.show_about = true;
-            }
-            self.ux_help_menu(ui);
-            self.updater.menu(ui, &self.lang);
-        });
-    }
-
-    /// The MDI tabs: Master Index, Character Roster, then one per character.
-    fn mdi_tabs(&self) -> Vec<(Mdi, String)> {
-        let mut tabs = vec![(Mdi::Home(Home::MasterIndex), self.lang.tr("Master Index")), (Mdi::Home(Home::Roster), self.lang.tr("Character Roster"))];
-        if let Some(gm) = &self.gm {
-            tabs.push((Mdi::Home(Home::Campaign), format!("{} {}", crate::theme::glyph("🎭"), gm.title(&self.views))));
-        }
-        tabs.extend(self.views.iter().enumerate().map(|(i, v)| (Mdi::Character(i), v.title())));
-        tabs
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1043,18 +835,6 @@ impl App {
             self.show_dice = open;
             self.ws_pop(ctx, dice, pop);
         }
-        let mut open = self.show_sources;
-        if open {
-            workspace::dialog::window(ctx, "sourcebooks", &self.lang.tr("Sourcebooks"), &mut open, egui::vec2(820.0, 620.0), true, |ui| {
-                let _s = trace::span("sourcebooks window");
-                if self.sources_window.ui(ui, &mut self.pdfs, &self.lang) {
-                    if let Err(e) = self.pdfs.save() {
-                        self.status = Some((format!("Could not save sourcebook settings: {e}"), true));
-                    }
-                }
-            });
-        }
-        self.show_sources = open;
         self.knowledge_sync.tick(ctx, &self.online.joined, &self.lang);
         // Asked from a book link's popup or the palette.
         if let Some(r) = knowledge_ui::take_request(ctx) {
@@ -1101,45 +881,9 @@ impl App {
             self.show_initiative = open;
             self.ws_pop(ctx, initiative, pop);
         }
-        let mut open = self.show_settings;
-        let mut reload = false;
-        if ruleset_ui::take_import_request(ctx) {
-            open = true;
-            self.settings_editor.start_import(ctx);
-        }
-        // The campaign this app is the GM of: its rulesets are edited
-        // here, and go to its server.
-        self.settings_editor.gm_scopes = self.gm.as_ref().and_then(|g| g.rules_scope()).into_iter().collect();
-        reload |= self.settings_editor.window(ctx, &self.engine, &self.lang, &mut open);
-        // Each goes once the campaign's session takes it; with the
-        // campaign closed, the change is dropped and the campaign's copy
-        // put back.
-        for (scope, key, xml, base) in std::mem::take(&mut self.settings_editor.outbox) {
-            match self.gm.as_mut() {
-                Some(g) if g.rules_scope().as_deref() == Some(scope.as_str()) => {
-                    g.send_ruleset(key, xml, base);
-                }
-                Some(g) if g.is_online() && g.rules_scope().is_none() => self.settings_editor.outbox.push((scope, key, xml, base)),
-                _ => {
-                    self.engine.remove_campaign_presets(&scope);
-                    self.status = Some((self.lang.tr("The campaign is not open: the change was not sent"), true));
-                }
-            }
-        }
-        self.show_settings = open;
-        if reload {
-            self.reload_settings();
-        }
-        let mut open = self.show_about;
-        if open {
-            workspace::dialog::window(ctx, "about", &format!("{} chummer-rs", self.lang.tr("About")), &mut open, egui::vec2(380.0, 0.0), false, |ui| {
-                ui.label(format!("chummer-rs {}", env!("CARGO_PKG_VERSION")));
-                ui.label(self.lang.tr("A Rust rewrite of Chummer5a, the Shadowrun 5e character manager."));
-                ui.label(self.lang.tr("Game data and translations come from Chummer5a (GPL-3.0)."));
-                ui.hyperlink("https://github.com/chummer5a/chummer5a");
-            });
-        }
-        self.show_about = open;
+        // Settings: requests from where no App is at hand, and the
+        // house rules' campaign outbox.
+        self.settings_requests(ctx);
         if let Some(w) = self.wizard.as_mut() {
             match w.show(ctx, &self.engine, &self.lang) {
                 wizard::WizardResult::Open => {}
@@ -1284,12 +1028,12 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(chummer_brand::DISPLAY, options, Box::new(move |cc| {
         let mut app = trace::time("startup (App::new)", || App::new(cc, engine, files, tab, theme_arg, join));
         match window.as_deref() {
-            Some("sources") => app.show_sources = true,
+            Some("sources") => app.open_settings(settings_page::Part::Sourcebooks),
             Some("browser") => app.home = Some(Home::MasterIndex),
             Some("dice") => app.show_dice = true,
             Some("new") => app.wizard = Some(wizard::Wizard::new()),
-            Some("settings") => app.show_settings = true,
-            Some("prefs") => app.ux.show_prefs = true,
+            Some("settings") => app.open_settings(settings_page::Part::HouseRules),
+            Some("prefs") => app.open_settings(settings_page::Part::Files),
             _ => {}
         }
         Ok(Box::new(app))

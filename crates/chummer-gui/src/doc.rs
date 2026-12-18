@@ -103,29 +103,12 @@ impl Deref for Doc {
     }
 }
 
-/// How an online character stands, for the tab's badge and the History
-/// panel.
+/// How an online character stands, for the History panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncState {
     pub mode: Option<SyncMode>,
     pub pending: usize,
     pub refused: usize,
-}
-
-impl SyncState {
-    /// A short badge for the tab: ✔ synced, ⟳N pending, ⚠N refused, ⏸
-    /// offline.
-    pub fn badge(&self) -> String {
-        if self.refused > 0 {
-            format!("⚠{}", self.refused)
-        } else if self.pending > 0 {
-            format!("⟳{}", self.pending)
-        } else if matches!(self.mode, Some(SyncMode::Offline) | None) {
-            "⏸".into()
-        } else {
-            "✔".into()
-        }
-    }
 }
 
 /// One line of an online character's log.

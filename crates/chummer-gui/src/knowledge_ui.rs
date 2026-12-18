@@ -363,7 +363,7 @@ fn book_menu(lang: &Language, r: &SourceRef, find: &Find, found: Option<Found>, 
             });
         }
         None => {
-            let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Tools → Sourcebooks") };
+            let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Settings → Sourcebooks") };
             let resp = resp.on_hover_text(hover);
             if resp.clicked() {
                 open = Some(r.clone());

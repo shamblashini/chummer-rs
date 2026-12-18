@@ -80,8 +80,8 @@ campaigns: online versions do not mix before 1.0).
 
 At start chummer-rs asks GitHub (in the background) whether there is a
 newer release. If there is, a card in the bottom-right corner offers
-**What's new**, **Update now** and **Later**. **Help → Check for Updates**
-asks at any time; **Help → Check for updates on start** turns the check
+**What's new**, **Update now** and **Later**. **Settings → Updates → Check now**
+asks at any time; **Check for updates when the app starts** (same place) turns the check
 off (`check_updates=false` in `gui.ini`).
 
 **Update now** downloads the package for your system, checks it against
@@ -132,7 +132,7 @@ cargo run --release -p chummer-gui -- path/to/character.chum5
 
 ### Characters
 
-**Creation.** File → New character (Ctrl+N) supports these build methods:
+**Creation.** New Character (the + menu, Ctrl+N) supports these build methods:
 
 | Build method | How it works |
 |---|---|
@@ -193,7 +193,7 @@ not wait for a pop-up at the end:
 **Guided creation.** For new players, the character's sidebar becomes
 the build checklist; there is no extra
 bar. Turn it on in the New Character wizard (checked by default) or with
-View → Guided creation, and off with ✕ (saved in `gui.ini`). A new
+Settings → Appearance & language → Guided creation, and off with ✕ (saved in `gui.ini`). A new
 character opens on its first real step, e.g. "Attributes · 24 Attribute
 points left to spend · Next: Special Attributes →".
 
@@ -351,7 +351,7 @@ format is specified in [docs/file-format.md](docs/file-format.md).
 
 `.chum5` and `.chum5lz` files open as before. The first Save of one asks:
 Save as .chumrs (the default, through Save As; the Chummer5a file is left
-untouched) or Keep saving as Chummer5a. File → Export to Chummer5a
+untouched) or Keep saving as Chummer5a. Export to Chummer5a (a character's ⋯ menu)
 (.chum5) writes a `.chum5` or `.chum5lz` copy at any time without
 changing which file the character is; `chummer-cli convert` converts
 either way. `.chumrs` files show in the roster and recent lists, open by
@@ -370,9 +370,9 @@ Chummer 5.225.
 
 ### More
 
-- **Undo and redo.** Edit → Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or
-  Ctrl+Y) work on every change to a character, in creation and career
-  mode. The menu names the change ("Undo: Raised Pistols to 5 (10
+- **Undo and redo.** Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or
+  Ctrl+Y), at the foot of the sidebar, work on every change to a character, in creation and career
+  mode. Their tooltips name the change ("Undo: Raised Pistols to 5 (10
   karma)"). Each open character keeps 100 steps. Typing in one text box
   or dragging one spinner is one step. Undo puts the character back
   exactly as it was, and takes back the karma and nuyen too. This is
@@ -390,14 +390,14 @@ Chummer 5.225.
   ([docs/online-design.md](docs/online-design.md)).
 - **Sourcebook PDFs.**
   - 📖 links on items, skills and data entries open your PDF at the rule's page, in evince, zathura, okular or another viewer.
-  - Tools → Sourcebooks can import your Chummer5a links from a Wine or Proton prefix, scan a folder, and detect page offsets with `pdftotext`.
+  - Settings → Sourcebooks can import your Chummer5a links from a Wine or Proton prefix, scan a folder, and detect page offsets with `pdftotext`.
   - A folder scan matches PDFs by title (`&` and "and" are the same), then, with `pdftotext`, by each book's known text. That finds errata, books printed inside another book's PDF (Data Trails' Dissonant Echoes) and files with odd names. Files it can't link are listed with the reason: another edition, errata with no book of its own, a duplicate, or a book Chummer has no data for.
-- **Character sheets** (File → Print, Ctrl+P): Chummer's own XSLT sheets, in all six languages, opened in your browser to view or print. Your own sheets (`*.xsl`) go in the `sheets` user folder (the dialog's Open folder button; other languages in a `de-de`, `fr-fr`, ... subfolder) and are listed with the bundled ones; one with a bundled sheet's file name replaces it. A user sheet may import the bundled helper files (`Shadowrun 5 set.xslt` ...) without copying them.
+- **Character sheets** (Print in a character's ⋯ menu, Ctrl+P): Chummer's own XSLT sheets, in all six languages, opened in your browser to view or print. Your own sheets (`*.xsl`) go in the `sheets` user folder (the dialog's Open folder button; other languages in a `de-de`, `fr-fr`, ... subfolder) and are listed with the bundled ones; one with a bundled sheet's file name replaces it. A user sheet may import the bundled helper files (`Shadowrun 5 set.xslt` ...) without copying them.
 - **Export** to XML, JSON (Chummer's format) and Squad Manager.
 - **Custom data:**
   - All of Chummer5a's optional rule packs can be applied through house-rule presets.
   - Your own Chummer5a-style custom data folders go in the `customdata` user folder (Character Settings → Custom data → Open folder) and are merged like the bundled ones.
-  - Tools → Character settings duplicates and edits presets: build method, budgets, books, karma costs, options and custom data.
+  - Settings → House rules duplicates and edits presets: build method, budgets, books, karma costs, options and custom data.
   - Share house rules: Export saves a preset as a Chummer settings file (Chummer5a reads it too); Import installs one, and asks before it replaces a different file of the same name.
   - A character whose settings file is not installed shows a warning with an Import button; its budgets use Standard, and its `<settings>` stays as it was until you pick another file with "Change Settings File" (Common tab).
   - Online campaigns carry the settings files their characters use: a player's campaign characters use the GM's presets (listed in Character Settings as "From campaign <name>", read-only, with Duplicate) without importing anything, and the player's own presets of the same name stay untouched. The GM's later changes to a preset reach the players live or by mail.
@@ -406,7 +406,7 @@ Chummer 5.225.
   - Searchable drop-downs: lists with more than 8 entries filter as you type (words in any order); Enter picks the first match.
   - A dice roller (click any skill pool) and an initiative tracker.
   - A character roster (on Home).
-- **GM screen** (File → New Campaign / Open Campaign…): a campaign opens
+- **GM screen** (New Campaign / Open Campaign… in the space switcher): a campaign opens
   as its own tab next to the character tabs (see the
   [Workspace's GM screen](#workspace-layout) for the layout).
   - **Roster** (left): players, NPCs, enemies, critters, spirits and drones, grouped by kind, with player, group or faction, notes and each member's damage. Add characters from files: copied into the campaign, or linked so they stay in their own `.chumrs`, `.chum5` or `.chum5lz`. Add critters with the critter builder, NPCs from a PACKS kit (a karma-build character of the chosen metatype with the kit applied, one or several), or an open character tab. Duplicate makes "Halloweener Ganger 1…4": copies with new GUIDs and numbered names.
@@ -417,7 +417,7 @@ Chummer 5.225.
   - **Activity** (right): the campaign's feed of every change to its characters (from the command logs, with undos), awards, damage and dice rolls, and the GM's notes.
   - The format is chummer-rs's own: one `.chummercampaign` file, the same container as a `.chumrs` (a JSON document, each copied character as its own XML entry with its mugshots as images; see [docs/file-format.md](docs/file-format.md#chummercampaign-a-campaign)). Older LZMA-compressed campaign files still open. `chummer-cli campaign new|add|list` makes and reads them.
 - **GM tools:**
-  - File → New Critter… builds a critter or NPC from `critters.xml`, as Chummer does. Spirits, sprites and other Force creatures are built at a chosen Force: attributes, skills and powers follow from it. Spirits get their optional powers and Materialization (or Possession or Inhabitation). Critters open in career mode with rules ignored.
+  - New Critter… (the + menu) builds a critter or NPC from `critters.xml`, as Chummer does. Spirits, sprites and other Force creatures are built at a chosen Force: attributes, skills and powers follow from it. Spirits get their optional powers and Materialization (or Possession or Inhabitation). Critters open in career mode with rules ignored.
   - Special → Add PACKS Kit… applies a kit from `packs.xml` to a character in creation: qualities, attributes, skills, skill groups, knowledge skills, adept powers, martial arts, complex forms, A.I. programs, spells, spirits, lifestyles, armor, weapons, cyberware, bioware, gear, vehicles and karma for nuyen. Attribute and skill levels use creation points first, then karma, within the creation maximums. Chummer 5.226 applies no attributes, skills or powers from a kit.
   - Special → Create PACKS Kit… saves the character's things as a Custom kit in the `kits` user folder (`custom_*_packs.xml`). Custom kits can also be deleted there.
   - Spells & Spirits tab → Create Spell… designs a custom spell (Street Grimoire). Chummer's rules compute its drain value and descriptors. In career mode it costs spell karma.
@@ -451,7 +451,7 @@ on the selected row) to close or open a node; the window remembers it.
 Skills and attributes stay flat tables.
 
 There are two themes, Dark (the default) and Light, with colours from
-the chummer-rs logo. View → Appearance (in the ☰ menu) and the command
+the chummer-rs logo. The switch at the foot of the sidebar, Settings → Appearance & language and the command
 palette switch between them. The choice is saved in `gui.ini` in the
 config folder as `workspace=dark` or `workspace=light`; `--theme
 dark|light` overrides it. New users pick one in the
@@ -477,10 +477,10 @@ the chummer-rs logo (`crates/chummer-gui/assets/logo/`, also
 
 The parts of the window, for characters, campaigns and data:
 
-- **Top bar**: the logo and the menu (☰: File, Edit, Tools, Special,
-  View, Window and Help, with Print), one tab per open document (Home,
-  the campaign, each character with its mode), + to open or create, the
-  search field and the sync state (local file saved or not, or an online
+- **Top bar**: the logo and the space switcher (the library or a
+  campaign: new, open, join, save and close campaigns), one tab per open
+  document (Home, Settings while open, the campaign, each character with
+  its mode), + to open or create, the search field and the sync state (local file saved or not, or an online
   character's sync).
 - **Sidebar**: the open document's sections. A character's are grouped
   as Session (career: At the table), Build or Character, Story and
@@ -488,9 +488,9 @@ The parts of the window, for characters, campaigns and data:
   sub-tabs are entries of their own. Home has the roster and the Master
   Index; the campaign has its roster (see the GM screen below). At the bottom:
   Undo and Redo (the tooltip names the change; online characters keep
-  Undo off with the usual explanation), Settings (character settings,
-  sourcebooks, online settings, guided creation) and the dark/light
-  switch.
+  Undo off with the usual explanation), Settings (the Settings page) and
+  the dark/light switch. A character's header has a ⋯ menu: Save, Save
+  as, Print, Export, Export to Chummer5a, Close.
 - **Budget strip**: creation budgets (attributes, special, skills, skill
   groups, knowledge, contacts, karma, nuyen, essence) with bars, or in
   career karma, nuyen, essence, limits, initiative and armor. When the
@@ -823,9 +823,8 @@ files go in per-user folders, in the place each system expects:
   (config) move them on every system when set to an absolute path.
 - The folders are made at the first start, each with a `README.txt`
   saying what goes there.
-- Tools → Open user data folder opens the root; Tools → Preferences →
-  Folders lists every folder with Open and Copy path; Help → Show crash
-  logs opens `crashes/`; the Print dialog and Character Settings → Custom
+- Settings → Files & backups lists every folder with Open and Copy path;
+  Settings → About & help → Show crash logs opens `crashes/`; the Print dialog and Settings → House rules → Custom
   data have an Open folder button; the first-start setup's last page
   says where the root is.
 - `./install.sh` puts the game data in `~/.local/share/chummer-rs/resources`;
@@ -837,12 +836,12 @@ files go in per-user folders, in the place each system expects:
   `packs/` folder becomes `kits/`. Each move is listed in
   `migration.log` in the user data root.
 
-![Preferences → Folders, dark](docs/screenshots/preferences-folders-dark.png)
+![Settings → Files & backups, dark](docs/screenshots/preferences-folders-dark.png)
 
 ### First-start setup
 
 The very first start (no `gui.ini` yet) opens a short setup. Every step
-can be skipped, and Help → First-start setup… (or Tools → Preferences)
+can be skipped, and Settings → About & help → Run the first-start setup again…
 opens it again. Choices apply at once, so the dialog takes on the
 picked theme:
 
@@ -867,7 +866,7 @@ More steps: [sourcebooks](docs/screenshots/setup-sources-dark.png),
 [updates](docs/screenshots/setup-updates-dark.png),
 [finish](docs/screenshots/setup-finish-dark.png).
 
-Switching View → Language to a language other than English shows the
+Switching Settings → Appearance & language → Language to a language other than English shows the
 same translation notice in a corner of the window; once dismissed it
 stays away for that language (`translation_notice_seen=` in gui.ini).
 
@@ -894,18 +893,18 @@ Windows: `%LOCALAPPDATA%\chummer-rs\`; `$XDG_DATA_HOME/chummer-rs` when set):
   later. It also opens the crash log folder and copies the report for a
   bug report.
 - **Backups.** Saving over an existing file first keeps the previous
-  version in `backups/<file>-<hash>/`, the newest 5 per file. File →
-  Restore backup… lists them by file and opens one as a modified copy
+  version in `backups/<file>-<hash>/`, the newest 5 per file. Settings →
+  Files & backups → Restore a backup… lists them by file and opens one as a modified copy
   of the file (save to replace it).
 
-Tools → Preferences sets the autosave interval (`autosave_minutes=2`,
+Settings → Files & backups sets the autosave interval (`autosave_minutes=2`,
 0 turns the timer off; focus loss still saves), the backups per file
-(`backup_count=5`, 0 keeps none) and `check_updates`, and opens the
+(`backup_count=5`, 0 keeps none) and opens the
 recovery and backups folders. Two windows at once each have their own
 recovery folder.
 
 ![Recovery dialog after a crash](docs/screenshots/recovery-dialog-dark.png)
-![File → Restore backup…](docs/screenshots/restore-backup-dark.png)
+![Restore a backup…](docs/screenshots/restore-backup-dark.png)
 
 ## Online campaigns
 
@@ -924,9 +923,9 @@ checks on every connection.
 
 **The GM puts a campaign online**
 
-1. Once: **Tools → Online Settings → Your servers**: the server's
+1. Once: **Settings → Online → Your servers**: the server's
    address and its setup key → **Add server**.
-2. **File → New Campaign**: a name and the server (picked already) →
+2. **The space switcher → New Campaign**: a name and the server (picked already) →
    **Create**. The campaign is made on the server and saved in your
    Campaigns folder; the file names the server and connects when
    opened. Add the characters on the GM screen.
@@ -999,7 +998,7 @@ checks on every connection.
 
 **A player joins**
 
-1. File → **Join Campaign…** and paste the link. Enter the name the GM
+1. The space switcher → **Join Campaign…** and paste the link. Enter the name the GM
    sees.
 2. The campaign shows under **Campaigns** on Home with its state
    (online or offline), the name the GM gave your invite, and changes
@@ -1014,7 +1013,7 @@ checks on every connection.
 Changes made while offline wait on your computer and are sent when the
 server can be reached again.
 
-**Settings.** Tools → Online Settings: your name, your servers, and
+**Settings.** Settings → Online: your name, your servers, and
 trusted certificates for servers with a self-signed certificate. They
 are stored in `online.json` in the config folder.
 
@@ -1029,7 +1028,7 @@ click.
 The next start offers the characters that were not saved (see
 [Crash recovery](#crash-recovery-autosave-and-backups)). Please attach
 the crash log ("Copy the report" in the dialog, or the newest file in
-the crash logs folder: Help → Show crash logs) to a bug report. Debug builds can
+the crash logs folder: Settings → About & help → Show crash logs) to a bug report. Debug builds can
 try the recovery with `CHUMMER_CRASH_AFTER=<seconds>`, which panics in a
 frame after that many seconds.
 
@@ -1167,7 +1166,7 @@ against budgets and the previous run. See
     folders are missing and has to get them from the GM.
   - Dice rolls (see [docs/online-design.md](docs/online-design.md),
     "Dice rolls"):
-    - Not sent to the table: the Tools → Dice Roller window (not tied
+    - Not sent to the table: the Dice Roller window (not tied
       to a character) and the GM's soak rolls from the GM
       screen's damage entry.
     - The GM's rolls made on a member's own tab follow the "Show my

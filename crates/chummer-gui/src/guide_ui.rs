@@ -408,7 +408,7 @@ impl CharacterView {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         // Right: ✕, then Next or Finish creation.
                         if step.is_some() {
-                            c.hide = ink.icon(ui, icons::X).on_hover_text(format!("{} · {}", lang.tr("Hide guide"), lang.tr("View → Guided creation turns it back on"))).clicked();
+                            c.hide = ink.icon(ui, icons::X).on_hover_text(format!("{} · {}", lang.tr("Hide guide"), lang.tr("Settings → Appearance & language turns it back on"))).clicked();
                         } else {
                             c.dismiss = ink.icon(ui, icons::X).on_hover_text(lang.tr("Hide until something changes")).clicked();
                         }

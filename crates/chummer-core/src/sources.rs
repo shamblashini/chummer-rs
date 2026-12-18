@@ -250,7 +250,7 @@ mod windows {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
-    #[error("no PDF is linked for {0}; set it in Tools → Sourcebooks")]
+    #[error("no PDF is linked for {0}; set it in Settings → Sourcebooks")]
     NotLinked(String),
     #[error("PDF for {book} not found: {path}")]
     Missing { book: String, path: PathBuf },

@@ -502,7 +502,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R43)
+## 6. Screens, tables and actions (R15 to R44)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -850,3 +850,22 @@ floater with its "+").
 *Mistake:* Ctrl+K opened the battle map's add menu only after a click on
 the map, and the app's search not at all there; the menu opened in the
 middle of the screen.
+
+### R44. The app's settings live on one page
+
+Every setting of the app is on the Settings page (the gear at the foot
+of the sidebar): appearance and language, files and backups, house
+rules, sourcebooks, online, updates, about and help. Its parts are the
+sidebar's entries while it shows, as a character's sections are; a
+search on top finds a setting in any part. A preference applies at once
+and says "Saved"; what is a file others use (house rules, the online
+servers' certificates) keeps an explicit Save. No menu bar and no small
+windows of settings: an action is in the place it acts on (a
+character's ⋯ menu: save, print, export, close; the space switcher:
+campaigns; the + menu: new and open), and everything is in the command
+palette too.
+
+*Mistake:* a ☰ button held Chummer's whole menu bar (File, Edit, Tools,
+Special, View, Window, Help): a second home for most actions, and five
+settings windows (Preferences, Character Settings, Sourcebooks, Online
+Settings, About) that each opened on top of the page.

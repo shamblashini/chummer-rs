@@ -21,8 +21,6 @@ use chummer_core::paths;
 use eframe::egui;
 
 use crate::theme;
-use crate::workspace::icons;
-use crate::workspace::widgets::{self, Look};
 
 pub const SETUP_DONE: &str = "setup_done";
 pub const CHECK_UPDATES: &str = "check_updates";
@@ -123,14 +121,7 @@ impl Prefs {
     }
 }
 
-/// What the Preferences window asks the app to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrefsAction {
-    RunSetup,
-    OpenFolder(PathBuf),
-}
-
-/// The folders listed under Preferences → Folders: the user data root,
+/// The folders listed under Settings → Files & backups: the user data root,
 /// the config root when it is elsewhere (Linux), then each user folder.
 pub fn folder_list(lang: &chummer_core::lang::Language) -> Vec<(String, PathBuf)> {
     let Some(roots) = paths::Roots::current() else { return Vec::new() };
@@ -155,8 +146,9 @@ fn copy_button(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, dir: &Pat
     }
 }
 
-/// Preferences → Folders: each folder with its path, Open and Copy path.
-fn folders_ui(ui: &mut egui::Ui, lang: &chummer_core::lang::Language) -> Option<PathBuf> {
+/// Settings → Files & backups: each folder with its path, Open and Copy
+/// path.
+pub(crate) fn folders_ui(ui: &mut egui::Ui, lang: &chummer_core::lang::Language) -> Option<PathBuf> {
     let mut open = None;
     ui.label(theme::strong(ui, lang.tr("Folders")));
     ui.weak(lang.tr("Your own files live here; nothing in the program's folder needs editing."));
@@ -175,53 +167,6 @@ fn folders_ui(ui: &mut egui::Ui, lang: &chummer_core::lang::Language) -> Option<
         }
     });
     open
-}
-
-/// Tools → Preferences: autosave, backups, updates, folders. Returns an
-/// action and whether a value changed (the caller saves).
-pub fn prefs_ui(ui: &mut egui::Ui, p: &mut Prefs, lang: &chummer_core::lang::Language) -> (Option<PrefsAction>, bool) {
-    let mut changed = false;
-    let mut action = None;
-    egui::Grid::new("prefs_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-        ui.label(lang.tr("Autosave every"));
-        ui.horizontal(|ui| {
-            let mut v = p.autosave_minutes as i32;
-            if widgets::num_stepper(ui, "prefs_autosave", &mut v, 0, 120, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
-                p.autosave_minutes = v.clamp(0, 120) as u32;
-                changed = true;
-            }
-            ui.label(lang.tr("minutes"));
-        });
-        ui.end_row();
-        ui.label("");
-        ui.weak(lang.tr("Unsaved characters are copied to a recovery folder (never over your file). 0 turns the timer off."));
-        ui.end_row();
-        ui.label(lang.tr("Backups per file"));
-        let mut v = p.backup_count as i32;
-        if widgets::num_stepper(ui, "prefs_backups", &mut v, 0, 100, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
-            p.backup_count = v.clamp(0, 100) as usize;
-            changed = true;
-        }
-        ui.end_row();
-        ui.label("");
-        ui.weak(lang.tr("Saving over a file keeps its previous version; File → Restore backup… lists them."));
-        ui.end_row();
-        ui.label(lang.tr("Updates"));
-        changed |= crate::workspace::widgets::check(ui, &mut p.check_updates, &lang.tr("Check for updates")).changed();
-        ui.end_row();
-    });
-    ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        if widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Run the first-start setup again…"), Look::Secondary, 24.0).clicked() {
-            action = Some(PrefsAction::RunSetup);
-        }
-    });
-    ui.add_space(10.0);
-    ui.separator();
-    if let Some(dir) = folders_ui(ui, lang) {
-        action = Some(PrefsAction::OpenFolder(dir));
-    }
-    (action, changed)
 }
 
 /// Open a folder in the desktop's file manager (without waiting).

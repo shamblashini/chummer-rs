@@ -403,18 +403,6 @@ impl CharacterView {
         }
     }
 
-    pub fn title(&self) -> String {
-        let name = match self.doc.sync_state() {
-            Some(s) => format!("{} {}", self.doc.display_name(), s.badge()),
-            None => self.doc.display_name(),
-        };
-        if self.doc.dirty {
-            format!("{name} •")
-        } else {
-            name
-        }
-    }
-
     pub fn path(&self) -> Option<PathBuf> {
         self.doc.file.clone()
     }

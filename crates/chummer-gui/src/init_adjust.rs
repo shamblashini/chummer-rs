@@ -1,5 +1,5 @@
 //! Initiative adjustments on the boards (the GM screen's encounter,
-//! Tools → Initiative tracker, the Play screen): the chips
+//! the Initiative tracker, the Play screen): the chips
 //! of the adjustments in effect, and the menu that adds one, from the
 //! character's suggested bonuses ([`chummer_core::campaign::boosts`]) or
 //! typed in (score, dice, how long, label).

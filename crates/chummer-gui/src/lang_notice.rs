@@ -19,7 +19,7 @@ pub fn notice_text(lang: &chummer_core::lang::Language) -> String {
 }
 
 impl App {
-    /// Switch the app's language (View → Language, the setup), with the
+    /// Switch the app's language (Settings → Appearance & language, the setup), with the
     /// notice when it is not English.
     pub(crate) fn set_language(&mut self, code: &str) {
         self.lang = chummer_core::lang::Language::load(&self.lang_dir, code);

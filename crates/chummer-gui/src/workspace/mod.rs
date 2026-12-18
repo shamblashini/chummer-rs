@@ -115,6 +115,8 @@ pub enum Section {
     GmPage(crate::gm_screen::drawer::GmPage),
     /// A joined campaign's overview.
     Joined,
+    /// Home: the app's settings, one part of them.
+    Settings(crate::settings_page::Part),
 }
 
 impl Section {
@@ -132,6 +134,7 @@ impl Section {
             Section::Campaign => "Table",
             Section::GmPage(p) => p.label(),
             Section::Joined => "Campaign",
+            Section::Settings(p) => p.label(),
         }
     }
 
@@ -174,6 +177,7 @@ impl Section {
             Section::Campaign => USERS_THREE,
             Section::GmPage(p) => p.icon(),
             Section::Joined => CLOUD,
+            Section::Settings(p) => p.icon(),
         }
     }
 }
@@ -289,8 +293,10 @@ pub struct Workspace {
     /// History): the section, and the tab the view was on when it was
     /// picked (going to a tab, e.g. from an issue, leaves the section).
     special: HashMap<u64, (Section, Tab)>,
-    /// Home's section (Home or the Master Index).
+    /// Home's section (Home, the Master Index or Settings).
     home: Option<Section>,
+    /// The part of Settings shown last (its tab goes when closed).
+    pub settings_part: Option<crate::settings_page::Part>,
     /// The Home page's filters and cached file summaries (`home`).
     home_page: home::HomeState,
     /// The character inspector shown (true) or hidden (false) by the

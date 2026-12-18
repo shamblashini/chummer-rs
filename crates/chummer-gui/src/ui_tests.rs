@@ -348,8 +348,9 @@ impl Harness {
         self.frame(Vec::new());
         self.close_all();
         let a = &mut self.app;
-        (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+        (a.show_dice, a.show_initiative, a.show_print, a.show_export) = (false, false, false, false);
         a.show_knowledge = false;
+        a.ws.settings_part = None;
         a.wizard = None;
         a.critter = None;
         a.home = None;
@@ -364,9 +365,8 @@ impl Harness {
     /// Close the tool windows.
     fn reset_windows(&mut self) {
         let a = &mut self.app;
-        (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+        (a.show_dice, a.show_initiative, a.show_print, a.show_export) = (false, false, false, false);
         a.show_knowledge = false;
-        a.ux.show_prefs = false;
         self.frame(Vec::new());
     }
 
@@ -448,13 +448,12 @@ fn go_special(h: &mut Harness, s: Section) {
         h.click_at(r.center());
         h.frame(Vec::new());
     }
-    if h.count(&label) < 2 {
+    if h.app.ws_shown_section() != s {
         // Not on screen, or covered by a window.
         h.palette_pick(&label);
         h.frame(Vec::new());
     }
-    // The sidebar entry and the page's heading.
-    assert!(h.count(&label) >= 2, "went to {label}; shown: {:?}", h.on_screen());
+    assert_eq!(h.app.ws_shown_section(), s, "went to {label}; shown: {:?}", h.on_screen());
 }
 
 /// Go to `s` on character `i` and draw it in every pass.
@@ -1145,7 +1144,7 @@ fn gm_board_initiative_adjustments() {
     assert!(h.app.close_campaign(true));
 }
 
-/// Tools → Initiative tracker: an open adept joins with its suggested
+/// The initiative tracker: an open adept joins with its suggested
 /// Adrenaline Boost, which adds a chip.
 ///
 /// GUI BUG: in the Workspace the tracker window (and the Dice Roller)
@@ -1183,12 +1182,16 @@ fn tool_windows_and_dialogs() {
     a.show_initiative = true;
     a.show_print = true;
     a.show_export = true;
-    a.show_about = true;
-    a.show_sources = true;
-    a.show_settings = true;
     sizes(&mut h, FRAMES);
     let a = &mut h.app;
-    (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about, a.show_sources, a.show_settings) = (false, false, false, false, false, false, false);
+    (a.show_dice, a.show_initiative, a.show_print, a.show_export) = (false, false, false, false);
+    // The Settings page, each part.
+    for p in crate::settings_page::Part::ALL {
+        h.app.open_settings(p);
+        sizes(&mut h, FRAMES);
+    }
+    h.app.ws.settings_part = None;
+    let a = &mut h.app;
         a.show_knowledge = false;
     a.online.show_settings = true;
     a.online.join = Some((String::new(), "Tester".into()));
@@ -2297,7 +2300,7 @@ fn harness_reports_panics() {
     assert!(e.contains("index out of bounds") && e.contains("ui_tests.rs"), "{e}");
 }
 
-/// File → New Character with each rules preset: pick it in the wizard,
+/// New Character with each rules preset: pick it in the wizard,
 /// Create, then draw every page of the new (empty) character.
 #[test]
 fn new_character_from_each_preset() {
@@ -2601,7 +2604,7 @@ fn tiny_windows() {
             for &(size, _) in passes {
                 h.size = size;
                 let a = &mut h.app;
-                (a.show_dice, a.show_initiative, a.show_print, a.show_export, a.show_about) = (true, true, true, true, true);
+                (a.show_dice, a.show_initiative, a.show_print, a.show_export) = (true, true, true, true);
                 h.frames(2);
                 h.app.wizard = Some(crate::wizard::Wizard::new());
                 h.frames(2);
@@ -2808,21 +2811,19 @@ fn unique_preset(tag: &str) -> String {
     format!("UI {tag} {}", chummer_core::items::new_guid().get(..8).unwrap_or("x"))
 }
 
-/// In a small app window the Settings window fits, its footer with Save
-/// is on screen, and a duplicate, an edit and a save are usable at once:
-/// no restart.
+/// In a small app window the Settings page's House rules fit, their
+/// footer with Save is on screen, and a duplicate, an edit and a save are
+/// usable at once: no restart.
 #[test]
 fn settings_window_fits_and_presets_apply_at_once() {
     let kind = ThemeKind::Dark;
     let mut h = Harness::new(kind);
     h.size = Vec2::new(900.0, 600.0);
     let screen = Rect::from_min_size(Pos2::ZERO, h.size);
-    h.app.show_settings = true;
-    h.frames(4);
-    let win = window_rect(&h, "character_settings_editor");
-    assert!(inside(win, screen), "{kind:?}: the window {win:?} fits the app window {screen:?}");
+    h.app.open_settings(crate::settings_page::Part::HouseRules);
+    h.frames(12);
     let save = h.find_text("Save house rules").expect("Save house rules is drawn");
-    assert!(inside(save, win) && inside(save, screen), "{kind:?}: Save {save:?} is visible in {win:?}");
+    assert!(inside(save, screen), "{kind:?}: Save {save:?} is visible");
     // Built-in presets are read-only, with a way to make a copy.
     assert!(h.find_text("Duplicate to edit…").is_some(), "{kind:?}: {:?}", h.on_screen());
 
@@ -2863,12 +2864,12 @@ fn settings_window_fits_and_presets_apply_at_once() {
     h.size = Vec2::new(560.0, 360.0);
     h.frames(4);
     let tiny = Rect::from_min_size(Pos2::ZERO, h.size);
-    assert!(inside(window_rect(&h, "character_settings_editor"), tiny), "{kind:?}: fits {tiny:?}");
     assert!(h.find_text("Save house rules").is_some_and(|r| inside(r, tiny)), "{kind:?}: Save is on screen at {tiny:?}: {:?}", h.on_screen());
     h.reset();
 }
 
-/// Switching presets or closing the window with unsaved edits asks first.
+/// Switching presets with unsaved edits asks first; leaving the page
+/// keeps the draft.
 #[test]
 fn settings_unsaved_changes_prompt() {
     let mut h = Harness::new(ThemeKind::Light);
@@ -2880,8 +2881,8 @@ fn settings_unsaved_changes_prompt() {
     h.app.engine.reload_settings().unwrap();
     let key = path.file_name().unwrap().to_string_lossy().into_owned();
     h.app.settings_editor.current = Some(key.clone());
-    h.app.show_settings = true;
-    h.frames(3);
+    h.app.open_settings(crate::settings_page::Part::HouseRules);
+    h.frames(12);
     h.click_text("Options");
     h.frames(1);
     h.click_text("Allow initiation in creation");
@@ -2905,19 +2906,21 @@ fn settings_unsaved_changes_prompt() {
     assert!(!h.app.settings_editor.dirty);
     assert_eq!(h.app.engine.settings().find(&key).unwrap().flag("allowinitiationincreatemode"), standard.flag("allowinitiationincreatemode"), "nothing was written");
 
-    // Closing with an unsaved edit asks too; Save writes it.
+    // Another part of the page and back: the draft is still there; Save
+    // writes it.
     h.app.settings_editor.current = Some(key.clone());
     h.frames(2);
     h.click_text("Allow initiation in creation");
     h.frames(1);
     assert!(h.app.settings_editor.dirty);
-    h.key(Key::Escape, Modifiers::NONE);
-    h.frames(2);
-    assert!(h.app.show_settings, "the window stays open while asking");
-    assert!(h.find_text("Unsaved Changes").is_some(), "{:?}", h.on_screen());
-    h.click_text("Save");
+    h.app.open_settings(crate::settings_page::Part::Appearance);
+    h.frames(4);
+    h.app.open_settings(crate::settings_page::Part::HouseRules);
+    h.frames(12);
+    assert!(h.app.settings_editor.dirty, "the draft stayed");
+    h.click_text("Save house rules");
     h.frames(3);
-    assert!(!h.app.show_settings, "closed after saving");
+    assert!(!h.app.settings_editor.dirty);
     assert_ne!(h.app.engine.settings().find(&key).unwrap().flag("allowinitiationincreatemode"), standard.flag("allowinitiationincreatemode"), "saved");
 }
 
@@ -2935,9 +2938,9 @@ fn settings_book_search_filters() {
 
     let mut h = Harness::new(ThemeKind::Dark);
     h.size = Vec2::new(1000.0, 650.0);
-    h.app.show_settings = true;
+    h.app.open_settings(crate::settings_page::Part::HouseRules);
     h.app.settings_editor.current = Some(chummer_core::settings::STANDARD_ID.into());
-    h.frames(2);
+    h.frames(12);
     h.click_text("Books");
     h.frames(2);
     assert!(h.find_where(|t| t.ends_with(&format!("of {} enabled", books.len()))).is_some(), "{:?}", h.on_screen());
@@ -3177,10 +3180,10 @@ fn campaign_preset_resolves_and_is_read_only() {
     assert!(h.find_where(|t| t.starts_with("Settings file “") && t.ends_with("not found")).is_none(), "{kind:?}: no warning: {:?}", h.on_screen());
     assert!(h.find_where(|t| t.contains("Custom data this settings file uses is not installed: GM Secret Data")).is_some(), "{kind:?}: the missing custom data is named: {:?}", h.on_screen());
 
-    // The Character Settings window.
+    // The Settings page's House rules.
     h.app.settings_editor.current = Some(crate::settings_ui::ui_key(&shared));
-    h.app.show_settings = true;
-    h.frames(4);
+    h.app.open_settings(crate::settings_page::Part::HouseRules);
+    h.frames(12);
     // (The Workspace draws list captions in capitals.)
     assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case("From campaign Seattle Nights (read-only)")).is_some(), "{kind:?}: listed as the campaign's: {:?}", h.on_screen());
     assert!(h.find_where(|t| t.contains("from campaign Seattle Nights, read-only")).is_some(), "{kind:?}: {:?}", h.on_screen());
@@ -3211,7 +3214,9 @@ fn campaign_preset_resolves_and_is_read_only() {
 
     // Leaving the campaign: the preset is gone, the warning is back.
     assert!(engine.remove_campaign_presets(&scope));
-    h.app.show_settings = false;
+    h.app.ws.settings_part = None;
+    h.app.home = None;
+    h.app.active = h.app.views.len() - 1;
     h.frames(3);
     assert!(h.find_where(|t| t.starts_with("Settings file “") && t.ends_with("not found")).is_some(), "{kind:?}: {:?}", h.on_screen());
     let _ = std::fs::remove_file(made.file.as_ref().unwrap());
@@ -3249,8 +3254,8 @@ fn gm_edits_the_campaigns_rules() {
     let shared = engine.settings().campaign_presets(&scope).find(|p| p.key() == key).cloned().expect("the campaign's copy here");
     // Character Settings: the campaign's copy, the GM's to edit.
     h.app.settings_editor.current = Some(crate::settings_ui::ui_key(&shared));
-    h.app.show_settings = true;
-    h.frames(4);
+    h.app.open_settings(crate::settings_page::Part::HouseRules);
+    h.frames(12);
     let name = h.app.gm.as_ref().unwrap().campaign.name.clone();
     assert!(h.find_where(|t| t.trim().eq_ignore_ascii_case(&format!("Campaign {name} (yours as GM)"))).is_some(), "{:?}", h.on_screen());
     assert!(h.find_text("Duplicate to edit…").is_none(), "editable: {:?}", h.on_screen());
@@ -3274,7 +3279,7 @@ fn gm_edits_the_campaigns_rules() {
     h.click_text("Send to the campaign");
     let back = format!("<allowinitiationincreatemode>{}</allowinitiationincreatemode>", if initiation { "True" } else { "False" });
     frames_until(&mut h, "the GM's file on the server", |h| server_has(h, &|x| x.contains(&back)));
-    h.app.show_settings = false;
+    h.app.ws.settings_part = None;
     let _ = std::fs::remove_file(dir.join(&key));
     engine.reload_settings().unwrap();
     assert!(h.app.close_campaign(true));
@@ -3509,7 +3514,7 @@ fn workspace_gm_weapon_pool_shows_the_specialization() {
     gm_spec_marker(ThemeKind::Dark);
 }
 
-/// File → Export to Chummer5a first says that the programs differ and
+/// Export to Chummer5a first says that the programs differ and
 /// where to report problems; Cancel closes it without exporting. (Export…
 /// would open a real file dialog, so the test stops before it.)
 #[test]

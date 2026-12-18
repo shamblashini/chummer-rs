@@ -60,6 +60,8 @@ pub struct Online {
     pub joined: Vec<JoinedCampaign>,
     list: JoinedList,
     dir: Option<PathBuf>,
+    /// Asks for the Settings page's Online part (set where no `App` is
+    /// at hand; `App::settings_requests`).
     pub show_settings: bool,
     form: SettingsForm,
     /// The Join window, when open: the link and the name to join with.
@@ -336,19 +338,17 @@ impl Online {
                 self.join = Some((link, name));
             }
         }
-        if self.show_settings {
-            if !self.form.loaded {
-                self.form.name = self.settings.name.clone();
-                self.form.ca_files = self.settings.ca_files.clone();
-                self.form.loaded = true;
-            }
-            let mut open = true;
-            dialog::window(ctx, "online_settings", &lang.tr("Online Settings"), &mut open, egui::vec2(640.0, 600.0), false, |ui| self.settings_ui(ui, lang));
-            if !open {
-                self.show_settings = false;
-                self.form = SettingsForm::default();
-            }
+    }
+
+    /// The Settings page's Online part (the form is read from the
+    /// settings when first shown; Save checks the certificates first).
+    pub fn settings_page(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        if !self.form.loaded {
+            self.form.name = self.settings.name.clone();
+            self.form.ca_files = self.settings.ca_files.clone();
+            self.form.loaded = true;
         }
+        self.settings_ui(ui, lang);
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {

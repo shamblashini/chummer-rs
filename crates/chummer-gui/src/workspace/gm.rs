@@ -1713,7 +1713,7 @@ impl GmScreen {
             }
             if env.net.settings.servers.is_empty() {
                 ui.label(RichText::new(lang.tr("No server yet. Set one up (a container on your server, see the guide), then add it in Online Settings with its address and setup key.")).size(11.5).color(ws.muted));
-                if widgets::button(ui, Some(icons::CLOUD_CHECK), &lang.tr("Online Settings…"), Look::Ghost, 24.0).clicked() {
+                if widgets::button(ui, Some(icons::CLOUD_CHECK), &lang.tr("Online settings…"), Look::Ghost, 24.0).clicked() {
                     open_settings = true;
                 }
             }

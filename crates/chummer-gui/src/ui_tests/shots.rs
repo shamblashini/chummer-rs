@@ -56,7 +56,7 @@ fn shots() {
         return;
     }
     // Tool windows over the last character.
-    for (name, f) in [("dice", (|a: &mut App| a.show_dice = true) as fn(&mut App)), ("settings", |a| a.show_settings = true), ("prefs", |a| a.ux.show_prefs = true), ("print", |a| a.show_print = true), ("sources", |a| a.show_sources = true), ("initiative", |a| a.show_initiative = true)] {
+    for (name, f) in [("dice", (|a: &mut App| a.show_dice = true) as fn(&mut App)), ("print", |a| a.show_print = true), ("initiative", |a| a.show_initiative = true)] {
         f(&mut h.app);
         h.frames(3);
         h.shot(&format!("{tag}-win-{name}"));
@@ -432,8 +432,8 @@ fn shots_settings() {
         h.app.engine.reload_settings().unwrap();
         let key = path.file_name().unwrap().to_string_lossy().into_owned();
         h.app.settings_editor.current = Some(key);
-        h.app.show_settings = true;
-        h.frames(4);
+        h.app.open_settings(crate::settings_page::Part::HouseRules);
+        h.frames(12);
         h.shot(&format!("{tag}-settings-general"));
         h.click_text("Options");
         h.frames(2);
@@ -451,5 +451,36 @@ fn shots_settings() {
         h.frames(40);
         h.shot(&format!("{tag}-settings-karma"));
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// The Settings page, each part, both themes, wide and narrow; and a
+/// character page without its title row (its buttons in the budget
+/// strip), with the character's ⋯ menu open.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_settings_page() {
+    use crate::settings_page::Part;
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for w in [1500.0, 1000.0] {
+            let mut h = Harness::new(kind);
+            h.size = Vec2::new(w, 900.0);
+            let i = h.open(&fixture("Munin_Career.chum5"));
+            h.app.active = i;
+            h.app.home = None;
+            h.frames(4);
+            if w > 1200.0 {
+                h.shot(&format!("{tag}-page-character"));
+                h.click_text(crate::workspace::icons::DOTS_THREE_VERTICAL);
+                h.frames(3);
+                h.shot(&format!("{tag}-page-character-menu"));
+                egui::Popup::close_all(&h.ctx);
+            }
+            for p in Part::ALL {
+                h.app.open_settings(p);
+                h.frames(20);
+                h.shot(&format!("{tag}-{}-settings-{}", w as u32, format!("{p:?}").to_lowercase()));
+            }
+        }
     }
 }

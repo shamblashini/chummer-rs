@@ -2,11 +2,12 @@
 //! one-line calls: crash recovery and autosave ([`crate::safety`]),
 //! backups ([`crate::backups`]), the first-start setup
 //! ([`crate::setup_ui`]), the translation notice
-//! ([`crate::lang_notice`]) and Tools → Preferences ([`crate::prefs`]).
+//! ([`crate::lang_notice`]) and the preferences ([`crate::prefs`], shown on
+//! the Settings page).
 
 use eframe::egui;
 
-use crate::prefs::{self, Prefs, PrefsAction};
+use crate::prefs::{self, Prefs};
 use crate::App;
 
 /// Their state in the app.
@@ -18,7 +19,8 @@ pub struct Ux {
     /// The language whose translation notice is showing.
     pub notice: Option<String>,
     pub restore: crate::backups::RestoreWindow,
-    pub show_prefs: bool,
+    /// The Settings page's search and transitions.
+    pub page: crate::settings_page::PageState,
 }
 
 impl App {
@@ -38,7 +40,6 @@ impl App {
     pub(crate) fn ux_frame(&mut self, ctx: &egui::Context) {
         self.safety_frame(ctx);
         self.restore_window(ctx);
-        self.prefs_window(ctx);
         self.notice_window(ctx);
         self.setup_window(ctx);
     }
@@ -46,64 +47,6 @@ impl App {
     /// A clean exit.
     pub(crate) fn ux_exit(&mut self) {
         self.safety_exit();
-    }
-
-    /// File menu: Restore backup….
-    pub(crate) fn ux_file_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button(self.lang.tr("Restore backup…")).on_hover_text(self.lang.tr("Earlier versions kept when you saved over a file")).clicked() {
-            ui.close();
-            self.show_restore_backup();
-        }
-    }
-
-    /// Tools menu: Preferences….
-    pub(crate) fn ux_tools_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button(self.lang.tr("Preferences…")).on_hover_text(self.lang.tr("Autosave, backups, updates and folders")).clicked() {
-            ui.close();
-            self.ux.show_prefs = true;
-        }
-        if ui.button(self.lang.tr("Open user data folder")).on_hover_text(self.lang.tr("Your custom data, character sheets, kits and other files")).clicked() {
-            ui.close();
-            self.open_user_data_folder();
-        }
-    }
-
-    /// Help menu: First-start setup….
-    pub(crate) fn ux_help_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button(self.lang.tr("First-start setup…")).clicked() {
-            ui.close();
-            self.open_setup();
-        }
-        if ui.button(self.lang.tr("Show crash logs")).on_hover_text(self.lang.tr("The folder with the logs of unexpected closes, for bug reports")).clicked() {
-            ui.close();
-            self.show_crash_logs();
-        }
-    }
-
-    fn prefs_window(&mut self, ctx: &egui::Context) {
-        if !self.ux.show_prefs {
-            return;
-        }
-        let mut open = true;
-        let mut out = (None, false);
-        crate::workspace::dialog::window(ctx, "preferences", &self.lang.tr("Preferences"), &mut open, egui::vec2(640.0, 600.0), false, |ui| {
-            out = prefs::prefs_ui(ui, &mut self.ux.prefs, &self.lang);
-        });
-        self.ux.show_prefs = open;
-        let (action, changed) = out;
-        if changed {
-            if let Err(e) = self.ux.prefs.save() {
-                self.status = Some((format!("Could not save the settings: {e}"), true));
-            }
-        }
-        match action {
-            Some(PrefsAction::RunSetup) => {
-                self.ux.show_prefs = false;
-                self.open_setup();
-            }
-            Some(PrefsAction::OpenFolder(dir)) => self.open_folder(Some(dir)),
-            None => {}
-        }
     }
 
     /// Open a folder in the file manager (created first); errors go to
@@ -118,12 +61,12 @@ impl App {
         }
     }
 
-    /// Tools → Open user data folder.
+    /// The user data folder in the file manager.
     pub(crate) fn open_user_data_folder(&mut self) {
         self.open_folder(chummer_core::paths::data_root());
     }
 
-    /// Help → Show crash logs.
+    /// The crash logs' folder in the file manager.
     pub(crate) fn show_crash_logs(&mut self) {
         self.open_folder(chummer_core::paths::user_dir(chummer_core::paths::UserDir::Crashes));
     }

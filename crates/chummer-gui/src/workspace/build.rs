@@ -216,6 +216,20 @@ impl CharacterView {
                 }
                 ui.label(RichText::new(format!("{} = {}", lang.tr("karma"), format::nuyen(nuyen))).size(12.0).color(ws.muted)).on_hover_text(lang.tr_fmt("{0} per karma", &[&format::nuyen(f64::from(self.settings.as_ref().map_or(2000, |s| s.int("nuyenperbpwftm", 2000))))]));
             }
+            // PACKS kits (Run Faster): at creation, a ready-made set of
+            // choices to add, or this character kept as one.
+            if !self.doc.created {
+                ui.add_space(6.0);
+                let r = widgets::button(ui, Some(icons::PACKAGE), &lang.tr("PACKS kit"), Look::Ghost, 24.0).on_hover_text(lang.tr("Add a ready-made kit of choices, or keep this character as one"));
+                egui::Popup::menu(&r).show(|ui| {
+                    if ui.button(format!("{}  {}", icons::PLUS, lang.tr("Add a kit…"))).clicked() {
+                        self.open_packs(crate::gm_ui::PacksMode::Add);
+                    }
+                    if ui.button(format!("{}  {}", icons::FLOPPY_DISK, lang.tr("Make a kit of this character…"))).clicked() {
+                        self.open_packs(crate::gm_ui::PacksMode::Create);
+                    }
+                });
+            }
         });
         changed
     }

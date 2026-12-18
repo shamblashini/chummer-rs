@@ -111,31 +111,35 @@ impl Cmd {
             Cmd::DiceRoller => "Dice Roller",
             Cmd::Initiative => "Initiative tracker",
             Cmd::MasterIndex => "Master Index",
-            Cmd::Roster => "Character Roster",
-            Cmd::CharacterSettings => "Character Settings…",
-            Cmd::Sourcebooks => "Sourcebooks (PDFs)…",
+            Cmd::Roster => "Home",
+            Cmd::CharacterSettings => "House rules",
+            Cmd::Sourcebooks => "Sourcebooks (PDFs)",
             Cmd::Knowledge => "Knowledge base…",
             Cmd::NewRule => "New rule entry…",
-            Cmd::OnlineSettings => "Online Settings…",
-            Cmd::Preferences => "Preferences…",
+            Cmd::OnlineSettings => "Online settings",
+            Cmd::Preferences => "Settings",
             Cmd::UserFolder => "Open user data folder",
             Cmd::CrashLogs => "Show crash logs",
             Cmd::Dark => "Dark",
             Cmd::Light => "Light",
             Cmd::GuidedCreation => "Guided creation",
-            Cmd::About => "About",
+            Cmd::About => "About & help",
             Cmd::Exit => "Exit",
         }
     }
 
-    /// Where the command lives, shown under it (English; `lang.tr`).
+    /// Where the command lives on screen, shown under it (English;
+    /// `lang.tr`).
     pub fn menu(self) -> &'static str {
         match self {
-            Cmd::Undo | Cmd::Redo => "Edit",
-            Cmd::DiceRoller | Cmd::Initiative | Cmd::MasterIndex | Cmd::Roster | Cmd::CharacterSettings | Cmd::Sourcebooks | Cmd::Knowledge | Cmd::NewRule | Cmd::OnlineSettings | Cmd::Preferences | Cmd::UserFolder => "Tools",
-            Cmd::Dark | Cmd::Light | Cmd::GuidedCreation => "View",
-            Cmd::About | Cmd::CrashLogs => "Help",
-            _ => "File",
+            Cmd::NewCharacter | Cmd::NewCritter | Cmd::Open | Cmd::OpenFile => "The + menu",
+            Cmd::Save | Cmd::SaveAs | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => "A character's ⋯ menu",
+            Cmd::NewCampaign | Cmd::OpenCampaign | Cmd::JoinCampaign => "The space switcher",
+            Cmd::Undo | Cmd::Redo | Cmd::Dark | Cmd::Light => "The sidebar's foot",
+            Cmd::DiceRoller | Cmd::Initiative => "Home",
+            Cmd::MasterIndex | Cmd::Roster | Cmd::Knowledge | Cmd::NewRule => "Library",
+            Cmd::CharacterSettings | Cmd::Sourcebooks | Cmd::OnlineSettings | Cmd::Preferences | Cmd::UserFolder | Cmd::CrashLogs | Cmd::GuidedCreation | Cmd::About => "Settings",
+            Cmd::Exit => "The window",
         }
     }
 

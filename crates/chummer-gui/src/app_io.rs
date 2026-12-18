@@ -8,7 +8,7 @@
 //! `chummer_core::chumrs`). A Chummer5a file (.chum5/.chum5lz) opens as
 //! before; its first Save asks whether to save it as `.chumrs` (the
 //! default, through Save As; the .chum5 stays untouched) or keep saving the
-//! Chummer5a file. File → Export to Chummer5a writes a copy in Chummer's
+//! Chummer5a file. Export to Chummer5a (a character's ⋯ menu) writes a copy in Chummer's
 //! format without changing which file the character is.
 //! Each runs on its own thread ([`crate::bg`]); the app picks the result
 //! up on a later frame ([`App::poll_io`]). A save writes a copy of the
@@ -68,7 +68,7 @@ pub struct Io {
     /// The first Save of a Chummer5a file: the question "save as .chumrs
     /// or keep the .chum5" is open for this view.
     pub ask_format: Option<(u64, Then)>,
-    /// File → Export to Chummer5a: the notice that the programs differ is
+    /// Export to Chummer5a: the notice that the programs differ is
     /// open for this view, and its "Don't show this again" box.
     pub ask_export: Option<u64>,
     pub export_dont_ask: bool,
@@ -128,7 +128,7 @@ impl App {
         }
     }
 
-    /// File → Open: the dialog runs on its own thread.
+    /// Open a file: the dialog runs on its own thread.
     pub(crate) fn open_dialog(&mut self) {
         bg::dialog(&self.ctx, "dialog:open", || {
             rfd::FileDialog::new()
@@ -201,7 +201,7 @@ impl App {
         started
     }
 
-    /// File → Export to Chummer5a: first the notice that chummer-rs and
+    /// Export to Chummer5a: first the notice that chummer-rs and
     /// Chummer5a differ (until "Don't show this again"), then the export.
     pub(crate) fn export_chummer(&mut self, idx: usize) {
         let Some(v) = self.views.get(idx) else { return };
@@ -282,7 +282,7 @@ impl App {
         dialog::modal(ctx, "save_format_question", 460.0, |ui| {
             dialog::heading(ui, &self.lang.tr("Save"));
             ui.label(self.lang.tr_fmt("{0} is a Chummer5a file.", &[&name]));
-            ui.label(self.lang.tr("chummer-rs saves characters as .chumrs: smaller, checked for damage, and it keeps the change history. The Chummer5a file stays as it is; File → Export to Chummer5a writes one again at any time."));
+            ui.label(self.lang.tr("chummer-rs saves characters as .chumrs: smaller, checked for damage, and it keeps the change history. The Chummer5a file stays as it is; the character's ⋯ menu (Export to Chummer5a) writes one again at any time."));
             dialog::note(ui, self.lang.tr(chummer_core::chumrs::CHUMMER_EXPORT_NOTICE));
             dialog::buttons(ui, |ui| {
                 if dialog::button(ui, &self.lang.tr("Save as .chumrs…"), true).clicked() {

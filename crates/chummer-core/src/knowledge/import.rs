@@ -14,7 +14,7 @@ use crate::sources::{self, SourceRef, SourcebookLibrary};
 pub enum ImportError {
     #[error("importing needs Poppler's pdftohtml, which was not found (it comes with pdftotext: the poppler or poppler-utils package). You can still write entries by hand.")]
     NoPoppler,
-    #[error("no sourcebook PDFs are linked (Tools → Sourcebooks)")]
+    #[error("no sourcebook PDFs are linked (Settings → Sourcebooks)")]
     NoBooks,
 }
 
