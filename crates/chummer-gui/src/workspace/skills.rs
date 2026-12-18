@@ -477,6 +477,11 @@ impl CharacterView {
                 self.ws_go(crate::workspace::Section::Page(crate::view::Tab::Common));
                 self.ws_open_catalog((crate::view::Tab::Common, 0), "quality");
             }
+            // A new martial art: its page, with the catalog beside it.
+            Some(Click::Select("martialart")) => {
+                self.ws_go(crate::workspace::Section::Page(crate::view::Tab::MartialArts));
+                self.ws_open_catalog((crate::view::Tab::MartialArts, 0), "martialart");
+            }
             Some(Click::Select(t)) => self.open_select(t, engine),
             None => {}
         }

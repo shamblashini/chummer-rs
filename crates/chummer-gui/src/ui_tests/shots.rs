@@ -842,3 +842,9 @@ fn shots_summon_card() {
 fn shots_catalog_ai_programs() {
     catalog_page_shots_of("aiprograms", &super::ai_fixture("Munin.chum5"), Tab::AdvancedPrograms, "aiprogram", &["Browse", "Exploit"]);
 }
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_martial_arts() {
+    catalog_page_shots("martialarts", "Munin.chum5", Tab::MartialArts, "martialart", &["Krav Maga", "Capoeira"]);
+}

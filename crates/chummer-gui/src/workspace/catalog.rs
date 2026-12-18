@@ -2480,6 +2480,13 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             field(&mut out, "duration", "duration", "Duration", None, false);
             field(&mut out, "fv", "fv", "Fading", None, false);
         }
+        // A style: how many techniques it teaches (learned on the page).
+        "martialart" => {
+            let n = items::magic::martialart::technique_names(r).len();
+            if n > 0 {
+                out.push(Stat { key: "techniques", label: lang.tr("Techniques"), text: n.to_string(), num: Some(n as f64), better: Some(Higher) });
+            }
+        }
         "spell" => {
             field(&mut out, "type", "type", "Type", None, false);
             field(&mut out, "range", "range", "Range", None, false);
@@ -2617,6 +2624,8 @@ pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)]
         "spell" => &[("Type", "type"), ("Range", "range"), ("Duration", "duration"), ("Drain", "dv")],
         // Its category is under its name.
         "aiprogram" => &[],
+        // A style's techniques are learned in its row, on the page.
+        "martialart" => &[],
         _ => select::columns(tag),
     }
 }
