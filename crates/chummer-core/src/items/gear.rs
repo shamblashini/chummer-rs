@@ -157,7 +157,7 @@ fn cost_for(e: &Element) -> f64 {
 /// `Gear.OwnCostPreMultipliers`.
 fn own_cost_pre(e: &Element, parent: Option<&Element>) -> f64 {
     let v = Ev::of(e, parent, &NoAttributes).dec(&e.get("cost"));
-    if e.get_bool("discountedcost").unwrap_or(false) { v * 0.9 } else { v }
+    v * super::price_factor(e)
 }
 
 /// `Gear.CalculatedCost`.

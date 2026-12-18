@@ -828,7 +828,13 @@ pub fn initiation_karma_cost(engine: &Engine, ch: &Character, o: InitiationOptio
 /// Schooling also costs 10,000¥ for initiates, logged as its own entry.
 /// Returns the grade's guid.
 pub fn add_initiation_grade(ch: &mut Character, engine: &Engine, o: InitiationOptions) -> Result<String, CareerError> {
-    require_career(ch)?;
+    // In creation only with the house rule "Allow initiation in
+    // creation"; the grade's karma then counts in the creation budget
+    // (`chargen::karma`), nothing is booked.
+    let creating = !ch.created;
+    if creating && !engine.settings().resolve_for(ch).is_some_and(|s| s.flag("allowinitiationincreatemode")) {
+        return Err(CareerError::NotCareer);
+    }
     let tech = submerges(ch);
     if !tech && !ch.mag_enabled() {
         return Err(CareerError::Refused("only magicians, adepts and technomancers can initiate".into()));
@@ -843,8 +849,10 @@ pub fn add_initiation_grade(ch: &mut Character, engine: &Engine, o: InitiationOp
         return Err(CareerError::AtMaximum(format!("{attr} limits the grade to {grade}")));
     }
     let cost = grade_karma_cost(&cr, grade + 1, tech, o);
-    require_karma(ch, cost)?;
-    let school_nuyen = !tech && o.schooling;
+    if !creating {
+        require_karma(ch, cost)?;
+    }
+    let school_nuyen = !tech && o.schooling && !creating;
     if school_nuyen {
         super::require_nuyen(ch, SCHOOLING_NUYEN)?;
     }
@@ -853,6 +861,9 @@ pub fn add_initiation_grade(ch: &mut Character, engine: &Engine, o: InitiationOp
     sync_grades(ch);
     let label = if tech { "Submersion Grade" } else { "Initiate Grade" };
     let reason = format!("{label} {grade} -> {}", grade + 1);
+    if creating {
+        return Ok(guid);
+    }
     book_karma(ch, -cost, reason.clone(), ExpenseUndo::karma(KarmaExpenseType::ImproveInitiateGrade, guid.clone()));
     if school_nuyen {
         let undo = ExpenseUndo::nuyen(NuyenExpenseType::ImproveInitiateGrade, guid.clone(), SCHOOLING_NUYEN);

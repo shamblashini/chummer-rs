@@ -324,10 +324,13 @@ pub fn issues(ch: &Character, b: &Budget, sheet: &Sheet, settings: &CharacterSet
     }
 
     // Qualities.
-    if b.positive_quality_karma > b.quality_limit {
+    // House rules: qualities past the limit are allowed (the extra
+    // positive karma may cost double, the extra negative may give none:
+    // `exceed…costdoubled`, `exceed…nobonus`, counted in the budget).
+    if b.positive_quality_karma > b.quality_limit && !settings.flag("exceedpositivequalities") {
         out.push(Issue::new(Error, PositiveQualityLimit, Area::Qualities, vec![n(b.positive_quality_karma), n(b.quality_limit)]));
     }
-    if b.negative_quality_karma > b.quality_limit {
+    if b.negative_quality_karma > b.quality_limit && !settings.flag("exceednegativequalities") {
         out.push(Issue::new(Error, NegativeQualityLimit, Area::Qualities, vec![n(b.negative_quality_karma), n(b.quality_limit)]));
     }
     for q in ch.items("qualities", "quality") {

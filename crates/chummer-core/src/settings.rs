@@ -87,6 +87,11 @@ impl CharacterSettings {
     pub fn build_method(&self) -> String {
         self.text("buildmethod", "Priority")
     }
+    /// The most karma that may buy nuyen at creation (`NuyenMaxBP`);
+    /// with the house rule "Unrestricted nuyen", as much as there is.
+    pub fn nuyen_max_karma(&self) -> i32 {
+        if self.flag("unrestrictednuyen") { 1_000 } else { self.int("nuyenmaxbp", 10) }
+    }
     pub fn max_availability(&self) -> i32 {
         self.int("availability", 12)
     }
@@ -103,6 +108,40 @@ impl CharacterSettings {
     }
 }
 
+/// Chummer5a options this app does not have: nothing reads them (they
+/// were niche permissions with no visible effect, or Chummer-only
+/// bookkeeping). Presets drop them when they are read, so they neither
+/// show nor get written back.
+pub const DROPPED: &[&str] = &[
+    "gameplayoptionname", "licenserestricted", "spiritforcebasedontotalmag", "usepointsonbrokengroups", "ignoreart", "cyberlegmovement",
+    "allow2ndmaxattribute", "chargenkarmatonuyenexpression", "boundspiritexpression", "registeredspriteexpression", "nosinglearmorencumbrance",
+    "ignorecomplexformlimit", "noarmorencumbrance", "allowskillregrouping", "metatypecostskarma", "excludelimbslot", "allowcyberwareessdiscounts",
+    "maximumarmormodifications", "mysaddppcareer", "enemykarmaqualitylimit", "nuyenformat", "allowhigherstackedfoci", "alloweditpartofbaseweapon",
+    "breakskillgroupsincreatemode", "allowpointbuyspecializationsonkarmaskills", "extendanydetectionspell", "allowskilldicerolling",
+    "dontusecyberlimbcalculation", "reverseattributepriorityorder", "allowbiowaresuites", "freespiritpowerpointsmag", "autobackstory",
+    "freemartialartspecialization", "increasedimprovedabilitymodifier", "allowtechnomancerschooling", "dicepenaltysustaining",
+    "exceednegativequalitieslimit",
+];
+
+/// Karma costs Chummer5a keeps that SR5 has no use for here (complex
+/// forms have no ratings or options; "enhancement" is unused).
+/// `karmamaneuver` is the old name of `karmatechnique` (moved over).
+pub const DROPPED_KARMA: &[&str] = &["karmaenhancement", "karmaimprovecomplexform", "karmacomplexformoption", "karmacomplexformskillsoft", "karmamaneuver"];
+
+/// `raw` without the [`DROPPED`] options.
+pub fn without_dropped(mut raw: Element) -> Element {
+    raw.children.retain(|c| !matches!(c, crate::xml::Node::Element(e) if DROPPED.contains(&e.name.as_str())));
+    if let Some(k) = raw.child_mut("karmacost") {
+        if k.child("karmatechnique").is_none() {
+            if let Some(m) = k.child_text("karmamaneuver") {
+                k.set_child_text("karmatechnique", m);
+            }
+        }
+        k.children.retain(|c| !matches!(c, crate::xml::Node::Element(e) if DROPPED_KARMA.contains(&e.name.as_str())));
+    }
+    raw
+}
+
 /// All presets: built-ins first, then user files. The presets online
 /// campaigns shared are kept apart in `campaign`: they only count for
 /// those campaigns' characters.
@@ -117,7 +156,7 @@ impl SettingsLibrary {
         let doc = store.doc("settings.xml")?;
         let mut presets: Vec<CharacterSettings> = doc
             .child("settings")
-            .map(|s| s.children_named("setting").map(|e| CharacterSettings { raw: e.clone(), file: None, campaign: None }).collect())
+            .map(|s| s.children_named("setting").map(|e| CharacterSettings { raw: without_dropped(e.clone()), file: None, campaign: None }).collect())
             .unwrap_or_default();
         if let Some(dir) = user_dir {
             if let Ok(rd) = std::fs::read_dir(dir) {
@@ -131,7 +170,7 @@ impl SettingsLibrary {
                     let Ok(root) = xml::parse(&src) else { continue };
                     // User files are `<settings>` roots holding one preset.
                     let raw = if root.name == "settings" && root.child("name").is_some() { root } else { continue };
-                    presets.push(CharacterSettings { raw, file: Some(p), campaign: None });
+                    presets.push(CharacterSettings { raw: without_dropped(raw), file: Some(p), campaign: None });
                 }
             }
         }

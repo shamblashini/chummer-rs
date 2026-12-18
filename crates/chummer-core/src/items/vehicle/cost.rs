@@ -86,9 +86,7 @@ fn flag(e: &Element, k: &str) -> bool {
 /// Dealer Connection (`dealerconnection`).
 fn discounted(e: &Element, v: f64) -> f64 {
     let mut v = v;
-    if flag(e, "discountedcost") {
-        v *= 0.9;
-    }
+    v *= crate::items::price_factor(e);
     if flag(e, "dealerconnection") {
         v *= 0.9;
     }
@@ -122,7 +120,7 @@ impl Veh<'_> {
             return 0.0;
         }
         let c = self.mod_value(at, &s);
-        if flag(m, "discountedcost") { c * 0.9 } else { c }
+        c * crate::items::price_factor(m)
     }
 
     /// `VehicleMod.TotalCost`: own cost unless included, plus weapons and
@@ -158,7 +156,7 @@ impl Veh<'_> {
         } else {
             parse_plain(s).unwrap_or(0.0)
         };
-        if flag(m, "discountedcost") { c * 0.9 } else { c }
+        c * crate::items::price_factor(m)
     }
 
     /// `WeaponMountOption.Cost`.
@@ -192,9 +190,7 @@ impl Veh<'_> {
             return weapons + mods;
         }
         let mut options: f64 = children(m, "weaponmountoptions").map(|o| self.option_cost(w, o)).sum();
-        if flag(m, "discountedcost") {
-            options *= 0.9;
-        }
+        options *= crate::items::price_factor(m);
         self.mount_own_cost(w) + options + weapons + mods
     }
 }

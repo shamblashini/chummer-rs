@@ -303,3 +303,25 @@ pub fn black_market(ch: &Character, store: &DataStore, tag: &str, rec: Record<'_
     let bm = node.attr("blackmarket")?;
     bm.split(',').map(str::trim).find(|b| picks.contains(b)).map(str::to_owned)
 }
+
+/// What an owned item's price is multiplied by: 0.9 when bought at the
+/// black-market discount (`discountedcost`), times the settings'
+/// restricted or forbidden cost multiplier it was bought under
+/// (`legalitycostmultiplier`, [`legality_cost_multiplier`]).
+pub fn price_factor(e: &Element) -> f64 {
+    let discount = if e.get_bool("discountedcost").unwrap_or(false) { 0.9 } else { 1.0 };
+    discount * e.get_f64("legalitycostmultiplier").filter(|m| *m > 0.0).unwrap_or(1.0)
+}
+
+/// The house rule "Multiply the cost of restricted / forbidden items"
+/// (`MultiplyRestrictedCost`, `MultiplyForbiddenCost` with their
+/// multipliers): the factor for an item of `legality`, 1 when off.
+pub fn legality_cost_multiplier(settings: &crate::settings::CharacterSettings, legality: crate::expr::Legality) -> f64 {
+    use crate::expr::Legality;
+    let m = |flag: &str, value: &str| if settings.flag(flag) { settings.raw.get_f64(value).filter(|v| *v > 0.0).unwrap_or(1.0) } else { 1.0 };
+    match legality {
+        Legality::Restricted => m("multiplyrestrictedcost", "restrictedcostmultiplier"),
+        Legality::Forbidden => m("multiplyforbiddencost", "forbiddencostmultiplier"),
+        _ => 1.0,
+    }
+}

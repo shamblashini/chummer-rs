@@ -695,9 +695,7 @@ pub fn own_cost(w: &Element, parent: Option<&Element>) -> f64 {
     if w.get_bool("cyberware").unwrap_or(false) && c == 0.0 {
         return 0.0;
     }
-    if w.get_bool("discountedcost").unwrap_or(false) {
-        c *= 0.9;
-    }
+    c *= super::price_factor(w);
     match parent {
         Some(p) => doubled(c, &w.get("mount"), &w.get("extramount"), &p.get("doubledcostweaponslots")),
         None => c,
@@ -742,9 +740,7 @@ pub fn accessory_cost(a: &Element, w: &Element) -> f64 {
         .replace("{Weapon Rating}", &w.get("rating"))
         .replace("Weapon Rating", &w.get("rating"));
     let mut c = cost_value(&s, a.get_i32("rating").unwrap_or(0));
-    if a.get_bool("discountedcost").unwrap_or(false) {
-        c *= 0.9;
-    }
+    c *= super::price_factor(a);
     c *= accessory_multiplier(w);
     doubled(c, &a.get("mount"), &a.get("extramount"), &w.get("doubledcostweaponslots"))
 }

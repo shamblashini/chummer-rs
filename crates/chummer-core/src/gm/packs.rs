@@ -444,7 +444,7 @@ fn modify_nuyen_bp(ch: &mut Character, settings: Option<&CharacterSettings>, val
     if value == 0.0 {
         return;
     }
-    let max = f64::from(settings.map_or(10, |s| s.int("nuyenmaxbp", 10))) + ch.improvements.val("NuyenMaxBP", None);
+    let max = f64::from(settings.map_or(10, |s| s.nuyen_max_karma())) + ch.improvements.val("NuyenMaxBP", None);
     let cur = ch.doc.get_f64("nuyenbp").unwrap_or(0.0);
     ch.set_field("nuyenbp", fmt_num((cur + value).min(max).max(0.0)));
 }

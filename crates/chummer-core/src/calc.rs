@@ -71,6 +71,9 @@ pub struct Rules {
     pub karma_initiation_flat: i32,
     pub karma_metamagic: i32,
     pub limb_count: i32,
+    /// `CyberlimbAttributeBonusCap`: the most a cyberlimb's enhancements
+    /// add to its attribute (4 by default).
+    pub cyberlimb_bonus_cap: i32,
     /// `ESSLossReducesMaximumOnly` (essence loss).
     pub ess_loss_reduces_maximum_only: bool,
     /// `SpecialKarmaCostBasedOnShownValue`: essence loss as an augmented malus.
@@ -121,6 +124,7 @@ impl Default for Rules {
             karma_initiation_flat: 10,
             karma_metamagic: 15,
             limb_count: 6,
+            cyberlimb_bonus_cap: 4,
             ess_loss_reduces_maximum_only: false,
             special_karma_cost_based_on_shown_value: false,
             mys_adept_second_mag_attribute: false,
@@ -170,6 +174,8 @@ impl Rules {
             karma_initiation_flat: s.karma("karmainitiationflat", d.karma_initiation_flat),
             karma_metamagic: s.karma("karmametamagic", d.karma_metamagic),
             limb_count: s.int("limbcount", d.limb_count),
+            // Only with its override on (`CyberlimbAttributeBonusCapOverride`).
+            cyberlimb_bonus_cap: if s.flag("cyberlimbattributebonuscapoverride") { s.int("cyberlimbattributebonuscap", d.cyberlimb_bonus_cap) } else { d.cyberlimb_bonus_cap },
             ess_loss_reduces_maximum_only: s.flag("esslossreducesmaximumonly"),
             special_karma_cost_based_on_shown_value: s.flag("specialkarmacostbasedonshownvalue"),
             mys_adept_second_mag_attribute: s.flag("mysadeptsecondmagattribute"),
@@ -259,9 +265,9 @@ fn limb_base(e: &Element, abbrev: &str, store: Option<&DataStore>) -> i32 {
 }
 
 /// `Cyberware.GetAttributeTotalValue` for STR/AGI.
-fn limb_attribute_total(ch: &Character, e: &Element, abbrev: &str, max: i32, aug_max: i32, store: Option<&DataStore>) -> i32 {
+fn limb_attribute_total(ch: &Character, e: &Element, abbrev: &str, max: i32, aug_max: i32, cap: i32, store: Option<&DataStore>) -> i32 {
     if e.get_bool("inheritattributes").unwrap_or(false) {
-        let vals: Vec<i32> = ware_children(e).map(|c| limb_attribute_total(ch, c, abbrev, max, aug_max, store)).filter(|v| *v > 0).collect();
+        let vals: Vec<i32> = ware_children(e).map(|c| limb_attribute_total(ch, c, abbrev, max, aug_max, cap, store)).filter(|v| *v > 0).collect();
         return vals.iter().sum::<i32>() / (vals.len().max(1) as i32);
     }
     if e.get("category") != "Cyberlimb" && !is_limb(e) {
@@ -272,7 +278,6 @@ fn limb_attribute_total(ch: &Character, e: &Element, abbrev: &str, max: i32, aug
         ware_children(e).filter(|c| names.contains(&c.get("name").as_str())).map(|c| c.get_i32("rating").unwrap_or(0)).max()
     };
     let value = pick(CUSTOMIZATION).unwrap_or_else(|| limb_base(e, abbrev, store)).min(max);
-    let cap = 4;
     let bonus = (pick(ENHANCEMENT).unwrap_or(0) + ch.improvements.val_int("CyberlimbAttributeBonus", Some(abbrev))).min(cap);
     (value + bonus).min(aug_max)
 }
@@ -296,7 +301,7 @@ fn process_cyberlimbs<'a>(
                 s => crate::xml::parse_int(s).unwrap_or(1),
             };
             count += n;
-            total += limb_attribute_total(ch, w, abbrev, max, aug_max, store) * n;
+            total += limb_attribute_total(ch, w, abbrev, max, aug_max, rules.cyberlimb_bonus_cap, store) * n;
         } else {
             let (c, t) = process_cyberlimbs(ch, ware_children(w), abbrev, max, aug_max, rules, store);
             count += c;

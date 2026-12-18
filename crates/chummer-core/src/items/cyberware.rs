@@ -933,9 +933,7 @@ impl CostCtx<'_> {
     fn without_modifiers(&self, e: &Element, grade: &str, parent_cost: f64, limb: Option<&Element>) -> f64 {
         let base = self.own_pre(e, grade, parent_cost, limb);
         let mut total = base * grade_cost(self.store, is_bioware(e), grade);
-        if e.get_bool("discountedcost").unwrap_or(false) {
-            total *= 0.9;
-        }
+        total *= super::price_factor(e);
         if e.get_bool("isgeneware").unwrap_or(false) {
             total *= self.ch.improvements.of_kind("GenetechCostMultiplier").fold(1.0, |m, i| m - (1.0 - i.val / 100.0));
         }
@@ -947,9 +945,7 @@ impl CostCtx<'_> {
                 Some(factor) => {
                     let f = cost_expression(k, factor, CostTokens { parent: base, ..CostTokens::default() }, &self.sheet);
                     let mut plugin = base * (f - 1.0);
-                    if k.get_bool("discountedcost").unwrap_or(false) {
-                        plugin *= 0.9;
-                    }
+                    plugin *= super::price_factor(k);
                     total += plugin;
                 }
                 None => total += self.without_modifiers(k, grade, base, Some(e)),
@@ -963,9 +959,7 @@ impl CostCtx<'_> {
     fn shares(&self, e: &Element, grade: &str, parent_cost: f64, limb: Option<&Element>, out: &mut Vec<(String, f64)>) -> f64 {
         let base = self.own_pre(e, grade, parent_cost, limb);
         let mut own = base * grade_cost(self.store, is_bioware(e), grade);
-        if e.get_bool("discountedcost").unwrap_or(false) {
-            own *= 0.9;
-        }
+        own *= super::price_factor(e);
         if e.get_bool("isgeneware").unwrap_or(false) {
             own *= self.ch.improvements.of_kind("GenetechCostMultiplier").fold(1.0, |m, i| m - (1.0 - i.val / 100.0));
         }
@@ -979,9 +973,7 @@ impl CostCtx<'_> {
                 Some(factor) => {
                     let f = cost_expression(k, factor, CostTokens { parent: base, ..CostTokens::default() }, &self.sheet);
                     let mut plugin = base * (f - 1.0);
-                    if k.get_bool("discountedcost").unwrap_or(false) {
-                        plugin *= 0.9;
-                    }
+                    plugin *= super::price_factor(k);
                     out.push((k.get("guid"), plugin));
                     total += plugin;
                 }

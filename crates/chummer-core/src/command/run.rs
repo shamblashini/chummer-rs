@@ -73,7 +73,7 @@ fn settable_field(ch: &Character, engine: &Engine, key: &str, value: &str) -> Re
         crate::play::rigging::RULES_FIELD if matches!(value, "" | "simple") => Ok(()),
         "nuyenbp" => {
             creating(ch).map_err(|_| Rejected::new("In career mode karma is no longer spent on nuyen"))?;
-            let max = engine.settings().resolve_for(ch).map_or(10, |s| s.int("nuyenmaxbp", 10));
+            let max = engine.settings().resolve_for(ch).map_or(10, |s| s.nuyen_max_karma()) + crate::expr::standard_round(ch.improvements.val("NuyenMaxBP", None));
             whole(max)
         }
         _ => Err(Rejected::new(format!("{key} cannot be set directly"))),
@@ -899,6 +899,19 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         if discount {
             // 10% off its price (each kind's cost reads the mark).
             edit::set_text(ch, &guid, "discountedcost", "True");
+        }
+        // The house rule that restricted or forbidden items cost more:
+        // the multiplier it is bought under, kept on the item (a later
+        // change of the settings does not reprice what was bought).
+        if nuyen_kind_of(tag) && !purchase.free {
+            let legality = edit::find(ch, &guid).and_then(|e| items::avail::total(ch, Some(store), e)).map(|a| a.legality);
+            let m = match (legality, engine.settings().resolve_for(ch)) {
+                (Some(l), Some(st)) => items::legality_cost_multiplier(st, l),
+                _ => 1.0,
+            };
+            if (m - 1.0).abs() > 1e-9 {
+                edit::set_text(ch, &guid, "legalitycostmultiplier", &crate::improvement::fmt_num(m));
+            }
         }
         edit::settle_new_item(ch, &guid);
         watch.check(ch, &guid)?;

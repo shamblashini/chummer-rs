@@ -516,7 +516,7 @@ pub fn own_cost(e: &Element) -> f64 {
 /// `Armor Rating`, `Armor Cost`, `Armor Weight` and their `Parent` forms).
 fn own_cost_with(e: &Element, armor: Option<&Element>) -> f64 {
     let c = rating_value(&parent_tokens(&e.get("cost"), armor), saved_rating(e));
-    if e.get_bool("discountedcost").unwrap_or(false) { c * 0.9 } else { c }
+    c * super::price_factor(e)
 }
 
 /// `Armor.Rating` / `ArmorMod.Rating`: the saved rating capped at
