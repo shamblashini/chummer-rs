@@ -925,3 +925,24 @@ fn shots_radar_portraits() {
         h.shot(&format!("{tag}-radar-gm-card"));
     }
 }
+
+/// The radar while a quality that only raises a maximum is previewed:
+/// the old ring dashed inside the new one.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_radar_max_preview() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1500.0, 1700.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Common));
+        h.frames(3);
+        h.app.views[i].ws_open_catalog((Tab::Common, 0), "quality");
+        h.frames(30);
+        super::catalog_search(&mut h, i, "Exceptional Attribute");
+        h.frames(10);
+        h.shot(&format!("{tag}-radar-max-preview"));
+    }
+}

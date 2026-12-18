@@ -34,6 +34,9 @@ pub struct Axis {
     pub aug_max: i32,
     /// The values before the previewed purchase (natural, augmented).
     pub before: Option<(i32, i32)>,
+    /// The maximum before the previewed purchase, when it changes (a
+    /// quality that raises a maximum): the old ring, dashed.
+    pub before_max: Option<i32>,
     /// Dragging may go from .. to (inclusive); `None`: not draggable.
     pub drag: Option<(i32, i32)>,
     /// What the next point costs ("14 karma", "1 point"), for the hover.
@@ -54,8 +57,10 @@ pub fn axes(ch: &Character, sheet: &Sheet, before: Option<&Sheet>) -> Vec<Axis> 
             if v.total_max <= 0 {
                 return None;
             }
-            let b = before.and_then(|s| s.attr_values(n)).map(|b| (b.value, b.total)).filter(|b| *b != (v.value, v.total));
-            Some(Axis { name: n.to_owned(), natural: v.value, augmented: v.total, min: v.total_min, max: v.total_max, aug_max: v.total_aug_max.max(v.total_max), before: b, drag: None, next: String::new(), long: n.to_owned() })
+            let was = before.and_then(|s| s.attr_values(n));
+            let b = was.map(|b| (b.value, b.total)).filter(|b| *b != (v.value, v.total));
+            let before_max = was.map(|b| b.total_max).filter(|m| *m != v.total_max && *m > 0);
+            Some(Axis { name: n.to_owned(), natural: v.value, augmented: v.total, min: v.total_min, max: v.total_max, aug_max: v.total_aug_max.max(v.total_max), before: b, before_max, drag: None, next: String::new(), long: n.to_owned() })
         })
         .collect()
 }
@@ -70,7 +75,7 @@ pub fn saved_axes(saved: &[(String, i32, i32)]) -> Vec<Axis> {
         .filter_map(|n| find(n))
         .chain(["MAG", "RES", "DEP"].iter().filter_map(|n| find(n)).filter(|(_, v, _)| *v > 0))
         .filter(|(_, _, max)| *max > 0)
-        .map(|(name, v, max)| Axis { name: name.clone(), natural: *v, augmented: *v, min: 1, max: *max, aug_max: *max, before: None, drag: None, next: String::new(), long: name.clone() })
+        .map(|(name, v, max)| Axis { name: name.clone(), natural: *v, augmented: *v, min: 1, max: *max, aug_max: *max, before: None, before_max: None, drag: None, next: String::new(), long: name.clone() })
         .collect()
 }
 
@@ -132,6 +137,14 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, axes: &[Axis], size: f32, lab
     let natural: Vec<f32> = (0..n).map(|i| ease(("n", i), axes[i].natural)).collect();
     let augmented: Vec<f32> = (0..n).map(|i| ease(("a", i), axes[i].augmented)).collect();
     // Before the previewed purchase: dashed.
+    // The maximum before the previewed purchase (it raised one): the old
+    // ring, dashed, inside the new one.
+    if axes.iter().any(|a| a.before_max.is_some()) {
+        let pts: Vec<Pos2> = (0..n).map(|i| at(i, axes[i].before_max.unwrap_or(axes[i].max) as f32)).collect();
+        let mut closed = pts.clone();
+        closed.push(pts[0]);
+        painter.extend(Shape::dashed_line(&closed, Stroke::new(1.4_f32, ws.muted), 4.0, 4.0));
+    }
     if axes.iter().any(|a| a.before.is_some()) {
         let pts: Vec<Pos2> = (0..n).map(|i| at(i, axes[i].before.map_or(axes[i].augmented, |b| b.1) as f32)).collect();
         let mut closed = pts.clone();
