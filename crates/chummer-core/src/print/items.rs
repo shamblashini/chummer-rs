@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use super::{add, bool_text, copy, copy_bool, eval, full_name, num, own_avail, signed, total_avail, weight, Ctx};
+use super::{add, bool_text, copy, copy_bool, eval, full_name, num, own_avail, signed, weight, Ctx};
 use crate::expr::{self, standard_round, Availability};
 use crate::items::{armor as armor_calc, cyberware as ware_calc, gear as gear_calc, weapon as weapon_calc};
 use crate::xml::{Element, Node};
@@ -154,12 +154,7 @@ impl<'a> GearParent<'a> {
 
 /// `Gear.TotalAvailTuple`.
 pub fn gear_avail(ctx: &Ctx, item: &Element) -> Availability {
-    let guid = item.get("guid");
-    let kids: Vec<Availability> =
-        children(item, "children", "gear").into_iter().filter(|k| !k.get("parentid").eq_ignore_ascii_case(&guid)).map(|k| gear_avail(ctx, k)).collect();
-    let mut own = own_avail(item);
-    own.add_to_parent = own.add_to_parent && !item.get_bool("includedinparent").unwrap_or(false);
-    total_avail(ctx, item, own, &kids)
+    crate::items::avail::gear(ctx.ch, item)
 }
 
 /// A gear element with its weight filled from the data record when the
@@ -758,23 +753,12 @@ fn four(out: &mut Element, field: &str, v: [String; 4], damage_order: bool) {
 
 /// `Weapon.TotalAvailTuple`: own, underbarrels and equipped accessories.
 fn weapon_avail(ctx: &Ctx, w: &Element) -> Availability {
-    let guid = w.get("guid");
-    let mut kids = Vec::new();
-    for u in children(w, "underbarrel", "weapon") {
-        if !u.get("parentid").eq_ignore_ascii_case(&guid) {
-            kids.push(weapon_avail(ctx, u));
-        }
-    }
-    for a in children(w, "accessories", "accessory").into_iter().filter(|a| !included(a) && equipped(a)) {
-        kids.push(accessory_avail(ctx, a));
-    }
-    total_avail(ctx, w, own_avail(w), &kids)
+    crate::items::avail::weapon(ctx.ch, w)
 }
 
 /// `WeaponAccessory.TotalAvailTuple`: own plus its gear.
 fn accessory_avail(ctx: &Ctx, a: &Element) -> Availability {
-    let kids: Vec<Availability> = children(a, "gears", "gear").into_iter().map(|g| gear_avail(ctx, g)).collect();
-    total_avail(ctx, a, own_avail(a), &kids)
+    crate::items::avail::accessory(ctx.ch, a)
 }
 
 /// `Weapon.OwnWeight`: 0 for cyberware, gear and included weapons.
@@ -1006,15 +990,12 @@ fn armor_value(item: &Element) -> String {
 
 /// `ArmorMod.TotalAvailTuple`: own plus its gear.
 fn armor_mod_avail(ctx: &Ctx, m: &Element) -> Availability {
-    let kids: Vec<Availability> = children(m, "gears", "gear").into_iter().map(|g| gear_avail(ctx, g)).collect();
-    total_avail(ctx, m, own_avail(m), &kids)
+    crate::items::avail::armor_mod(ctx.ch, m)
 }
 
 /// `Armor.TotalAvailTuple`: own plus mods and gear.
 fn armor_avail(ctx: &Ctx, a: &Element) -> Availability {
-    let mut kids: Vec<Availability> = children(a, "armormods", "armormod").into_iter().filter(|m| !included(m)).map(|m| armor_mod_avail(ctx, m)).collect();
-    kids.extend(children(a, "gears", "gear").into_iter().map(|g| gear_avail(ctx, g)));
-    total_avail(ctx, a, own_avail(a), &kids)
+    crate::items::avail::armor(ctx.ch, a)
 }
 
 fn armor_mod_own_weight(ctx: &Ctx, m: &Element) -> f64 {
@@ -1097,9 +1078,7 @@ fn armor_mod(ctx: &Ctx, item: &Element) -> Element {
 /// `Cyberware.TotalAvailTuple`: own (with grade) plus non-included
 /// children and gear whose availability is a modifier.
 fn ware_avail(ctx: &Ctx, item: &Element) -> Availability {
-    let mut kids: Vec<Availability> = children(item, "children", "cyberware").into_iter().filter(|k| !included(k)).map(|k| ware_avail(ctx, k)).collect();
-    kids.extend(children(item, "gears", "gear").into_iter().map(|g| gear_avail(ctx, g)));
-    total_avail(ctx, item, ware_calc::availability(ctx.ch, &ctx.store, item), &kids)
+    crate::items::avail::ware(ctx.ch, Some(&ctx.store), item)
 }
 
 fn ware_file(item: &Element) -> (&'static str, &'static str, &'static str) {

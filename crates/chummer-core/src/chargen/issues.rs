@@ -523,23 +523,12 @@ fn own_avail(ch: &Character, store: Option<&DataStore>, e: &Element) -> Option<A
     Some(Availability::parse(&v, rating, min, &NoAttributes))
 }
 
-/// `TotalAvail`: own value plus the `+N` of children that add to it.
+/// `TotalAvail`, as the sheet and the inventory total it
+/// ([`crate::items::avail::total`]); `None` when it has none or needs
+/// context we cannot evaluate.
 fn total_avail(ch: &Character, store: Option<&DataStore>, e: &Element) -> Option<Availability> {
-    let mut a = own_avail(ch, store, e)?;
-    if a.add_to_parent {
-        return Some(a);
-    }
-    for list in CHILD_LISTS {
-        for c in e.children_named(list).flat_map(Element::elements) {
-            if included(c) {
-                continue;
-            }
-            if let Some(ca) = own_avail(ch, store, c).filter(|x| x.add_to_parent) {
-                a.value += ca.value;
-            }
-        }
-    }
-    Some(a)
+    own_avail(ch, store, e)?;
+    crate::items::avail::total(ch, store, e)
 }
 
 /// The gear issues; returns the Restricted Gear uses (see [`avail_limit`]).

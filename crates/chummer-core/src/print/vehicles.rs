@@ -4,7 +4,7 @@
 //! (`items::vehicle::stats_with`); costs come from `items::vehicle`.
 
 use super::items::{self, GearParent, WeaponPlace};
-use super::{add, bool_text, copy, copy_bool, full_name, own_avail, total_avail, Ctx};
+use super::{add, bool_text, copy, copy_bool, full_name, Ctx};
 use crate::expr::Availability;
 use crate::items::vehicle as vcalc;
 use crate::xml::Element;
@@ -13,10 +13,6 @@ const FILE: &str = "vehicles.xml";
 
 fn children<'a>(e: &'a Element, container: &str, item: &'a str) -> Vec<&'a Element> {
     e.child(container).map(|c| c.children_named(item).collect()).unwrap_or_default()
-}
-
-fn included(e: &Element) -> bool {
-    e.get_bool("included").unwrap_or(false)
 }
 
 /// `guid`, `sourceid`, names, category.
@@ -36,23 +32,17 @@ fn head(ctx: &Ctx, out: &mut Element, item: &Element, custom: &str) {
 
 /// `VehicleMod.TotalAvailTuple`: own plus its weapons.
 fn mod_avail(ctx: &Ctx, m: &Element) -> Availability {
-    let kids: Vec<Availability> = children(m, "weapons", "weapon").into_iter().map(own_avail).collect();
-    total_avail(ctx, m, own_avail(m), &kids)
+    crate::items::avail::vehicle_mod(ctx.ch, m)
 }
 
 /// `WeaponMount.TotalAvailTuple`: own plus its weapons and mods.
 fn mount_avail(ctx: &Ctx, m: &Element) -> Availability {
-    let mut kids: Vec<Availability> = children(m, "weapons", "weapon").into_iter().map(own_avail).collect();
-    kids.extend(children(m, "mods", "mod").into_iter().filter(|x| !included(x)).map(|x| mod_avail(ctx, x)));
-    total_avail(ctx, m, own_avail(m), &kids)
+    crate::items::avail::mount(ctx.ch, m)
 }
 
 /// `Vehicle.TotalAvailTuple`: own plus mods, weapon mounts and gear.
 fn vehicle_avail(ctx: &Ctx, v: &Element) -> Availability {
-    let mut kids: Vec<Availability> = children(v, "mods", "mod").into_iter().filter(|m| !included(m)).map(|m| mod_avail(ctx, m)).collect();
-    kids.extend(children(v, "weaponmounts", "weaponmount").into_iter().filter(|m| !included(m)).map(|m| mount_avail(ctx, m)));
-    kids.extend(children(v, "gears", "gear").into_iter().map(|g| items::gear_avail(ctx, g)));
-    total_avail(ctx, v, own_avail(v), &kids)
+    crate::items::avail::vehicle(ctx.ch, v)
 }
 
 /// `Vehicle.PhysicalCM`: base boxes (8 Anthro drones, 6 drones, 12) plus

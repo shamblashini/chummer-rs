@@ -158,11 +158,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// Value of `kind` improvements naming `name` (`ImprovementManager.ValueOf`).
-    pub fn imp_val(&self, kind: &str, name: &str) -> f64 {
-        self.ch.improvements.val(kind, Some(name))
-    }
-
     /// Translated display name of a saved item (`DisplayNameShort`).
     pub fn tr_name(&self, file: &str, item: &Element) -> String {
         let id = [item.get("sourceid"), item.get("id")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
@@ -272,33 +267,7 @@ pub(crate) fn eval(expr: &str, rating: i32) -> f64 {
 /// Own availability of a saved item at its rating (`Avail` processed as
 /// in `TotalAvailTuple`, without children).
 pub(crate) fn own_avail(item: &Element) -> Availability {
-    let raw = item.get("avail");
-    if raw.trim().is_empty() {
-        return Availability::default();
-    }
-    let rating = item.get_i32("rating").unwrap_or(0);
-    let min = item.get_i32("minrating").unwrap_or(0);
-    Availability::parse(&raw, rating, min, &NoAttributes)
-}
-
-/// `TotalAvailTuple`: `own` plus the children whose availability is a
-/// modifier (`+2`), the worst legality of all, `Availability`
-/// improvements for the item, clamped at 0.
-pub(crate) fn total_avail(ctx: &Ctx, item: &Element, own: Availability, children: &[Availability]) -> Availability {
-    let mut a = own;
-    for c in children {
-        if c.add_to_parent {
-            a.value += c.value;
-        }
-        a.legality = a.legality.max(c.legality);
-    }
-    let id = [item.get("sourceid"), item.get("id")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-    if !id.is_empty() {
-        a.value += crate::expr::standard_round(ctx.imp_val("Availability", &id));
-    }
-    a.value = a.value.max(0);
-    a.add_to_parent = a.add_to_parent && !item.get_bool("included").unwrap_or(false);
-    a
+    crate::items::avail::own(item)
 }
 
 /// `DisplayName`: `"[qty ]Name[ (Rating N)][ (extra)][ ("custom")]"`.

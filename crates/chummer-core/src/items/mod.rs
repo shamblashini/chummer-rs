@@ -17,6 +17,7 @@
 
 pub mod aiprogram;
 pub mod armor;
+pub mod avail;
 pub mod custom;
 pub mod cyberware;
 pub mod drug;

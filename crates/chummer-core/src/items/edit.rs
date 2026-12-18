@@ -831,24 +831,29 @@ pub fn sale_value(ch: &Character, store: &DataStore, guid: &str, fraction: f64) 
     value(ch, store, guid) * fraction
 }
 
-/// Availability as shown (`TotalAvail`, own part): ware with its grade
-/// modifier (`cyberware::availability`), else the saved expression at the
-/// item's rating. Expressions that need the parent item stay as written.
+/// Availability as shown, the same as the sheet's (`TotalAvail`,
+/// [`super::avail::total`]): its own at its rating (ware with its grade),
+/// what its children add, its Availability improvements. Expressions that
+/// need the parent item stay as written.
 pub fn availability(ch: &Character, store: &DataStore, guid: &str) -> String {
     let Some(e) = find(ch, guid) else { return String::new() };
     let v = e.get("avail");
     if v.trim().is_empty() {
         return String::new();
     }
-    if e.name == "cyberware" {
-        return cyberware::availability(ch, store, e).to_string();
-    }
-    if v.contains('{') || v.contains("Parent") || v.contains("Gear") {
+    if e.name != "cyberware" && (v.contains('{') || v.contains("Parent") || v.contains("Gear")) {
         return v;
     }
-    let rating = e.get_i32("rating").unwrap_or(0);
-    let min = e.get_i32("minrating").unwrap_or(0);
-    Availability::parse(&v, rating, min, &NoAttributes).to_string()
+    // As the sheet totals it (`items::avail`): with what its children
+    // add and the item's Availability improvements.
+    match super::avail::total(ch, Some(store), e) {
+        Some(a) => a.to_string(),
+        None => {
+            let rating = e.get_i32("rating").unwrap_or(0);
+            let min = e.get_i32("minrating").unwrap_or(0);
+            Availability::parse(&v, rating, min, &NoAttributes).to_string()
+        }
+    }
 }
 
 /// Essence cost of ware (`Cyberware.CalculatedESS`), `None` for other kinds.
