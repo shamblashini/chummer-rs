@@ -542,7 +542,7 @@ impl CharacterView {
         let tree = chummer_core::tree::section_tree(&self.doc.doc, sec);
         if tree.is_empty() {
             let what = lang.tr(sec.label);
-            widgets::empty_state(ui, icons::TRAY, &lang.tr_fmt("No {0} yet", &[&what.to_lowercase()]), &lang.tr("The Add button above opens the list to choose from."));
+            widgets::empty_state(ui, icons::TRAY, &lang.tr_fmt("No {0} yet", &[&what.to_lowercase()]), &if sec.container == "spirits" { lang.tr("Summon or compile one with the card above.") } else { lang.tr("The Add button above opens the list to choose from.") });
             let _ = ws;
             return false;
         }

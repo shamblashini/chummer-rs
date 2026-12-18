@@ -814,3 +814,21 @@ fn shots_catalog_complex_forms() {
 fn shots_catalog_spells() {
     catalog_page_shots("spells", "Harmony.chum5", Tab::Magician, "spell", &["Stunbolt", "Detect Life"]);
 }
+
+/// The summon card (Spells & Spirits) and the compile card (sprites).
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_summon_card() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for (file, tab, name) in [("Miko.chum5", Tab::Magician, "summon"), ("SCSi.chum5", Tab::Technomancer, "compile")] {
+            let mut h = Harness::new(theme);
+            h.size = Vec2::new(1400.0, 1300.0);
+            let i = h.open(&fixture(file));
+            h.app.active = i;
+            h.app.home = None;
+            h.app.views[i].ws_go(Section::Page(tab));
+            h.frames(4);
+            h.shot(&format!("{tag}-{name}-card"));
+        }
+    }
+}

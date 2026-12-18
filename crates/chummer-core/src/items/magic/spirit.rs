@@ -59,6 +59,9 @@ pub fn find_kind(store: &DataStore, name: &str) -> Option<&'static str> {
 
 /// Add a spirit or sprite of `force` owing `services`. Sprites are
 /// "registered" and spirits "bound" when `bound` is set.
+/// The purchase answer that adds a spirit unbound (a sprite unregistered).
+pub const UNBOUND: &str = "Unbound";
+
 pub fn add(ch: &mut Character, rec: Record<'_>, force: i32, services: i32, bound: bool) -> String {
     let guid = super::super::new_guid();
     let kind = if rec.category().contains("Sprite") || rec.name().contains("Sprite") { "Sprite" } else { "Spirit" };

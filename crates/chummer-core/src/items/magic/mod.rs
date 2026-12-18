@@ -66,7 +66,9 @@ pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p:
         "spell" => Ok(spell::add(ch, store, rec, p.answer.as_deref(), &spell::SpellOptions::default())),
         "power" => Ok(power::add(ch, store, rec, p.rating.max(1), p.answer.as_deref())),
         "complexform" => Ok(complexform::add(ch, store, rec, p.answer.as_deref())),
-        "spirit" => Ok(spirit::add(ch, rec, p.rating.max(1), p.qty() as i32, true)),
+        // Force is the rating, services the quantity; the answer
+        // "Unbound" summons it without binding (a sprite: not registered).
+        "spirit" => Ok(spirit::add(ch, rec, p.rating.max(1), p.qty() as i32, p.answer.as_deref() != Some(spirit::UNBOUND))),
         "metamagic" => metamagic::add(ch, store, rec, p.answer.as_deref()),
         "martialart" => Ok(martialart::add(ch, store, rec, p.answer.as_deref())),
         "critterpower" => Ok(critterpower::add(ch, store, rec, p.rating, p.answer.as_deref())),

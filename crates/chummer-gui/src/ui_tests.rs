@@ -1555,6 +1555,35 @@ fn complex_forms_from_the_catalog() {
     assert_eq!(h.app.views[i].ch().items("complexforms", "complexform").len(), n + 1, "{:?}", h.app.status);
 }
 
+/// Spirits come from the summon card: a type, Force, services as pips,
+/// Bound; Summon adds it as chosen (one undo each).
+#[test]
+fn summon_card_adds_a_spirit() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1400.0, 1300.0);
+    let i = h.open(&fixture("Miko.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Magician));
+    h.frames(3);
+    let spirits = |h: &Harness| h.app.views[i].ch().items("spirits", "spirit").iter().map(|s| (s.get("name"), s.get_i32("force").unwrap_or(0), s.get_i32("services").unwrap_or(0), s.get("bound"))).collect::<Vec<_>>();
+    assert!(spirits(&h).is_empty());
+    h.click_where("Spirit of Water", |t| t.starts_with("Spirit of Water"));
+    h.frames(2);
+    // Three services: the third pip.
+    let svc = h.find_text(&h.app.lang.tr("Services")).expect("the services");
+    h.click_at(Pos2::new(svc.right() + 10.0 + 2.0 * 18.0 + 7.0, svc.center().y));
+    h.frames(2);
+    h.click_text(&h.app.lang.tr("Bound"));
+    h.frames(2);
+    h.click_where("Summon", |t| t.starts_with("Summon Spirit of Water"));
+    h.frames(3);
+    let s = spirits(&h);
+    assert_eq!(s.len(), 1, "{:?}", h.app.status);
+    assert_eq!((s[0].0.as_str(), s[0].2, s[0].3.as_str()), ("Spirit of Water", 3, "False"), "{s:?}");
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(2);
+    assert!(spirits(&h).is_empty(), "one undo");
+}
+
 /// Item pages: opening the catalog (beside or under the inventory)
 /// moves none of the inventory's rows; a lifestyle's editor is in its
 /// details.

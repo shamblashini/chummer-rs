@@ -29,8 +29,9 @@ use crate::keys::{PublicKey, Signature};
 /// 11: custom items (`Purchase::custom`). 12: no field left out when
 /// empty (11 misread messages after `Purchase::custom`, `Combatant::adjust`).
 /// 13: each campaign keeps its rulesets (`PutRuleset`). 14: commands
-/// `RemoveInitiationGrade`, `SetIgnoreRules`.
-pub const PROTOCOL_VERSION: u32 = 14;
+/// `RemoveInitiationGrade`, `SetIgnoreRules`. 15: a spirit's `AddItem`
+/// reads its answer (unbound).
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
 /// workspace's version).

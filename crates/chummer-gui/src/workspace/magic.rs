@@ -49,10 +49,16 @@ impl CharacterView {
                 if sec.container == "spells" {
                     design = widgets::button(ui, Some(icons::SPARKLE), &lang.tr("Create Spell…"), Look::Ghost, 24.0).clicked();
                 }
-                self.ws_add_buttons(ui, engine, lang, sec.container);
+                // Spirits and sprites: the summon card below, not a list.
+                if sec.container != "spirits" {
+                    self.ws_add_buttons(ui, engine, lang, sec.container);
+                }
             });
             if design {
                 self.spell_designer.open = true;
+            }
+            if sec.container == "spirits" {
+                changed |= self.ws_summon_card(ui, tab == Tab::Technomancer, lang, status);
             }
             changed |= self.ws_editor_card(ui, engine, lang, pdfs, status, Some(sec.container));
             // `ai_ui` lists the programs with their requirements itself.
@@ -209,5 +215,127 @@ impl CharacterView {
             });
         });
         take_back && self.doc.set(Command::RemoveInitiationGrade)
+    }
+}
+
+/// The summon card's choices, kept per character (egui memory).
+#[derive(Clone)]
+struct Summon {
+    kind: usize,
+    force: i32,
+    services: i32,
+    bound: bool,
+}
+
+impl CharacterView {
+    /// The types a magician summons (the tradition's five) or a
+    /// technomancer compiles (the stream's sprites, else the core five).
+    fn ws_summon_kinds(&self, sprite: bool) -> Vec<(String, String)> {
+        if sprite {
+            let stream = self.doc.field("stream");
+            let from_stream: Vec<String> = self
+                .store
+                .doc("streams.xml")
+                .ok()
+                .and_then(|d| d.child("traditions").and_then(|t| t.children_named("tradition").find(|t| t.get("name") == stream)).and_then(|t| t.child("spirits")).map(|sp| sp.children_named("spirit").map(chummer_core::xml::Element::text).collect()))
+                .unwrap_or_default();
+            let names = if from_stream.is_empty() { ["Courier Sprite", "Crack Sprite", "Data Sprite", "Fault Sprite", "Machine Sprite"].iter().map(|s| (*s).to_owned()).collect() } else { from_stream };
+            return names.into_iter().map(|n| (String::new(), n)).collect();
+        }
+        let holder = match self.doc.doc.child("tradition") {
+            Some(t) if t.elements().next().is_some() => t,
+            _ => &self.doc.doc,
+        };
+        [("Combat", "spiritcombat"), ("Detection", "spiritdetection"), ("Health", "spirithealth"), ("Illusion", "spiritillusion"), ("Manipulation", "spiritmanipulation")]
+            .iter()
+            .map(|(label, k)| ((*label).to_owned(), holder.get(k)))
+            .filter(|(_, v)| !v.is_empty())
+            .collect()
+    }
+
+    /// Summon a spirit / compile a sprite: its type (the tradition's five
+    /// or the sprites), its Force, the services owed (pips to click) and
+    /// whether it is bound (registered), then one `AddItem`. Always where
+    /// the spirits are listed: the one place they come from.
+    fn ws_summon_card(&mut self, ui: &mut egui::Ui, sprite: bool, lang: &Language, status: &mut Status) -> bool {
+        let ws = theme::ws(ui);
+        let kinds = self.ws_summon_kinds(sprite);
+        let id = egui::Id::new(("ws_summon", self.ws_id(), sprite));
+        let attr = if sprite { "RES" } else { "MAG" };
+        let most = (self.sheet.attr(attr) * 2).max(1);
+        let mut st: Summon = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(Summon { kind: 0, force: self.sheet.attr(attr).max(1), services: 1, bound: true });
+        st.kind = st.kind.min(kinds.len().saturating_sub(1));
+        st.force = st.force.clamp(1, most);
+        let mut add = false;
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if kinds.is_empty() {
+                ui.label(RichText::new(lang.tr("Choose a tradition first: its five spirits are the ones you summon.")).size(12.0).color(ws.muted));
+                return;
+            }
+            // The type: a chip per spirit, its spell type above it.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (k, (label, name)) in kinds.iter().enumerate() {
+                    let text = if label.is_empty() { lang.tr(name) } else { format!("{}  ·  {}", lang.tr(name), lang.tr(label)) };
+                    if widgets::toggle_pill(ui, st.kind == k, &text).clicked() {
+                        st.kind = k;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(lang.tr("Force")).size(12.0).color(ws.muted));
+                widgets::stepper(ui, id.with("force"), &mut st.force, 1, most, &lang.tr("Lower Force"), &lang.tr("Raise Force"));
+                ui.add_space(8.0);
+                ui.label(RichText::new(if sprite { lang.tr("Tasks") } else { lang.tr("Services") }).size(12.0).color(ws.muted));
+                // Pips to click: as many as it owes (a click on the last
+                // filled one takes it back).
+                let max = 10;
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(max as f32 * 18.0, 18.0), egui::Sense::click());
+                let t = ui.ctx().animate_value_with_time(id.with("pips"), st.services as f32, 0.15);
+                for i in 0..max {
+                    let c = egui::Rect::from_min_size(egui::pos2(rect.left() + i as f32 * 18.0, rect.top()), egui::vec2(14.0, 14.0)).translate(egui::vec2(0.0, 2.0));
+                    let hover = resp.hover_pos().is_some_and(|p| p.x >= c.left() - 2.0 && p.x < c.right() + 2.0);
+                    let fill = (t - i as f32).clamp(0.0, 1.0);
+                    ui.painter().circle_stroke(c.center(), 6.5, egui::Stroke::new(1.0_f32, if hover { ws.primary } else { ws.control }));
+                    if fill > 0.0 {
+                        ui.painter().circle_filled(c.center(), 5.0 * fill, ws.accent);
+                    }
+                }
+                if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.clicked()) {
+                    let n = (((p.x - rect.left()) / 18.0).floor() as i32 + 1).clamp(1, max);
+                    st.services = if n == st.services { n - 1 } else { n };
+                }
+                ui.label(RichText::new(st.services.to_string()).size(12.0).color(ws.text));
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let bound_label = if sprite { lang.tr("Registered") } else { lang.tr("Bound") };
+                if widgets::toggle_pill(ui, st.bound, &bound_label).on_hover_text(if sprite { lang.tr("Registered: it stays, owing its tasks") } else { lang.tr("Bound: it stays, owing its services (Binding)") }).clicked() {
+                    st.bound = !st.bound;
+                }
+                let verb = if sprite { lang.tr("Compile") } else { lang.tr("Summon") };
+                let name = kinds.get(st.kind).map(|(_, n)| lang.tr(n)).unwrap_or_default();
+                add = widgets::button(ui, Some(icons::SPARKLE), &format!("{verb} {name} {}", st.force), Look::Primary, 26.0).clicked();
+            });
+        });
+        let mut changed = false;
+        if add {
+            if let Some((_, name)) = kinds.get(st.kind) {
+                let purchase = chummer_core::items::Purchase { rating: st.force, qty: st.services as f64, cost_multiplier: 1.0, answer: (!st.bound).then(|| chummer_core::items::magic::spirit::UNBOUND.to_owned()), ..Default::default() };
+                let cmd = chummer_core::command::Command::AddItem { tag: "spirit".into(), record: chummer_core::command::RecordRef { id: String::new(), name: name.clone() }, purchase };
+                match self.doc.apply(cmd) {
+                    Ok(r) => {
+                        *status = Some((r.description, false));
+                        changed = true;
+                    }
+                    Err(e) => *status = Some((e.reason, true)),
+                }
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(id, st));
+        changed
     }
 }
