@@ -541,8 +541,13 @@ impl CharacterView {
         let marks: HashMap<String, (String, bool)> = self.item_marks(lang);
         let tree = chummer_core::tree::section_tree(&self.doc.doc, sec);
         if tree.is_empty() {
+            // Spirits: the summon card above is the empty state.
+            if sec.container == "spirits" {
+                return false;
+            }
             let what = lang.tr(sec.label);
-            widgets::empty_state(ui, icons::TRAY, &lang.tr_fmt("No {0} yet", &[&what.to_lowercase()]), &if sec.container == "spirits" { lang.tr("Summon or compile one with the card above.") } else { lang.tr("The Add button above opens the list to choose from.") });
+            let how = if crate::view::ws_items::page_kinds(sec.container).is_empty() { lang.tr("Add one with the controls above.") } else { lang.tr("The Add button above opens the catalog beside the page.") };
+            widgets::empty_state(ui, icons::TRAY, &lang.tr_fmt("No {0} yet", &[&what.to_lowercase()]), &how);
             let _ = ws;
             return false;
         }

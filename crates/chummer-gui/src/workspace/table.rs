@@ -1113,7 +1113,9 @@ impl<'a> Table<'a> {
                                         toggle_hit |= self.name_cell(ui, &ws, inner, l, v, selected, is_target, just.is_some(), &lay, lang, &mut renaming, &mut events);
                                     }
                                     _ => {
-                                        let cell = v.cells.get(ci - 1);
+                                        // A rating of 0 that cannot be edited is no
+                                        // rating: nothing, in every table.
+                                        let cell = v.cells.get(ci - 1).filter(|x| !(c.key == "rating" && x.edit.is_none() && x.text.trim() == "0"));
                                         if c.key == "actions" {
                                             self.actions_cell(ui, &ws, inner, l, v, hovered || selected, selected, just, lang, &mut events);
                                         } else if v.kind == Kind::Group {

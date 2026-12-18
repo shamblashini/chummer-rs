@@ -1652,6 +1652,24 @@ fn critter_powers_from_the_catalog() {
     assert_eq!(h.app.views[i].ch().items("critterpowers", "critterpower").len(), n + 1, "{:?}", h.app.status);
 }
 
+/// Rating 0 is shown as nothing in every table (Gear's earbuds, a
+/// critter's Shift), and the spirits section has no stale empty card.
+#[test]
+fn rating_zero_is_blank_everywhere() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 1300.0);
+    let i = h.open(&fixture("Mittens Chargen.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Critter));
+    h.frames(3);
+    let shift = h.find_where(|t| t.starts_with("Shift")).expect("the Shift row");
+    assert!(!h.texts.iter().any(|(t, r)| t == "0" && (r.center().y - shift.center().y).abs() < 4.0), "no 0 on its row");
+    let j = h.open(&fixture("Miko.chum5"));
+    h.app.active = j;
+    h.app.views[j].ws_go(Section::Page(Tab::Magician));
+    h.frames(3);
+    assert!(h.find_where(|t| t.contains("The Add button above")).is_none(), "{:?}", h.on_screen());
+}
+
 /// Item pages: opening the catalog (beside or under the inventory)
 /// moves none of the inventory's rows; a lifestyle's editor is in its
 /// details.

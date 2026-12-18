@@ -315,10 +315,6 @@ impl Ctx<'_> {
         for c in &self.cols[1..] {
             let cell = match c.key {
                 "rating" => match range {
-                    // Rated 0 and not editable here (an item included
-                    // with its parent, saved without a rating): nothing,
-                    // not a "0".
-                    Some((min, max)) if rating <= 0 && !(creating && !included && max > min) => Cell::default(),
                     Some((min, max)) => {
                         let mut cell = Cell::num(rating.to_string(), Some(rating as f64));
                         if creating && !included && max > min {

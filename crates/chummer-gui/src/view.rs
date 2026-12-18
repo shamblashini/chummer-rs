@@ -935,7 +935,8 @@ fn tree_row(sec: &Section, n: &chummer_core::tree::ItemNode, lang: &Language, ma
         }
         Entry::Item { el, .. } => {
             let mut cells = vec![display_name(sec, el, lang)];
-            cells.extend(sec.columns.iter().skip(1).map(|c| cell(el, c.field)));
+            // A rating of 0 is no rating (as in every table).
+            cells.extend(sec.columns.iter().skip(1).map(|c| if c.field == "rating" && el.get("rating").trim() == "0" { String::new() } else { cell(el, c.field) }));
             crate::tree_table::RowView { cells, clickable: chummer_core::items::edit::is_item(el), hover: el.get("notes"), warning: marks.get(&el.get("guid")).cloned() }
         }
     }
