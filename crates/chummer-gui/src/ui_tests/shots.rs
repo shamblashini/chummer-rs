@@ -416,3 +416,40 @@ fn shots_black_market() {
     h.frames(6);
     h.shot("dark-black-market");
 }
+
+/// The settings editor: General with the creation budget, Options and
+/// Karma costs by section, a changed option marked.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_settings() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1400.0, 950.0);
+        let name = super::unique_preset("shots");
+        let dir = h.app.engine.settings_dir().unwrap();
+        let standard = h.app.engine.settings().find("Standard").unwrap().clone();
+        let path = chummer_core::settings::duplicate(&standard, &name, &dir).unwrap();
+        h.app.engine.reload_settings().unwrap();
+        let key = path.file_name().unwrap().to_string_lossy().into_owned();
+        h.app.settings_editor.current = Some(key);
+        h.app.show_settings = true;
+        h.frames(4);
+        h.shot(&format!("{tag}-settings-general"));
+        h.click_text("Options");
+        h.frames(2);
+        h.click_text("Allow initiation in creation");
+        h.frames(1);
+        h.shot(&format!("{tag}-settings-options-top"));
+        h.click_text("Gear & availability");
+        h.frames(40);
+        h.click_text("Restricted items cost more");
+        h.frames(3);
+        h.shot(&format!("{tag}-settings-options"));
+        h.click_text("Karma costs");
+        h.frames(2);
+        h.click_text("Foci (× force)");
+        h.frames(40);
+        h.shot(&format!("{tag}-settings-karma"));
+        let _ = std::fs::remove_file(&path);
+    }
+}

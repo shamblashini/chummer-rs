@@ -16,54 +16,6 @@ use chummer_core::sources;
 use chummer_core::xml::Element;
 use eframe::egui::{self, RichText};
 
-/// Labels for options Chummer5a's language files do not name directly.
-pub(crate) const LABELS: &[(&str, &str)] = &[
-    ("buildpoints", "Starting karma / build points"),
-    ("qualitykarmalimit", "Quality karma limit"),
-    ("sumtoten", "Sum-to-Ten total"),
-    ("availability", "Maximum availability"),
-    ("nuyenmaxbp", "Maximum karma for nuyen"),
-    ("nuyenperbpwftm", "Nuyen per karma (forward)"),
-    ("nuyenperbpwftp", "Nuyen per karma (back)"),
-    ("metatypecostskarmamultiplier", "Metatype karma multiplier"),
-    ("limbcount", "Limb count"),
-    ("restrictedcostmultiplier", "Restricted cost multiplier"),
-    ("forbiddencostmultiplier", "Forbidden cost multiplier"),
-    ("cyberlimbattributebonuscap", "Cyberlimb attribute bonus cap"),
-    ("dicepenaltysustaining", "Dice penalty per sustained spell"),
-    ("dronearmorflatnumber", "Drone armor flat number"),
-    ("mininitiativedice", "Minimum initiative dice"),
-    ("maxinitiativedice", "Maximum initiative dice"),
-    ("minastralinitiativedice", "Minimum astral initiative dice"),
-    ("maxastralinitiativedice", "Maximum astral initiative dice"),
-    ("mincoldsiminitiativedice", "Minimum cold-sim dice"),
-    ("maxcoldsiminitiativedice", "Maximum cold-sim dice"),
-    ("minhotsiminitiativedice", "Minimum hot-sim dice"),
-    ("maxhotsiminitiativedice", "Maximum hot-sim dice"),
-    ("morelethalgameplay", "More lethal gameplay"),
-    ("spiritforcebasedontotalmag", "Spirit force based on total MAG"),
-    ("unarmedimprovementsapplytoweapons", "Unarmed improvements apply to weapons"),
-    ("allowinitiationincreatemode", "Allow initiation in creation"),
-    ("usepointsonbrokengroups", "Use skill points on broken groups"),
-    ("dontdoublequalities", "Don't double quality costs in career"),
-    ("dontdoublequalityrefunds", "Don't double quality refunds"),
-    ("allow2ndmaxattribute", "Allow a second attribute at maximum"),
-    ("esslossreducesmaximumonly", "Essence loss reduces only the maximum"),
-    ("allowskillregrouping", "Allow skill regrouping"),
-    ("metatypecostskarma", "Metatypes cost karma"),
-    ("armordegredation", "Armor degradation"),
-    ("specialkarmacostbasedonshownvalue", "Special attribute karma uses shown value"),
-    ("donotroundessenceinternally", "Don't round essence internally"),
-    ("enforcecapacity", "Enforce capacity"),
-    ("restrictrecoil", "Restrict recoil"),
-    ("unrestrictednuyen", "Unrestricted nuyen"),
-    ("allowhigherstackedfoci", "Allow higher stacked foci"),
-    ("dontusecyberlimbcalculation", "Don't average cyberlimb attributes"),
-    ("alternatemetatypeattributekarma", "Alternate metatype attribute karma"),
-    ("freemartialartspecialization", "Free martial art specialization"),
-    ("enableenemytracking", "Track enemies"),
-    ("autobackstory", "Auto backstory"),
-];
 
 /// The parts of a preset, one page each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +34,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Options => "Options",
-            Page::KarmaCosts => "Karma Costs",
+            Page::KarmaCosts => "Karma costs",
             Page::Books => "Books",
             Page::CustomData => "Custom data",
         }
@@ -140,6 +92,9 @@ pub struct SettingsEditor {
     asked: bool,
     pub(crate) book_filter: String,
     option_filter: String,
+    /// A section of the Options or Karma Costs page to scroll to (its
+    /// index on the left was clicked).
+    jump: Option<&'static str>,
     /// The books with a PDF linked (Tools → Sourcebooks), read again
     /// every few seconds while the Books page shows.
     linked: Option<(std::time::Instant, std::collections::HashSet<String>)>,
@@ -169,6 +124,7 @@ impl SettingsEditor {
             asked: false,
             book_filter: String::new(),
             option_filter: String::new(),
+            jump: None,
             linked: None,
         }
     }
@@ -443,9 +399,14 @@ impl SettingsEditor {
             ui.add_space(4.0);
             let mut el = if editable { self.draft.clone().unwrap_or_else(|| preset.raw.clone()) } else { preset.raw.clone() };
             let mut changed = false;
-            egui::ScrollArea::vertical().id_salt(("settings_page", self.page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            // Options and Karma Costs scroll beside their section index.
+            if matches!(self.page, Page::Options | Page::KarmaCosts) {
                 changed = self.page_ui(ui, &mut el, editable, engine, lang);
-            });
+            } else {
+                egui::ScrollArea::vertical().id_salt(("settings_page", self.page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+                    changed = self.page_ui(ui, &mut el, editable, engine, lang);
+                });
+            }
             if editable && changed {
                 self.dirty = el.to_xml_string() != preset.raw.to_xml_string();
                 self.draft = Some(el);
@@ -633,8 +594,8 @@ impl SettingsEditor {
     fn page_ui(&mut self, ui: &mut egui::Ui, el: &mut Element, editable: bool, engine: &Engine, lang: &Language) -> bool {
         match self.page {
             Page::General => ui.add_enabled_ui(editable, |ui| general_ui(ui, el, engine, lang)).inner,
-            Page::Options => options_ui(ui, el, editable, &mut self.option_filter, lang),
-            Page::KarmaCosts => ui.add_enabled_ui(editable, |ui| karma_costs_ui(ui, el, lang)).inner,
+            Page::Options => indexed_page(ui, el, editable, crate::settings_defs::OPTIONS, false, &mut self.option_filter, &mut self.jump, lang),
+            Page::KarmaCosts => indexed_page(ui, el, editable, crate::settings_defs::KARMA, true, &mut self.option_filter, &mut self.jump, lang),
             Page::Books => {
                 if self.linked.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 3) {
                     let lib = sources::SourcebookLibrary::load();
@@ -698,7 +659,7 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
             dirty = true;
         }
         ui.end_row();
-        ui.label(lang.tr("Build Method"));
+        ui.label(lang.tr("Build method"));
         let mut bm = el.get("buildmethod");
         crate::combo::Combo::from_id_salt("set_bm").selected_text(build_method_label(&bm, lang)).show_ui(ui, |ui| {
             for m in ["Priority", "SumtoTen", "Karma", "LifeModule"] {
@@ -711,7 +672,7 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
             el.set_child_text("buildmethod", bm);
         }
         ui.end_row();
-        ui.label(lang.tr("Priority Table"));
+        ui.label(lang.tr("Priority table"));
         let mut pt = el.get("prioritytable");
         let mut tables = priority_tables(engine);
         if !pt.is_empty() && !tables.contains(&pt) {
@@ -726,20 +687,15 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
             }
         });
         ui.end_row();
-        for c in el.clone().elements() {
-            let t = c.text();
-            if c.elements().next().is_none() && t.trim().parse::<i64>().is_ok() {
-                let l = label(&c.name, lang);
-                ui.label(&l);
-                let mut v: i64 = t.trim().parse().unwrap_or(0);
-                if number(ui, ("set_num", &c.name), &mut v, &l, lang) {
-                    el.set_child_text(&c.name, v.to_string());
-                    dirty = true;
-                }
-                ui.end_row();
-            }
-        }
     });
+    // The creation budget, as the Options page's rows.
+    ui.add_space(10.0);
+    let ws = crate::theme::ws(ui);
+    ui.label(crate::workspace::widgets::overline(&lang.tr("Creation budget"), &ws));
+    ui.add_space(2.0);
+    for o in crate::settings_defs::BUDGET {
+        dirty |= opt_row(ui, el, o, false, true, lang);
+    }
     dirty
 }
 
@@ -749,63 +705,185 @@ fn priority_tables(engine: &Engine) -> Vec<String> {
     doc.child("prioritytables").map(|t| t.children_named("prioritytable").map(Element::text).collect()).unwrap_or_default()
 }
 
-/// The yes/no options, two columns, with a filter.
-fn options_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut String, lang: &Language) -> bool {
+/// An option's value now: from `<karmacost>` for karma costs; its
+/// default (or none) when the preset does not have it.
+fn opt_value(el: &Element, o: &crate::settings_defs::Opt, karma: bool) -> String {
+    let own = if karma { el.child("karmacost").and_then(|k| k.child_text(o.key)) } else { el.child_text(o.key) };
+    own.or_else(|| o.default.map(str::to_owned)).unwrap_or_else(|| match o.kind {
+        crate::settings_defs::Kind::Flag => "False".into(),
+        crate::settings_defs::Kind::Int(..) => "0".into(),
+        crate::settings_defs::Kind::Text => String::new(),
+    })
+}
+
+fn set_opt(el: &mut Element, o: &crate::settings_defs::Opt, karma: bool, v: &str) {
+    if karma {
+        el.child_or_insert("karmacost").set_child_text(o.key, v);
+    } else {
+        el.set_child_text(o.key, v);
+    }
+}
+
+/// Whether the option differs from the core rules' value.
+fn opt_changed(el: &Element, o: &crate::settings_defs::Opt, karma: bool) -> bool {
+    use crate::settings_defs::Kind;
+    let Some(d) = o.default else { return false };
+    let v = opt_value(el, o, karma);
+    match o.kind {
+        Kind::Flag => v.trim().eq_ignore_ascii_case("true") != d.eq_ignore_ascii_case("true"),
+        Kind::Int(..) => v.trim().parse::<f64>().ok() != d.parse::<f64>().ok(),
+        Kind::Text => v.trim() != d,
+    }
+}
+
+/// Whether an option shows: its parent switch on (a sub-option).
+fn opt_shown(el: &Element, o: &crate::settings_defs::Opt) -> bool {
+    o.needs.is_none_or(|n| el.get_bool(n).unwrap_or(false))
+}
+
+/// One option: a toggle (its label on it), or its label and a stepper or
+/// a field; a mark and a reset when it differs from the core rules; its
+/// help under it. Returns true when it changed.
+fn opt_row(ui: &mut egui::Ui, el: &mut Element, o: &crate::settings_defs::Opt, karma: bool, editable: bool, lang: &Language) -> bool {
+    use crate::settings_defs::Kind;
+    use crate::workspace::{icons, widgets};
+    let ws = crate::theme::ws(ui);
     let mut dirty = false;
-    crate::workspace::dialog::search(ui, filter, &lang.tr("Filter options"), 260.0);
+    let indent = if o.needs.is_some() { 26.0 } else { 0.0 };
+    let label = lang.tr(o.label);
+    let changed = opt_changed(el, o, karma);
     ui.add_space(4.0);
-    let needle = filter.trim().to_lowercase();
-    let bools: Vec<(Element, String)> =
-        el.elements().filter(|c| matches!(c.text().trim(), "True" | "False")).map(|c| (c.clone(), label(&c.name, lang))).filter(|(_, l)| crate::combo::matches(&l.to_lowercase(), &needle)).collect();
-    ui.add_enabled_ui(editable, |ui| {
-        egui::Grid::new("set_bools").num_columns(2).show(ui, |ui| {
-            for (i, (c, l)) in bools.iter().enumerate() {
-                let mut b = c.text().trim() == "True";
-                if crate::workspace::dialog::check(ui, &mut b, l).changed() {
-                    el.set_child_text(&c.name, if b { "True" } else { "False" });
-                    dirty = true;
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        if o.needs.is_some() {
+            ui.label(icons::icon(icons::ARROW_ELBOW_DOWN_RIGHT, 12.0, ws.muted));
+        }
+        ui.add_enabled_ui(editable, |ui| {
+            let v = opt_value(el, o, karma);
+            match o.kind {
+                Kind::Flag => {
+                    let on = v.trim().eq_ignore_ascii_case("true");
+                    if widgets::toggle_pill(ui, on, &label).clicked() {
+                        set_opt(el, o, karma, if on { "False" } else { "True" });
+                        dirty = true;
+                    }
                 }
-                if i % 2 == 1 {
-                    ui.end_row();
+                Kind::Int(min, max) => {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2((300.0 - indent).max(160.0), 24.0), egui::Sense::hover());
+                    ui.painter().text(egui::pos2(r.left(), r.center().y), egui::Align2::LEFT_CENTER, &label, egui::FontId::proportional(12.5), ws.text);
+                    let mut n: i32 = v.trim().parse::<f64>().map_or(0, |f| f.round() as i32);
+                    if widgets::num_stepper(ui, ("set_opt", o.key), &mut n, min, max, &lang.tr_fmt("Lower {0}", &[&label]), &lang.tr_fmt("Raise {0}", &[&label])).changed() {
+                        set_opt(el, o, karma, &n.to_string());
+                        dirty = true;
+                    }
+                }
+                Kind::Text => {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2((300.0 - indent).max(160.0), 24.0), egui::Sense::hover());
+                    ui.painter().text(egui::pos2(r.left(), r.center().y), egui::Align2::LEFT_CENTER, &label, egui::FontId::proportional(12.5), ws.text);
+                    let mut t = v.clone();
+                    let w = (ui.available_width() - 60.0).clamp(120.0, 240.0);
+                    if widgets::text_field(ui, &mut t, o.default.unwrap_or(""), w).changed() {
+                        set_opt(el, o, karma, &t);
+                        dirty = true;
+                    }
+                }
+            }
+            // Changed from the core rules: a dot, and one click back.
+            if changed {
+                ui.add_space(4.0);
+                let (dot, resp) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.5, ws.accent);
+                resp.on_hover_text(lang.tr("Changed from the core rules"));
+                let d = o.default.unwrap_or("");
+                let shown = match o.kind {
+                    Kind::Flag if d.eq_ignore_ascii_case("true") => lang.tr("on"),
+                    Kind::Flag => lang.tr("off"),
+                    _ => d.to_owned(),
+                };
+                if widgets::icon_button(ui, icons::ARROW_COUNTER_CLOCKWISE, 20.0).on_hover_text(lang.tr_fmt("Back to the core rules ({0})", &[&shown])).clicked() {
+                    set_opt(el, o, karma, d);
+                    dirty = true;
                 }
             }
         });
     });
-    if bools.is_empty() {
-        crate::workspace::dialog::note(ui, lang.tr("No options match."));
+    if !o.help.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(indent + if o.needs.is_some() { 18.0 } else { 0.0 } + 2.0);
+            ui.add(egui::Label::new(RichText::new(lang.tr(o.help)).size(11.0).color(ws.muted)).wrap());
+        });
     }
     dirty
 }
 
-/// A whole-number setting as a stepper. The values have no fixed range,
-/// so it is a wide one. Returns true when it changed.
-fn number(ui: &mut egui::Ui, id: impl std::hash::Hash, v: &mut i64, what: &str, lang: &Language) -> bool {
-    const LIMIT: i32 = 999_999;
-    let mut n = (*v).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    if crate::workspace::widgets::num_stepper(ui, id, &mut n, -LIMIT, LIMIT, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what])).changed() {
-        *v = i64::from(n);
-        return true;
-    }
-    false
-}
-
-fn karma_costs_ui(ui: &mut egui::Ui, el: &mut Element, lang: &Language) -> bool {
+/// A page of options by section: the sections on the left (each with
+/// how many differ from the core rules; a click scrolls to it), the
+/// options on the right, with the search on top. Returns true when an
+/// option changed.
+#[allow(clippy::too_many_arguments)]
+fn indexed_page(ui: &mut egui::Ui, el: &mut Element, editable: bool, list: &[crate::settings_defs::Opt], karma: bool, filter: &mut String, jump: &mut Option<&'static str>, lang: &Language) -> bool {
+    use crate::workspace::widgets;
+    let ws = crate::theme::ws(ui);
     let mut dirty = false;
-    egui::Grid::new("set_karma").num_columns(4).striped(true).show(ui, |ui| {
-        let costs: Vec<Element> = el.child("karmacost").map(|k| k.elements().cloned().collect()).unwrap_or_default();
-        for (i, c) in costs.iter().enumerate() {
-            let l = label(&c.name, lang);
-            let l = if l == c.name { c.name.trim_start_matches("karma").to_owned() } else { l };
-            ui.label(&l);
-            let mut v: i64 = c.text().trim().parse().unwrap_or(0);
-            if number(ui, ("set_karma", &c.name), &mut v, &l, lang) {
-                el.child_or_insert("karmacost").set_child_text(&c.name, v.to_string());
-                dirty = true;
+    crate::workspace::dialog::search(ui, filter, &lang.tr(if karma { "Find a karma cost" } else { "Find an option" }), 260.0);
+    ui.add_space(6.0);
+    let needle = filter.trim().to_lowercase();
+    let shown: Vec<&crate::settings_defs::Opt> = list
+        .iter()
+        .filter(|o| opt_shown(el, o) || !needle.is_empty())
+        .filter(|o| needle.is_empty() || crate::combo::matches(&format!("{} {} {}", lang.tr(o.label), lang.tr(o.help), lang.tr(o.section)).to_lowercase(), &needle))
+        .collect();
+    let sections = crate::settings_defs::sections(list);
+    let h = ui.available_height();
+    ui.horizontal_top(|ui| {
+        // The index.
+        ui.allocate_ui_with_layout(egui::vec2(170.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(170.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for sec in &sections {
+                let n = shown.iter().filter(|o| o.section == *sec).count();
+                let changed = list.iter().filter(|o| o.section == *sec && opt_changed(el, o, karma)).count();
+                let r = ui.add_enabled_ui(n > 0, |ui| {
+                    ui.horizontal(|ui| {
+                        let b = widgets::button(ui, None, &lang.tr(sec), widgets::Look::Ghost, 24.0);
+                        if changed > 0 {
+                            ui.label(RichText::new(changed.to_string()).size(10.5).color(ws.accent)).on_hover_text(lang.tr_fmt("{0} changed from the core rules", &[&changed]));
+                        }
+                        b
+                    })
+                    .inner
+                });
+                if r.inner.clicked() {
+                    *jump = Some(sec);
+                }
             }
-            if i % 2 == 1 {
-                ui.end_row();
-            }
-        }
+        });
+        // A hairline between the index and the options.
+        let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, h), egui::Sense::hover());
+        ui.painter().rect_filled(r, 0.0, ws.divider);
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().id_salt(("settings_indexed", karma)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical(|ui| {
+                for sec in &sections {
+                    let items: Vec<&&crate::settings_defs::Opt> = shown.iter().filter(|o| o.section == *sec).collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(8.0);
+                    let r = ui.label(widgets::overline(&lang.tr(sec), &ws));
+                    if *jump == Some(*sec) {
+                        r.scroll_to_me(Some(egui::Align::TOP));
+                        *jump = None;
+                    }
+                    for o in items {
+                        dirty |= opt_row(ui, el, o, karma, editable, lang);
+                    }
+                }
+                if shown.is_empty() {
+                    crate::workspace::dialog::note(ui, lang.tr("Nothing matches."));
+                }
+            });
+        });
     });
     dirty
 }
@@ -888,25 +966,6 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
         return true;
     }
     false
-}
-
-fn label(tag: &str, lang: &Language) -> String {
-    if let Some((_, l)) = LABELS.iter().find(|(t, _)| *t == tag) {
-        return lang.tr(l);
-    }
-    for prefix in ["Checkbox_Options_", "Label_Options_"] {
-        for key in [format!("{prefix}{tag}"), format!("{prefix}{}", capitalize(tag))] {
-            if lang.has(&key) {
-                return lang.s(&key).trim_end_matches(':').to_owned();
-            }
-        }
-    }
-    tag.to_owned()
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// Display name of a `<buildmethod>` value.

@@ -860,7 +860,12 @@ impl CharacterView {
                     a.value = (a.value + expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id())))).max(0);
                     a
                 });
-                let cost = select::preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost));
+                // With the house rule's restricted / forbidden multiplier.
+                let legal_mult = match (self.settings.as_ref(), avail.as_ref()) {
+                    (Some(st), Some(a)) => items::legality_cost_multiplier(st, a.legality),
+                    _ => 1.0,
+                };
+                let cost = select::preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost) * legal_mult);
                 // As the installed ware will count it: the grade and what
                 // the character's qualities do to ware's essence.
                 let ess = if slot.grades.is_empty() {
@@ -2190,6 +2195,7 @@ impl CharacterView {
             full,
             avail_bonus: expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id()))),
             black_market: items::black_market(&self.doc, &self.store, slot.kind.tag, r),
+            legal_mult: self.settings.as_ref().map_or((1.0, 1.0), |st| (items::legality_cost_multiplier(st, Legality::Restricted), items::legality_cost_multiplier(st, Legality::Forbidden))),
             check_failures,
             target_name,
             misfit,
@@ -2558,6 +2564,9 @@ struct CardCtx {
     avail_bonus: i32,
     /// The Black Market Pipeline category that covers it, if any.
     black_market: Option<String>,
+    /// The settings' cost multiplier for a restricted and a forbidden
+    /// item (1 when the house rule is off).
+    legal_mult: (f64, f64),
 }
 
 /// The names of the character's vehicles, drones and weapons (a choice
@@ -2759,7 +2768,12 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         a
     });
     let base_cost = select::preview_cost(r, &c.purchase);
-    let static_cost = base_cost.map(|b| b * grade.as_ref().map_or(1.0, |g| g.cost));
+    let legal_mult = match avail.as_ref().map(|a| a.legality) {
+        Some(Legality::Restricted) => cx.legal_mult.0,
+        Some(Legality::Forbidden) => cx.legal_mult.1,
+        _ => 1.0,
+    };
+    let static_cost = base_cost.map(|b| b * grade.as_ref().map_or(1.0, |g| g.cost) * legal_mult);
     let cost = match after {
         Some(a) if a.refused.is_none() => Some(cx.nuyen_now - a.nuyen),
         _ => static_cost,

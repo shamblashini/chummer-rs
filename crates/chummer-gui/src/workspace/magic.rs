@@ -173,7 +173,11 @@ impl CharacterView {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.label(RichText::new(if techno { lang.tr("Submersion Grade") } else { lang.tr("Initiate Grade") }).font(widgets::bold(13.0)).color(ws.text));
                 ui.label(widgets::mono(grade.to_string(), 17.0, ws.accent));
-                if self.doc.created && (self.doc.mag_enabled() || self.doc.res_enabled()) {
+                // In creation with the house rule "Allow initiation in
+                // creation" (its karma counts in the creation budget).
+                let allowed = self.doc.created || self.settings.as_ref().is_some_and(|s| s.flag("allowinitiationincreatemode"));
+                let karma = if self.doc.created { self.doc.karma } else { self.budget.as_ref().map_or(0, |b| b.karma_left()) };
+                if allowed && (self.doc.mag_enabled() || self.doc.res_enabled()) {
                     ui.add_space(8.0);
                     widgets::check(ui, &mut self.initiation.group, &lang.tr("Group"));
                     widgets::check(ui, &mut self.initiation.ordeal, &lang.tr("Ordeal"));
@@ -182,7 +186,7 @@ impl CharacterView {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = format!("{} · {}", if techno { lang.tr("Submerge") } else { lang.tr("Initiate") }, k(cost));
                         let tip = lang.tr_fmt("Grade {0} for {1} karma", &[&(grade + 1), &cost]);
-                        if widgets::cost_button(ui, &label, self.doc.karma >= cost, &tip, &lang.tr("Not enough karma")).clicked() {
+                        if widgets::cost_button(ui, &label, karma >= cost, &tip, &lang.tr("Not enough karma")).clicked() {
                             self.action = Some(CareerAction::Initiate(self.initiation));
                             // Group, ordeal and schooling were for this grade.
                             self.initiation = Default::default();

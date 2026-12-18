@@ -210,7 +210,7 @@ impl CharacterView {
                 ui.add_space(6.0);
                 ui.label(RichText::new(lang.tr("Karma for nuyen")).size(12.0).color(ws.muted));
                 let mut bp = self.doc.doc.get_i32("nuyenbp").unwrap_or(0);
-                let max = self.settings.as_ref().map_or(10, |s| s.int("nuyenmaxbp", 10));
+                let max = self.settings.as_ref().map_or(10, |s| s.nuyen_max_karma()) + chummer_core::expr::standard_round(self.doc.improvements.val("NuyenMaxBP", None));
                 if widgets::stepper(ui, "nuyenbp", &mut bp, 0, max, &lang.tr("Lower"), &lang.tr("Raise")) {
                     changed |= self.doc.set(Command::SetField { key: "nuyenbp".into(), value: bp.to_string() });
                 }

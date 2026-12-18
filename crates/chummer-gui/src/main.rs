@@ -40,6 +40,7 @@ mod ruleset_ui;
 mod safety;
 mod select;
 mod settings_ui;
+mod settings_defs;
 mod setup_ui;
 mod theme;
 mod trace;
