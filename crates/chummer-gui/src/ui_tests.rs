@@ -1514,6 +1514,27 @@ fn qualities_from_the_catalog() {
     assert_eq!(h.app.views[i].ch().items("qualities", "quality").len(), n, "one undo");
 }
 
+/// Adept powers come from the catalog: "Add adept power…" opens it, the
+/// card has the level and the power points before → after, Enter adds.
+#[test]
+fn powers_from_the_catalog() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 900.0);
+    let i = h.open(&fixture("Harmony.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Adept));
+    h.frames(3);
+    h.click_where("the Add button", |t| t.starts_with("Add adept power"));
+    h.frames(30);
+    assert!(catalog_shown(&h), "the catalog opens: {:?}", h.on_screen());
+    let n = h.app.views[i].ch().items("powers", "power").len();
+    catalog_search(&mut h, i, "Improved Reflexes");
+    h.frames(4);
+    assert!(h.find_text(&h.app.lang.tr("Level")).is_some() && h.find_text(&h.app.lang.tr("Power points").to_uppercase()).is_some(), "the card: {:?}", h.on_screen());
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(h.app.views[i].ch().items("powers", "power").len(), n + 1, "{:?}", h.app.status);
+}
+
 /// Item pages: opening the catalog (beside or under the inventory)
 /// moves none of the inventory's rows; a lifestyle's editor is in its
 /// details.

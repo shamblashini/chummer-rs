@@ -772,3 +772,33 @@ fn shots_catalog_qualities() {
         }
     }
 }
+
+/// A page's catalog for a kind (beside the page): opened, then each of
+/// `picks` searched and picked; both themes, 1000 and 1500 wide.
+fn catalog_page_shots(name: &str, file: &str, tab: Tab, kind: &str, picks: &[&str]) {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for w in [1000.0, 1500.0] {
+            let mut h = Harness::new(theme);
+            h.size = Vec2::new(w, 900.0);
+            let i = h.open(&fixture(file));
+            h.app.active = i;
+            h.app.home = None;
+            h.app.views[i].ws_go(Section::Page(tab));
+            h.frames(3);
+            h.app.views[i].ws_open_catalog((tab, 0), kind);
+            h.frames(30);
+            h.shot(&format!("{tag}-{name}-{w}-open"));
+            for (k, p) in picks.iter().enumerate() {
+                super::catalog_search(&mut h, i, p);
+                h.frames(8);
+                h.shot(&format!("{tag}-{name}-{w}-pick{k}"));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_powers() {
+    catalog_page_shots("powers", "Harmony.chum5", Tab::Adept, "power", &["Improved Reflexes", "Killing Hands"]);
+}

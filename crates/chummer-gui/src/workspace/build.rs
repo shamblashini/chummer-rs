@@ -646,7 +646,12 @@ impl CharacterView {
         for t in crate::view::add_tags(container) {
             let label = chummer_core::items::kind(t).map_or(*t, |k| k.label);
             if widgets::button(ui, Some(icons::PLUS), &lang.tr_fmt("Add {0}…", &[&crate::view::kind_noun(lang, label)]), Look::Secondary, 24.0).clicked() {
-                self.open_select(t, engine);
+                // The catalog beside the page, where the page has one for
+                // the kind; else the dialog.
+                match self.ws_catalog_page(self.tab).filter(|p| crate::view::ws_items::page_kinds(crate::view::ws_items::page_container(*p)).contains(t)) {
+                    Some(page) => self.ws_open_catalog(page, t),
+                    None => self.open_select(t, engine),
+                }
             }
         }
     }

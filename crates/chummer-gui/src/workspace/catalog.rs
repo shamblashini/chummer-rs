@@ -1262,7 +1262,7 @@ impl CharacterView {
             let extra = kind_columns(head).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating"));
             for (k, (h, field)) in extra.enumerate().take(EXTRA_KEYS.len()) {
                 // Words are not sorted by size.
-                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target" | "limit") {
+                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target" | "limit" | "levels" | "action") {
                     continue;
                 }
                 let label = VEHICLE_STATS.iter().find(|(f, _)| f == field).map_or(*h, |(_, l)| *l);
@@ -2214,6 +2214,7 @@ impl CharacterView {
             budget: self.budget.clone(),
             career: self.doc.created,
             quality_taken: if slot.kind.tag == "quality" { items::quality::taken(&self.doc, r) } else { 0 },
+            power_max: if slot.kind.tag == "power" { items::magic::power::total_maximum_levels(r.el(), self.sheet.attr("MAG"), self.doc.flag("ignorerules")).max(1) } else { 1 },
             decimals: self.rules.essence_decimals,
         })
     }
@@ -2576,6 +2577,7 @@ pub(crate) fn goods(tag: &str) -> bool {
 pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)] {
     match tag {
         "quality" => &[("Karma", "karma"), ("Levels", "limit")],
+        "power" => &[("PP", "points"), ("Levels", "levels"), ("Action", "action")],
         _ => select::columns(tag),
     }
 }
@@ -2589,6 +2591,8 @@ fn column_text(field: &str, r: Record<'_>, lang: &Language) -> String {
             "False" => lang.tr("any"),
             n => n.to_owned(),
         },
+        // A power bought in levels.
+        "levels" => if r.el().get_bool("levels").unwrap_or(false) { lang.tr("yes") } else { String::new() },
         f => r.get(f),
     }
 }
@@ -2612,6 +2616,8 @@ struct CardCtx {
     career: bool,
     /// A quality's levels already taken.
     quality_taken: i32,
+    /// A power's most levels (1 when it has none).
+    power_max: i32,
     decimals: u32,
     /// The room it takes in the item it goes into: (used, total, needed,
     /// the Rigger 5 category, the target is a vehicle).
@@ -2733,6 +2739,18 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 });
             }
             None => c.purchase.rating = 0,
+        }
+    }
+    // A power bought in levels: how many (up to Magic, or its own most).
+    if tag == "power" {
+        if cx.power_max > 1 {
+            c.purchase.rating = c.purchase.rating.clamp(1, cx.power_max);
+            ui.horizontal(|ui| {
+                caption(ui, &lang.tr("Level"));
+                widgets::stepper(ui, ("ws_catalog_power_level", r.id()), &mut c.purchase.rating, 1, cx.power_max, &lang.tr("Lower level"), &lang.tr("Raise level"));
+            });
+        } else {
+            c.purchase.rating = 1;
         }
     }
     // The choices, on as few lines as fit.
@@ -2906,6 +2924,13 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                     };
                     room(lang.tr("Positive qualities"), b.positive_quality_karma, n.positive_quality_karma, b.quality_limit);
                     room(lang.tr("Negative qualities"), b.negative_quality_karma, n.negative_quality_karma, b.quality_limit);
+                    if let (Some((total, was)), Some((_, now))) = (b.power_points, n.power_points) {
+                        if (was - now).abs() > 1e-9 {
+                            let f = chummer_core::improvement::fmt_num;
+                            let over = now > total + 1e-9;
+                            stat(ui, &lang.tr("Power points"), widgets::mono(format!("{} → {} / {}", f(was), f(now), f(total)), 13.0, if over { ws.error } else { ws.text }), over.then(|| icons::icon(icons::WARNING, 11.0, ws.error)), None);
+                        }
+                    }
                 }
             }
         }
