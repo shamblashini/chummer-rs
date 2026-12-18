@@ -59,10 +59,16 @@ pub fn item_expense_kind(tag: &str, parent_tag: Option<&str>) -> (NuyenExpenseTy
 /// Pay for an item that was just added: `Purchased <Kind> <name>`, with
 /// the item's guid as undo id. Returns the expense guid.
 pub fn pay_for_item(ch: &mut Character, tag: &str, parent_tag: Option<&str>, guid: &str, cost: f64) -> Result<String, CareerError> {
+    pay_for_item_noted(ch, tag, parent_tag, guid, cost, "")
+}
+
+/// [`pay_for_item`] with `note` after the ledger's reason (" (black-market
+/// discount)").
+pub fn pay_for_item_noted(ch: &mut Character, tag: &str, parent_tag: Option<&str>, guid: &str, cost: f64, note: &str) -> Result<String, CareerError> {
     let item = find_item_deep(&ch.doc, guid).ok_or_else(|| CareerError::NotFound(format!("item {guid}")))?;
     let (undo, label) = item_expense_kind(tag, parent_tag);
     let qty = if tag == "gear" { item.get_f64("qty").unwrap_or(1.0) } else { 0.0 };
-    let reason = format!("Purchased {label} {}", item.get("name"));
+    let reason = format!("Purchased {label} {}{note}", item.get("name"));
     spend_nuyen(ch, cost, &reason, undo, guid, qty)
 }
 

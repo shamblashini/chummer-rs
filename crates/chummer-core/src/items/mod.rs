@@ -280,3 +280,26 @@ pub fn place_added(ch: &mut Character, store: &DataStore, added: &[(String, Elem
     }
     ch.dirty = true;
 }
+
+/// The Black Market Pipeline category under which a record of kind
+/// `tag` is bought at 10% off (`Character.GenerateBlackMarketMappings`):
+/// its category in the data has a `blackmarket` attribute naming a
+/// category the character's `BlackMarketDiscount` improvements chose.
+/// `None` when the discount does not apply.
+pub fn black_market(ch: &Character, store: &DataStore, tag: &str, rec: Record<'_>) -> Option<String> {
+    let picks: Vec<&str> = ch.improvements.list.iter().filter(|i| i.enabled && i.kind == "BlackMarketDiscount").map(|i| i.improved_name.as_str()).collect();
+    if picks.is_empty() {
+        return None;
+    }
+    let k = kind(tag)?;
+    let doc = store.doc(k.file).ok()?;
+    let list = match tag {
+        "armormod" | "mod" => "modcategories",
+        "weaponmount" => "weaponmountcategories",
+        _ => "categories",
+    };
+    let cat = rec.category();
+    let node = doc.child(list)?.children_named("category").find(|c| c.text().trim() == cat)?;
+    let bm = node.attr("blackmarket")?;
+    bm.split(',').map(str::trim).find(|b| picks.contains(b)).map(str::to_owned)
+}

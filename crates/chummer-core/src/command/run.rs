@@ -792,6 +792,10 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
 /// arts, critter powers, programs) or nuyen (equipment) is spent and
 /// logged; an item that cannot be paid for is not added.
 /// Item kinds paid with nuyen (the others: karma, power points...).
+fn nuyen_kind_of(tag: &str) -> bool {
+    NUYEN_KINDS.contains(&tag)
+}
+
 const NUYEN_KINDS: [&str; 12] = ["gear", "cyberware", "bioware", "armor", "armormod", "weapon", "accessory", "vehicle", "mod", "weaponmount", "lifestyle", "drug"];
 
 fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, record: &RecordRef, purchase: &items::Purchase) -> R {
@@ -886,7 +890,16 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
         }
         let watch = Overflow::watch(ch, engine, parent);
         let essence = matches!(tag, "cyberware" | "bioware").then(|| EssenceWatch::watch(ch, engine)).flatten();
+        // The black-market discount only where the pipeline covers it.
+        let discount = black_market && !purchase.free && nuyen_kind_of(tag);
+        if discount && items::black_market(ch, store, tag, rec).is_none() {
+            return Err(Rejected::new(format!("{name} is not in a category the black-market pipeline covers")));
+        }
         let guid = items::add(tag, ch, store, rec, purchase).map_err(|e| Rejected::new(format!("Could not add {name}: {e}")))?;
+        if discount {
+            // 10% off its price (each kind's cost reads the mark).
+            edit::set_text(ch, &guid, "discountedcost", "True");
+        }
         edit::settle_new_item(ch, &guid);
         watch.check(ch, &guid)?;
         if let Some(w) = essence {
@@ -921,9 +934,12 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
             let cost = edit::value(ch, store, &guid);
             let parent_tag = purchase.parent.as_ref().and_then(|p| items::find_by_guid_mut(&mut ch.doc, p).map(|e| e.name.clone()));
             if cost > 0.0 {
-                career::pay_for_item(ch, tag, parent_tag.as_deref(), &guid, cost).map_err(reject)?;
-                msg = format!("Bought {name} for {}", format::nuyen(cost));
+                let note = if discount { " (black-market discount)" } else { "" };
+                career::pay_for_item_noted(ch, tag, parent_tag.as_deref(), &guid, cost, note).map_err(reject)?;
+                msg = format!("Bought {name} for {}{note}", format::nuyen(cost));
             }
+        } else if discount {
+            msg = format!("Added {name} at the black-market discount");
         }
         said(msg)
     };

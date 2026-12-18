@@ -290,6 +290,9 @@ pub struct Catalog {
     purchase: Purchase,
     /// Add whatever the availability (paid as usual); the item is marked.
     ignore_avail: bool,
+    /// Buy at the Black Market Pipeline's 10% off, where it applies (on
+    /// until turned off for one purchase).
+    black_market: bool,
     /// The bonus selections the selected record asks (the card asks the
     /// first), keyed by what they were worked out for.
     choices: Option<(u64, Vec<Choice>)>,
@@ -352,6 +355,7 @@ impl Catalog {
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
+            black_market: true,
             choices: None,
             card_h: 160.0,
             preview: None,
@@ -1942,6 +1946,9 @@ impl CharacterView {
             return false;
         }
         let mut purchase = c.purchase.clone();
+        // The discount for this very record (a drop buys another than the
+        // one the card showed).
+        purchase.cost_multiplier = if c.black_market && !purchase.free && items::black_market(&self.doc, &self.store, tag, r).is_some() { 0.9 } else { 1.0 };
         // A custom item: made from what was given (whole, or Add says
         // what is missing).
         if let Some(spec) = c.custom_spec(&rec.get("id")).cloned() {
@@ -1985,9 +1992,11 @@ impl CharacterView {
                         c.purchase.answer = None;
                     }
                     c.choices = None;
-                    // Free and Ignore availability were for this one.
+                    // Free, Ignore availability and turning the discount
+                    // off were for this one.
                     c.purchase.free = false;
                     c.ignore_avail = false;
+                    c.black_market = true;
                 }
                 // The new item: the one added whose parent is not new too.
                 let after = super::ws_items::section_guids(&self.doc, &sec);
@@ -2078,12 +2087,22 @@ impl CharacterView {
 
     /// Compute the preview of the selected record when it changed.
     pub(crate) fn ws_catalog_preview(&mut self, engine: &Engine) {
+        // The black-market discount, where the pipeline covers the record
+        // and its switch is on (Free pays nothing anyway).
+        let discount = {
+            let Some(c) = self.ws_gear.catalog.as_ref() else { return };
+            let Some((slot, r)) = c.record() else { return };
+            c.black_market && !c.purchase.free && items::black_market(&self.doc, &self.store, slot.kind.tag, r).is_some()
+        };
+        if let Some(c) = self.ws_gear.catalog.as_mut() {
+            c.purchase.cost_multiplier = if discount { 0.9 } else { 1.0 };
+        }
         let Some(c) = self.ws_gear.catalog.as_ref() else { return };
         let Some((slot, r)) = c.record() else { return };
         // A custom item: bought from what was given, as Add does.
         let mut p = c.purchase.clone();
         p.custom = c.custom_spec(&r.id()).cloned();
-        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, &p.parent, &p.answer, self.doc.revision(), c.custom_rev));
+        let key = hash_of((slot.kind.tag, c.selected, p.rating, &p.grade, p.qty.to_bits(), p.free, p.cost_multiplier.to_bits(), &p.parent, &p.answer, self.doc.revision(), c.custom_rev));
         if c.preview.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
@@ -2161,6 +2180,7 @@ impl CharacterView {
             room,
             full,
             avail_bonus: expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id()))),
+            black_market: items::black_market(&self.doc, &self.store, slot.kind.tag, r),
             check_failures,
             target_name,
             misfit,
@@ -2527,6 +2547,8 @@ struct CardCtx {
     full: bool,
     /// The character's Availability improvements for the record.
     avail_bonus: i32,
+    /// The Black Market Pipeline category that covers it, if any.
+    black_market: Option<String>,
 }
 
 /// The names of the character's vehicles, drones and weapons (a choice
@@ -2757,7 +2779,16 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             (Some(g), Some(b)) if (g.cost - 1.0).abs() > 1e-9 => Some(format!("{} × {}", format::nuyen(b), chummer_core::improvement::fmt_num(g.cost))),
             _ => None,
         };
-        stat(ui, &lang.tr("Cost"), widgets::mono(cost.map_or("—".into(), format::nuyen), 13.0, ws.text), None, note);
+        // Bought through the pipeline: "−10%", the list price on hover.
+        let discounted = (c.purchase.cost_multiplier - 0.9).abs() < 1e-9;
+        let (mark, note) = match (discounted, static_cost, &cx.black_market) {
+            (true, Some(v), Some(cat)) => {
+                let list = lang.tr_fmt("List price {0}; 10% off through the black-market pipeline ({1})", &[&format::nuyen(v / 0.9), &lang.tr(cat)]);
+                (Some(widgets::mono("−10%", 11.5, ws.accent)), Some(note.map_or(list.clone(), |n| format!("{n}\n{list}"))))
+            }
+            _ => (None, note),
+        };
+        stat(ui, &lang.tr("Cost"), widgets::mono(cost.map_or("—".into(), format::nuyen), 13.0, ws.text), mark, note);
         if let Some(a) = &avail {
             let over = cx.max_avail.is_some_and(|m| !a.add_to_parent && a.value > m);
             let (mark, tip) = match cx.max_avail {
@@ -2874,7 +2905,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             None => lang.tr("Fix the problems above first"),
         };
         let free = c.purchase.free;
-        let mut parts = [
+        let parts = [
             widgets::InbuiltSwitch {
                 on: &mut c.purchase.free,
                 glyph: icons::GIFT,
@@ -2888,6 +2919,15 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 usable: !free,
             },
         ];
+        let mut parts: Vec<widgets::InbuiltSwitch> = parts.into_iter().collect();
+        if let Some(cat) = &cx.black_market {
+            parts.push(widgets::InbuiltSwitch {
+                on: &mut c.black_market,
+                glyph: icons::TAG,
+                tip: if free { lang.tr("Free things cost nothing anyway") } else { lang.tr_fmt("Black-market pipeline ({0}): buy at 10% off. Turn off to buy it another way, for this purchase.", &[&lang.tr(cat)]) },
+                usable: !free,
+            });
+        }
         let resp = widgets::split_button(ui, icons::PLUS, &lang.tr("Add"), can, &mut parts, 28.0);
         let tip = match &cx.target_name {
             Some(t) => lang.tr_fmt("Add {0} to {1} (Enter)", &[&name, t]),

@@ -395,3 +395,24 @@ fn shots_folded() {
     h.frames(6);
     h.shot("dark-folded-vehicle-weapons");
 }
+
+/// A Black Market Pipeline (weapons): the catalog card's Add carries the
+/// discount switch, and the cost reads −10%.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_black_market() {
+    use chummer_core::command::{Command, RecordRef};
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    let q = Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: "Black Market Pipeline".into() }, purchase: chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, answer: Some("Weapons".into()), free: true, ..Default::default() } };
+    h.app.views[i].doc_mut().apply(q).expect("the quality");
+    h.app.views[i].ws_go(Section::Gear(2));
+    h.app.views[i].ws_open_catalog((Tab::StreetGear, 2), "weapon");
+    h.frames(30);
+    super::catalog_search(&mut h, i, "Ares Predator V");
+    h.frames(6);
+    h.shot("dark-black-market");
+}

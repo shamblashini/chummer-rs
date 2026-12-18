@@ -677,9 +677,14 @@ fn a_black_market_pipeline_gives_the_discount() {
     let e = engine();
     let mut ch = career(&e);
     run(&mut ch, &e, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: "Black Market Pipeline".into() }, purchase: Purchase { answer: Some("Electronics".into()), ..one() } }).unwrap();
+    // A commlink is electronics: 10% off, and the ledger says why.
     let nuyen = ch.nuyen;
-    add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, cost_multiplier: 0.9, ..one() }).unwrap();
-    assert!(nuyen - ch.nuyen > 0.0);
+    add(&mut ch, &e, "gear", "Meta Link", Purchase { cost_multiplier: 0.9, ..one() }).unwrap();
+    assert!(close(nuyen - ch.nuyen, 90.0), "paid {}", nuyen - ch.nuyen);
+    let last = ch.doc.child("expenses").and_then(|x| x.elements().last()).map(|x| x.get("reason")).unwrap_or_default();
+    assert!(last.contains("black-market"), "{last}");
+    // A medkit is not (the pipeline covers drugs and biotech under Drugs).
+    assert!(add(&mut ch, &e, "gear", "Medkit", Purchase { rating: 6, cost_multiplier: 0.9, ..one() }).is_err());
 }
 
 // ---------------------------------------------------------------------------
