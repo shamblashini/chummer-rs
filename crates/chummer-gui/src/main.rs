@@ -38,7 +38,6 @@ mod relationships_ui;
 mod play_ui;
 mod ruleset_ui;
 mod safety;
-mod select;
 mod settings_ui;
 mod settings_defs;
 mod settings_page;

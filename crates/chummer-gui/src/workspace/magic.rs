@@ -51,7 +51,7 @@ impl CharacterView {
                 }
                 // Spirits and sprites: the summon card below, not a list.
                 if sec.container != "spirits" {
-                    self.ws_add_buttons(ui, engine, lang, sec.container);
+                    self.ws_add_buttons(ui, lang, sec.container);
                 }
             });
             if design {

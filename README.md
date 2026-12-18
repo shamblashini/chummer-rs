@@ -241,7 +241,7 @@ not in the .chum5.
 
 **Career mode.**
 - Raise attributes, skills, skill groups and knowledge skills for karma at Chummer's costs.
-- Buy specializations, qualities and spells. Qualities with levels (Focused Concentration, Gremlins, Infirm …) take a Level in the Add dialog and a level stepper on their row; each level costs its karma.
+- Buy specializations, qualities and spells. Qualities with levels (Focused Concentration, Gremlins, Infirm …) take a Level on the catalog's card and a level stepper on their row; each level costs its karma.
 - Buy off negative qualities.
 - Initiate or submerge (group, ordeal and schooling discounts). A mystic adept with the second-MAG house rule is also limited by MAGAdept.
 - Learn martial arts and their techniques.
@@ -526,15 +526,30 @@ The parts of the window, for characters, campaigns and data:
   tables), Relationships (a segmented switch for Contacts, Enemies and
   Pets, icon buttons for link, notes and delete) and Karma & Nuyen (with
   the whole ledger) are restyled the same way, and so is the warning for
-  a missing settings file. The dialogs these pages open (the spell,
-  metamagic and mentor pickers, Spell Options, Create Spell, Create
-  Improvement, contact notes, Change Priority Selection, the New
+  a missing settings file. The dialogs these pages open (the
+  metamagic and mentor pickers, Create Spell, Create Improvement, contact notes, Change Priority Selection, the New
   Character wizard and the confirmations) are Workspace cards with their
   own header and close button (Esc closes them), a search field, list
   rows and Workspace buttons.
 
-  ![Add spell, Workspace dark](docs/screenshots/workspace-dialog-spell-dark.png)
-  ![Spell Options](docs/screenshots/workspace-dialog-spell-options-dark.png)
+
+  Qualities, adept powers, complex forms, spells, an A.I.'s programs,
+  martial art styles and critter powers come from the same catalog as
+  gear: the section's Add button opens it as a drawer beside the page
+  (or under it on a narrow one), which stays where it is. The results
+  show what decides each kind (karma and levels; PP, levels and action;
+  target, duration and fading; type, range, duration and drain), the
+  card asks the choices (a quality's selection and level, a power's
+  level, a spell's Limited, Extended and Alchemical Preparation) and
+  shows what it costs: karma before → after in the budget strip, and in
+  creation the quality karma, free spells or power points against their
+  limits; Free is the Add button's switch. Spirits and sprites have a
+  card of their own where they are listed: the tradition's five spirits
+  (or the sprites), Force, the services as pips to click, Bound, Summon.
+
+  ![Qualities from the catalog beside Attributes & Qualities, light](docs/screenshots/workspace-catalog-qualities-light.png)
+  ![A spell picked: its tiles, Limited / Extended / Alchemical, free spells before → after](docs/screenshots/workspace-catalog-spells-dark.png)
+  ![The summon card: the tradition's spirits, Force, services as pips, Bound](docs/screenshots/workspace-summon-card-dark.png)
   ![Edit Improvement, Workspace light](docs/screenshots/workspace-dialog-improvement-light.png)
   ![Contact notes](docs/screenshots/workspace-contact-notes-dark.png)
   ![Relationships: Sort](docs/screenshots/workspace-relationships-sort-dark.png)

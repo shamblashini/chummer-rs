@@ -482,7 +482,7 @@ impl CharacterView {
                 self.ws_go(crate::workspace::Section::Page(crate::view::Tab::MartialArts));
                 self.ws_open_catalog((crate::view::Tab::MartialArts, 0), "martialart");
             }
-            Some(Click::Select(t)) => self.open_select(t, engine),
+            Some(Click::Select(_)) => {}
             None => {}
         }
     }

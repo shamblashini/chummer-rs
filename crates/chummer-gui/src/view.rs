@@ -15,13 +15,12 @@ use chummer_core::sources::SourcebookLibrary;
 
 use chummer_core::career;
 use chummer_core::chargen;
-use chummer_core::command::{Command, RecordRef};
+use chummer_core::command::Command;
 use chummer_core::data;
 use chummer_core::settings::CharacterSettings;
 
 use crate::doc::Doc;
 use crate::pdf_ui::Status;
-use crate::select::{self, SelectDialog};
 use crate::workspace::widgets::{self, Look};
 use crate::workspace::{dialog, icons};
 use chummer_core::xml::Element;
@@ -147,7 +146,6 @@ pub struct CharacterView {
     /// "Hide guide" was clicked; the app turns the preference off.
     guide_hidden: bool,
     settings: Option<CharacterSettings>,
-    select: Option<SelectDialog>,
     confirm_finish: bool,
     new_kno: (String, String, bool),
     relationships: crate::relationships_ui::RelationshipsPanel,
@@ -349,7 +347,6 @@ impl CharacterView {
             guide: None,
             guide_hidden: false,
             settings,
-            select: None,
             confirm_finish: false,
             new_kno: (String::new(), "Academic".into(), false),
             relationships: Default::default(),
@@ -559,10 +556,9 @@ impl CharacterView {
 
     /// The dialogs (in the window `ctx` draws). Returns true if the
     /// character changed.
-    fn frame_dialogs(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
+    fn frame_dialogs(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, _pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let mut changed = self.confirm_dialog(ctx, lang);
         changed |= self.sell_dialog(ctx, lang, status);
-        changed |= self.select_dialog(ctx, lang, pdfs, status);
         changed |= self.drug_builder.window(ctx, &mut self.doc, &self.store, lang, status);
         changed |= self.custom_improvements.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), lang);
         changed |= self.packs.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), &self.sheet, lang, status);
@@ -733,62 +729,6 @@ impl CharacterView {
         }
     }
 
-    /// Open the add dialog for an item kind (see `items::KINDS`).
-    fn open_select(&mut self, tag: &str, _engine: &Engine) {
-        let books = self.settings.as_ref().map(|s| s.books()).unwrap_or_default();
-        let max_avail = self.avail_limit.as_ref().map_or(12, |l| l.value);
-        let nuyen_left = self.budget.as_ref().map(|b| b.nuyen_left());
-        let double = !self.settings.as_ref().is_some_and(|s| s.flag("dontdoublequalities"));
-        self.select = SelectDialog::new(tag, &self.store, books, max_avail, nuyen_left).map(|d| d.with_quality_karma(self.rules.karma_quality, double));
-    }
-
-    fn select_dialog(&mut self, ctx: &egui::Context, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
-        let Some(dlg) = self.select.as_mut() else { return false };
-        let tag = dlg.kind.tag;
-        let ch = &self.doc;
-        let store_arc = self.store.clone();
-        let store = &*store_arc;
-        let choices_for = |rec: &chummer_core::xml::Element, p: &chummer_core::items::Purchase| chummer_core::items::choices(tag, ch, store, data::Record(rec), p);
-        match dlg.show(ctx, ch, &self.sheet, lang, pdfs, status, &choices_for) {
-            select::Outcome::None => false,
-            select::Outcome::Cancel => {
-                self.select = None;
-                false
-            }
-            select::Outcome::Done { index, purchase } => {
-                // A custom one is made from what its purchase carries.
-                let record = match &purchase.custom {
-                    Some(spec) if index == select::CUSTOM => RecordRef { id: String::new(), name: spec.name.clone() },
-                    _ => {
-                        let Some(rec) = dlg.record(store, index) else { return false };
-                        RecordRef::of(data::Record(&rec))
-                    }
-                };
-                // Ignore availability: what it adds is marked.
-                let mark = dlg.ignore_avail && !purchase.free;
-                let before = mark.then(|| chummer_core::chargen::issues::gear_guids(&self.doc));
-                match self.doc.apply(Command::AddItem { tag: tag.to_owned(), record, purchase }) {
-                    Ok(r) => {
-                        *status = r.message.map(|m| (m, false));
-                        self.select = None;
-                        if let Some(old) = before {
-                            let added = chummer_core::chargen::issues::gear_guids(&self.doc);
-                            let new: Vec<String> = added.difference(&old).filter(|g| chummer_core::items::edit::parent(&self.doc, g).is_none_or(|p| old.contains(&p.get("guid")) || !added.contains(&p.get("guid")))).cloned().collect();
-                            for g in new {
-                                let _ = self.doc.apply(Command::SetItemText { guid: g, field: chummer_core::chargen::issues::IGNORE_AVAIL.into(), value: "True".into() });
-                            }
-                        }
-                        true
-                    }
-                    Err(e) => {
-                        *status = Some((e.reason, true));
-                        false
-                    }
-                }
-            }
-        }
-    }
-
     fn life_module_picker(&mut self, ui: &mut egui::Ui, _engine: &Engine, lang: &Language, status: &mut Status) -> bool {
         let (stages, modules) = chargen::life_modules(&self.store);
         let mut added = false;
@@ -875,28 +815,6 @@ impl CharacterView {
         Ok(())
     }
 
-}
-
-/// The kinds the "Add …" buttons of a section's container offer (select
-/// dialog tags).
-fn add_tags(container: &str) -> &'static [&'static str] {
-    match container {
-        "gears" => &["gear"],
-        "cyberwares" => &["cyberware", "bioware"],
-        "armors" => &["armor", "armormod"],
-        "weapons" => &["weapon", "accessory"],
-        "vehicles" => &["vehicle", "mod"],
-        "lifestyles" => &["lifestyle"],
-        "spells" => &[], // magic_ui: spell options and career karma
-        "powers" => &["power"],
-        "complexforms" => &["complexform"],
-        "spirits" => &["spirit"],
-        "metamagics" => &[], // magic_ui: one per grade, echoes for technomancers
-        "martialarts" => &["martialart"],
-        "critterpowers" => &["critterpower"],
-        "aiprograms" => &["aiprogram"],
-        _ => &[],
-    }
 }
 
 /// An item kind's label for use inside a sentence ("Add weapon…"). Only

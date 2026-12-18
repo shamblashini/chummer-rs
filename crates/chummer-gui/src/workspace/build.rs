@@ -8,7 +8,7 @@
 //!
 //! Descendants of `view` (through `character.rs`), so they use the
 //! view's state; every change goes through the same commands and helpers
-//! as the Classic tabs (`Doc::set`, `CareerAction`, `open_select`).
+//! as the Classic tabs (`Doc::set`, `CareerAction`, the catalog).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -642,16 +642,16 @@ impl CharacterView {
     }
 
     /// "Add …" buttons for a section's kinds, in the Workspace style.
-    pub(crate) fn ws_add_buttons(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, container: &str) {
-        for t in crate::view::add_tags(container) {
+    /// Each opens the catalog beside the page (the page's kinds only).
+    pub(crate) fn ws_add_buttons(&mut self, ui: &mut egui::Ui, lang: &Language, container: &str) {
+        let Some(page) = self.ws_catalog_page(self.tab) else { return };
+        for t in crate::view::ws_items::page_kinds(container) {
+            if !crate::view::ws_items::page_kinds(crate::view::ws_items::page_container(page)).contains(t) {
+                continue;
+            }
             let label = chummer_core::items::kind(t).map_or(*t, |k| k.label);
             if widgets::button(ui, Some(icons::PLUS), &lang.tr_fmt("Add {0}…", &[&crate::view::kind_noun(lang, label)]), Look::Secondary, 24.0).clicked() {
-                // The catalog beside the page, where the page has one for
-                // the kind; else the dialog.
-                match self.ws_catalog_page(self.tab).filter(|p| crate::view::ws_items::page_kinds(crate::view::ws_items::page_container(*p)).contains(t)) {
-                    Some(page) => self.ws_open_catalog(page, t),
-                    None => self.open_select(t, engine),
-                }
+                self.ws_open_catalog(page, t);
             }
         }
     }

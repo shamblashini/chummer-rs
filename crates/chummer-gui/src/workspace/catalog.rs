@@ -29,7 +29,7 @@ use chummer_core::expr::{self, Availability, Legality};
 use chummer_core::format;
 use chummer_core::items::{self, edit, place, Kind, Purchase};
 use chummer_core::lang::Language;
-use chummer_core::requirements::Check;
+use chummer_core::requirements::{self, Check};
 use chummer_core::sources::{SourceRef, SourcebookLibrary};
 use chummer_core::xml::Element;
 use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, Sense};
@@ -38,7 +38,6 @@ use super::ws_items::{page_kinds, Page};
 use super::ws_inventory::kind_icon;
 use super::{kind_noun, CharacterView};
 use crate::pdf_ui::{self, Status};
-use crate::select;
 use crate::theme;
 use crate::workspace::{icons, pool_diff};
 use crate::workspace::table::{self, Cell, Col, Event, Kind as RowKind, RowData, States, Tag, Tone};
@@ -346,7 +345,7 @@ impl Catalog {
             let kind = *items::kind(t)?;
             let doc = store.doc(kind.file).ok()?;
             let grades = if matches!(kind.tag, "cyberware" | "bioware") { grades(&doc) } else { Vec::new() };
-            let rated = data::records(&doc, kind.data_container, kind.data_item).iter().any(|r| select::rating_max(*r) > 0);
+            let rated = data::records(&doc, kind.data_container, kind.data_item).iter().any(|r| rating_max(*r) > 0);
             slots.push(Slot { kind, doc, on: *t == on || (on == "cyberware" && kind.tag == "bioware"), grades, rated });
         }
         if !slots.iter().any(|s| s.on) {
@@ -534,7 +533,7 @@ impl Catalog {
     }
 }
 
-/// `<grades>` of cyberware.xml/bioware.xml (as `select::grades`, with
+/// `<grades>` of cyberware.xml/bioware.xml (with
 /// their cost and availability).
 fn grades(doc: &Element) -> Vec<Grade> {
     let num = |e: &Element, f: &str, d: f64| e.get(f).trim().parse::<f64>().unwrap_or(d);
@@ -586,8 +585,8 @@ fn legality_index(a: Option<&Availability>) -> usize {
 /// The rating a record is shown and bought at: `want` within its range,
 /// or its lowest (0 when it has none).
 fn rating_for(r: Record<'_>, want: i32) -> i32 {
-    let max = select::rating_max(r);
-    let lowest = select::rating_default(r);
+    let max = rating_max(r);
+    let lowest = rating_default(r);
     if max == 0 {
         0
     } else if want > 0 {
@@ -866,7 +865,7 @@ impl CharacterView {
                     (Some(st), Some(a)) => items::legality_cost_multiplier(st, a.legality),
                     _ => 1.0,
                 };
-                let cost = select::preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost) * legal_mult);
+                let cost = preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost) * legal_mult);
                 // As the installed ware will count it: the grade and what
                 // the character's qualities do to ware's essence.
                 let ess = if slot.grades.is_empty() {
@@ -877,7 +876,7 @@ impl CharacterView {
                         calc::round_essence(v * ((grade.as_ref().map_or(1.0, |g| g.ess) - less) * times).max(0.0), &self.rules)
                     })
                 };
-                let mut why = select::unavailable_reasons(slot.kind.tag, r, &check, 0);
+                let mut why = unavailable_reasons(slot.kind.tag, r, &check, 0);
                 let over = match (max_avail, &avail) {
                     (Some(m), Some(a)) if !a.add_to_parent && a.value > m => Some(lang.tr_fmt("Avail {0} over limit {1}", &[&a.to_string(), &m])),
                     _ => None,
@@ -941,7 +940,7 @@ impl CharacterView {
                         _ => column_text(f, r, lang),
                     })
                     .collect();
-                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: select::rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
+                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
             }
         }
         out.list.sort_by_key(|r| r.rank);
@@ -1625,7 +1624,7 @@ impl CharacterView {
         if c.anchor.take().is_some() && !tags.is_empty() {
             c.set_kinds(tags, None, &store);
             c.filters.categories.clear();
-        } else if c.slots.iter().all(|s| !s.on || select::parent_of(s.kind.tag).is_some()) {
+        } else if c.slots.iter().all(|s| !s.on || parent_of(s.kind.tag).is_some()) {
             // A kind that needs a container: back to the page's own kind.
             for (i, s) in c.slots.iter_mut().enumerate() {
                 s.on = i == 0;
@@ -1733,7 +1732,7 @@ impl CharacterView {
         let (slot, r) = c.record()?;
         let (_, Ok(p)) = c.preview.as_ref()? else { return None };
         let name = r.name();
-        let what = if c.purchase.rating > 0 && select::rating_max(r) > 0 { format!("{name} {}", c.purchase.rating) } else { name };
+        let what = if c.purchase.rating > 0 && rating_max(r) > 0 { format!("{name} {}", c.purchase.rating) } else { name };
         let _ = slot;
         Some(After { essence: p.sheet.essence, nuyen: p.nuyen, karma: p.karma, what })
     }
@@ -1978,7 +1977,7 @@ impl CharacterView {
         let Some((slot, r)) = c.record() else { return false };
         let tag = slot.kind.tag;
         let rec = r.el().clone();
-        if select::parent_of(tag).is_some() && c.purchase.parent.is_none() {
+        if parent_of(tag).is_some() && c.purchase.parent.is_none() {
             *status = Some((lang.tr("Choose where to install it"), true));
             return false;
         }
@@ -2197,7 +2196,7 @@ impl CharacterView {
         let c = self.ws_gear.catalog.as_ref()?;
         let (slot, r) = c.record()?;
         let check = Check { ch: &self.doc, sheet: &self.sheet, ignore_quality: None };
-        let check_failures = select::unavailable_reasons(slot.kind.tag, r, &check, 0);
+        let check_failures = unavailable_reasons(slot.kind.tag, r, &check, 0);
         let target_name = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|e| e.get("name"));
         let mount_opts = if slot.kind.tag == "weaponmount" {
             let cat = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|v| v.get("category")).unwrap_or_default();
@@ -2633,7 +2632,7 @@ pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)]
         // A style's techniques are learned in its row, on the page.
         "martialart" => &[],
         "critterpower" => &[("Type", "type"), ("Action", "action"), ("Range", "range"), ("Duration", "duration")],
-        _ => select::columns(tag),
+        _ => item_columns(tag),
     }
 }
 
@@ -2768,7 +2767,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         }
     }
     // The rating the card is at (the stepper below keeps it in range).
-    let rating = match select::rating_max(r) {
+    let rating = match rating_max(r) {
         0 => c.purchase.rating,
         max => c.purchase.rating.clamp(r.el().get_i32("minrating").unwrap_or(1).clamp(1, max), max),
     };
@@ -2830,7 +2829,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         }
     }
     // The choices, on as few lines as fit.
-    let max_rating = select::rating_max(r);
+    let max_rating = rating_max(r);
     let single = tag == "gear" && items::edit::single_install(&r.category());
     if single {
         c.purchase.qty = 1.0;
@@ -2938,7 +2937,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         a.value = (a.value + cx.avail_bonus).max(0);
         a
     });
-    let base_cost = select::preview_cost(r, &c.purchase);
+    let base_cost = preview_cost(r, &c.purchase);
     let legal_mult = match avail.as_ref().map(|a| a.legality) {
         Some(Legality::Restricted) => cx.legal_mult.0,
         Some(Legality::Forbidden) => cx.legal_mult.1,
@@ -3098,7 +3097,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             problems.push((icons::X_CIRCLE, lang.tr("Essence would drop below zero."), ws.error));
         }
     }
-    let needs_parent = select::parent_of(tag).is_some() && c.purchase.parent.is_none();
+    let needs_parent = parent_of(tag).is_some() && c.purchase.parent.is_none();
     if let Some((_, Err(e))) = &c.preview {
         // Not blocking: the preview may lack an answer Add has. Without
         // a parent it fails for want of one, which the line below says.
@@ -3477,6 +3476,88 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
     changed.then_some(s)
 }
 
+// ---------------------------------------------------------------------------
+// Records: what the catalog reads of them
+// ---------------------------------------------------------------------------
+
+/// The extra columns of gear and the like (header, data field); the
+/// catalog shows slots and capacity at the rating shown.
+fn item_columns(tag: &str) -> &'static [(&'static str, &'static str)] {
+    match tag {
+        "gear" => &[("Rating", "rating"), ("Cap", "capacity"), ("Avail", "avail"), ("Cost", "cost")],
+        "cyberware" | "bioware" => &[("Ess", "ess"), ("Cap", "capacity"), ("Avail", "avail"), ("Cost", "cost")],
+        "armor" | "armormod" => &[("Armor", "armor"), ("Cap", "armorcapacity"), ("Avail", "avail"), ("Cost", "cost")],
+        "weapon" => &[("DV", "damage"), ("AP", "ap"), ("Avail", "avail"), ("Cost", "cost")],
+        "accessory" => &[("Mount", "mount"), ("Avail", "avail"), ("Cost", "cost")],
+        "mod" => &[("Slots", "slots"), ("Avail", "avail"), ("Cost", "cost")],
+        "weaponmount" => &[("Slots", "slots"), ("Avail", "avail"), ("Cost", "cost")],
+        "vehicle" => &[("Handl", "handling"), ("Speed", "speed"), ("Accel", "accel"), ("Body", "body"), ("Armor", "armor"), ("Pilot", "pilot"), ("Sensor", "sensor"), ("Seats", "seats"), ("Avail", "avail"), ("Cost", "cost")],
+        "lifestyle" => &[("Cost", "cost")],
+        _ => &[],
+    }
+}
+
+/// Kinds that must go inside another item: (parent container, parent tag).
+pub fn parent_of(tag: &str) -> Option<(&'static str, &'static str)> {
+    match tag {
+        "armormod" => Some(("armors", "armor")),
+        "accessory" => Some(("weapons", "weapon")),
+        "mod" | "weaponmount" => Some(("vehicles", "vehicle")),
+        _ => None,
+    }
+}
+
+/// already taken, and (while creating, `max_avail` > 0) availability at
+/// the default rating above the limit.
+pub(crate) fn unavailable_reasons(tag: &str, r: Record<'_>, check: &Check<'_>, max_avail: i32) -> Vec<String> {
+    let ch = check.ch;
+    let mut why = requirements::unmet(r.el(), check);
+    if tag == "quality" && requirements::remaining_quality_slots(r.el(), ch) == Some(0) {
+        why.push("already taken".into());
+    }
+    if !ch.created && max_avail > 0 {
+        let a = Availability::parse(&r.get("avail"), rating_default(r), 0, &expr::NoAttributes);
+        if !a.add_to_parent && a.value > max_avail {
+            why.push(format!("availability {a} is above {max_avail}"));
+        }
+    }
+    why
+}
+
+/// The highest rating a record allows (`<rating>`), 0 when it has none.
+pub(crate) fn rating_max(r: Record<'_>) -> i32 {
+    // Armor mods say `maxrating` (no `rating`).
+    let t = match r.get("rating") {
+        t if t.trim().is_empty() => r.get("maxrating"),
+        t => t,
+    };
+    if t.trim().is_empty() {
+        return 0;
+    }
+    expr::parse_plain(&t).map(|v| v as i32).unwrap_or(6)
+}
+
+pub(crate) fn rating_default(r: Record<'_>) -> i32 {
+    let max = rating_max(r);
+    if max == 0 {
+        0
+    } else {
+        r.el().get_i32("minrating").unwrap_or(1).clamp(0, max).max(1)
+    }
+}
+
+/// Cost at the chosen rating and quantity, when it is a plain expression.
+pub(crate) fn preview_cost(r: Record<'_>, p: &Purchase) -> Option<f64> {
+    let raw = r.get("cost");
+    if raw.trim().is_empty() || raw.contains("Variable") || raw.contains("Parent") || raw.contains("Gear") {
+        return None;
+    }
+    let min = r.el().get_i32("minrating").unwrap_or(0).to_string();
+    let s = expr::fixed_values(raw.trim(), p.rating).replace("MinRating", &min).replace("Rating", &p.rating.to_string());
+    let v = if expr::needs_evaluation(&s) { expr::evaluate_num(&s).ok()? } else { expr::parse_plain(&s)? };
+    Some(v * p.qty() * if p.cost_multiplier > 0.0 { p.cost_multiplier } else { 1.0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3493,7 +3574,7 @@ mod tests {
             let kind = items::kind(tag).unwrap();
             let doc = store.doc(kind.file).unwrap();
             for r in data::records(&doc, kind.data_container, kind.data_item) {
-                let max = select::rating_max(r).max(1);
+                let max = rating_max(r).max(1);
                 for rating in [r.el().get_i32("minrating").unwrap_or(1).clamp(1, max), max] {
                     let stats = kind_stats(tag, r, rating, &lang);
                     for st in &stats {
