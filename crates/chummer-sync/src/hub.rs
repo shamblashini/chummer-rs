@@ -144,6 +144,8 @@ impl CampaignHub {
     pub fn open(dir: &Path, engine: Arc<Engine>) -> Result<CampaignHub, String> {
         let path = dir.join(AUTHORITY_FILE);
         let mut a = Authority::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // The rulesets in place before the journal's changes run again.
+        let seeded = Self::prepare(&mut a, &engine);
         let (entries, rolls) = Journal::read(&path);
         let mut replayed = 0;
         for (id, entry) in entries {
@@ -158,11 +160,36 @@ impl CampaignHub {
             tracing::info!("{}: took back {replayed} change(s) made after the last save from the journal", a.campaign());
         }
         let _ = (a.take_applied(), a.take_rolled());
-        Ok(CampaignHub::with(dir, engine, a, replayed > 0))
+        Ok(CampaignHub::with(dir, engine, a, replayed > 0 || seeded))
+    }
+
+    /// The built-ins and the campaign's rulesets in place (in the engine,
+    /// under the campaign's scope). A campaign saved before it kept its
+    /// rulesets takes them from the server's settings folder; returns
+    /// whether it did.
+    fn prepare(a: &mut Authority, engine: &Engine) -> bool {
+        let lib = engine.settings();
+        a.set_presets(lib.clone());
+        let seeded = a.seed_rulesets(&lib);
+        if seeded {
+            tracing::info!("{}: keeps its rulesets now ({})", a.campaign(), a.rulesets().map(|r| r.key.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        engine.set_campaign_presets(&a.presets_scope(), a.ruleset_presets());
+        seeded
+    }
+
+    /// The campaign's rulesets changed: the engine resolves its
+    /// characters' presets with the new ones.
+    fn install_rulesets(&self) {
+        let (scope, presets) = {
+            let a = self.authority();
+            (a.presets_scope(), a.ruleset_presets())
+        };
+        self.engine.set_campaign_presets(&scope, presets);
     }
 
     fn with(dir: &Path, engine: Arc<Engine>, mut a: Authority, dirty: bool) -> CampaignHub {
-        a.set_presets(engine.settings());
+        let dirty = Self::prepare(&mut a, &engine) || dirty;
         let path = dir.join(AUTHORITY_FILE);
         // Older logs are rewritten in the current form, and the campaign
         // is saved once (in the current form too).
@@ -689,7 +716,20 @@ impl CampaignHub {
                         return Err(format!("{ALREADY} ({id})"));
                     }
                     let ch = command::restore(&snapshot).map_err(|e| format!("the character could not be read: {e}"))?;
-                    let notify = a.add_character(id.clone(), owner, ch).map_err(|e| e.to_string())?;
+                    let mut notify = a.add_character(id.clone(), owner, ch).map_err(|e| e.to_string())?;
+                    // Required campaign rules apply to every character
+                    // brought in (a logged switch, as the GM's would be).
+                    if let Some(r) = a.rules().filter(|r| r.required).cloned() {
+                        if a.character(&id).is_some_and(|c| c.field("settings") != r.preset) {
+                            match self.switch_settings(&mut a, &id, &r.preset, peer) {
+                                Ok(n) => notify.extend(n),
+                                Err(e) => {
+                                    a.remove_character(&id);
+                                    return Err(format!("this campaign's characters use the GM's settings, and this one cannot switch to them: {e}"));
+                                }
+                            }
+                        }
+                    }
                     if let Some((v, b)) = a.current_snapshot(&id) {
                         drop(a);
                         if let Err(e) = self.history.snapshot(&id, v, &b) {
@@ -737,22 +777,37 @@ impl CampaignHub {
                     (AdminReply::Done, everyone())
                 }
                 AdminRequest::SetPresets(presets) => {
-                    drop(a);
                     // A player's (with the character they bring) only adds.
-                    self.install_presets(&presets, gm)?;
+                    let added = a.add_rulesets(&presets, !gm)?;
+                    drop(a);
+                    if added {
+                        self.install_rulesets();
+                    }
+                    (AdminReply::Done, everyone())
+                }
+                AdminRequest::PutRuleset { key, xml, base } => {
+                    let changed = a.put_ruleset(&key, &xml, base)?;
+                    drop(a);
+                    if changed {
+                        self.install_rulesets();
+                    }
                     (AdminReply::Done, everyone())
                 }
                 AdminRequest::State => (AdminReply::Done, Vec::new()),
                 AdminRequest::SetRules(rules) => {
+                    if let Some(r) = rules.as_ref().filter(|r| !r.preset.trim().is_empty() && !a.knows_preset(&r.preset)) {
+                        return Err(format!("the campaign has no settings {}: send them first", r.preset));
+                    }
                     let key = rules.as_ref().map(|r| r.preset.clone()).unwrap_or_default();
                     let mut notify = everyone();
+                    let mut unswitched = Vec::new();
                     for id in a.set_rules(rules) {
-                        let env = chummer_core::command::Envelope::new(chummer_core::command::Command::SwitchSettings { key: key.clone() }, now_secs(), now_secs() as i64 * 1000, "");
-                        if let Ok(l) = a.apply_envelope_by(&self.engine, &id, env, peer) {
-                            notify.extend(l.notify);
+                        match self.switch_settings(&mut a, &id, &key, peer) {
+                            Ok(n) => notify.extend(n),
+                            Err(e) => unswitched.push(format!("{}: {e}", a.character_name(&id).unwrap_or(id.0.as_str()))),
                         }
                     }
-                    (AdminReply::Done, notify)
+                    (AdminReply::Rules { unswitched }, notify)
                 }
             })
         })();
@@ -764,34 +819,10 @@ impl CampaignHub {
         }
     }
 
-    /// Writes the GM's presets into the server's settings folder and
-    /// reloads them (every campaign then uses and shares them).
-    /// Installs settings presets; `replace`: the GM's may change one
-    /// already here, a player's may only add new ones (the same name with
-    /// other rules is refused).
-    fn install_presets(&self, presets: &[msg::SharedPreset], replace: bool) -> Result<(), String> {
-        let dir = self.engine.settings_dir().ok_or("this server keeps no settings presets")?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut changed = false;
-        for p in presets {
-            let Some(xml) = &p.xml else { continue };
-            // A file name of the GM's settings folder; nothing else.
-            let name = Path::new(&p.key).file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(".xml") && !n.starts_with('.')).ok_or_else(|| format!("{} is not a settings file name", p.key))?;
-            chummer_core::xml::parse(xml).map_err(|e| format!("{name}: {e}"))?;
-            let path = dir.join(name);
-            let here = std::fs::read_to_string(&path).ok();
-            if !replace && here.as_deref().is_some_and(|h| h != xml.as_str()) {
-                return Err(format!("the campaign's server already has settings named {name} with other rules: rename yours (Character Settings) and try again"));
-            }
-            if here.as_deref() != Some(xml.as_str()) {
-                crate::persist::write_atomic(&path, xml.as_bytes()).map_err(|e| e.to_string())?;
-                changed = true;
-            }
-        }
-        if changed {
-            self.engine.reload_settings().map_err(|e| e.to_string())?;
-        }
-        Ok(())
+    /// Switches character `id` to preset `key` (a logged change by `by`).
+    fn switch_settings(&self, a: &mut Authority, id: &CharacterId, key: &str, by: EndpointId) -> Result<Vec<EndpointId>, String> {
+        let env = chummer_core::command::Envelope::new(chummer_core::command::Command::SwitchSettings { key: key.to_owned() }, now_secs(), now_secs() as i64 * 1000, "");
+        a.apply_envelope_by(&self.engine, id, env, by).map(|l| l.notify).map_err(|r| r.reason)
     }
 }
 

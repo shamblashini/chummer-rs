@@ -28,10 +28,14 @@
 //! player sees the GM's open rolls and (when the GM allows it) the other
 //! players'. Players keep their own rolls themselves.
 //!
-//! Settings presets ([`Authority::set_presets`]): each member's membership
-//! carries the presets its characters use, as the GM has them, so they
-//! resolve the same at the player's. The membership is sent again when
-//! those change (a preset saved, a character switched to another).
+//! Rulesets (settings presets): the campaign keeps its own
+//! ([`Authority::put_ruleset`], [`Authority::add_rulesets`]), saved with
+//! it; nothing outside the campaign changes them. Its characters resolve
+//! their preset among them (and the built-ins), here as at every member:
+//! each member's membership carries the rulesets its characters and the
+//! campaign's rules use, and is sent again as soon as one changes. A write
+//! names the version it started from, so an edit made on an old copy is
+//! refused instead of overwriting a newer one.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -42,7 +46,7 @@ use chummer_core::character::Character;
 use chummer_core::command::{self, Command, Envelope, Rejected};
 use chummer_core::dice::{RollRecord, Rng};
 use chummer_core::engine::Engine;
-use chummer_core::settings::SettingsLibrary;
+use chummer_core::settings::{CampaignSource, CharacterSettings, SettingsLibrary};
 use std::collections::BTreeSet;
 
 use chummer_net::invite::{CampaignId, InviteId, Role};
@@ -341,8 +345,10 @@ pub struct Authority {
     /// has been told.
     membership_rev: u64,
     membership_sent: BTreeMap<EndpointId, u64>,
-    /// The GM's settings presets ([`Authority::set_presets`]) and each one
-    /// as members are sent it, by key. Not saved: the host sets them.
+    /// The campaign's rulesets, by key.
+    rulesets: BTreeMap<String, Ruleset>,
+    /// The built-in presets as members are sent them, by key
+    /// ([`Authority::set_presets`]). Not saved: the host sets them.
     presets: Option<Arc<SettingsLibrary>>,
     preset_docs: BTreeMap<String, SharedPreset>,
     /// The presets each member's last membership carried.
@@ -406,6 +412,7 @@ impl Authority {
             delivered: BTreeMap::new(),
             membership_rev: 0,
             membership_sent: BTreeMap::new(),
+            rulesets: BTreeMap::new(),
             presets: None,
             preset_docs: BTreeMap::new(),
             presets_sent: BTreeMap::new(),
@@ -719,7 +726,7 @@ impl Authority {
             .into_iter()
             .map(|d| {
                 let same = builtins.iter().any(|b| b.key == d.key && b.hash == d.hash);
-                SharedPreset { xml: if same { None } else { d.xml.clone() }, ..d.clone() }
+                SharedPreset { xml: if same { None } else { d.xml }, ..d }
             })
             .collect();
         Some(Membership { campaign: self.campaign, campaign_name: self.name.clone(), you: *peer, role, label, members: self.member_infos(), characters, presets, rules: self.rules.clone() })
@@ -727,12 +734,119 @@ impl Authority {
 
     // ----- settings presets -----
 
-    /// The GM's settings presets (the library the GM's characters resolve
-    /// against). Members whose characters use one that changed are sent a
-    /// new membership.
+    /// The built-in presets (the host's game data): a character on one of
+    /// them resolves it among the built-ins, and members whose app has
+    /// other content for it are sent it.
     pub fn set_presets(&mut self, lib: Arc<SettingsLibrary>) {
-        self.preset_docs = lib.presets.iter().map(|p| (p.key(), SharedPreset { key: p.key(), name: p.name(), hash: p.content_hash(), xml: Some(p.raw.to_xml_string()) })).collect();
+        self.preset_docs = lib.presets.iter().filter(|p| p.is_builtin()).map(|p| (p.key(), SharedPreset { key: p.key(), name: p.name(), hash: p.content_hash(), xml: Some(p.raw.to_xml_string()) })).collect();
         self.presets = Some(lib);
+    }
+
+    /// The engine scope of the campaign's rulesets here: its characters
+    /// carry it ([`Character::settings_scope`]) and resolve their preset
+    /// among them.
+    pub fn presets_scope(&self) -> String {
+        self.campaign.to_string()
+    }
+
+    /// The campaign's rulesets, by key.
+    pub fn rulesets(&self) -> impl Iterator<Item = &Ruleset> {
+        self.rulesets.values()
+    }
+
+    /// The rulesets as presets of the campaign's scope
+    /// ([`Authority::presets_scope`]), for the engine.
+    pub fn ruleset_presets(&self) -> Vec<CharacterSettings> {
+        let scope = self.presets_scope();
+        self.rulesets
+            .values()
+            .filter_map(|r| {
+                let raw = chummer_core::xml::parse(&r.xml).ok()?;
+                Some(CharacterSettings { raw, file: None, campaign: Some(Arc::new(CampaignSource { scope: scope.clone(), campaign: self.name.clone(), key: r.key.clone(), hash: r.hash })) })
+            })
+            .collect()
+    }
+
+    /// Whether `key` names a preset the campaign's characters can use:
+    /// one of its rulesets or a built-in.
+    pub fn knows_preset(&self, key: &str) -> bool {
+        self.rulesets.contains_key(key) || self.builtin_doc(key).is_some()
+    }
+
+    fn builtin_doc(&self, key: &str) -> Option<&SharedPreset> {
+        let lib = self.presets.as_ref()?;
+        let p = lib.presets.iter().filter(|p| p.is_builtin()).find(|p| p.key() == key || p.id().eq_ignore_ascii_case(key) || p.name() == key)?;
+        self.preset_docs.get(&p.key())
+    }
+
+    /// The GM writes ruleset `key` (see [`crate::msg::AdminRequest::PutRuleset`]).
+    /// Returns whether it changed.
+    pub fn put_ruleset(&mut self, key: &str, xml: &str, base: Option<Hash>) -> Result<bool, String> {
+        let r = Ruleset::new(key, xml)?;
+        match (self.rulesets.get(key), base) {
+            (Some(old), _) if old.hash == r.hash => return Ok(false),
+            (Some(old), Some(b)) if old.hash == b => {}
+            (Some(_), _) => return Err(format!("{} changed meanwhile (on another device?): open it again and redo your change", r.name)),
+            (None, Some(_)) => return Err(format!("the campaign no longer has {}", r.name)),
+            (None, None) => {}
+        }
+        self.rulesets.insert(key.to_owned(), r);
+        self.membership_rev += 1;
+        self.gm_rev += 1;
+        Ok(true)
+    }
+
+    /// Rulesets for the campaign to keep (those of characters brought
+    /// in): new keys are added, none replaced. `strict` (a player's):
+    /// the key of one the campaign has with other rules is refused.
+    /// Everything is checked before anything is added. Returns whether
+    /// any was added.
+    pub fn add_rulesets(&mut self, presets: &[SharedPreset], strict: bool) -> Result<bool, String> {
+        let mut new = Vec::new();
+        for p in presets {
+            let Some(xml) = &p.xml else { continue };
+            let r = Ruleset::new(&p.key, xml)?;
+            match self.rulesets.get(&p.key) {
+                Some(old) if old.hash != r.hash && strict => return Err(format!("the campaign already has settings named {} with other rules: rename yours (Character Settings) and try again", p.key)),
+                Some(_) => {}
+                None => new.push(r),
+            }
+        }
+        let added = !new.is_empty();
+        for r in new {
+            self.rulesets.insert(r.key.clone(), r);
+        }
+        if added {
+            self.membership_rev += 1;
+            self.gm_rev += 1;
+        }
+        Ok(added)
+    }
+
+    /// Fills the rulesets of a campaign saved before it kept its own: the
+    /// rules' preset and those its characters use, from `lib` (the
+    /// server's settings folder, where they were kept before). Returns
+    /// whether any was added.
+    pub fn seed_rulesets(&mut self, lib: &SettingsLibrary) -> bool {
+        if !self.rulesets.is_empty() {
+            return false;
+        }
+        let keys: Vec<String> = self.rules.iter().map(|r| r.preset.clone()).chain(self.chars.values().map(|c| c.ch.field("settings"))).collect();
+        let mut added = false;
+        for key in keys {
+            let Some(p) = lib.find(&key).filter(|p| !p.is_builtin()) else { continue };
+            if self.rulesets.contains_key(&key) {
+                continue;
+            }
+            if let Ok(r) = Ruleset::new(&key, &p.raw.to_xml_string()) {
+                self.rulesets.insert(key, r);
+                added = true;
+            }
+        }
+        if added {
+            self.membership_rev += 1;
+        }
+        added
     }
 
     /// The built-in presets `peer`'s app has (its join says).
@@ -742,15 +856,21 @@ impl Authority {
         }
     }
 
-    /// The GM's presets that `peer`'s characters use, by key.
-    fn wanted_presets(&self, peer: &EndpointId) -> Vec<&SharedPreset> {
-        let Some(lib) = &self.presets else { return Vec::new() };
-        let mut out: Vec<&SharedPreset> = Vec::new();
-        // The campaign's rules first: players make characters with it.
-        let rules = self.rules.as_ref().map(|r| r.preset.clone());
-        for key in rules.into_iter().chain(self.visible(peer).into_iter().map(|id| self.chars[&id].ch.field("settings"))) {
-            let Some(p) = lib.find(&key) else { continue };
-            if let Some(d) = self.preset_docs.get(&p.key()) {
+    /// The presets `peer` needs, by key: the campaign's rules and those
+    /// of the characters it sees (the GM: every ruleset).
+    fn wanted_presets(&self, peer: &EndpointId) -> Vec<SharedPreset> {
+        let mut keys: Vec<String> = self.rules.as_ref().map(|r| r.preset.clone()).into_iter().collect();
+        keys.extend(self.visible(peer).into_iter().map(|id| self.chars[&id].ch.field("settings")));
+        if self.role(peer) == Some(Role::Gm) {
+            keys.extend(self.rulesets.keys().cloned());
+        }
+        let mut out: Vec<SharedPreset> = Vec::new();
+        for key in keys {
+            let doc = match self.rulesets.get(&key) {
+                Some(r) => Some(r.shared()),
+                None => self.builtin_doc(&key).cloned(),
+            };
+            if let Some(d) = doc {
                 if !out.iter().any(|o| o.key == d.key) {
                     out.push(d);
                 }
@@ -761,7 +881,7 @@ impl Authority {
     }
 
     fn wanted_hashes(&self, peer: &EndpointId) -> Vec<PresetHash> {
-        self.wanted_presets(peer).into_iter().map(|d| PresetHash { key: d.key.clone(), hash: d.hash }).collect()
+        self.wanted_presets(peer).into_iter().map(|d| PresetHash { key: d.key, hash: d.hash }).collect()
     }
 
     /// The presets `peer`'s membership carries now (key and hash).
@@ -804,10 +924,9 @@ impl Authority {
         // `restore(snapshot(ch))` without the compression (seconds for a
         // character with big mugshots): the same canonical text, parsed.
         let mut ch = Character::from_str(&command::canonical(&ch)).map_err(command::RestoreError::Load)?;
-        // Required campaign rules apply to every character brought in.
-        if let Some(r) = self.rules.as_ref().filter(|r| r.required) {
-            ch.set_field("settings", r.preset.clone());
-        }
+        // (Required campaign rules: the caller switches it to them, a
+        // logged change.)
+        ch.settings_scope = Some(self.presets_scope());
         let name = ch.display_name();
         self.chars.insert(id.clone(), CharState::new(name, owner, ch));
         self.delivered.retain(|(_, c), _| *c != id);
@@ -872,9 +991,15 @@ impl Authority {
 
     fn run_op(&mut self, engine: &Engine, id: &CharacterId, author: EndpointId, op: &Op, rebased: bool) -> Outcome {
         // Required campaign rules: a player does not switch away from them.
-        if let (Some(r), command::Command::SwitchSettings { key }) = (self.rules.as_ref().filter(|r| r.required), &op.env.cmd) {
-            if *key != r.preset && self.role(&author) != Some(Role::Gm) {
-                return Outcome::Rejected(RejectedOp { op: op.id, reason: format!("this campaign's characters use the GM's settings ({})", r.preset), confirm: false });
+        // Nor back to a version on other settings.
+        if let Some(r) = self.rules.as_ref().filter(|r| r.required && self.role(&author) != Some(Role::Gm)) {
+            let to = match &op.env.cmd {
+                command::Command::SwitchSettings { key } => Some(key.clone()),
+                command::Command::Revert { snapshot, .. } => command::restore(snapshot).ok().map(|c| c.field("settings")),
+                _ => None,
+            };
+            if to.is_some_and(|k| k != r.preset) {
+                return Outcome::Rejected(RejectedOp { op: op.id, reason: format!("this campaign's characters use the GM's settings ({})", self.ruleset_name(&r.preset)), confirm: false });
             }
         }
         let members = self.member_infos();
@@ -1196,6 +1321,11 @@ impl Authority {
 
     pub fn rules(&self) -> Option<&CampaignRules> {
         self.rules.as_ref()
+    }
+
+    /// The name of the preset `key` names, for messages.
+    fn ruleset_name(&self, key: &str) -> String {
+        self.rulesets.get(key).map(|r| r.name.clone()).or_else(|| self.builtin_doc(key).map(|d| d.name.clone())).unwrap_or_else(|| key.to_owned())
     }
 
     pub fn set_roll_settings(&mut self, s: RollSettings) {
@@ -1729,6 +1859,7 @@ impl Authority {
             roll_cursor: self.roll_cursor.iter().map(|(k, v)| (*k, *v)).collect(),
             roll_settings: self.roll_settings,
             rules: self.rules.clone(),
+            rulesets: self.rulesets.values().cloned().collect(),
             chat: self.chat.iter().cloned().collect(),
             chat_seq: self.chat_seq,
             chat_seen: self.chat_seen.iter().copied().collect(),
@@ -1741,8 +1872,10 @@ impl Authority {
         let f: AuthorityFile = persist::from_bytes(MAGIC, "campaign authority", FORMAT, LEGACY, bytes)?;
         let mut chars = BTreeMap::new();
         for s in f.characters {
-            let ch = command::restore(&s.snapshot)?;
-            let base = command::restore(&s.base)?;
+            let mut ch = command::restore(&s.snapshot)?;
+            let mut base = command::restore(&s.base)?;
+            ch.settings_scope = Some(f.campaign.to_string());
+            base.settings_scope = ch.settings_scope.clone();
             let mut seen = Seen::default();
             for (id, o) in s.seen {
                 seen.insert(id, o);
@@ -1780,6 +1913,7 @@ impl Authority {
             delivered: f.delivered.into_iter().map(|(p, c, v)| ((p, c), v)).collect(),
             membership_rev: f.membership_rev,
             membership_sent: f.membership_sent.into_iter().collect(),
+            rulesets: f.rulesets.into_iter().map(|r| (r.key.clone(), r)).collect(),
             presets: None,
             preset_docs: BTreeMap::new(),
             presets_sent: f.presets_sent.into_iter().collect(),
@@ -1864,6 +1998,41 @@ struct AuthorityFile {
     chat_seq: u64,
     chat_seen: Vec<RollId>,
     chat_cursor: Vec<(EndpointId, u64)>,
+    /// The campaign's rulesets (older files have none: the server fills
+    /// them from its settings folder, [`Authority::seed_rulesets`]).
+    #[serde(default)]
+    rulesets: Vec<Ruleset>,
+}
+
+/// One of the campaign's rulesets (a settings preset): what its
+/// characters' `<settings>` names, and the preset's XML.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ruleset {
+    pub key: String,
+    pub name: String,
+    /// The `<settings>` element, as [`CharacterSettings::raw`] writes it.
+    pub xml: String,
+    /// [`CharacterSettings::content_hash`].
+    pub hash: Hash,
+}
+
+impl Ruleset {
+    /// Checks a ruleset someone sends: a settings file name for a key,
+    /// and XML that reads as one preset.
+    pub fn new(key: &str, xml: &str) -> Result<Ruleset, String> {
+        let ok = !key.is_empty() && key.len() <= 200 && !key.starts_with('.') && !key.contains(['/', '\\']) && key.to_ascii_lowercase().ends_with(".xml");
+        if !ok {
+            return Err(format!("{key} is not a settings file name"));
+        }
+        let raw = chummer_core::settings::parse_settings_file(xml).map_err(|e| format!("{key}: {e}"))?;
+        let p = CharacterSettings { raw, file: None, campaign: None };
+        Ok(Ruleset { key: key.to_owned(), name: p.name(), xml: p.raw.to_xml_string(), hash: p.content_hash() })
+    }
+
+    /// As members are sent it.
+    pub fn shared(&self) -> SharedPreset {
+        SharedPreset { key: self.key.clone(), name: self.name.clone(), hash: self.hash, xml: Some(self.xml.clone()) }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

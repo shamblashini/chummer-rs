@@ -28,7 +28,8 @@ use crate::keys::{PublicKey, Signature};
 /// says whose app is older. 7: authority servers (WebSockets). 9: boards.
 /// 11: custom items (`Purchase::custom`). 12: no field left out when
 /// empty (11 misread messages after `Purchase::custom`, `Combatant::adjust`).
-pub const PROTOCOL_VERSION: u32 = 12;
+/// 13: each campaign keeps its rulesets (`PutRuleset`).
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
 /// workspace's version).

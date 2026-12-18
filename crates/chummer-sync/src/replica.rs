@@ -696,8 +696,12 @@ impl Replica {
             ServerMessage::Error(e) => vec![Event::Error(e)],
             ServerMessage::Denied(d) => {
                 self.denied = Some(d.clone());
+                // The campaign's rules go only with the membership: a
+                // refusal for another reason (another app version, a
+                // hiccup) keeps them for the characters here.
+                let ended = matches!(d, DenyReason::NoSuchCampaign | DenyReason::NotInvited | DenyReason::Revoked);
                 let mut ev = vec![Event::Denied(d)];
-                if self.forget_presets(engine) {
+                if ended && self.forget_presets(engine) {
                     ev.push(Event::Presets);
                 }
                 ev

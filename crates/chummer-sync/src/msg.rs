@@ -61,8 +61,9 @@ use serde::{Deserialize, Serialize};
 /// the campaign's knowledge base ([`ClientMessage::Knowledge`]). 11:
 /// commands changed (`Purchase::custom`: custom items). 12: no field is
 /// left out when empty (`Purchase::custom`, `Combatant::adjust`: 11 sent
-/// them so, and messages after them were misread).
-pub const SYNC_VERSION: u8 = 12;
+/// them so, and messages after them were misread). 13: the campaign keeps
+/// its rulesets ([`AdminRequest::PutRuleset`], [`AdminReply::Rules`]).
+pub const SYNC_VERSION: u8 = 13;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -517,17 +518,24 @@ pub enum AdminRequest {
     Restore { id: CharacterId, version: u64 },
     SetRollSettings(chummer_core::campaign::RollSettings),
     SetName(String),
-    /// The GM's settings presets (house rules) the campaign's characters
-    /// use (`xml` set): the server applies changes with them and shares
-    /// them with the players.
-    /// A player may send the presets of a character they bring: new ones
-    /// are added, none replaced.
+    /// Rulesets (settings presets, `xml` set) for the campaign to keep,
+    /// e.g. those of the characters someone brings: new keys are added,
+    /// none replaced (the campaign's copy is what its characters use;
+    /// [`AdminRequest::PutRuleset`] changes it). A player's with the key
+    /// of one the campaign has with other rules is refused.
     SetPresets(Vec<SharedPreset>),
     /// Asks for [`ServerMessage::GmState`] now.
     State,
-    /// The campaign's rules (`None`: none). Send its preset first
-    /// ([`AdminRequest::SetPresets`]).
+    /// The campaign's rules (`None`: none). The preset is one of the
+    /// campaign's rulesets or a built-in. Answered with
+    /// [`AdminReply::Rules`].
     SetRules(Option<CampaignRules>),
+    /// The GM writes one of the campaign's rulesets. `base`: the hash of
+    /// the ruleset this edit started from (`None`: a new one). A write
+    /// whose base is no longer the campaign's is refused, so an edit made
+    /// on an old copy never overwrites a newer one. Every member gets the
+    /// new rules at once.
+    PutRuleset { key: String, xml: String, base: Option<Hash> },
 }
 
 /// The answer to an [`AdminRequest`].
@@ -538,6 +546,9 @@ pub enum AdminReply {
     Invite { id: InviteId, member: MemberSecret },
     /// What a revert or restore did.
     Reverted { version: u64, dropped: Vec<String> },
+    /// Rules set; the characters required rules could not switch (with
+    /// why).
+    Rules { unswitched: Vec<String> },
 }
 
 /// An invite as the GM's app lists it.
