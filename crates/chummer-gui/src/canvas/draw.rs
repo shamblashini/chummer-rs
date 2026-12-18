@@ -522,17 +522,6 @@ pub fn keep_in(view: Rect, at: Pos2, size: Vec2, margin: f32) -> Pos2 {
     Pos2::new(at.x.min(max.x).max(min.x), at.y.min(max.y).max(min.y))
 }
 
-/// A distance: "7.5 m" (and its squares, when it fits the grid).
-pub fn metres(m: f64) -> String {
-    if m >= 1000.0 {
-        format!("{:.2} km", m / 1000.0)
-    } else if m >= 100.0 {
-        format!("{m:.0} m")
-    } else {
-        format!("{m:.1} m")
-    }
-}
-
 /// The fog over a scene, as a texture of one pixel per grid square.
 pub struct FogTexture {
     key: u64,
@@ -628,28 +617,3 @@ pub fn fog(cx: &Cx<'_>, cache: &mut Option<FogTexture>, scene: &Scene, gm: bool)
     }
 }
 
-/// Range rings around a token: each band's reach and its dice modifier.
-pub fn range_rings(cx: &Cx<'_>, c: [f64; 2], name: &str, bands: &[f64; 4]) {
-    let at = cx.cam.to_screen(cx.view, c);
-    let names = [("Short", "0"), ("Medium", "-1"), ("Long", "-3"), ("Extreme", "-6")];
-    use chummer_map::style as st;
-    let th = super::tactical::MapTheme::from_ws(cx.ws);
-    let cols = [st::GREEN, st::GOLD, st::AMBER, st::RED].map(|c| th.sem(super::tactical::rgb(c)));
-    for (i, m) in bands.iter().enumerate().rev() {
-        if *m <= 0.0 {
-            continue;
-        }
-        let r = cx.cam.len(*m);
-        cx.painter.circle_stroke(at, r, Stroke::new(2.0_f32, cols[i].gamma_multiply(0.85)));
-        if r > 18.0 {
-            let p = at + Vec2::new(0.0, -r);
-            let g = galley(cx.painter, &format!("{} {} · {}", names[i].0, names[i].1, metres(*m)), 10.5, Color32::WHITE, 220.0);
-            cx.painter.rect_filled(Rect::from_center_size(p, g.size()).expand(2.0), 3.0, Color32::from_black_alpha(170));
-            cx.painter.galley(p - g.size() / 2.0, g, Color32::WHITE);
-        }
-    }
-    let g = galley(cx.painter, name, 11.5, Color32::WHITE, 260.0);
-    let p = keep_in(cx.view, at + Vec2::new(-g.size().x / 2.0, 28.0), g.size(), 6.0);
-    cx.painter.rect_filled(Rect::from_min_size(p, g.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
-    cx.painter.galley(p, g, Color32::WHITE);
-}

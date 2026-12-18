@@ -390,11 +390,16 @@ fn gm_battle_planning_ranges_route_steps_blast() {
     let _ = cam;
     h.click_at(cam8.to_screen(view, [token.x, token.y]));
     h.frames(2);
-    h.click_where("Weapons", |t| t.ends_with("Weapons"));
+    // Attack… fans out the weapons (the canvas's Weapons menu is gone);
+    // picking one shows its range bands.
+    h.click_text("Attack…");
     h.frames(2);
-    h.click_where("a range", |t| t.starts_with("Ranges: "));
+    h.click_where("the taser", |t| t == "Defiance EX Shocker");
     h.frames(3);
-    assert!(h.find_where(|t| t.starts_with("Short 0 · ")).is_some(), "the short band: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Short range ")).is_some(), "the short band: {:?}", h.on_screen());
+    // Out of aiming, back to planning.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
     // A route: three waypoints and Enter.
     place(&mut h, "route");
     for (dx, dy) in [(3.0, 0.0), (6.0, 6.0), (12.0, 6.0)] {

@@ -323,8 +323,6 @@ pub struct Canvas {
     pub plain: bool,
     /// What tokens can attack with, by their character: set by the caller.
     pub token_weapons: std::collections::HashMap<String, Vec<WeaponInfo>>,
-    /// Range rings shown around a token: (token, weapon).
-    rings: Option<(ObjectId, usize)>,
     /// A blast to place with the next Blast click (a grenade picked).
     armed: Option<chummer_core::campaign::scene::Blast>,
     /// A route being clicked out.
@@ -392,7 +390,7 @@ impl WeaponInfo {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), rings: None, armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), tools2: None, library: Vec::new(), pending_picture: None, members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
+        Canvas { cam: Camera::default(), tool: Tool::Select, selection: Vec::new(), drag: None, editing: None, undo: Vec::new(), redo: Vec::new(), fitted: false, scene: None, pasted_at: -10.0, last_click: None, note_color: Rgba::TRANSPARENT, ink: Rgba::TRANSPARENT, token_info: Default::default(), measuring: None, fog_tex: None, view: Rect::NOTHING, pings: Vec::new(), tools: None, plain: false, token_weapons: Default::default(), armed: None, route: Vec::new(), step_view: 0, surface: Default::default(), moves: None, route_tool: Tool::Select, shift: false, place: Default::default(), tools2: None, library: Vec::new(), pending_picture: None, members: Vec::new(), pending_kind: None, pending_token: None, want_search: None, read_only: false, picture_for: Vec::new(), portrait_wanted: Vec::new(), shown_at: Default::default(), anims: Default::default(), join_wanted: Vec::new() }
     }
 }
 
@@ -1057,20 +1055,6 @@ impl Canvas {
         // next click leaves it on the map.
         if let (None, Some(a), Some(h)) = (&self.drag, self.measuring, hover) {
             tactical::ruler(&painter, &self.cam, view, &[a, self.cam.to_world(view, h)], sq, false);
-        }
-        // A weapon's range around its token.
-        if let Some((tid, wi)) = self.rings {
-            let found = scene.get(tid).and_then(|o| match &o.kind {
-                Kind::Token { member: Some(m), .. } => self.token_weapons.get(m).and_then(|ws| ws.get(wi)).map(|w| ([o.x, o.y], w.clone())),
-                _ => None,
-            });
-            match found {
-                Some((c, w)) => {
-                    let cx = draw::Cx { painter: &painter, ctx: ui.ctx(), cam: self.cam, view, images: &mut images, ws: &ws, unit: u, grid: sq, lang };
-                    draw::range_rings(&cx, c, &w.name, &w.bands);
-                }
-                None => self.rings = None,
-            }
         }
         // The route or outline being clicked out, to the pointer.
         if !self.route.is_empty() {
