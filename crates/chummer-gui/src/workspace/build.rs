@@ -706,10 +706,10 @@ impl CharacterView {
     /// one of the two for the whole drag, so a drag is one undo step (the
     /// session merges a burst of the same command).
     pub(crate) fn ws_attribute_radar(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, size: f32) -> bool {
-        let preview = self.ws_catalog_preview_sheet().cloned();
-        let mut axes = match &preview {
-            Some(after) => crate::workspace::radar::axes(&self.doc, after, Some(&self.sheet)),
-            None => crate::workspace::radar::axes(&self.doc, &self.sheet, None),
+        // (Borrowed, not cloned: a sheet is large.)
+        let (mut axes, previewing) = match self.ws_catalog_preview_sheet() {
+            Some(after) => (crate::workspace::radar::axes(&self.doc, after, Some(&self.sheet)), true),
+            None => (crate::workspace::radar::axes(&self.doc, &self.sheet, None), false),
         };
         let creating = !self.doc.created;
         let priority = chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod"));
@@ -718,7 +718,7 @@ impl CharacterView {
             a.long = attr_long(lang, &a.name);
             let Some(v) = self.sheet.attr_values(&a.name) else { continue };
             if creating {
-                if preview.is_none() {
+                if !previewing {
                     a.drag = Some((v.value - v.base - v.karma, v.total_max));
                 }
                 let points = self.ws_points_left(&a.name);
