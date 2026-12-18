@@ -3155,7 +3155,8 @@ fn campaign_preset_resolves_and_is_read_only() {
 
     let mut ch = chummer_core::character::Character::load(&fixture("Munin_Career.chum5")).unwrap();
     ch.set_field("settings", &key);
-    let files_before = std::fs::read_dir(&dir).unwrap().count();
+    // (Other tests write presets into the same folder at the same time:
+    // the copy is checked by name, not by counting the files.)
     // Outside the campaign the key names the player's own file; a key
     // nobody has shows the warning (the control).
     let mut nowhere = ch.clone();
@@ -3202,7 +3203,8 @@ fn campaign_preset_resolves_and_is_read_only() {
     let made = lib.presets.iter().find(|p| p.name() == copy).expect("the copy");
     assert!(made.is_user());
     assert_eq!(made.karma("karmaattribute", 5), 7, "the campaign's rules");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), files_before + 1);
+    assert_eq!(lib.presets.iter().filter(|p| p.name() == copy).count(), 1, "one copy");
+    assert!(made.file.as_ref().is_some_and(|f| f.parent() == Some(dir.as_path()) && f.exists()), "written to the settings folder");
     assert_eq!(std::fs::read(dir.join(&key)).unwrap(), own_before, "the player's own file is untouched");
     assert_eq!(lib.find(&key).unwrap().name(), format!("{tag} mine"));
     assert_eq!(lib.campaign_presets(&scope).count(), 1);

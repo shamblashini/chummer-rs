@@ -270,8 +270,11 @@ fn vehicle_mods_move_between_vehicles_but_not_to_other_lists() {
     let medkit = buy(&mut s, "gear", "Medkit", 1, Some(&car), None);
     mv(&mut s, &medkit, Dest::Item(van.clone())).unwrap();
     assert_eq!(mv(&mut s, &medkit, Dest::Top).unwrap_err(), "Medkit can only be moved within its own list.");
+    // Plain gear may be stowed in a vehicle and taken out again
+    // (`Gear.MoveToVehicle`, since ammunition for mounted weapons).
     let glasses = buy(&mut s, "gear", "Glasses", 2, None, None);
-    assert_eq!(mv(&mut s, &glasses, Dest::Item(van.clone())).unwrap_err(), "Glasses can only be moved within its own list.");
+    mv(&mut s, &glasses, Dest::Item(van.clone())).unwrap();
+    assert_eq!(parent_of(&s, &glasses).as_deref(), Some(van.as_str()));
 }
 
 #[test]

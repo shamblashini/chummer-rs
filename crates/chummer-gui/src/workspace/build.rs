@@ -214,7 +214,7 @@ impl CharacterView {
                 if widgets::stepper(ui, "nuyenbp", &mut bp, 0, max, &lang.tr("Lower"), &lang.tr("Raise")) {
                     changed |= self.doc.set(Command::SetField { key: "nuyenbp".into(), value: bp.to_string() });
                 }
-                ui.label(RichText::new(format!("{} = {}", lang.tr("karma"), format::nuyen(nuyen))).size(12.0).color(ws.muted)).on_hover_text(lang.tr("2,000¥ per karma"));
+                ui.label(RichText::new(format!("{} = {}", lang.tr("karma"), format::nuyen(nuyen))).size(12.0).color(ws.muted)).on_hover_text(lang.tr_fmt("{0} per karma", &[&format::nuyen(f64::from(self.settings.as_ref().map_or(2000, |s| s.int("nuyenperbpwftm", 2000))))]));
             }
         });
         changed
@@ -472,9 +472,21 @@ impl CharacterView {
                         });
                     }
                     widgets::cell(ui, next(), 34.0, |ui| {
-                        let r = ui.label(widgets::mono(v.total.to_string(), 13.5, if v.total != v.value { ws.accent } else { ws.text }));
+                        // Slowed by armor: the total in the warning colour, with
+                        // a weight mark, and why on hover.
+                        let color = if v.encumbrance < 0 { ws.warning } else if v.total != v.value { ws.accent } else { ws.text };
+                        let r = ui.label(widgets::mono(v.total.to_string(), 13.5, color));
+                        let mut tip = Vec::new();
                         if v.total != v.value {
-                            r.on_hover_text(lang.tr_fmt("{0} natural, {1} augmented", &[&v.value, &v.total]));
+                            tip.push(lang.tr_fmt("{0} natural, {1} augmented", &[&v.value, &v.total]));
+                        }
+                        if v.encumbrance < 0 {
+                            let e = calc::armor_encumbrance(&self.doc, &self.rules, Some(&self.store));
+                            tip.push(lang.tr_fmt("Armor encumbrance {0}: the armor accessories worn add up to {1}, over Strength {2} (−1 per 2 points over; SR5 p. 169)", &[&v.encumbrance, &e.load, &e.strength]));
+                            ui.label(icons::icon(icons::BARBELL, 12.0, ws.warning)).on_hover_text(tip.join("\n"));
+                        }
+                        if !tip.is_empty() {
+                            r.on_hover_text(tip.join("\n"));
                         }
                     });
                     widgets::cell(ui, next(), 34.0, |ui| {

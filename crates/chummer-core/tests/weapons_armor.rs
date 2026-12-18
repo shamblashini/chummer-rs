@@ -330,3 +330,38 @@ fn custom_fit_stack_armor_counts_alone_and_over_its_fitted_armor() {
     rules.uncapped_armor_accessory_bonuses = true;
     assert_eq!(chummer_core::calc::compute(&ch, &rules, Some(&engine.store), None).armor, 13, "uncapped: 9 + 4");
 }
+
+/// Armor encumbrance (SR5 p. 169): accessories (+N) worn past Strength + 1
+/// cost Agility and Reaction 1 per 2 points over Strength; the house rule
+/// turns it off.
+#[test]
+fn armor_accessories_past_strength_slow_agility_and_reaction() {
+    use chummer_core::calc;
+    let engine = Engine::load().unwrap();
+    let store = &engine.store;
+    let mut ch = fixture("Munin.chum5");
+    let rules = engine.rules_for(&ch);
+    let before = (calc::attribute_values(&ch, "AGI", &rules).total, calc::attribute_values(&ch, "REA", &rules).total);
+    let strength = calc::attribute_values(&ch, "STR", &rules).total;
+    let doc = store.doc("armor.xml").unwrap();
+    let shield = data::find(&doc, "armors", "armor", "Ballistic Shield").unwrap();
+    // +6 each, on what is worn already: past any Strength here.
+    let start = calc::armor_encumbrance(&ch, &rules, Some(store)).load;
+    let before = if start > strength + 1 { (before.0 - (strength - start) / 2, before.1 - (strength - start) / 2) } else { before };
+    let mut load = start;
+    while load <= strength + 3 {
+        let g = items::add("armor", &mut ch, store, shield, &Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).unwrap();
+        items::edit::set_text(&mut ch, &g, "equipped", "True");
+        load += 6;
+    }
+    let e = calc::armor_encumbrance(&ch, &rules, Some(store));
+    assert_eq!(e.load, load, "{e:?}");
+    let want = (strength - load) / 2;
+    assert!(want < 0);
+    assert_eq!(e.penalty, want);
+    assert_eq!(calc::attribute_values(&ch, "AGI", &rules).encumbrance, want);
+    assert_eq!(calc::attribute_values(&ch, "AGI", &rules).total, (before.0 + want).max(0));
+    assert_eq!(calc::attribute_values(&ch, "REA", &rules).total, (before.1 + want).max(0));
+    let off = calc::Rules { no_armor_encumbrance: true, ..rules };
+    assert_eq!(calc::attribute_values(&ch, "AGI", &off).total, before.0);
+}

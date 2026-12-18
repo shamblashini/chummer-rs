@@ -97,6 +97,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("morelethalgameplay", "More lethal gameplay", "Every weapon deals +2 DV.", "Armor & combat", Flag, Some("False")),
     opt("unarmedimprovementsapplytoweapons", "Unarmed bonuses apply to unarmed weapons", "Bonuses to unarmed damage also apply to weapons used with Unarmed Combat.", "Armor & combat", Flag, Some("False")),
     opt("uncappedarmoraccessorybonuses", "Stacking armor is not capped", "Armor accessories (+N) add without the Strength cap.", "Armor & combat", Flag, Some("False")),
+    opt("noarmorencumbrance", "No armor encumbrance", "Armor accessories past Strength do not lower Agility and Reaction.", "Armor & combat", Flag, Some("False")),
     opt("armordegredation", "Armor degrades", "Damage marked on armor lowers its value.", "Armor & combat", Flag, Some("False")),
     opt("limbcount", "Limbs", "The limbs a body has, for cyberlimbs replacing them.", "Armor & combat", Int(1, 12), Some("6")),
     opt("cyberlimbattributebonuscapoverride", "Own cap on cyberlimb enhancements", "Use the cap below instead of +4.", "Armor & combat", Flag, Some("False")),

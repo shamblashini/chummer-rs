@@ -115,7 +115,7 @@ impl CharacterSettings {
 pub const DROPPED: &[&str] = &[
     "gameplayoptionname", "licenserestricted", "spiritforcebasedontotalmag", "usepointsonbrokengroups", "ignoreart", "cyberlegmovement",
     "allow2ndmaxattribute", "chargenkarmatonuyenexpression", "boundspiritexpression", "registeredspriteexpression", "nosinglearmorencumbrance",
-    "ignorecomplexformlimit", "noarmorencumbrance", "allowskillregrouping", "metatypecostskarma", "excludelimbslot", "allowcyberwareessdiscounts",
+    "ignorecomplexformlimit", "allowskillregrouping", "metatypecostskarma", "excludelimbslot", "allowcyberwareessdiscounts",
     "maximumarmormodifications", "mysaddppcareer", "enemykarmaqualitylimit", "nuyenformat", "allowhigherstackedfoci", "alloweditpartofbaseweapon",
     "breakskillgroupsincreatemode", "allowpointbuyspecializationsonkarmaskills", "extendanydetectionspell", "allowskilldicerolling",
     "dontusecyberlimbcalculation", "reverseattributepriorityorder", "allowbiowaresuites", "freespiritpowerpointsmag", "autobackstory",

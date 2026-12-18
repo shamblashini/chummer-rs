@@ -167,6 +167,7 @@ impl CharacterView {
         let ws = theme::ws(ui);
         let techno = self.doc.res_enabled() && !self.doc.mag_enabled();
         let grade = self.doc.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);
+        let mut take_back = false;
         widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -191,10 +192,18 @@ impl CharacterView {
                             // Group, ordeal and schooling were for this grade.
                             self.initiation = Default::default();
                         }
+                        // At creation a grade taken can be taken back, from
+                        // the same place (its karma returns to the build).
+                        if !self.doc.created && grade > 0 {
+                            let tip = lang.tr_fmt("Take back grade {0}; its karma returns to the build", &[&grade]);
+                            if widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr_fmt("Take back grade {0}", &[&grade]), widgets::Look::Ghost, 24.0).on_hover_text(tip).clicked() {
+                                take_back = true;
+                            }
+                        }
                     });
                 }
             });
         });
-        false
+        take_back && self.doc.set(Command::RemoveInitiationGrade)
     }
 }

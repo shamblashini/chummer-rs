@@ -420,6 +420,7 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         BuySpecialization { skill, name } => said(career::buy_specialization(ch, engine, skill, name).map_err(reject)?),
         LearnKnowledgeSkill { name, kind } => said(career::learn_knowledge_skill(ch, engine, name, kind).map_err(reject)?),
         Initiate { options } => said(career::add_initiation_grade(ch, engine, *options).map_err(reject)?),
+        RemoveInitiationGrade => said(career::remove_creation_grade(ch).map_err(reject)?),
         UndoExpense { entry } => {
             career::undo_expense(ch, engine, entry).map_err(reject)?;
             changed()

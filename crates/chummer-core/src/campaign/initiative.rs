@@ -709,8 +709,13 @@ mod tests {
         let json = serde_json::to_string(&e).unwrap();
         let back: Encounter = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);
-        let plain = serde_json::to_string(&Combatant::ad_hoc("b", 1, 1, 1, 1)).unwrap();
-        assert!(!plain.contains("adjust"));
+        // (The field is always written: the wire is postcard. A JSON
+        // file from before it existed still loads.)
+        let plain = serde_json::to_value(Combatant::ad_hoc("b", 1, 1, 1, 1)).unwrap();
+        let mut old = plain.clone();
+        old.as_object_mut().unwrap().remove("adjust");
+        let back: Combatant = serde_json::from_value(old).unwrap();
+        assert!(back.adjust.is_empty());
     }
 
     #[test]

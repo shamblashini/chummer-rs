@@ -872,6 +872,26 @@ pub fn add_initiation_grade(ch: &mut Character, engine: &Engine, o: InitiationOp
     Ok(guid)
 }
 
+/// At creation: the last grade taken back (its karma, counted in the
+/// build, returns with it). In play a grade is taken back by undoing its
+/// ledger entry.
+pub fn remove_creation_grade(ch: &mut Character) -> Result<String, CareerError> {
+    if ch.created {
+        return Err(CareerError::Refused("in play, undo the grade's karma entry in the ledger".into()));
+    }
+    let tech = submerges(ch);
+    let last = ch
+        .items("initiationgrades", "initiationgrade")
+        .into_iter()
+        .filter(|g| g.get_bool("res").unwrap_or(false) == tech)
+        .max_by_key(|g| g.get_i32("grade").unwrap_or(0))
+        .map(|g| g.get("guid"))
+        .ok_or_else(|| CareerError::Refused("there is no grade to take back".into()))?;
+    ch.remove_item("initiationgrades", &last);
+    sync_grades(ch);
+    Ok(last)
+}
+
 /// `InitiationGrade.Save`.
 fn grade_element(guid: &str, grade: i32, tech: bool, o: InitiationOptions) -> Element {
     let mut e = Element::new("initiationgrade");

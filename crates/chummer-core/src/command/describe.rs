@@ -150,6 +150,11 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             let grade = a.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);
             if techno { format!("Submerged to grade {grade}") } else { format!("Initiated to grade {grade}") }
         }
+        RemoveInitiationGrade => {
+            let techno = a.res_enabled() && !a.mag_enabled();
+            let grade = a.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);
+            if techno { format!("Took back a submersion grade (now {grade})") } else { format!("Took back an initiate grade (now {grade})") }
+        }
         UndoExpense { entry } => {
             let reason = crate::career::entries(b).into_iter().find(|e| e.guid == *entry).map(|e| e.reason).unwrap_or_default();
             if reason.is_empty() { "Undid a ledger entry".into() } else { format!("Undid “{reason}”") }

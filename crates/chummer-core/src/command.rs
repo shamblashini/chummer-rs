@@ -111,6 +111,9 @@ pub enum Command {
     BuySpecialization { skill: String, name: String },
     LearnKnowledgeSkill { name: String, kind: String },
     Initiate { options: InitiationOptions },
+    /// At creation (with "Allow initiation in creation"): take back the
+    /// last initiation or submersion grade; its karma returns to the build.
+    RemoveInitiationGrade,
     /// The Karma & Nuyen tab's "Undo" on a ledger entry (a rules-level
     /// refund, not the editor's undo).
     UndoExpense { entry: String },
@@ -341,6 +344,7 @@ impl Command {
             BuySpecialization { skill: g.clone(), name: s("Revolvers") },
             LearnKnowledgeSkill { name: s("Matrix Security"), kind: s("Professional") },
             Initiate { options: InitiationOptions { group: true, ordeal: false, schooling: true } },
+            RemoveInitiationGrade,
             UndoExpense { entry: g.clone() },
             ManualExpense { karma: true, gain: true, expense: crate::career::ManualExpense { amount: 5.0, reason: s("Run"), date: None, refund: false, force_career_visible: false, exchange: false } },
             SpendEdge,

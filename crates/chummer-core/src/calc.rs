@@ -36,6 +36,8 @@ pub struct Rules {
     pub unclamp_attribute_minimum: bool,
     /// `UncappedArmorAccessoryBonuses`: stacking armor is not capped at STR.
     pub uncapped_armor_accessory_bonuses: bool,
+    /// `NoArmorEncumbrance`: worn armor accessories never slow anyone.
+    pub no_armor_encumbrance: bool,
     /// `ArmorDegradation`: an armor's damage lowers its value.
     pub armor_degradation: bool,
     pub essence_decimals: u32,
@@ -90,6 +92,7 @@ impl Default for Rules {
         Rules {
             unclamp_attribute_minimum: false,
             uncapped_armor_accessory_bonuses: false,
+            no_armor_encumbrance: false,
             armor_degradation: false,
             essence_decimals: 2,
             dont_round_essence: false,
@@ -139,6 +142,7 @@ impl Rules {
         Rules {
             unclamp_attribute_minimum: s.flag("unclampattributeminimum"),
             uncapped_armor_accessory_bonuses: s.flag("uncappedarmoraccessorybonuses"),
+            no_armor_encumbrance: s.flag("noarmorencumbrance"),
             // Chummer's spelling of the setting.
             armor_degradation: s.flag("armordegredation"),
             essence_decimals: s.essence_decimals(),
@@ -212,6 +216,9 @@ pub struct AttributeValues {
     /// Augmentation bonus, after the augmented-maximum clamp.
     pub augment: i32,
     pub total: i32,
+    /// Agility and Reaction: what armor encumbrance takes off (0 or less,
+    /// in `augment`; [`armor_encumbrance`]).
+    pub encumbrance: i32,
 }
 
 fn is_special_zero(name: &str) -> bool {
@@ -372,7 +379,10 @@ pub fn attribute_values_with(ch: &Character, name: &str, rules: &Rules, store: O
     if clamped {
         clamp = clamp.min(total_max - value);
     }
-    let augment = standard_round(imps.aug("Attribute", name)).min(clamp);
+    // Armor encumbrance slows Agility and Reaction (in their augmented
+    // value, as Chummer's ArmorEncumbrance improvements).
+    let encumbrance = if matches!(name, "AGI" | "REA") { armor_encumbrance(ch, rules, store).penalty } else { 0 };
+    let augment = standard_round(imps.aug("Attribute", name) + f64::from(encumbrance)).min(clamp);
 
     let meat = value + augment;
     let mut total = meat;
@@ -387,7 +397,7 @@ pub fn attribute_values_with(ch: &Character, name: &str, rules: &Rules, store: O
     }
     let mut total = total.min(total_aug_max);
     if total < 1 {
-        total = if is_critter || metatype_max == 0 || matches!(name, "EDG" | "RES" | "MAG" | "MAGAdept") || (name == "DEP" && !ch.is_ai()) {
+        total = if is_critter || metatype_max == 0 || encumbrance < 0 || matches!(name, "EDG" | "RES" | "MAG" | "MAGAdept") || (name == "DEP" && !ch.is_ai()) {
             0
         } else {
             1
@@ -410,7 +420,51 @@ pub fn attribute_values_with(ch: &Character, name: &str, rules: &Rules, store: O
         value,
         augment,
         total,
+        encumbrance,
     }
+}
+
+/// What worn armor weighs: the armor accessories' (+N) total that counts
+/// for encumbrance, the Strength it is measured against, and the
+/// penalty to Agility and Reaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Encumbrance {
+    pub load: i32,
+    pub strength: i32,
+    pub penalty: i32,
+}
+
+/// Armor encumbrance (SR5 p. 169, `Character.ArmorEncumbrance`): the
+/// equipped armor accessories (+N, with encumbrance) and their mods add
+/// up; past Strength + 1, Agility and Reaction lose 1 per 2 points by
+/// which they exceed Strength. Off with the house rule "No armor
+/// encumbrance". (Chummer's Custom Fit exception, where a stacking piece
+/// fitted to one armor does not count, is not made.)
+pub fn armor_encumbrance(ch: &Character, rules: &Rules, store: Option<&DataStore>) -> Encumbrance {
+    if rules.no_armor_encumbrance {
+        return Encumbrance::default();
+    }
+    let signed = |s: &str| matches!(s.trim().chars().next(), Some('+' | '-'));
+    let mut load: i64 = 0;
+    for a in ch.items("armors", "armor").into_iter().filter(|a| a.get_bool("equipped").unwrap_or(false)) {
+        if !signed(&a.get("armor")) || !a.get_bool("encumbrance").unwrap_or(true) {
+            continue;
+        }
+        let own = i64::from(expr::trunc_int(expr::parse_plain(a.get("armor").trim().trim_start_matches('+')).unwrap_or(0.0)));
+        let mods: i64 = a
+            .child("armormods")
+            .map(|m| m.children_named("armormod").filter(|m| m.get_bool("equipped").unwrap_or(true) && m.get_bool("encumbrance").unwrap_or(true)).map(|m| i64::from(expr::value_to_int(&m.get("armor"), m.get_i32("rating").unwrap_or(0), &expr::NoAttributes))).sum())
+            .unwrap_or(0);
+        let damage = if rules.armor_degradation { i64::from(a.get_i32("damage").unwrap_or(0)) } else { 0 };
+        load += (own + mods - damage).max(0);
+    }
+    if load == 0 {
+        return Encumbrance::default();
+    }
+    let load = expr::clamp_int(load);
+    let strength = attribute_values_with(ch, "STR", rules, store).total;
+    let penalty = if load > strength + 1 { (strength - load) / 2 } else { 0 };
+    Encumbrance { load, strength, penalty }
 }
 
 /// Karma spent on an attribute's karma levels (`TotalKarmaCost`, sync)

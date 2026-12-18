@@ -123,6 +123,10 @@ impl Character {
                 .map(|i| i.children_named("improvement").map(Improvement::from_xml).collect())
                 .unwrap_or_default(),
         };
+        // Chummer5a saves armor encumbrance as improvements; it is worked
+        // out from the armor worn (`calc::armor_encumbrance`) instead.
+        let mut improvements = improvements;
+        improvements.list.retain(|i| i.source != "ArmorEncumbrance");
         let ns = doc.child("newskills");
         let skills = ns
             .and_then(|n| n.child("skills"))
