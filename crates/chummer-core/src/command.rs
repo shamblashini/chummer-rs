@@ -247,7 +247,21 @@ pub enum Command {
     /// At creation (with "Allow initiation in creation"): take back the
     /// last initiation or submersion grade; its karma returns to the build.
     RemoveInitiationGrade,
+    /// Ignore the rules for this character (`<ignorerules>`, Chummer's
+    /// "Ignore Rules"): no creation issues, no requirement or limit
+    /// checks ([`IGNORED_BY_RULES_OFF`]); costs still count.
+    SetIgnoreRules { on: bool },
 }
+
+/// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
+pub const IGNORED_BY_RULES_OFF: &[&str] = &[
+    "creation checks (the issues and their budgets' limits)",
+    "quality requirements, forbidden combinations and how often a quality may be taken",
+    "adept power levels beyond Magic, and creation's spell limit",
+    "focus limits when binding foci",
+    "the guard against Essence falling below zero",
+    "vehicle and drone stat maximums",
+];
 
 impl Command {
     /// Every number in the command is a usable game value: integers within
@@ -346,6 +360,7 @@ impl Command {
             LearnKnowledgeSkill { name: s("Matrix Security"), kind: s("Professional") },
             Initiate { options: InitiationOptions { group: true, ordeal: false, schooling: true } },
             RemoveInitiationGrade,
+            SetIgnoreRules { on: true },
             UndoExpense { entry: g.clone() },
             ManualExpense { karma: true, gain: true, expense: crate::career::ManualExpense { amount: 5.0, reason: s("Run"), date: None, refund: false, force_career_visible: false, exchange: false } },
             SpendEdge,

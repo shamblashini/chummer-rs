@@ -150,6 +150,8 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             let grade = a.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);
             if techno { format!("Submerged to grade {grade}") } else { format!("Initiated to grade {grade}") }
         }
+        SetIgnoreRules { on: true } => "Ignored the rules".into(),
+        SetIgnoreRules { on: false } => "Applied the rules again".into(),
         RemoveInitiationGrade => {
             let techno = a.res_enabled() && !a.mag_enabled();
             let grade = a.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);

@@ -504,3 +504,26 @@ fn shots_encumbrance() {
     h.frames(6);
     h.shot("dark-encumbrance");
 }
+
+/// "Rules ignored": the chip in the character's header, its hover.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_rules_ignored() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1400.0, 800.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].doc_mut().set(chummer_core::command::Command::SetIgnoreRules { on: true });
+        h.frames(4);
+        let chip = h.find_where(|t| t.contains("Rules ignored")).expect("the chip");
+        h.frame(vec![egui::Event::PointerMoved(chip.center())]);
+        h.frames(30);
+        h.shot(&format!("{tag}-rules-ignored"));
+        assert!(h.app.views[i].ch().flag("ignorerules"));
+        h.app.views[i].doc_mut().set(chummer_core::command::Command::SetIgnoreRules { on: false });
+        h.frames(2);
+        assert!(h.find_where(|t| t.contains("Rules ignored")).is_none());
+    }
+}

@@ -1024,6 +1024,16 @@ impl App {
         };
         let mut pop = false;
         let mut run = None;
+        // The rules ignored for this character: (now, what to set).
+        let ignoring = match doc {
+            DocKey::Character(id) => self.ws_index(id).map(|i| self.views[i].ch().flag("ignorerules")),
+            _ => None,
+        };
+        let mut set_ignore: Option<bool> = None;
+        let ignored_tip = {
+            let list: Vec<String> = chummer_core::command::IGNORED_BY_RULES_OFF.iter().map(|w| format!("• {}", self.lang.tr(w))).collect();
+            format!("{}\n{}\n{}", self.lang.tr("Ignoring the rules switches off:"), list.join("\n"), self.lang.tr("Costs still count. Critters and NPCs made on the GM screen start this way."))
+        };
         egui::Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
@@ -1042,6 +1052,19 @@ impl App {
                     if !mode.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&mode).size(11.0).color(ws.accent)).truncate());
                     }
+                    // Rules ignored: a chip that says so, with what that
+                    // means on hover, and × to apply them again.
+                    if ignoring == Some(true) {
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let r = widgets::tag(ui, &format!("{}  {}", icons::PROHIBIT, self.lang.tr("Rules ignored")), ws.warning, ws.warning);
+                            r.on_hover_text(&ignored_tip);
+                            if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(self.lang.tr("Apply the rules again")).clicked() {
+                                set_ignore = Some(false);
+                            }
+                        });
+                    }
                 });
                 if doc == DocKey::Campaign {
                     let key = PopKey::new(DocKey::Campaign, PanelId::Activity);
@@ -1056,6 +1079,11 @@ impl App {
                     egui::Popup::menu(&r).show(|ui| {
                         for c in [Cmd::Save, Cmd::SaveAs, Cmd::Print, Cmd::Export, Cmd::ExportChummer, Cmd::Close] {
                             if c == Cmd::Close {
+                                ui.separator();
+                                // Turned off from the chip it shows.
+                                if ignoring == Some(false) && ui.button(format!("{}  {}", icons::PROHIBIT, self.lang.tr("Ignore the rules…"))).on_hover_text(&ignored_tip).clicked() {
+                                    set_ignore = Some(true);
+                                }
                                 ui.separator();
                             }
                             if ui.add(egui::Button::new(format!("{}  {}", c.icon(), self.lang.tr(c.label()))).shortcut_text(c.shortcut())).clicked() {
@@ -1073,6 +1101,11 @@ impl App {
         if let Some(c) = run {
             let ctx = ui.ctx().clone();
             self.ws_run(&ctx, c);
+        }
+        if let (Some(on), DocKey::Character(id)) = (set_ignore, doc) {
+            if let Some(i) = self.ws_index(id) {
+                self.views[i].doc_mut().set(chummer_core::command::Command::SetIgnoreRules { on });
+            }
         }
     }
 

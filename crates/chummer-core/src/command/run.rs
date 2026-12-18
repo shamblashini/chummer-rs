@@ -421,6 +421,10 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         LearnKnowledgeSkill { name, kind } => said(career::learn_knowledge_skill(ch, engine, name, kind).map_err(reject)?),
         Initiate { options } => said(career::add_initiation_grade(ch, engine, *options).map_err(reject)?),
         RemoveInitiationGrade => said(career::remove_creation_grade(ch).map_err(reject)?),
+        SetIgnoreRules { on } => {
+            ch.set_field("ignorerules", if *on { "True" } else { "False" });
+            said(if *on { "The rules are ignored for this character".to_owned() } else { "The rules apply again".to_owned() })
+        }
         UndoExpense { entry } => {
             career::undo_expense(ch, engine, entry).map_err(reject)?;
             changed()
