@@ -816,7 +816,8 @@ impl CharacterView {
         let needle = c.search.trim().to_lowercase();
         let owned = owned_items(&self.doc, &super::ws_items::section_of(c.page), c.purchase.parent.as_deref());
         // The target: what fits it sorts first.
-        let host = c.purchase.parent.as_ref().and_then(|g| place::Host::of(&self.doc, &self.store, g));
+        let vrules = self.doc.vehicle_rules();
+        let host = c.purchase.parent.as_ref().and_then(|g| place::Host::of(&self.doc, &self.store, g)).map(|h| h.with_rules(&vrules));
         let target_name = host.as_ref().map(|h| super::display_name(&super::ws_items::section_of(c.page), &h.el, lang)).unwrap_or_default();
         let enforce = self.settings.as_ref().is_none_or(|s| s.flag("enforcecapacity"));
         let f = &c.filters;
@@ -1676,7 +1677,7 @@ impl CharacterView {
         };
         let record = c.record().map(|(slot, r)| (slot.kind.tag, r.el().clone(), r.name()));
         let rating = c.purchase.rating;
-        let fit = record.as_ref().map(|(tag, rec, _)| place::Host::of(&self.doc, &self.store, &anchor).map_or(Err(place::Misfit::Missing), |h| h.takes(tag, rec, None, rating, enforce, false)));
+        let fit = record.as_ref().map(|(tag, rec, _)| place::Host::of(&self.doc, &self.store, &anchor).map_or(Err(place::Misfit::Missing), |h| h.with_rules(&self.doc.vehicle_rules()).takes(tag, rec, None, rating, enforce, false)));
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         c.retarget_key = key;
         c.target_note = match (fit, record) {
@@ -1935,7 +1936,7 @@ impl CharacterView {
         if let Some(c) = self.ws_gear.catalog.as_ref() {
             if let (Some((slot, r)), Some(pg)) = (c.record(), c.purchase.parent.as_deref()) {
                 let enforce = self.settings.as_ref().is_none_or(|s| s.flag("enforcecapacity"));
-                if let Some(h) = place::Host::of(&self.doc, &store, pg) {
+                if let Some(h) = place::Host::of(&self.doc, &store, pg).map(|h| h.with_rules(&self.doc.vehicle_rules())) {
                     if let Err(m) = h.takes(slot.kind.tag, r.el(), None, c.purchase.rating, enforce, false) {
                         let sec = super::ws_items::section_of(c.page);
                         let name = lang.data_name(slot.kind.file, &r.id(), &r.name());
@@ -2159,7 +2160,15 @@ impl CharacterView {
             Vec::new()
         };
         let misfit = c.target_note.as_ref().map(|(m, item, at)| super::ws_inventory::misfit_text(lang, m, item, at));
+        let full = c.target_note.as_ref().is_some_and(|(m, _, _)| matches!(m, place::Misfit::Full { .. } | place::Misfit::FullCategory { .. }));
+        let room = c.purchase.parent.as_ref().and_then(|g| place::Host::of(&self.doc, &self.store, g)).and_then(|h| {
+            let h = h.with_rules(&self.doc.vehicle_rules());
+            let vehicle = h.el.name == "vehicle";
+            h.room_for(slot.kind.tag, r.el(), None, c.purchase.rating).filter(|(_, total, _, _)| *total > 0.0).map(|(u, t, n, cat)| (u, t, n, cat, vehicle))
+        });
         Some(CardCtx {
+            room,
+            full,
             check_failures,
             target_name,
             misfit,
@@ -2335,8 +2344,10 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             for (f, label) in VEHICLE_STATS {
                 out.push(Stat::new(f, lang.tr(label), get(f), Some(Higher)));
             }
-            // As the vehicle counts them: `modslots`, else its Body.
-            let slots = r.el().get_i32("modslots").or_else(|| r.el().get_i32("body")).unwrap_or(0);
+            // As the vehicle counts them once bought (`edit::capacity`):
+            // a drone's mod slots, else 4 or Body and the added slots.
+            let st = items::vehicle::stats(r.el());
+            let slots = if st.is_drone { st.drone_mod_slots } else { st.slots };
             out.push(Stat::new("modslots", lang.tr("Mod slots"), slots.to_string(), Some(Higher)));
             let mounts = r.el().child("weaponmounts").map_or(0, |m| m.children_named("weaponmount").count());
             out.push(Stat::new("mounts", lang.tr("Weapon mounts"), mounts.to_string(), Some(Higher)));
@@ -2504,6 +2515,11 @@ struct CardCtx {
     nuyen_now: f64,
     creating: bool,
     decimals: u32,
+    /// The room it takes in the item it goes into: (used, total, needed,
+    /// the Rigger 5 category, the target is a vehicle).
+    room: Option<(f64, f64, f64, Option<&'static str>, bool)>,
+    /// The target's refusal is only that it is full (the room says so).
+    full: bool,
 }
 
 /// The names of the character's vehicles, drones and weapons (a choice
@@ -2777,6 +2793,22 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             };
             stat(ui, &label, widgets::mono(format::nuyen(n), 13.0, if n < 0.0 { ws.error } else { ws.accent }), mark, tip);
         }
+        // The room it takes in what it goes into: "9 → 11 / 15".
+        if let Some((used, total, need, cat, vehicle)) = cx.room {
+            let f = chummer_core::improvement::fmt_num;
+            let label = match cat {
+                Some(cat) => lang.tr_fmt("{0} mod slots", &[&lang.tr(cat)]),
+                None if vehicle => lang.tr("Mod slots"),
+                None => lang.tr("Capacity"),
+            };
+            let over = used + need > total + 1e-9;
+            let text = if need > 0.0 { format!("{} → {} / {}", f(used), f(used + need), f(total)) } else { format!("{} / {}", f(used), f(total)) };
+            let target = cx.target_name.clone().unwrap_or_default();
+            let tip = lang.tr_fmt("{0}: {1} of {2} used; this takes {3}", &[&target, &f(used), &f(total), &f(need)]);
+            let mark = if over { Some(icons::icon(icons::X_CIRCLE, 11.0, ws.error)) } else { Some(icons::icon(icons::CHECK, 11.0, ws.stun)) };
+            let tip = if over { cx.misfit.clone().unwrap_or(tip) } else { tip };
+            stat(ui, &label, widgets::mono(text, 13.0, if over { ws.error } else { ws.text }), mark, Some(tip));
+        }
     });
     let short_of_nuyen = after.is_some_and(|a| a.refused.is_some()) && cost.is_some_and(|c| cx.nuyen_now - c < 0.0);
 
@@ -2787,7 +2819,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         problems.push((icons::WARNING, (w).to_string(), ws.warning));
         blocked = true;
     }
-    if let Some(m) = &cx.misfit {
+    // Full is said by the room above.
+    if let Some(m) = cx.misfit.as_ref().filter(|_| !(cx.full && cx.room.is_some())) {
         problems.push((icons::X_CIRCLE, m.clone(), ws.error));
     }
     if let (Some(m), Some(a)) = (cx.max_avail, &avail) {

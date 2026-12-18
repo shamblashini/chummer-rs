@@ -13,7 +13,7 @@ mod cost;
 mod stats;
 
 pub use cost::{cost, cost_with, own_cost, part_costs, PartCosts};
-pub use stats::{is_drone, stats, stats_with, CategorySlots, VehicleRules, VehicleStats, SLOT_CATEGORIES};
+pub use stats::{is_drone, room, slot_category, stats, stats_with, CategorySlots, Room, VehicleRules, VehicleStats, SLOT_CATEGORIES};
 
 use crate::bonus::{self, BonusSource, Choice};
 use crate::character::Character;

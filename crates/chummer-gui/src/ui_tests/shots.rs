@@ -321,3 +321,48 @@ fn shots_compare() {
         h.shot(&format!("{tag}-compare-armor"));
     }
 }
+
+/// The room an item takes in what it goes into, on the catalog's card
+/// (a mod in a car, an armor mod in a jacket), and a van's mod slots in
+/// its details.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_room() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(2);
+    super::buy_item(&mut h, i, "vehicle", "Ford Americar (Sedan)", None, None);
+    h.frames(2);
+    let row = super::inventory_row(&h, "Ford Americar (Sedan)");
+    h.click_at(row.center());
+    h.frames(4);
+    h.app.views[i].ws_open_catalog_here((Tab::Vehicles, 0), "mod");
+    h.frames(30);
+    super::catalog_search(&mut h, i, "Rigger Interface");
+    h.frames(6);
+    h.shot("dark-room-mod");
+    h.app.views[i].ws_go(Section::Gear(1));
+    h.frames(2);
+    super::buy_item(&mut h, i, "armor", "Armor Jacket", None, None);
+    h.frames(2);
+    let row = super::inventory_row(&h, "Armor Jacket");
+    h.click_at(row.center());
+    h.frames(4);
+    h.app.views[i].ws_open_catalog_here((Tab::StreetGear, 1), "armormod");
+    h.frames(30);
+    super::catalog_search(&mut h, i, "Fire Resistance");
+    h.frames(6);
+    h.shot("dark-room-armormod");
+    let j = h.open(&fixture("Serpent.chum5"));
+    h.app.active = j;
+    h.app.views[j].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(4);
+    let row = super::inventory_row(&h, "Saeder-Krupp LT-21 (Delivery Van)");
+    h.click_at(row.center());
+    h.frames(6);
+    h.shot("dark-room-van");
+}

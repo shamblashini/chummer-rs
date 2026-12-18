@@ -328,6 +328,19 @@ impl Ctx<'_> {
                     Some(e) if e.abs() > 1e-9 && el.get_bool("addtoparentess").unwrap_or(false) => Cell::text(format::essence(e, v.rules.essence_decimals)).tone(Tone::Muted).tip(lang.tr("Included in its parent's essence")),
                     _ => Cell::text("—").tone(Tone::Muted),
                 },
+                // A vehicle under Rigger 5: its tightest category, all of
+                // them on hover.
+                "cap" if el.name == "vehicle" && !guid.is_empty() => match chummer_core::items::vehicle::room(el, &ch.vehicle_rules()) {
+                    chummer_core::items::vehicle::Room::Slots { used, total } => Cell::num(format!("{used}/{total}"), Some(f64::from(total - used))).tone(if used > total { Tone::Error } else { Tone::Normal }),
+                    chummer_core::items::vehicle::Room::Categories(cats) => {
+                        let tight = cats.iter().min_by_key(|c| c.total - c.used).cloned();
+                        let tip = cats.iter().map(|c| format!("{}: {}/{}", lang.tr(c.category), c.used, c.total)).collect::<Vec<_>>().join("\n");
+                        match tight {
+                            Some(c) => Cell::num(format!("{}/{}", c.used, c.total), Some(f64::from(c.total - c.used))).tone(if c.used > c.total { Tone::Error } else { Tone::Normal }).tip(tip),
+                            None => Cell::text("—").tone(Tone::Muted),
+                        }
+                    }
+                },
                 "cap" => match edit::capacity(ch, &guid) {
                     Some((used, total)) => {
                         let f = chummer_core::improvement::fmt_num;
@@ -915,7 +928,7 @@ impl CharacterView {
                 None => place::Candidate::Owned(&p.key),
             };
             let place_name = self.ws_place_name(sec, &to, lang);
-            let r = match place::check(&self.doc, &self.store, cand, &to, enforce) {
+            let r = match place::check_in(&self.doc, &self.store, cand, &to, enforce, Some(&self.doc.vehicle_rules())) {
                 Ok(()) => Ok(match (&to, owned) {
                     (place::Dest::Item(_), true) => lang.tr_fmt("Move into {0}", &[&place_name]),
                     (place::Dest::Item(_), false) => lang.tr_fmt("Add into {0}", &[&place_name]),

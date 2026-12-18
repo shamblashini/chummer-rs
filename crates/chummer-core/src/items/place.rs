@@ -73,6 +73,8 @@ pub enum Misfit {
     /// Not enough free capacity: used, total, needed; `slots`: a
     /// vehicle's mod slots.
     Full { used: f64, total: f64, need: f64, slots: bool },
+    /// Not enough mod slots in a vehicle's Rigger 5 category.
+    FullCategory { used: f64, total: f64, need: f64, category: &'static str },
     /// The kind has no locations, or that location is gone.
     NoLocation,
 }
@@ -91,6 +93,7 @@ impl Misfit {
             Misfit::NeedsParent => ("{0} has to be installed in another item.", vec![]),
             Misfit::NoMount => ("{1} has no free mount for {0}.", vec![]),
             Misfit::Full { used, total, need, slots: true } => ("{1} is full ({2}/{3} mod slots used; {0} needs {4}).", vec![n(*used), n(*total), n(*need)]),
+            Misfit::FullCategory { used, total, need, category } => ("{1} has no room in {5} ({2}/{3} mod slots used; {0} needs {4}).", vec![n(*used), n(*total), n(*need), (*category).to_owned()]),
             Misfit::Full { used, total, need, slots: false } => ("{1} is full ({2}/{3} capacity used; {0} needs {4}).", vec![n(*used), n(*total), n(*need)]),
             Misfit::NoLocation => ("{0} can't be put in a location.", vec![]),
         }
@@ -254,6 +257,12 @@ pub fn enforces_capacity(ch: &Character, engine: &crate::engine::Engine) -> bool
 /// Whether `cand` can go to `dest`. `enforce`: refuse what does not fit
 /// the free capacity ([`enforces_capacity`]).
 pub fn check(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &Dest, enforce: bool) -> Result<(), Misfit> {
+    check_in(ch, store, cand, dest, enforce, None)
+}
+
+/// [`check`] with the vehicle rules (a vehicle's room by Rigger 5
+/// category, [`Host::with_rules`]).
+pub fn check_in(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &Dest, enforce: bool, rules: Option<&super::vehicle::VehicleRules>) -> Result<(), Misfit> {
     // The data record of an owned item is looked up (and copied) only
     // when a check needs it.
     let (tag, rec, item, rating): (String, Option<&Element>, Option<&Element>, i32) = match cand {
@@ -308,6 +317,10 @@ pub fn check(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &Dest
         }
         Dest::Item(pg) => {
             let host = Host::of(ch, store, pg).ok_or(Misfit::Missing)?;
+            let host = match rules {
+                Some(r) => host.with_rules(r),
+                None => host,
+            };
             let mut here = false;
             if let Some(g) = owned {
                 let mut inside = Vec::new();
@@ -363,6 +376,9 @@ pub struct Host {
     data: Element,
     /// (used, total).
     pub capacity: Option<(f64, f64)>,
+    /// A vehicle under Rigger 5: each mod category's room
+    /// ([`Host::with_rules`]); `capacity` is then not checked for mods.
+    pub categories: Option<Vec<super::vehicle::CategorySlots>>,
     root: Option<&'static str>,
 }
 
@@ -448,7 +464,33 @@ impl Host {
         let kinds = accepted.iter().map(|a| a.tag).collect();
         let cats = accepted.into_iter().find(|a| a.tag == "gear").map(|a| a.categories).unwrap_or_default();
         let names = gear_names(store, &el);
-        Some(Host { tag, kinds, cats, names, data: data_of(store, &el), capacity: edit::capacity(ch, guid), root: root_container(ch, guid), el })
+        Some(Host { tag, kinds, cats, names, data: data_of(store, &el), capacity: edit::capacity(ch, guid), categories: None, root: root_container(ch, guid), el })
+    }
+
+    /// A vehicle's room as the settings count it ([`super::vehicle::room`]):
+    /// by Rigger 5 category, or one total.
+    pub fn with_rules(mut self, rules: &super::vehicle::VehicleRules) -> Host {
+        if self.tag == "vehicle" {
+            match super::vehicle::room(&self.el, rules) {
+                super::vehicle::Room::Slots { used, total } => self.capacity = Some((f64::from(used), f64::from(total))),
+                super::vehicle::Room::Categories(c) => self.categories = Some(c),
+            }
+        }
+        self
+    }
+
+    /// The room an item of kind `tag` would take in, and what it needs
+    /// there at `rating`: (used, total, need, the Rigger 5 category).
+    /// `None` when nothing limits it.
+    pub fn room_for(&self, tag: &str, data: &Element, item: Option<&Element>, rating: i32) -> Option<(f64, f64, f64, Option<&'static str>)> {
+        let need = need_in(&self.el, item.unwrap_or(data), tag, rating);
+        if let (Some(cats), true) = (&self.categories, matches!(tag, "mod" | "weaponmount")) {
+            let cat = super::vehicle::slot_category(tag, item.unwrap_or(data))?;
+            let c = cats.iter().find(|c| c.category == cat)?;
+            return Some((f64::from(c.used), f64::from(c.total), need, Some(cat)));
+        }
+        let (used, total) = self.capacity?;
+        Some((used, total, need, None))
     }
 
     /// Whether it takes an item of kind `tag` with data element `data`
@@ -507,10 +549,12 @@ impl Host {
             return Ok(());
         }
         if enforce {
-            if let Some((used, total)) = self.capacity {
-                let need = need_in(&self.el, item.unwrap_or(data), tag, rating);
+            if let Some((used, total, need, category)) = self.room_for(tag, data, item, rating) {
                 if need > 0.0 && used + need > total + 1e-9 {
-                    return Err(Misfit::Full { used, total, need, slots: self.tag == "vehicle" });
+                    return Err(match category {
+                        Some(category) => Misfit::FullCategory { used, total, need, category },
+                        None => Misfit::Full { used, total, need, slots: self.tag == "vehicle" },
+                    });
                 }
             }
         }

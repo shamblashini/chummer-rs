@@ -22,6 +22,10 @@ pub struct VehicleRules {
     pub drone_armor_multiplier: Option<f64>,
     /// `Character.IgnoreRules`: no maximums.
     pub ignore_rules: bool,
+    /// Rigger 5 is on (`BookEnabled("R5")`): a vehicle's mods are
+    /// counted by category (powertrain, protection…), each against its
+    /// Body, not against one total ([`room`]).
+    pub r5: bool,
 }
 
 impl VehicleRules {
@@ -32,6 +36,7 @@ impl VehicleRules {
             drone_mods_max_pilot: s.flag("dronemodsmaximumpilot"),
             drone_armor_multiplier: s.flag("dronearmormultiplierenabled").then(|| f64::from(s.int("dronearmorflatnumber", 2))),
             ignore_rules,
+            r5: s.books().iter().any(|b| b == "R5"),
         }
     }
 }
@@ -121,6 +126,48 @@ pub fn stats_with(vehicle: &Element, rules: &VehicleRules) -> VehicleStats {
         max_sensor: v.max_sensor(),
         max_pilot: v.max_pilot(),
     }
+}
+
+/// A vehicle's room for mods, as the rules count it
+/// (`CharacterShared` capacity check): with Rigger 5, by category
+/// (`OverR5Capacity`), or a drone's mod slots under the drone mod rules;
+/// otherwise one total.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Room {
+    /// Used and total mod slots.
+    Slots { used: i32, total: i32 },
+    /// Each Rigger 5 category's used and total.
+    Categories(Vec<CategorySlots>),
+}
+
+impl Room {
+    /// How far it is over (summed over the categories).
+    pub fn over(&self) -> i32 {
+        match self {
+            Room::Slots { used, total } => (used - total).max(0),
+            Room::Categories(c) => c.iter().map(|c| (c.used - c.total).max(0)).sum(),
+        }
+    }
+}
+
+/// The room of `vehicle` under `rules`.
+pub fn room(vehicle: &Element, rules: &VehicleRules) -> Room {
+    let st = stats_with(vehicle, rules);
+    if rules.r5 && !(st.is_drone && rules.drone_mods) {
+        return Room::Categories(st.categories);
+    }
+    // Without Rigger 5 a drone still counts its own mod slots (as
+    // `edit::capacity` always has).
+    if st.is_drone { Room::Slots { used: st.drone_mod_slots_used, total: st.drone_mod_slots } } else { Room::Slots { used: st.slots_used, total: st.slots } }
+}
+
+/// The Rigger 5 category a vehicle mod or mount takes room in.
+pub fn slot_category(tag: &str, data: &Element) -> Option<&'static str> {
+    if tag == "weaponmount" {
+        return Some("Weapons");
+    }
+    let c = data.get("category");
+    SLOT_CATEGORIES.iter().copied().find(|x| x.eq_ignore_ascii_case(&c))
 }
 
 /// `Vehicle.IsDrone`.

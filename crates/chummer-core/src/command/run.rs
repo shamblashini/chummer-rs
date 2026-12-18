@@ -202,32 +202,44 @@ fn valid_quantity(ch: &Character, guid: &str, qty: f64) -> Result<(), Rejected> 
 /// setting switched on later) may stay so, but not get worse.
 struct Overflow {
     before: Vec<(String, f64)>,
+    rules: crate::items::vehicle::VehicleRules,
 }
 
 impl Overflow {
-    fn over(ch: &Character, guid: &str) -> f64 {
-        edit::capacity(ch, guid).map_or(0.0, |(used, total)| (used - total).max(0.0))
+    /// A vehicle's room is counted as the settings say (by Rigger 5
+    /// category, `vehicle::room`); other items by their capacity.
+    fn over(ch: &Character, guid: &str, rules: &crate::items::vehicle::VehicleRules) -> f64 {
+        match edit::find(ch, guid) {
+            Some(e) if e.name == "vehicle" => f64::from(crate::items::vehicle::room(e, rules).over()),
+            _ => edit::capacity(ch, guid).map_or(0.0, |(used, total)| (used - total).max(0.0)),
+        }
     }
 
     /// Note the items `guids` (empty ones are skipped), when enforced.
     fn watch<'a>(ch: &Character, engine: &Engine, guids: impl IntoIterator<Item = &'a str>) -> Overflow {
+        let rules = crate::items::vehicle::VehicleRules { ignore_rules: ch.flag("ignorerules"), ..engine.rules_for(ch).vehicle };
         let before = if items::place::enforces_capacity(ch, engine) {
-            guids.into_iter().filter(|g| !g.is_empty()).map(|g| (g.to_owned(), Self::over(ch, g))).collect()
+            guids.into_iter().filter(|g| !g.is_empty()).map(|g| (g.to_owned(), Self::over(ch, g, &rules))).collect()
         } else {
             Vec::new()
         };
-        Overflow { before }
+        Overflow { before, rules }
     }
 
     /// Refuse when one of the items is further over than before; `item`
     /// names what was added or changed, for the message.
     fn check(&self, ch: &Character, item: &str) -> Result<(), Rejected> {
         for (g, was) in &self.before {
-            if Self::over(ch, g) > was + 1e-9 {
-                let (used, total) = edit::capacity(ch, g).unwrap_or_default();
+            if Self::over(ch, g, &self.rules) > was + 1e-9 {
                 let place = edit::find(ch, g).map(|e| e.get("name")).unwrap_or_default();
                 let name = edit::find(ch, item).map(|e| e.get("name")).unwrap_or_else(|| "It".into());
                 let fmt = crate::improvement::fmt_num;
+                if let Some(crate::items::vehicle::Room::Categories(cats)) = edit::find(ch, g).filter(|e| e.name == "vehicle").map(|e| crate::items::vehicle::room(e, &self.rules)) {
+                    if let Some(c) = cats.iter().find(|c| c.used > c.total) {
+                        return Err(Rejected::new(format!("{name} does not fit: {place} would use {} of its {} {} mod slots", c.used, c.total, c.category.to_lowercase())));
+                    }
+                }
+                let (used, total) = edit::capacity(ch, g).unwrap_or_default();
                 return Err(Rejected::new(format!("{name} does not fit: {place} would use {} of its {} capacity", fmt(used), fmt(total))));
             }
         }

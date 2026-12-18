@@ -363,9 +363,23 @@ impl WsItemEditor {
         if let Some(ess) = edit::essence(ch, store, &rules, guid) {
             widgets::value_row(ui, &lang.tr("Essence"), &format::essence(ess, rules.essence_decimals), ws.accent, "");
         }
-        if let Some((used, total)) = edit::capacity(ch, guid) {
+        // A vehicle's room as the settings count it: one total, or each
+        // Rigger 5 category against its Body.
+        if tag == "vehicle" {
+            let slots = |ui: &mut egui::Ui, label: &str, used: i32, total: i32| {
+                widgets::value_row(ui, label, &format!("{used} / {total}"), if used > total { ws.error } else { ws.text }, "");
+            };
+            match chummer_core::items::vehicle::room(&e, &ch.vehicle_rules()) {
+                chummer_core::items::vehicle::Room::Slots { used, total } => slots(ui, &lang.tr("Mod slots"), used, total),
+                chummer_core::items::vehicle::Room::Categories(cats) => {
+                    for c in cats {
+                        slots(ui, &lang.tr_fmt("{0} mod slots", &[&lang.tr(c.category)]), c.used, c.total);
+                    }
+                }
+            }
+        } else if let Some((used, total)) = edit::capacity(ch, guid) {
             let t = format!("{} / {}", chummer_core::improvement::fmt_num(used), chummer_core::improvement::fmt_num(total));
-            widgets::value_row(ui, &if tag == "vehicle" { lang.tr("Mod slots") } else { lang.tr("Capacity") }, &t, if used > total { ws.error } else { ws.text }, "");
+            widgets::value_row(ui, &lang.tr("Capacity"), &t, if used > total { ws.error } else { ws.text }, "");
         }
         if tag.ends_with("ware") && !e.get("location").is_empty() {
             widgets::value_row(ui, &lang.tr("Side"), &e.get("location"), ws.text, "");

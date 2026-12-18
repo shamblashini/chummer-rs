@@ -111,6 +111,22 @@ fn drone_rules_lift_armor_cap() {
     assert_eq!(r5.max_armor, i32::MAX);
 }
 
+/// With Rigger 5 a vehicle's mods take room by category, each against
+/// its Body (`OverR5Capacity`), not against one total: Serpent's van is
+/// over its 15 slots in all, but within every category.
+#[test]
+fn rigger5_counts_mod_slots_by_category() {
+    let ch = fixture("Serpent.chum5");
+    let van = vehicle_named(&ch, "Saeder-Krupp LT-21 (Delivery Van)");
+    assert_eq!(vehicle::room(van, &vehicle::VehicleRules::default()), vehicle::Room::Slots { used: 24, total: 15 });
+    let r5 = vehicle::VehicleRules { r5: true, ..Default::default() };
+    let vehicle::Room::Categories(cats) = vehicle::room(van, &r5) else { panic!("by category") };
+    let of = |c: &str| cats.iter().find(|x| x.category == c).map(|x| (x.used, x.total)).unwrap();
+    assert_eq!(of("Protection"), (15, 15));
+    assert_eq!(of("Body"), (9, 15));
+    assert_eq!(vehicle::room(van, &r5).over(), 0);
+}
+
 /// The mount, its options and the data mods of the F-B Bumblebee.
 #[test]
 fn bumblebee_from_data() {
