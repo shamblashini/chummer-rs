@@ -47,7 +47,7 @@ pub enum CareerError {
     NotCareer,
     #[error("not enough karma: needs {need}, has {have}")]
     NotEnoughKarma { need: i32, have: i32 },
-    #[error("not enough nuyen: needs {need}¥, has {have}¥")]
+    #[error("not enough nuyen: needs {}, has {}", crate::format::nuyen(*need), crate::format::nuyen(*have))]
     NotEnoughNuyen { need: f64, have: f64 },
     #[error("{0} cannot be raised any further")]
     AtMaximum(String),

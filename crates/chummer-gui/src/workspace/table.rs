@@ -1113,10 +1113,13 @@ impl<'a> Table<'a> {
                                         } else if v.kind == Kind::Group {
                                             if c.sum {
                                                 if let Some(s) = subtotal(l.node, ci) {
+                                                    // Marked as a sum (Σ) and named on hover: a bare
+                                                    // number on a group row reads as the group's price.
                                                     let text = cell.filter(|c| !c.text.is_empty()).map_or_else(|| fmt_sum(c.key, s), |c| c.text.clone());
-                                                    if paint_text(ui, inner, c.align, &text, c.mono, ws.muted, false) {
-                                                        ui.interact(inner, ui.id().with(("cut", &l.node.key, c.key)), Sense::hover()).on_hover_text(&text);
-                                                    }
+                                                    let text = format!("Σ {text}");
+                                                    paint_text(ui, inner, c.align, &text, c.mono, ws.muted, false);
+                                                    let tip = lang.tr_fmt("{0} of the {1} items in it, together", &[&c.label, &item_count(&l.node.children)]);
+                                                    ui.interact(inner, ui.id().with(("cut", &l.node.key, c.key)), Sense::hover()).on_hover_text(tip);
                                                 }
                                             }
                                         } else if let Some(cell) = cell {

@@ -668,6 +668,28 @@ fn round_ess(x: f64, rules: &Rules) -> f64 {
     }
 }
 
+/// What the character's improvements do to a piece of ware's essence:
+/// (taken off its grade's multiplier, its total multiplier). The same
+/// for ware owned and ware offered (the catalog's Ess).
+pub fn ware_ess_factors(ch: &Character, bioware: bool, basic: bool) -> (f64, f64) {
+    let imps = &ch.improvements;
+    let (cost, total) = if bioware { ("BiowareEssCost", "BiowareTotalEssMultiplier") } else { ("CyberwareEssCost", "CyberwareTotalEssMultiplier") };
+    let mut less = imps.of_kind(cost).map(|i| 1.0 - i.val / 100.0).sum::<f64>();
+    if !ch.created {
+        let nr = if bioware { "BiowareEssCostNonRetroactive" } else { "CyberwareEssCostNonRetroactive" };
+        less += imps.of_kind(nr).map(|i| 1.0 - i.val / 100.0).sum::<f64>();
+    }
+    if bioware && basic {
+        less += imps.of_kind("BasicBiowareEssCost").map(|i| 1.0 - i.val / 100.0).sum::<f64>();
+    }
+    (less, imps.of_kind(total).map(|i| i.val / 100.0).product::<f64>())
+}
+
+/// Round an essence value as the rules say (`EssenceDecimals`).
+pub fn round_essence(x: f64, rules: &Rules) -> f64 {
+    round_ess(x, rules)
+}
+
 /// Essence cost of one installed piece of ware and its children
 /// (`Cyberware.CalculatedESS`, common case).
 pub fn ware_essence(ch: &Character, e: &Element, attrs: &dyn AttributeSource, store: Option<&DataStore>, rules: &Rules, parent_grade: Option<&str>) -> f64 {
@@ -697,17 +719,9 @@ pub fn ware_essence(ch: &Character, e: &Element, attrs: &dyn AttributeSource, st
     }
     total_mult *= 1.0 - e.get_f64("essdiscount").unwrap_or(0.0) / 100.0;
     if e.get("forcegrade") != "None" {
-        let imps = &ch.improvements;
-        let (cost, total) = if bioware { ("BiowareEssCost", "BiowareTotalEssMultiplier") } else { ("CyberwareEssCost", "CyberwareTotalEssMultiplier") };
-        mult -= imps.of_kind(cost).map(|i| 1.0 - i.val / 100.0).sum::<f64>();
-        if !ch.created {
-            let nr = if bioware { "BiowareEssCostNonRetroactive" } else { "CyberwareEssCostNonRetroactive" };
-            mult -= imps.of_kind(nr).map(|i| 1.0 - i.val / 100.0).sum::<f64>();
-        }
-        total_mult *= imps.of_kind(total).map(|i| i.val / 100.0).product::<f64>();
-        if bioware && e.get("category") == "Basic" {
-            mult -= imps.of_kind("BasicBiowareEssCost").map(|i| 1.0 - i.val / 100.0).sum::<f64>();
-        }
+        let (less, times) = ware_ess_factors(ch, bioware, e.get("category") == "Basic");
+        mult -= less;
+        total_mult *= times;
     }
     let modifier = (mult * total_mult).max(0.0);
     let mut ess = round_ess(base_ess * modifier, rules);

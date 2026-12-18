@@ -864,7 +864,16 @@ impl CharacterView {
                 let min = r.el().get_i32("minrating").unwrap_or(0);
                 let avail = avail_at(r, rating, grade.as_ref());
                 let cost = select::preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost));
-                let ess = if slot.grades.is_empty() { None } else { eval_at(&r.get("ess"), rating, min).map(|v| v * grade.as_ref().map_or(1.0, |g| g.ess)) };
+                // As the installed ware will count it: the grade and what
+                // the character's qualities do to ware's essence.
+                let ess = if slot.grades.is_empty() {
+                    None
+                } else {
+                    eval_at(&r.get("ess"), rating, min).map(|v| {
+                        let (less, times) = if r.get("forcegrade") == "None" { (0.0, 1.0) } else { calc::ware_ess_factors(&self.doc, slot.kind.tag == "bioware", category == "Basic") };
+                        calc::round_essence(v * ((grade.as_ref().map_or(1.0, |g| g.ess) - less) * times).max(0.0), &self.rules)
+                    })
+                };
                 let mut why = select::unavailable_reasons(slot.kind.tag, r, &check, 0);
                 let over = match (max_avail, &avail) {
                     (Some(m), Some(a)) if !a.add_to_parent && a.value > m => Some(lang.tr_fmt("Avail {0} over limit {1}", &[&a.to_string(), &m])),
@@ -912,7 +921,8 @@ impl CharacterView {
                     .map(|f| match *f {
                         "slots" => match rated_value(&r.get(f), rating, min) {
                             Ok(v) => v.map(chummer_core::improvement::fmt_num).unwrap_or_default(),
-                            Err(()) => lang.tr("By vehicle"),
+                            // Short for the column; the card says "By vehicle".
+                            Err(()) => lang.tr("Varies"),
                         },
                         _ => r.get(f),
                     })
@@ -1123,6 +1133,7 @@ impl CharacterView {
         // The categories and books listed: every one the other filters let
         // through, and the chosen ones even when nothing in them does.
         let (row_cats, row_books) = c.rows.as_ref().map_or_else(Default::default, |(_, r)| (r.categories.clone(), r.books.clone()));
+        let (head, ware, page) = (c.shown().unwrap_or("gear"), c.ware(), c.page);
         let f = &mut c.filters;
         let mut cats: Vec<(String, String, usize)> = row_cats.iter().map(|(k, n)| (k.clone(), *n)).chain(f.categories.iter().filter(|k| !row_cats.contains_key(*k)).map(|k| (k.clone(), 0))).map(|(k, n)| (if k.is_empty() { lang.tr("Other") } else { lang.data_name(cx.file, "", &k) }, k, n)).collect();
         cats.sort_by_key(|a| a.0.to_lowercase());
@@ -1226,30 +1237,45 @@ impl CharacterView {
                 });
             }
             ui.add_space(8.0);
-            // Sort by a stat: the catalog's columns may be too narrow to
-            // show it (R23: the way stays open).
-            let sort_id = table::table_id(("ws_catalog", c.page.0 as u8, c.page.1, "vehicle"));
+        }
+        // Sort by a value of the kind shown: the catalog's columns may be
+        // too narrow to show it (R23: the way stays open).
+        {
+            let sort_id = table::table_id(("ws_catalog", page.0 as u8, page.1, head));
             let sort_now = table::sort_of(ui.ctx(), sort_id);
-            let fields: Vec<&str> = select::columns("vehicle").iter().map(|(_, f)| *f).filter(|f| !matches!(*f, "avail" | "cost" | "ess" | "rating")).collect();
-            let mut opts: Vec<(Option<(String, bool)>, String)> = vec![(None, lang.tr("Best match"))];
-            for (field, label) in VEHICLE_STATS {
-                if let Some(k) = fields.iter().position(|x| *x == field) {
-                    opts.push((Some((EXTRA_KEYS[k].to_owned(), false)), lang.tr_fmt("{0}, highest first", &[&lang.tr(label)])));
+            // "Best match" is the pill by the heading.
+            let mut opts: Vec<(Option<(String, bool)>, String)> = Vec::new();
+            let extra = select::columns(head).iter().filter(|(_, f)| !matches!(*f, "avail" | "cost" | "ess" | "rating"));
+            for (k, (h, field)) in extra.enumerate().take(EXTRA_KEYS.len()) {
+                // Words are not sorted by size.
+                if matches!(*field, "mode" | "ammo" | "category" | "type" | "mount" | "range" | "target") {
+                    continue;
                 }
+                let label = VEHICLE_STATS.iter().find(|(f, _)| f == field).map_or(*h, |(_, l)| *l);
+                // AP: the most negative first.
+                let opt = if *field == "ap" { (true, "{0}, lowest first") } else { (false, "{0}, highest first") };
+                opts.push((Some((EXTRA_KEYS[k].to_owned(), opt.0)), lang.tr_fmt(opt.1, &[&lang.tr(label)])));
             }
+            if ware {
+                opts.push((Some(("ess".to_owned(), true)), lang.tr("Essence, lowest first")));
+            }
+            opts.push((Some(("avail".to_owned(), true)), lang.tr("Availability, lowest first")));
             opts.push((Some(("cost".to_owned(), true)), lang.tr("Cost, lowest first")));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(lang.tr("Sort by")).size(12.5).color(ws.text));
-                let cur = opts.iter().find(|(s, _)| *s == sort_now).map_or_else(|| lang.tr("By column"), |(_, l)| l.clone());
-                // A submenu: a combo box would close the popup.
-                ui.menu_button(format!("{cur}  \u{25be}"), |ui| {
-                    for (sv, label) in &opts {
-                        if ui.selectable_label(sort_now == *sv, label).clicked() {
-                            table::set_sort(ui.ctx(), sort_id, sv.clone());
-                            ui.close();
-                        }
+            if heading(ui, &lang.tr("Sort by"), &lang.tr("Best match"), sort_now.is_none()) {
+                table::set_sort(ui.ctx(), sort_id, None);
+            }
+            let cur = match &sort_now {
+                None => lang.tr("Choose a value"),
+                Some(_) => opts.iter().find(|(s, _)| *s == sort_now).map_or_else(|| lang.tr("By column"), |(_, l)| l.clone()),
+            };
+            // A submenu: a combo box would close the popup.
+            ui.menu_button(format!("{cur}  {}", icons::CARET_DOWN), |ui| {
+                for (sv, label) in &opts {
+                    if ui.selectable_label(sort_now == *sv, label).clicked() {
+                        table::set_sort(ui.ctx(), sort_id, sv.clone());
+                        ui.close();
                     }
-                });
+                }
             });
             ui.add_space(12.0);
         }
@@ -2733,10 +2759,18 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             Some(a) => Some(a.nuyen),
             None => cost.map(|c| cx.nuyen_now - c),
         };
+        // Short of nuyen: said here, once (not again as a problem line).
         if let Some(n) = nuyen {
-            stat(ui, &label, widgets::mono(format::nuyen(n), 13.0, if n < 0.0 { ws.error } else { ws.accent }), None, None);
+            let refused = after.and_then(|a| a.refused.clone()).filter(|_| n < 0.0);
+            let (mark, tip) = match refused {
+                Some(r) => (Some(icons::icon(icons::X_CIRCLE, 11.0, ws.error)), Some(r)),
+                None if n < 0.0 => (Some(icons::icon(icons::WARNING, 11.0, ws.warning)), Some(lang.tr("Not enough nuyen."))),
+                None => (None, None),
+            };
+            stat(ui, &label, widgets::mono(format::nuyen(n), 13.0, if n < 0.0 { ws.error } else { ws.accent }), mark, tip);
         }
     });
+    let short_of_nuyen = after.is_some_and(|a| a.refused.is_some()) && cost.is_some_and(|c| cx.nuyen_now - c < 0.0);
 
     // What stands in the way (nothing shown when all is well).
     let mut blocked = false;
@@ -2760,10 +2794,10 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     }
     if let Some(a) = after {
         if let Some(r) = &a.refused {
-            problems.push((icons::X_CIRCLE, (r).to_string(), ws.error));
+            if !short_of_nuyen {
+                problems.push((icons::X_CIRCLE, (r).to_string(), ws.error));
+            }
             blocked = true;
-        } else if a.nuyen < 0.0 {
-            problems.push((icons::WARNING, lang.tr("Not enough nuyen."), ws.warning));
         }
         if a.sheet.essence < 0.0 {
             problems.push((icons::X_CIRCLE, lang.tr("Essence would drop below zero."), ws.error));
@@ -2789,6 +2823,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         let can = !blocked && !needs_parent && missing_choice.is_none();
         let why = match &missing_choice {
             Some(m) => lang.tr_fmt("Choose the {0} first", &[&m.to_lowercase()]),
+            None if short_of_nuyen && problems.is_empty() => after.and_then(|a| a.refused.clone()).unwrap_or_default(),
             None => lang.tr("Fix the problems above first"),
         };
         let free = c.purchase.free;
@@ -2896,8 +2931,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
         }
         if let Some(a) = &avail {
-            // "+1" adds to its parent's: not compared with a whole one.
-            stats.push(Stat { key: "avail", label: lang.tr("Availability"), text: a.to_string(), num: (!a.add_to_parent).then_some(f64::from(a.value)), better: Some(Better::Lower) });
+            // Not marked best: 3F is not plainly better than 4.
+            stats.push(Stat { key: "avail", label: lang.tr("Availability"), text: a.to_string(), num: None, better: None });
         }
         if let Some(v) = cost {
             stats.push(Stat { key: "cost", label: lang.tr("Cost"), text: format::nuyen(v), num: Some(v), better: Some(Better::Lower) });
