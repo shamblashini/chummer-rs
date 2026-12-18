@@ -366,3 +366,32 @@ fn shots_room() {
     h.frames(6);
     h.shot("dark-room-van");
 }
+
+/// Narrow item pages: the values the table folds away show as tiles in
+/// the details (a van's stats); a vehicle's weapons and a weapon's
+/// accessories with their values beside the name.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_folded() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1000.0, 1000.0);
+    let i = h.open(&fixture("Serpent.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(4);
+    let row = super::inventory_row(&h, "Saeder-Krupp LT-21 (Delivery Van)");
+    h.click_at(row.center());
+    h.frames(6);
+    h.shot("dark-folded-van");
+    h.size = Vec2::new(1600.0, 1000.0);
+    let j = h.open(&fixture("Barrett.chum5"));
+    h.app.active = j;
+    h.app.views[j].ws_go(Section::Gear(2));
+    h.frames(6);
+    h.shot("dark-folded-weapons");
+    h.app.active = i;
+    h.size = Vec2::new(1600.0, 3200.0);
+    h.frames(6);
+    h.shot("dark-folded-vehicle-weapons");
+}

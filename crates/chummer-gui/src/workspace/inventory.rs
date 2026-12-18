@@ -517,6 +517,37 @@ impl Ctx<'_> {
         if el.name == "drug" {
             tags.clear();
         }
+        // An accessory: the mount it takes and what it adds.
+        if el.name == "accessory" {
+            let mount: Vec<String> = [el.get("mount"), el.get("extramount")].into_iter().filter(|m| !m.is_empty() && m != "None").collect();
+            if !mount.is_empty() {
+                tags.push(Tag::text(mount.iter().map(|m| lang.tr(m)).collect::<Vec<_>>().join(" + "), Tone::Muted));
+            }
+            for (f, label) in [("rc", "RC"), ("accuracy", "Acc")] {
+                // The RC column already shows an accessory's.
+                if f == "rc" && self.cols.iter().any(|c| c.key == "rc") {
+                    continue;
+                }
+                let v = el.get(f);
+                if num_of(&v).is_some_and(|n| n != 0.0) {
+                    let v = if v.starts_with(['+', '-']) { v } else { format!("+{v}") };
+                    tags.push(Tag::text(format!("{} {v}", lang.tr(label)), Tone::Muted));
+                }
+            }
+        }
+        // A weapon where the table has no weapon columns (in a vehicle):
+        // its DV, AP and modes beside its name.
+        if let (Some(w), false) = (&weapon, self.sec.container == "weapons") {
+            let mut parts = vec![format!("{} {}", lang.tr("DV"), w.damage)];
+            if !w.ap.trim().is_empty() && w.ap.trim() != "-" {
+                parts.push(format!("{} {}", lang.tr("AP"), w.ap.replace('-', "−")));
+            }
+            let mode = el.get("mode");
+            if !mode.is_empty() && mode != "0" {
+                parts.push(mode);
+            }
+            tags.push(Tag::text(parts.join(" · "), Tone::Muted));
+        }
         let n_kids = item_children(kids).len();
         let kids_label = if n_kids == 0 {
             String::new()

@@ -69,6 +69,9 @@ pub struct GearState {
     /// The inventory shows no Source column (too narrow): the details
     /// carry the book link.
     pub(super) book_in_details: bool,
+    /// The selected item's values in columns the inventory folded away:
+    /// (column name, value), shown as tiles in the details.
+    pub(super) folded_stats: Vec<(String, String)>,
 }
 
 /// A visit of an item page: from showing it until another page shows.
@@ -431,6 +434,27 @@ impl CharacterView {
         let selected = self.item_editor.as_ref().map(|(g, _)| g.clone()).filter(|g| place::root_container(&self.doc, g) == Some(sec.container));
         let shown_rows: &[Row] = &rows[..];
         self.ws_gear.book_in_details = !table::shows_column(ui.ctx(), id, "source");
+        // The selected item's values its table folded away (too narrow):
+        // in the details, as tiles with the table's names and values (not
+        // cost, availability, essence and capacity: the details list them).
+        self.ws_gear.folded_stats = match (selected.as_ref(), table::shown_columns(ui.ctx(), id)) {
+            (Some(g), Some(shown)) => {
+                fn find<'a>(rows: &'a [Row], key: &str) -> Option<&'a Row> {
+                    rows.iter().find_map(|r| if r.key == key { Some(r) } else { find(&r.children, key) })
+                }
+                find(shown_rows, g)
+                    .map(|r| {
+                        cols.iter()
+                            .enumerate()
+                            .skip(1)
+                            .filter(|(_, c)| c.icon.is_none() && !matches!(c.key, "actions" | "source" | "avail" | "cost" | "ess" | "cap") && !shown.iter().any(|k| k == c.key))
+                            .filter_map(|(i, c)| r.value.cells.get(i - 1).filter(|x| !x.text.trim().is_empty() && x.text != "—").map(|x| (c.label.clone(), x.text.clone())))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let mut details_changed = false;
         let mut close_details = false;
         // Esc closes a menu first, not the details under it.

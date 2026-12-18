@@ -37,11 +37,13 @@ pub struct WsItemEditor {
     play: crate::play_ui::PlayPanel,
     /// Inline: the book link (the table shows no Source column).
     book: bool,
+    /// Inline: the values its table folded away (column, value).
+    folded: Vec<(String, String)>,
 }
 
 impl Default for WsItemEditor {
     fn default() -> Self {
-        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), book: false }
+        WsItemEditor { guid: String::new(), sell_percent: 50.0, confirm_remove: false, play: Default::default(), book: false, folded: Vec::new() }
     }
 }
 
@@ -73,6 +75,7 @@ impl CharacterView {
             ed = WsItemEditor { guid: guid.clone(), ..Default::default() };
         }
         ed.book = self.ws_gear.book_in_details;
+        ed.folded = self.ws_gear.folded_stats.clone();
         let mut res = ed.ui(ui, &mut self.doc, &store, engine, lang, pdfs, status, &guid, inline);
         self.ws_gear.editor = ed;
         if let Some(s) = res.status.take() {
@@ -131,6 +134,11 @@ impl WsItemEditor {
         }
         let _ = &ws;
         self.facts(ui, ch, lang, pdfs, status, guid, &e, &label, &tag, included, inline, &mut res);
+        // What its table row cannot show at this width (a vehicle's
+        // stats, a weapon's DV and AP), as the catalog's tiles.
+        if inline && !self.folded.is_empty() {
+            super::ws_catalog::stat_tiles(ui, &self.folded);
+        }
         if inline && ui.available_width() >= 640.0 {
             // Columns: what can be changed, the values, then the table
             // panels and notes.
@@ -381,6 +389,14 @@ impl WsItemEditor {
             let t = format!("{} / {}", chummer_core::improvement::fmt_num(used), chummer_core::improvement::fmt_num(total));
             widgets::value_row(ui, &lang.tr("Capacity"), &t, if used > total { ws.error } else { ws.text }, "");
         }
+        // What it takes of its parent's capacity (as the catalog and the
+        // inventory's Cap column say it).
+        if let Some(p) = edit::parent(ch, guid).filter(|p| p.name != "vehicle") {
+            let need = items::place::need_in(p, &e, &tag, e.get_i32("rating").unwrap_or(0));
+            if need > 0.0 {
+                widgets::value_row(ui, &lang.tr("Takes capacity"), &format!("[{}]", chummer_core::improvement::fmt_num(need)), ws.text, "");
+            }
+        }
         if tag.ends_with("ware") && !e.get("location").is_empty() {
             widgets::value_row(ui, &lang.tr("Side"), &e.get("location"), ws.text, "");
         }
@@ -395,6 +411,20 @@ impl WsItemEditor {
             }
             if let Some(sl) = e.child_text("slots").filter(|v| !v.is_empty()) {
                 widgets::value_row(ui, &lang.tr("Takes mod slots"), &sl, ws.text, "");
+            }
+        }
+        // An accessory: the mount it takes and what it adds to the weapon.
+        if tag == "accessory" {
+            let mount: Vec<String> = [e.get("mount"), e.get("extramount")].into_iter().filter(|m| !m.is_empty() && m != "None").map(|m| lang.tr(&m)).collect();
+            if !mount.is_empty() {
+                widgets::value_row(ui, &lang.tr("Mount"), &mount.join(" + "), ws.text, "");
+            }
+            for (f, label) in [("rc", "Recoil comp."), ("accuracy", "Accuracy")] {
+                let v = e.get(f);
+                if v.trim().parse::<f64>().is_ok_and(|n| n != 0.0) {
+                    let v = if v.starts_with(['+', '-']) { v } else { format!("+{v}") };
+                    widgets::value_row(ui, &lang.tr(label), &v, ws.text, "");
+                }
             }
         }
         // A vehicle mod: the slots it takes of its vehicle, at its rating.

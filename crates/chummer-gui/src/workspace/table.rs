@@ -693,6 +693,12 @@ pub fn set_sort(ctx: &egui::Context, id: egui::Id, sort: Option<(String, bool)>)
 /// The folded node keys of a table.
 /// Whether the table showed column `key` last frame (narrow tables
 /// drop some).
+/// The keys of the columns the table showed last frame (`None` before
+/// it was first drawn).
+pub fn shown_columns(ctx: &egui::Context, id: egui::Id) -> Option<Vec<String>> {
+    ctx.data(|d| d.get_temp::<Vec<String>>(id.with("shown_cols")))
+}
+
 pub fn shows_column(ctx: &egui::Context, id: egui::Id, key: &str) -> bool {
     ctx.data(|d| d.get_temp::<Vec<String>>(id.with("shown_cols"))).is_some_and(|v| v.iter().any(|k| k == key))
 }

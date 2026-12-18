@@ -24,9 +24,9 @@ use crate::workspace::{dialog, widgets};
 pub(crate) fn columns(tag: &str) -> &'static [(&'static str, &'static str)] {
     match tag {
         "quality" => &[("Karma", "karma"), ("Type", "category")],
-        "gear" => &[("Rating", "rating"), ("Avail", "avail"), ("Cost", "cost")],
-        "cyberware" | "bioware" => &[("Ess", "ess"), ("Avail", "avail"), ("Cost", "cost")],
-        "armor" | "armormod" => &[("Armor", "armor"), ("Avail", "avail"), ("Cost", "cost")],
+        "gear" => &[("Rating", "rating"), ("Cap", "capacity"), ("Avail", "avail"), ("Cost", "cost")],
+        "cyberware" | "bioware" => &[("Ess", "ess"), ("Cap", "capacity"), ("Avail", "avail"), ("Cost", "cost")],
+        "armor" | "armormod" => &[("Armor", "armor"), ("Cap", "armorcapacity"), ("Avail", "avail"), ("Cost", "cost")],
         "weapon" => &[("DV", "damage"), ("AP", "ap"), ("Avail", "avail"), ("Cost", "cost")],
         "accessory" => &[("Mount", "mount"), ("Avail", "avail"), ("Cost", "cost")],
         "mod" => &[("Slots", "slots"), ("Avail", "avail"), ("Cost", "cost")],

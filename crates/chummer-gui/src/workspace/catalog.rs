@@ -928,6 +928,8 @@ impl CharacterView {
                             // Short for the column; the card says "By vehicle".
                             Err(()) => lang.tr("Varies"),
                         },
+                        // What it holds ("4") and takes ("[2]"), at the rating.
+                        "capacity" | "armorcapacity" => capacity_text(&r.get(f), rating),
                         _ => r.get(f),
                     })
                     .collect();
@@ -2284,6 +2286,21 @@ impl Stat {
     }
 }
 
+/// A capacity at `rating` as the tables write it: what it holds ("4"),
+/// what it takes of its parent's ("[2]"), or both ("4/[1]").
+pub(crate) fn capacity_text(raw: &str, rating: i32) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let f = chummer_core::improvement::fmt_num;
+    match edit::parse_capacity(raw, rating) {
+        (h, t) if h > 0.0 && t > 0.0 => format!("{}/[{}]", f(h), f(t)),
+        (h, _) if h > 0.0 => f(h),
+        (_, t) if t > 0.0 => format!("[{}]", f(t)),
+        _ => String::new(),
+    }
+}
+
 /// A rated data value ("Rating * 2", "FixedValues(5,14,20)") at
 /// `rating`; `Err(())` when it depends on something the record does not
 /// say (a vehicle's Speed).
@@ -2406,8 +2423,14 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
 
 /// The values that matter most for a kind ([`kind_stats`]), as tiles.
 fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, rating: i32, lang: &Language) {
-    let ws = theme::ws(ui);
     let tiles: Vec<(String, String)> = kind_stats(tag, r, rating, lang).into_iter().map(|s| (s.label, s.text)).collect();
+    stat_tiles(ui, &tiles);
+}
+
+/// Values as tiles of (label, value): the catalog card's, and an owned
+/// item's in its details (what its table cannot show).
+pub(super) fn stat_tiles(ui: &mut egui::Ui, tiles: &[(String, String)]) {
+    let ws = theme::ws(ui);
     if tiles.is_empty() {
         return;
     }
@@ -2421,7 +2444,7 @@ fn key_tiles(ui: &mut egui::Ui, tag: &str, r: Record<'_>, rating: i32, lang: &La
     let value_font = egui::FontId::monospace(14.0);
     let mut rows: Vec<Vec<(String, std::sync::Arc<egui::Galley>, usize)>> = vec![Vec::new()];
     let mut used = 0;
-    for (label, v) in &tiles {
+    for (label, v) in tiles {
         let v = if v.is_empty() { "—".to_owned() } else { v.clone() };
         let need = ui.painter().layout_no_wrap(v.clone(), value_font.clone(), ws.text).size().x + 16.0;
         let span = (1..=per).find(|k| *k as f32 * w + (*k - 1) as f32 * gap >= need).unwrap_or(per);
