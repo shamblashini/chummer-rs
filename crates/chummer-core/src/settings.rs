@@ -149,6 +149,10 @@ pub fn without_dropped(mut raw: Element) -> Element {
 pub struct SettingsLibrary {
     pub presets: Vec<CharacterSettings>,
     pub campaign: Vec<CharacterSettings>,
+    /// The presets made for characters whose preset is not installed
+    /// ([`Self::stand_in`]), kept for the program's run: (what they were
+    /// made from, the preset).
+    stand_ins: Arc<std::sync::Mutex<Vec<(String, &'static CharacterSettings)>>>,
 }
 
 impl SettingsLibrary {
@@ -174,7 +178,7 @@ impl SettingsLibrary {
                 }
             }
         }
-        Ok(Self { presets, campaign: Vec::new() })
+        Ok(Self { presets, campaign: Vec::new(), stand_ins: Default::default() })
     }
 
     /// Resolve a character's `<settings>` value: a user file name, a preset
@@ -206,9 +210,69 @@ impl SettingsLibrary {
         }
     }
 
-    /// [`Self::resolve`] for a character's preset, in its campaign.
+    /// [`Self::resolve`] for a character's preset, in its campaign. A
+    /// preset that is not installed (Chummer's old `default.xml`, someone
+    /// else's file) is stood in for by the built-in closest to how the
+    /// character was made, with the books its file lists
+    /// ([`Self::stand_in`]).
     pub fn resolve_for(&self, ch: &crate::character::Character) -> Option<&CharacterSettings> {
-        self.find_for(ch).or_else(|| self.fallback())
+        self.find_for(ch).or_else(|| self.stand_in(ch)).or_else(|| self.fallback())
+    }
+
+    /// For a character whose preset is missing: the built-in that best
+    /// matches its file (`Character.Load`'s match score, simplified: the
+    /// build method, then the gameplay option's name, starting karma and
+    /// karma for nuyen), with the books the file says were enabled
+    /// (`<sources>`). Made once per such combination.
+    pub fn stand_in(&self, ch: &crate::character::Character) -> Option<&CharacterSettings> {
+        let bm = ch.field("buildmethod");
+        let gameplay = ch.field("gameplayoption");
+        let karma = ch.doc.get_i32("maxkarma");
+        let nuyen = ch.doc.get_i32("maxnuyen");
+        let score = |p: &CharacterSettings| -> i32 {
+            let mut s = 0;
+            if !bm.is_empty() && p.build_method().eq_ignore_ascii_case(&bm) {
+                s += 100;
+            }
+            if !gameplay.is_empty() && p.name().eq_ignore_ascii_case(&gameplay) {
+                s += 10;
+            }
+            if karma.is_some_and(|k| k == p.int("buildpoints", 25)) {
+                s += 5;
+            }
+            if nuyen.is_some_and(|n| n == p.int("nuyenmaxbp", 10)) {
+                s += 5;
+            }
+            // Among equals: the core rules' Standard, and nothing a
+            // file did not ask for (custom data).
+            let custom = p.raw.child("customdatadirectorynames").is_some_and(|c| c.elements().next().is_some());
+            s * 4 + 2 * i32::from(!custom) + i32::from(p.id() == STANDARD_ID)
+        };
+        // The first of the best (the data's order: the plain presets
+        // before their variants).
+        let builtins: Vec<&CharacterSettings> = self.presets.iter().filter(|p| p.is_builtin()).collect();
+        let best = builtins.iter().map(|p| score(p)).max()?;
+        let base = *builtins.iter().find(|p| score(p) == best)?;
+        let mut books: Vec<String> = ch.doc.child("sources").map(|s| s.children_named("source").map(Element::text).filter(|b| !b.trim().is_empty()).collect()).unwrap_or_default();
+        books.sort();
+        books.dedup();
+        let id = format!("{}|{}", base.id(), books.join(","));
+        let mut made = self.stand_ins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, p)) = made.iter().find(|(k, _)| *k == id) {
+            return Some(p);
+        }
+        let mut raw = base.raw.clone();
+        if !books.is_empty() {
+            let list = raw.child_or_insert("books");
+            list.children.clear();
+            for b in &books {
+                list.push(Element::with_text("book", b.clone()));
+            }
+        }
+        // Kept for the run: a few per character file at most.
+        let p: &'static CharacterSettings = Box::leak(Box::new(CharacterSettings { raw, file: None, campaign: None }));
+        made.push((id, p));
+        Some(p)
     }
 
     /// [`Self::find`] for a character's preset, in its campaign.
@@ -243,7 +307,7 @@ impl SettingsLibrary {
     /// [`Self::missing_preset`] for a character of campaign `scope`.
     pub fn missing_in(&self, key: &str, scope: Option<&str>) -> Option<String> {
         let key = key.trim();
-        if key.is_empty() || self.find_in(key, scope).is_some() {
+        if key.is_empty() || is_chummer_default(key) || self.find_in(key, scope).is_some() {
             return None;
         }
         Some(Path::new(key).file_stem().map_or_else(|| key.to_owned(), |s| s.to_string_lossy().into_owned()))
@@ -276,6 +340,15 @@ fn find_among<'a>(presets: &'a [CharacterSettings], key: &str, keep: impl Fn(&Ch
         .find(|p| (p.file.is_some() || p.campaign.is_some()) && p.key() == key)
         .or_else(|| it.clone().find(|p| key != EMPTY_GUID && p.id().eq_ignore_ascii_case(key)))
         .or_else(|| it.find(|p| p.name() == key))
+}
+
+/// Keys Chummer5a characters store for "Chummer's default settings":
+/// `default.xml`, the default settings file before Chummer 5.214's presets
+/// (later versions store the built-in preset's GUID, `.xml` for a user
+/// file). Not a missing preset: [`SettingsLibrary::stand_in`] says what it
+/// meant from the character's own file.
+pub fn is_chummer_default(key: &str) -> bool {
+    matches!(key.trim().to_ascii_lowercase().as_str(), "default.xml" | "default")
 }
 
 /// GUID of the built-in "Standard" preset.

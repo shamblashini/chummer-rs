@@ -140,6 +140,12 @@ impl SettingsEditor {
         reload
     }
 
+    /// Save the draft now (quitting with it unsaved). Returns true when
+    /// presets were written and must be reloaded.
+    pub fn save_now(&mut self, engine: &Engine) -> bool {
+        self.save(engine)
+    }
+
     /// Show the options matching the Settings page's search.
     pub fn find_option(&mut self, query: &str) {
         let q = query.trim().to_lowercase();

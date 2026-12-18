@@ -714,7 +714,7 @@ impl App {
                         }
                     }
                     ui.add_space(4.0);
-                    if search_field(ui, &self.lang.tr("Search or run a command")).clicked() {
+                    if search_field(ui, &self.lang.tr("Search or run a command"), &self.lang.tr("Search")).clicked() {
                         self.ws.palette.show();
                     }
                 });
@@ -2061,9 +2061,12 @@ fn doc_tab(ui: &mut egui::Ui, t: &DocTab, selected: bool, close_tip: &str) -> (e
 }
 
 /// The search field of the top bar (a button that opens the palette).
-fn search_field(ui: &mut egui::Ui, hint: &str) -> egui::Response {
+fn search_field(ui: &mut egui::Ui, hint: &str, short: &str) -> egui::Response {
     let ws = theme::ws(ui);
     let width = 340.0_f32.min((ui.available_width() - 160.0).max(160.0));
+    // Too narrow for the whole hint: the short one, never a cut one.
+    let full = ui.painter().layout_no_wrap(hint.to_owned(), FontId::proportional(12.5), ws.muted).size().x;
+    let hint = if full + 30.0 + 60.0 > width { short } else { hint };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
     let painter = ui.painter();
     painter.rect(rect, CornerRadius::same(5), ws.well, Stroke::new(1.0_f32, if resp.hovered() { ws.primary } else { ws.control }), egui::StrokeKind::Inside);

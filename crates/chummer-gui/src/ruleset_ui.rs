@@ -126,7 +126,9 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
     let lib = engine.settings();
     let mut picked = None;
     if let Some(missing) = lib.missing_for(ch) {
-        let fallback = lib.fallback().map(CharacterSettings::name).unwrap_or_default();
+        // The stand-in: the built-in closest to how the character was made,
+        // with the books its file lists.
+        let fallback = lib.resolve_for(ch).map(CharacterSettings::name).unwrap_or_default();
         // One line: what is wrong and what is used instead, the fixes on
         // the right; the longer explanation is the tooltip.
         let details = format!(
@@ -155,7 +157,7 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         // Right to left: the picker rightmost, Import before it.
-                        picked = picker(ui, ch, engine, lang, None);
+                        picked = picker(ui, ch, engine, lang, None, None);
                         import(ui);
                     });
                 });
@@ -164,7 +166,7 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     import(ui);
-                    picked = picker(ui, ch, engine, lang, None);
+                    picked = picker(ui, ch, engine, lang, None, None);
                 });
             }
         });
@@ -174,7 +176,10 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(icons::icon(icons::SLIDERS_HORIZONTAL, 14.0, ws.muted));
             ui.label(RichText::new(lang.tr("Settings file")).size(12.0).color(ws.muted));
-            picked = picker(ui, ch, engine, lang, lib.find_for(ch));
+            // Chummer's old default: the built-in it meant, with the
+            // character's books (nothing is missing).
+            let meant = lib.find_for(ch).is_none().then(|| lib.resolve_for(ch).map(|p| lang.tr_fmt("{0}, with the file's books", &[&p.name()]))).flatten();
+            picked = picker(ui, ch, engine, lang, lib.find_for(ch), meant);
         });
         ui.add_space(6.0);
     }
@@ -206,7 +211,7 @@ fn required_rules(ctx: &egui::Context, scope: &str) -> Option<String> {
 /// app must know the preset too). In creation mode the presets with
 /// another build method are disabled, since switching build methods is not
 /// ported (see `settings::switch_character`).
-fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, current: Option<&CharacterSettings>) -> Option<String> {
+fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, current: Option<&CharacterSettings>, shown: Option<String>) -> Option<String> {
     let mut picked = None;
     let bm = match ch.field("buildmethod") {
         b if b.is_empty() => "Priority".to_owned(),
@@ -226,7 +231,7 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
     let required = ch.settings_scope.as_deref().and_then(|s| required_rules(ui.ctx(), s));
     // Its value is the settings file in use (the caption beside it, or
     // the missing-file banner, says what it is).
-    let shown = current.map_or_else(|| lang.tr("Choose a settings file…"), |c| preset_label(c, lang));
+    let shown = shown.unwrap_or_else(|| current.map_or_else(|| lang.tr("Choose a settings file…"), |c| preset_label(c, lang)));
     crate::combo::Combo::from_id_salt("change_settings_file").selected_text(shown).width(220.0).show_ui(ui, |ui| {
         if required.is_some() {
             ui.label(egui::RichText::new(lang.tr("The campaign's GM requires its rules for every character.")).small().weak());

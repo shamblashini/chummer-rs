@@ -691,7 +691,7 @@ impl App {
         let Some(p) = &self.pending else { return };
         let (idx, what) = match p {
             Pending::CloseTab(i) => (Some(*i), self.views.get(*i).map(|v| v.ch().display_name()).unwrap_or_default()),
-            Pending::Quit => (None, "your characters".to_owned()),
+            Pending::Quit => (None, if self.settings_editor.dirty { "your characters and house rules".to_owned() } else { "your characters".to_owned() }),
             Pending::CloseCampaign => (None, self.gm.as_ref().map(|g| g.campaign.name.clone()).unwrap_or_default()),
         };
         let campaign = matches!(p, Pending::CloseCampaign);
@@ -735,6 +735,18 @@ impl App {
                 self.pending = None;
             }
             (Some(0), None) => {
+                // House rules first (a file, written now); a refused save
+                // (a name taken, a campaign's rules) keeps the window open.
+                if self.settings_editor.dirty {
+                    if self.settings_editor.save_now(&self.engine) {
+                        self.reload_settings();
+                    }
+                    if self.settings_editor.dirty {
+                        self.pending = None;
+                        self.open_settings(settings_page::Part::HouseRules);
+                        return;
+                    }
+                }
                 // The window closes once the saves are written.
                 self.save_all_and_quit();
                 self.pending = None;
@@ -804,7 +816,7 @@ impl App {
         }
         ruleset_ui::set_required_rules(ctx, required);
         let gm_dirty = self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views));
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (gm_dirty || self.views.iter().any(|v| v.ch().dirty)) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (gm_dirty || self.settings_editor.dirty || self.views.iter().any(|v| v.ch().dirty)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Quit);
         }

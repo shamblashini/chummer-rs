@@ -158,17 +158,22 @@ fn missing_preset_is_detected() {
     assert_eq!(lib.missing_preset("Street Level"), None);
     // No <settings> at all means Chummer's default, not a missing preset.
     assert_eq!(lib.missing_preset(""), None);
-    // Old characters name `default.xml`, which current Chummer does not ship.
-    assert_eq!(lib.missing_preset("default.xml").as_deref(), Some("default"));
+    // Old characters name `default.xml`, Chummer's default settings before
+    // its presets: not missing (it meant the built-in default).
+    assert_eq!(lib.missing_preset("default.xml"), None);
     assert_eq!(lib.missing_preset("Some GM's rules.xml").as_deref(), Some("Some GM's rules"));
     assert!(lib.find("default.xml").is_none());
-    // Budgets then use Standard.
-    assert_eq!(lib.resolve("default.xml").unwrap().id(), STANDARD_ID);
 
+    // A character of such a file: the built-in closest to how it was made
+    // (Sum-to-Ten here), with the books its file lists.
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let f = std::fs::read_dir(fixtures).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "chum5")).unwrap();
-    let ch = Character::load(&f).unwrap();
-    assert_eq!(lib.missing_preset(&ch.field("settings")).as_deref(), Some("default"));
+    let ch = Character::load(&fixtures.join("Serpent.chum5")).unwrap();
+    assert_eq!(ch.field("settings"), "default.xml");
+    assert_eq!(lib.missing_preset(&ch.field("settings")), None);
+    let p = lib.resolve_for(&ch).unwrap();
+    assert_eq!(p.name(), "Sum-to-Ten");
+    assert!(p.books().iter().any(|b| b == "R5"), "{:?}", p.books());
+    assert!(std::ptr::eq(p, lib.resolve_for(&ch).unwrap()), "made once");
 }
 
 #[test]
