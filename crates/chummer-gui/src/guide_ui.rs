@@ -320,36 +320,54 @@ impl CharacterView {
         }
     }
 
-    /// The hint line at the top of a page: the section's tab, the Street
-    /// Gear sub-tab and whether it is the review page.
+    /// A page shown: the guide follows it (its step becomes the page's).
+    /// The review page shows its hint line and everything left; other
+    /// pages' hints are the budget strip's ([`Self::hint_chip`]), so
+    /// nothing above a page comes and goes (R16).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn page_hint(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, tab: Tab, gear: Option<usize>, review: bool) {
         if self.budget.is_none() {
             return;
         }
-        // The line keeps its room when there is nothing to say (an issue
-        // fixed, the line dismissed), so the page below does not jump
-        // (R16). Its height: the tallest seen, a line's at first.
-        let top = ui.cursor().top();
-        let room_id = egui::Id::new("guide_hint_room");
-        self.page_hint_line(ui, lang, pdfs, status, tab, gear, review);
-        if !review {
-            let used = ui.cursor().top() - top;
-            let room: f32 = ui.ctx().data(|d| d.get_temp(room_id)).unwrap_or(0.0_f32).max(if used > 0.5 { used } else { 0.0 });
-            let room = if room > 0.5 { room } else { 30.0 + ui.spacing().item_spacing.y };
-            ui.ctx().data_mut(|d| d.insert_temp(room_id, room));
-            if used < room {
-                ui.add_space(room - used);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn page_hint_line(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, tab: Tab, gear: Option<usize>, review: bool) {
         if self.guide_shown() {
             self.refresh_steps();
             self.guide_sync(tab, review);
         }
+        if !review {
+            return;
+        }
+        let Some((step, todo)) = self.hint_state(tab, gear, true) else { return };
+        let mut c = Clicked::default();
+        self.hint_line(ui, lang, pdfs, status, step, &todo, &mut c);
+        if step.is_some_and(|h| h.status.step == Step::Review) && !todo.is_empty() {
+            // Everything Finish creation would list, grouped by tab.
+            let ink = Ink::of(ui);
+            egui::Frame::new()
+                .fill(ink.fill)
+                .stroke(egui::Stroke::new(1.0_f32, ink.stroke))
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    egui::ScrollArea::vertical().id_salt("guide_review").max_height(f32::INFINITY).show(ui, |ui| self.issue_list(ui, lang));
+                });
+            ui.add_space(4.0);
+        }
+        self.hint_clicked(c, tab, &todo);
+    }
+
+    /// The page shown, for the budget strip's hint: (tab, Street Gear
+    /// sub-tab), `None` on the review page (it has its own).
+    fn hint_page(&self) -> Option<(Tab, Option<usize>)> {
+        (!self.reviewing()).then(|| (self.tab, (self.tab == Tab::StreetGear).then_some(self.gear_tab)))
+    }
+
+    /// What the hint says on a page: the guide's step (when the page is
+    /// its step's) and what is left in it, or the page's own issues;
+    /// `None` when there is nothing to say.
+    fn hint_state(&self, tab: Tab, gear: Option<usize>, review: bool) -> Option<(Option<HintStep>, Vec<Issue>)> {
+        self.budget.as_ref()?;
         // Street Gear sub-tabs show their own part of the gear step.
         let on_sub = |i: &&Issue| gear.is_none_or(|g| gear_sub_tab(i.area).is_none_or(|s| s == g));
         let step = self.guide_statuses().and_then(|st| {
@@ -358,38 +376,20 @@ impl CharacterView {
             let here = review || (issue_tab(tab) == Some(s.step.tab()) && s.step != Step::Review);
             here.then(|| HintStep { status: s, next: guide::next(&st, g.current).map(|n| (n, st[n].step)), progress: guide::progress(&st) })
         });
-        let mut c = Clicked::default();
         match step {
-            Some(h) => {
-                let todo: Vec<Issue> = h.status.step.todo(&self.issues).into_iter().filter(on_sub).cloned().collect();
-                self.hint_line(ui, lang, pdfs, status, Some(h), &todo, &mut c);
-                if h.status.step == Step::Review && !todo.is_empty() {
-                    // Everything Finish creation would list, grouped by tab.
-                    let ink = Ink::of(ui);
-                    egui::Frame::new()
-                        .fill(ink.fill)
-                        .stroke(egui::Stroke::new(1.0_f32, ink.stroke))
-                        .corner_radius(6)
-                        .inner_margin(egui::Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                            egui::ScrollArea::vertical().id_salt("guide_review").max_height(f32::INFINITY).show(ui, |ui| self.issue_list(ui, lang));
-                        });
-                    ui.add_space(4.0);
-                }
-            }
+            Some(h) => Some((Some(h), h.status.step.todo(&self.issues).into_iter().filter(on_sub).cloned().collect())),
             None => {
                 // No step here (or no guide): the page's issues.
                 let mine: Vec<Issue> = self.issues.iter().filter(|i| i.tab().map(tab_of) == Some(tab) && i.severity != Severity::Info).filter(on_sub).cloned().collect();
-                if mine.is_empty() || self.dismissed.is(tab, &mine) {
-                    return;
-                }
-                self.hint_line(ui, lang, pdfs, status, None, &mine, &mut c);
-                if c.dismiss {
-                    self.dismissed.dismiss(tab, &mine);
-                }
+                (!mine.is_empty() && !self.dismissed.is(tab, &mine)).then_some((None, mine))
             }
+        }
+    }
+
+    /// What a click in the hint asked for.
+    fn hint_clicked(&mut self, c: Clicked, tab: Tab, todo: &[Issue]) {
+        if c.dismiss {
+            self.dismissed.dismiss(tab, todo);
         }
         if let Some(i) = c.go {
             self.go_to_step(i);
@@ -405,6 +405,49 @@ impl CharacterView {
             self.guide = None;
             self.guide_hidden = true;
         }
+    }
+
+    /// The hint chip's text and colour: the step and what is left, or
+    /// how many issues the page has.
+    fn hint_chip_text(&self, lang: &Language, ink: &Ink) -> Option<(String, egui::Color32)> {
+        let (tab, gear) = self.hint_page()?;
+        let (step, todo) = self.hint_state(tab, gear, false)?;
+        let errors = todo.iter().any(Issue::is_error);
+        let color = if errors { ink.error } else if todo.is_empty() { ink.muted } else { ink.text };
+        let text = match step {
+            Some(h) if todo.is_empty() => format!("{}  {}", lang.tr(h.status.step.title()), icons::CHECK),
+            Some(h) => format!("{} · {}", lang.tr(h.status.step.title()), lang.tr_fmt("{0} left", &[&todo.len()])),
+            None => lang.tr_fmt("{0} to fix here", &[&todo.len()]),
+        };
+        Some((text, color))
+    }
+
+    /// The room [`Self::hint_chip`] takes (0 when it shows nothing).
+    pub(crate) fn hint_chip_width(&self, ui: &egui::Ui, lang: &Language) -> f32 {
+        let ink = Ink::of(ui);
+        self.hint_chip_text(lang, &ink).map_or(0.0, |(t, _)| ui.painter().layout_no_wrap(t, widgets::bold(12.0), ink.text).size().x + 48.0)
+    }
+
+    /// The page's hint in the budget strip: a chip with the guide's step
+    /// and what is left in it (or the page's issue count); a click opens
+    /// the hint line (the first thing left, Next, the step's rule, ✕).
+    pub(crate) fn hint_chip(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) {
+        let ink = Ink::of(ui);
+        let Some((text, color)) = self.hint_chip_text(lang, &ink) else { return };
+        let Some((tab, gear)) = self.hint_page() else { return };
+        let glyph = if self.guide_shown() { icons::COMPASS } else { icons::WARNING };
+        let r = ui.add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).font(widgets::bold(12.0)).color(color)).fill(ink.fill).stroke(egui::Stroke::new(1.0_f32, ink.stroke)).corner_radius(12));
+        let r = r.on_hover_text(lang.tr("What is left on this page: click for the first, the next step and the rule"));
+        let mut c = Clicked::default();
+        let mut todo_seen = Vec::new();
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(560.0);
+            if let Some((step, todo)) = self.hint_state(tab, gear, false) {
+                self.hint_line(ui, lang, pdfs, status, step, &todo, &mut c);
+                todo_seen = todo;
+            }
+        });
+        self.hint_clicked(c, tab, &todo_seen);
     }
 
     /// The line itself: the step (ⓘ opens its rule), the first thing left

@@ -1192,85 +1192,15 @@ impl App {
         let mut side = false;
         let panel_shown = shown;
         // Budget strip.
-        let chips = crate::trace::time("budget chips", || self.views[i].ws_budgets(&self.lang));
-        // The catalog's selected record: Essence and Nuyen before → after.
-        self.views[i].ws_catalog_preview(&engine);
-        let after = self.views[i].ws_catalog_preview_after();
-        let rules = self.views[i].rules.essence_decimals;
         egui::TopBottomPanel::top("ws_budget").exact_height(44.0).frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin::symmetric(16, 0))).show(ctx, |ui| {
             let lang = &self.lang;
-            let nexts: Vec<Option<String>> = chips
-                .iter()
-                .map(|c| {
-                    after.as_ref().and_then(|(ess, nuyen, _)| {
-                        if c.label == lang.tr("Essence") && (*ess - self.views[i].sheet.essence).abs() > 1e-9 {
-                            Some(chummer_core::format::essence(*ess, rules))
-                        } else if c.label == lang.tr("Nuyen") {
-                            Some(chummer_core::format::nuyen(*nuyen))
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .collect();
-            // What fits: Karma, Nuyen and Essence stay longest, then the
-            // strip's order; the rest goes behind "+N".
-            let gap = 18.0;
-            let widths: Vec<f32> = chips.iter().zip(&nexts).map(|(c, n)| widgets::budget_chip_width(ui, &c.label, &c.value, n.as_deref())).collect();
-            let key = [lang.tr("Karma"), lang.tr("Nuyen"), lang.tr("Essence")];
-            let n = chips.len();
-            let prio: Vec<u8> = chips.iter().enumerate().map(|(k, c)| if key.contains(&c.label) { 255 } else { (n - k).min(200) as u8 }).collect();
-            let preview_w = if after.is_some() { 30.0 } else { 0.0 } + 64.0;
-            let room = (ui.available_width() - preview_w).max(0.0);
-            let shown = widgets::fit_chips(&widths, &prio, room, gap, 44.0);
-            let hidden: Vec<usize> = (0..n).filter(|k| !shown[*k]).collect();
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (k, c) in chips.iter().enumerate().filter(|(k, _)| shown[*k]) {
-                    match &nexts[k] {
-                        Some(n) => widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone),
-                        None => widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone),
-                    };
+            budget_strip(ui, &mut self.views[i], &engine, lang, &self.pdfs, &mut self.status, 64.0, true, |ui| {
+                let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, lang.tr("Pop this page out into its own window")) };
+                toggle = widgets::icon_button(ui, glyph, 24.0).on_hover_text(tip).clicked();
+                if !folded {
+                    let tip = if panel_shown { lang.tr("Hide the side panel") } else if item_page { lang.tr("Show the side panel (karma, issues, history)") } else { lang.tr("Show the side panel (karma, issues, the selected item)") };
+                    side = widgets::icon_toggle(ui, icons::SIDEBAR_SIMPLE, panel_shown, 24.0).on_hover_text(tip).clicked();
                 }
-                if !hidden.is_empty() {
-                    let worst = hidden.iter().map(|k| chips[*k].tone).fold(widgets::Tone::Normal, |a, t| match (a, t) {
-                        (widgets::Tone::Error, _) | (_, widgets::Tone::Error) => widgets::Tone::Error,
-                        (widgets::Tone::Warning, _) | (_, widgets::Tone::Warning) => widgets::Tone::Warning,
-                        _ => widgets::Tone::Normal,
-                    });
-                    let r = widgets::button(ui, None, &format!("+{}", hidden.len()), widgets::Look::Ghost, 24.0);
-                    let tip = hidden.iter().map(|k| format!("{} {}", chips[*k].label, chips[*k].value)).collect::<Vec<_>>().join("\n");
-                    let r = r.on_hover_text(tip);
-                    if worst != widgets::Tone::Normal {
-                        let c = if worst == widgets::Tone::Error { ws.error } else { ws.warning };
-                        ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-3.0, 3.0), 3.0, c);
-                    }
-                    egui::Popup::menu(&r).show(|ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        for k in &hidden {
-                            let c = &chips[*k];
-                            match &nexts[*k] {
-                                Some(n) => widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone),
-                                None => widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone),
-                            };
-                        }
-                    });
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let (glyph, tip) = if out { (icons::ARROW_SQUARE_IN, lang.tr("Dock back")) } else { (icons::ARROW_SQUARE_OUT, lang.tr("Pop this page out into its own window")) };
-                    toggle = widgets::icon_button(ui, glyph, 24.0).on_hover_text(tip).clicked();
-                    if !folded {
-                        let tip = if panel_shown { lang.tr("Hide the side panel") } else if item_page { lang.tr("Show the side panel (karma, issues, history)") } else { lang.tr("Show the side panel (karma, issues, the selected item)") };
-                        side = widgets::icon_toggle(ui, icons::SIDEBAR_SIMPLE, panel_shown, 24.0).on_hover_text(tip).clicked();
-                    }
-                    // The arrows' reason, on hover (the record is picked in
-                    // the catalog, in view).
-                    if let Some((_, _, what)) = &after {
-                        ui.add_space(8.0);
-                        ui.label(icons::icon(icons::EYE, 14.0, ws.accent)).on_hover_text(lang.tr_fmt("Nuyen and Essence after buying {0}", &[what]));
-                    }
-                });
             });
         });
         if !folded && shown {
@@ -1612,6 +1542,13 @@ impl App {
                         // A popped Street Gear sub-tab must not move the
                         // main window's page to it.
                         let gear = v.ws_gear_tab();
+                        // Its budgets too (an item page's before → after is
+                        // only there).
+                        let w = ui.available_width();
+                        ui.allocate_ui_with_layout(egui::vec2(w, 44.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_size(egui::vec2(w, 44.0));
+                            budget_strip(ui, v, &engine, lang, &self.pdfs, &mut self.status, 0.0, false, |_| {});
+                        });
                         changed |= v.ws_page(ui, s, &engine, lang, &self.pdfs, &mut self.status, &mut roll, &mut self.ws.pops);
                         v.ws_set_gear_tab(gear);
                     }
@@ -2118,4 +2055,96 @@ fn search_field(ui: &mut egui::Ui, hint: &str, short: &str) -> egui::Response {
 /// another folder matches).
 fn absolute(p: std::path::PathBuf) -> std::path::PathBuf {
     std::fs::canonicalize(&p).unwrap_or(p)
+}
+
+/// The budget strip: the character's budgets (or career resources) as
+/// chips, Nuyen and Essence before → after while a catalog record is
+/// picked (the eye names it on hover), the page's hint (`hint_chip`),
+/// and on the right whatever `right` adds (right to left). `reserve`:
+/// the room `right` takes; `hint`: with the page's hint (not atop a
+/// popped-out page, which may show another page). In the main window's
+/// top bar and atop a popped-out page.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView, engine: &std::sync::Arc<chummer_core::engine::Engine>, lang: &chummer_core::lang::Language, pdfs: &chummer_core::sources::SourcebookLibrary, status: &mut crate::pdf_ui::Status, reserve: f32, hint: bool, right: impl FnOnce(&mut egui::Ui)) {
+    let ws = theme::ws(ui);
+    let chips = crate::trace::time("budget chips", || v.ws_budgets(lang));
+    // The catalog's selected record: Essence and Nuyen before → after.
+    v.ws_catalog_preview(engine);
+    let after = v.ws_catalog_preview_after();
+    let rules = v.rules.essence_decimals;
+    let essence_now = v.sheet.essence;
+    let nexts: Vec<Option<String>> = chips
+        .iter()
+        .map(|c| {
+            after.as_ref().and_then(|(ess, nuyen, _)| {
+                if c.label == lang.tr("Essence") && (*ess - essence_now).abs() > 1e-9 {
+                    Some(chummer_core::format::essence(*ess, rules))
+                } else if c.label == lang.tr("Nuyen") {
+                    Some(chummer_core::format::nuyen(*nuyen))
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
+    // What fits: Karma, Nuyen and Essence stay longest, then the
+    // strip's order; the rest goes behind "+N".
+    let gap = 18.0;
+    let widths: Vec<f32> = chips.iter().zip(&nexts).map(|(c, n)| widgets::budget_chip_width(ui, &c.label, &c.value, n.as_deref())).collect();
+    let key = [lang.tr("Karma"), lang.tr("Nuyen"), lang.tr("Essence")];
+    let n = chips.len();
+    let prio: Vec<u8> = chips.iter().enumerate().map(|(k, c)| if key.contains(&c.label) { 255 } else { (n - k).min(200) as u8 }).collect();
+    let hint_w = if hint { v.hint_chip_width(ui, lang) } else { 0.0 };
+    let preview_w = if after.is_some() { 30.0 } else { 0.0 } + reserve + hint_w;
+    let room = (ui.available_width() - preview_w).max(0.0);
+    let shown = widgets::fit_chips(&widths, &prio, room, gap, 44.0);
+    let hidden: Vec<usize> = (0..n).filter(|k| !shown[*k]).collect();
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (k, c) in chips.iter().enumerate().filter(|(k, _)| shown[*k]) {
+            match &nexts[k] {
+                Some(n) => widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone),
+                None => widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone),
+            };
+        }
+        if !hidden.is_empty() {
+            let worst = hidden.iter().map(|k| chips[*k].tone).fold(widgets::Tone::Normal, |a, t| match (a, t) {
+                (widgets::Tone::Error, _) | (_, widgets::Tone::Error) => widgets::Tone::Error,
+                (widgets::Tone::Warning, _) | (_, widgets::Tone::Warning) => widgets::Tone::Warning,
+                _ => widgets::Tone::Normal,
+            });
+            let r = widgets::button(ui, None, &format!("+{}", hidden.len()), widgets::Look::Ghost, 24.0);
+            let tip = hidden.iter().map(|k| format!("{} {}", chips[*k].label, chips[*k].value)).collect::<Vec<_>>().join("\n");
+            let r = r.on_hover_text(tip);
+            if worst != widgets::Tone::Normal {
+                let c = if worst == widgets::Tone::Error { ws.error } else { ws.warning };
+                ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-3.0, 3.0), 3.0, c);
+            }
+            egui::Popup::menu(&r).show(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for k in &hidden {
+                    let c = &chips[*k];
+                    match &nexts[*k] {
+                        Some(n) => widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone),
+                        None => widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone),
+                    };
+                }
+            });
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            right(ui);
+            // The arrows' reason, on hover (the record is picked in the
+            // catalog, in view).
+            if let Some((_, _, what)) = &after {
+                ui.add_space(8.0);
+                ui.label(icons::icon(icons::EYE, 14.0, ws.accent)).on_hover_text(lang.tr_fmt("Nuyen and Essence after buying {0}", &[what]));
+            }
+            // The page's hint: what is left to do here (the guide's step).
+            if hint {
+                ui.add_space(4.0);
+                v.hint_chip(ui, lang, pdfs, status);
+            }
+        });
+    });
 }

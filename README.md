@@ -209,9 +209,11 @@ points left to spend · Next: Special Attributes →".
   not visited yet, or the usual issue count. The Build
   heading counts the steps done ("Build · 6/11") and ends with **Review
   & Finish**.
-- **One hint line** at the top of the page, for the step the page is
-  about: its name, the first thing left (click to go there) and "+n" for
-  the rest, and **Next** to the next unfinished step. The step follows
+- **One hint** in the budget strip, for the step the page is about: a
+  chip with its name and how much is left ("Qualities · 1 left"); a
+  click opens its line: the first thing left (click to go there), "+n"
+  for the rest, and **Next** to the next unfinished step. Nothing above
+  the page comes and goes with it. The step follows
   wherever you go (sidebar, issue links), so nothing is locked.
 - **Rules on demand**: ⓘ opens the step's rule in plain words with a 📖
   link to the rulebook page (SR5 or Run Faster); hovering the name shows
@@ -504,8 +506,8 @@ The parts of the window, for characters, campaigns and data:
   window is too narrow for all of them, karma, nuyen and essence stay
   and the others go behind a "+N" button (a dot when one of them is over
   or under budget) that lists them.
-- **Page**: the section, with one hint line above it in creation (the
-  guide's step and what is left, or the tab's issues). The build,
+- **Page**: the section (in creation the budget strip carries its hint:
+  the guide's step and what is left, or "2 to fix here"). The build,
   story and record pages are the Workspace's own: tables with steppers in
   creation (points and karma), rating pips, pools you can click to roll,
   issue marks on the rows, and in career a "+1 · cost" button on every
@@ -626,12 +628,12 @@ The parts of the window, for characters, campaigns and data:
 
   ![Cyberware with the catalog to its right, a record previewed: the budget strip's Nuyen and Essence before → after](docs/screenshots/workspace-inventory-dark.png)
   ![A narrow window: the catalog risen under the inventory, the handle between them, the budget strip's "+3"](docs/screenshots/workspace-inventory-stacked-dark.png)
-  ![Adding into the selected goggles: the Target, its capacity, what does not fit dimmed with the reason](docs/screenshots/workspace-inventory-target-dark.png)
-  ![The item table in career: the selected glasses, a hovered mod's Edit and Sell, the ⋯ on every row](docs/screenshots/workspace-inventory-table-dark.png)
-  ![A row's ⋯ menu, open on a row that is not selected](docs/screenshots/workspace-inventory-menu-dark.png)
-  ![Dragging a vision enhancement onto goggles: the targets outlined, the chip says what the drop does](docs/screenshots/workspace-inventory-drag-dark.png)
+  ![Adding into the selected glasses (the catalog to the right): the Target, what does not fit dimmed with the reason, the details docked under the table](docs/screenshots/workspace-inventory-target-dark.png)
+  ![The item table in career: the selected glasses, the catalog folded into its strip, the ⋯ on every row](docs/screenshots/workspace-inventory-table-dark.png)
+  ![A row's menu in career: Sell, Remove without refund](docs/screenshots/workspace-inventory-menu-dark.png)
+  ![Dragging a catalog record onto the glasses: the targets outlined, the chip says why the drop cannot go there](docs/screenshots/workspace-inventory-drag-dark.png)
   ![Weapons: dice pool, damage, ammunition and the equipped toggles](docs/screenshots/workspace-inventory-weapons-dark.png)
-  ![Light: full glasses as the target (2/2 capacity), what does not fit dimmed with the reason, a row's ⋯ menu](docs/screenshots/workspace-inventory-light.png)
+  ![Light: full glasses as the target (2/2 capacity), what does not fit dimmed with the reason](docs/screenshots/workspace-inventory-light.png)
 - **Catalog beside the inventory**: the catalog's strip (down the
   right of the page, or across its bottom when the page is narrow) opens
   the game data next to the inventory, and the inventory stays where it
@@ -689,14 +691,11 @@ The parts of the window, for characters, campaigns and data:
   subsystems), or on the kind last chosen for that type of item this
   session, with the categories the item takes as the category filter;
   the filters, columns and preview are the chosen kind's, and Add (or a
-  drop) is the same `AddItem` with the item as the parent. The inventory
-  says so under its head ("Buying into Ford Americar (Sedan) — pick what
-  to add on the left"); × goes back to the top level and the page's own
-  kinds (Cyberware, Vehicles…), and the inventory line then offers
-  "Add into …" again. With the catalog closed, the line says what the
-  selected item takes ("Commlink takes Gear") with an "Add into" button
-  that opens the catalog adding into it; the inspector's "Add …"
-  buttons do the same. A row that takes nothing keeps the catalog at
+  drop) is the same `AddItem` with the item as the parent. × in the
+  catalog's bar goes back to the top level and the page's own kinds
+  (Cyberware, Vehicles…). With the catalog closed, the details' head
+  offers what the selected item takes ("+ Gear (plugin)…"), each
+  opening the catalog adding into it. A row that takes nothing keeps the catalog at
   the top level, on the page's kinds. A selected record that does not go
   into the target is refused with the reason in the bar (Add does not
   fall back to the top level). What does not go into the target is

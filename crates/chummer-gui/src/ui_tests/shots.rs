@@ -661,3 +661,87 @@ fn shots_item_pages() {
         }
     }
 }
+
+/// The page's hint in the budget strip: guided (the step's chip, its
+/// popup) and not (the page's issue count).
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_hint_chip() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1400.0, 800.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Skills));
+        h.frames(4);
+        h.shot(&format!("{tag}-hint-chip"));
+        let chip = h.find_where(|t| t.contains("to fix here")).expect("the chip");
+        h.click_at(chip.center());
+        h.frames(4);
+        h.shot(&format!("{tag}-hint-chip-open"));
+        egui::Popup::close_all(&h.ctx);
+        h.app.views[i].set_guided(true);
+        h.frames(4);
+        h.shot(&format!("{tag}-hint-chip-guided"));
+    }
+}
+
+/// The README's inventory pictures: the catalog adding into the selected
+/// glasses (both themes), a drag onto them, the table in career with a
+/// row's ⋯ menu, and Weapons.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_readme_inventory() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1300.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Gear(0));
+        h.frames(3);
+        super::click_catalog_strip(&mut h);
+        h.frames(30);
+        h.click_at(super::inventory_row(&h, "Glasses").center());
+        h.frames(6);
+        h.shot(&format!("{tag}-readme-inventory-target"));
+        if tag == "dark" {
+            // Dragging a record onto the glasses: stopped over them.
+            let from = h.texts.iter().filter(|(_, r)| r.left() > 900.0 && r.top() > 300.0).map(|(_, r)| *r).next().expect("a catalog row");
+            let to = super::inventory_row(&h, "Glasses").center();
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            h.frame(vec![egui::Event::PointerMoved(from.center())]);
+            h.frame(vec![button(from.center(), true)]);
+            for k in 1..=8 {
+                let t = k as f32 / 8.0;
+                h.frame(vec![egui::Event::PointerMoved(from.center() + (to - from.center()) * t)]);
+            }
+            h.frames(2);
+            h.shot("dark-readme-inventory-drag");
+            h.frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            h.frame(vec![button(to, false)]);
+            h.frames(2);
+        }
+    }
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1300.0);
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.app.views[i].ws_go(Section::Gear(0));
+    h.frames(3);
+    h.click_at(super::inventory_row(&h, "Glasses").center());
+    h.frames(4);
+    h.shot("dark-readme-inventory-table");
+    let row = super::inventory_row(&h, "Glasses");
+    h.frame(vec![egui::Event::PointerMoved(row.center())]);
+    h.frame(vec![egui::Event::PointerButton { pos: row.center(), button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }]);
+    h.frame(vec![egui::Event::PointerButton { pos: row.center(), button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }]);
+    h.frames(3);
+    h.shot("dark-readme-inventory-menu");
+    egui::Popup::close_all(&h.ctx);
+    h.app.views[i].ws_go(Section::Gear(2));
+    h.frames(4);
+    h.shot("dark-readme-inventory-weapons");
+}
