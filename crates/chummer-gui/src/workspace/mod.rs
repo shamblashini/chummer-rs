@@ -48,6 +48,7 @@ mod player_boards;
 pub mod icons;
 pub mod palette;
 pub mod pool_diff;
+pub mod radar;
 pub mod popout;
 mod shell;
 pub mod table;

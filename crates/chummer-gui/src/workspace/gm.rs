@@ -1384,6 +1384,8 @@ impl GmScreen {
         let physical = Track { label: plabel, color: ws.physical, boxes: sheet.physical_cm, filled: chummer_core::play::ai::physical_filled(doc), threshold: sheet.cm_threshold };
         let stun = Track { label: slabel, color: ws.stun, boxes: sheet.stun_cm, filled: chummer_core::play::ai::stun_filled(doc), threshold: if doc.is_ai() { 0 } else { sheet.cm_threshold } };
         let created = doc.created;
+        // A portrait of the build (natural filled, augmented outlined).
+        let radar_axes = crate::workspace::radar::axes(doc, &sheet, None);
         let edge_total = sheet.attr("EDG").max(0);
         let edge_used = doc.doc.get_i32("edgeused").unwrap_or(0).clamp(0, edge_total);
         let device = matrix::shown_device(doc).cloned();
@@ -1492,6 +1494,11 @@ impl GmScreen {
                         todo.push(CardDo::Damage(a));
                     }
                 });
+                if ui.available_width() >= 100.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        let _ = crate::workspace::radar::show(ui, ("gm", id), &radar_axes, 96.0, false);
+                    });
+                }
             });
             // Matrix and vehicles (as on the Classic card).
             if device.is_some() || !vehicles.is_empty() {

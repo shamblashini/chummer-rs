@@ -854,3 +854,74 @@ fn shots_catalog_martial_arts() {
 fn shots_catalog_critter_powers() {
     catalog_page_shots("critterpowers", "Mittens Chargen.chum5", Tab::Critter, "critterpower", &["Natural Weapon", "Fear"]);
 }
+
+/// The attribute radar: a troll and an elf, creation and career, both
+/// themes, 1000 and 1500 wide; mid-drag; a purchase previewed.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_radar() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for (file, who) in [("Gentle Earthquake.chum5", "troll"), ("Munin.chum5", "elf"), ("Munin_Career.chum5", "elf-career")] {
+            for w in [1000.0, 1500.0] {
+                let mut h = Harness::new(theme);
+                h.size = Vec2::new(w, 1000.0);
+                let i = h.open(&fixture(file));
+                h.app.active = i;
+                h.app.home = None;
+                h.app.views[i].ws_go(Section::Page(Tab::Common));
+                h.frames(30);
+                h.shot(&format!("{tag}-radar-{who}-{w}"));
+            }
+        }
+        // Mid-drag: Munin's Agility pulled out a point, still held.
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1500.0, 1000.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Common));
+        h.frames(30);
+        let (from, to) = super::radar_drag_points(&h, i, "AGI", 2);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.frame(vec![egui::Event::PointerMoved(from)]);
+        h.frame(vec![button(from, true)]);
+        for k in 1..=6 {
+            h.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0))]);
+        }
+        h.frames(4);
+        h.shot(&format!("{tag}-radar-drag"));
+        h.frame(vec![button(to, false)]);
+        // A purchase previewed: a quality that raises an attribute (tall
+        // enough for the radar above the table beside the catalog).
+        h.size = Vec2::new(1500.0, 1700.0);
+        h.app.views[i].ws_open_catalog((Tab::Common, 0), "quality");
+        h.frames(30);
+        super::catalog_search(&mut h, i, "Infected: Ghoul (Elf)");
+        h.frames(10);
+        h.shot(&format!("{tag}-radar-preview"));
+    }
+}
+
+/// The radar as a portrait: on Home's Continue cards and on the GM
+/// screen's member card, both themes.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_radar_portraits() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1500.0, 900.0);
+        h.app.recent = ["Munin.chum5", "Gentle Earthquake.chum5", "Miko.chum5"].iter().map(|f| fixture(f)).collect();
+        h.app.home = Some(Home::Roster);
+        for _ in 0..60 {
+            h.frames(2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.shot(&format!("{tag}-radar-home"));
+        let (mut h, members) = gm_with_campaign(theme);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.home = Some(Home::Campaign);
+        h.app.gm.as_mut().unwrap().select_member(members[0].0);
+        h.frames(6);
+        h.shot(&format!("{tag}-radar-gm-card"));
+    }
+}

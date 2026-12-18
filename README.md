@@ -506,6 +506,24 @@ The parts of the window, for characters, campaigns and data:
   window is too narrow for all of them, karma, nuyen and essence stay
   and the others go behind a "+N" button (a dot when one of them is over
   or under budget) that lists them.
+- **Attribute radar**: beside the attribute table (above it on a
+  narrow page), a spider chart of BOD, AGI, REA, STR, WIL, LOG, INT, CHA
+  and Magic, Resonance or Depth. Each axis is scaled to the metatype's
+  own maximum, so the outer ring is a regular polygon and the gap to it
+  is room left on every axis alike (a troll's 10 Strength and an elf's 6
+  the same distance out). The natural values are filled, the augmented
+  ones an outline that ware and powers push out past the ring, and while
+  a catalog record is picked what they were before, dashed. In creation
+  a vertex drags: it snaps to whole values with a little pulse, spends
+  attribute points while there are any (special points for Magic and
+  the like) else karma, gives back karma first, and one undo takes back
+  the drag; hovering it says the values, the maximum and the next
+  point's cost. Edge is left out (luck, not a capability). Home's
+  Continue cards and the GM screen's member cards show it small, as a
+  portrait of the build.
+
+  ![The radar beside a troll's attribute table: augmented Agility and Strength past the ring](docs/screenshots/workspace-radar-troll-dark.png)
+  ![Dragging Agility out two points (light)](docs/screenshots/workspace-radar-drag-light.png)
 - **Page**: the section (in creation the budget strip carries its hint:
   the guide's step and what is left, or "2 to fix here"). The build,
   story and record pages are the Workspace's own: tables with steppers in

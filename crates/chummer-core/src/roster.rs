@@ -19,6 +19,9 @@ pub struct Entry {
     pub build_method: String,
     pub player: String,
     pub concept: String,
+    /// The attributes as saved: (name, total, metatype maximum), for a
+    /// portrait of the build.
+    pub attributes: Vec<(String, i32, i32)>,
     /// Load error, when the file could not be read.
     pub error: Option<String>,
 }
@@ -57,6 +60,15 @@ pub fn summarize(path: &Path) -> Entry {
             e.build_method = doc.get("buildmethod");
             e.player = doc.get("playername");
             e.concept = doc.get("concept");
+            e.attributes = doc
+                .child("attributes")
+                .map(|a| {
+                    a.children_named("attribute")
+                        .filter(|x| x.get("metatypecategory") != "Shapeshifter")
+                        .filter_map(|x| Some((x.get("name"), x.get_i32("totalvalue")?, x.get_i32("metatypemax")?)))
+                        .collect()
+                })
+                .unwrap_or_default();
         }
         Ok(doc) => e.error = Some(format!("not a character (<{}>)", doc.name)),
         Err(err) => e.error = Some(err.to_string()),

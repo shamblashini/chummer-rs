@@ -150,7 +150,35 @@ impl CharacterView {
             });
         }
         changed |= self.ws_priorities(ui, engine, lang, status);
-        changed |= self.ws_attribute_table(ui, engine, lang);
+        // The attribute table with the radar: beside it when there is room,
+        // else above it; a fixed size either way (nothing moves, R34).
+        // (What is in view: the page's scroll area may be wider.)
+        let room = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left());
+        // The table needs about 700 (its columns' least).
+        let wide = room - 700.0 >= 220.0;
+        if wide {
+            // The radar in a square of its own at the right; the table in
+            // the rest (it may not push the radar out of view).
+            let size = (room - 700.0).clamp(220.0, 290.0);
+            let top = ui.cursor().min;
+            let square = egui::Rect::from_min_size(egui::pos2(top.x + room - size - 12.0, top.y + 26.0), egui::vec2(size, size));
+            let w = room - size - 28.0;
+            let table = ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_max_width(w);
+                self.ws_attribute_table(ui, engine, lang)
+            });
+            changed |= table.inner;
+            let mut ru = ui.new_child(egui::UiBuilder::new().max_rect(square).layout(egui::Layout::top_down(egui::Align::Min)));
+            changed |= self.ws_attribute_radar(&mut ru, engine, lang, size);
+            // Below whichever ends lower.
+            let below = square.bottom() - ui.cursor().top();
+            if below > 0.0 {
+                ui.add_space(below);
+            }
+        } else {
+            ui.vertical_centered(|ui| changed |= self.ws_attribute_radar(ui, engine, lang, 260.0));
+            changed |= self.ws_attribute_table(ui, engine, lang);
+        }
         ui.add_space(4.0);
         self.ws_derived(ui, lang);
         ui.add_space(4.0);
@@ -667,4 +695,81 @@ impl CharacterView {
 /// when there is one. The page to open in the PDF, when asked.
 pub(crate) fn source_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, r: &SourceRef, find: &crate::knowledge_ui::Find) -> Option<SourceRef> {
     crate::knowledge_ui::book_button(ui, pdfs, lang, r, find, 22.0)
+}
+
+impl CharacterView {
+    /// The attribute radar (`radar`): natural values filled, augmented as
+    /// an outline, the maximum as the ring, and while a catalog record is
+    /// picked what they were before. In creation a vertex drags: raising
+    /// spends attribute points while there are any (special points for
+    /// Magic and the like) else karma, lowering gives back karma first;
+    /// one of the two for the whole drag, so a drag is one undo step (the
+    /// session merges a burst of the same command).
+    pub(crate) fn ws_attribute_radar(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, size: f32) -> bool {
+        let preview = self.ws_catalog_preview_sheet().cloned();
+        let mut axes = match &preview {
+            Some(after) => crate::workspace::radar::axes(&self.doc, after, Some(&self.sheet)),
+            None => crate::workspace::radar::axes(&self.doc, &self.sheet, None),
+        };
+        let creating = !self.doc.created;
+        let priority = chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod"));
+        let costs = (!creating).then(|| self.career_costs(engine));
+        for a in axes.iter_mut() {
+            a.long = attr_long(lang, &a.name);
+            let Some(v) = self.sheet.attr_values(&a.name) else { continue };
+            if creating {
+                if preview.is_none() {
+                    a.drag = Some((v.value - v.base - v.karma, v.total_max));
+                }
+                let points = self.ws_points_left(&a.name);
+                a.next = if v.value >= v.total_max {
+                    lang.tr("at maximum")
+                } else if priority && points > 0 {
+                    lang.tr("1 attribute point")
+                } else {
+                    calc::attribute_upgrade_cost(v, &self.rules).map_or_else(String::new, k)
+                };
+            } else if let Some(c) = costs.as_ref().and_then(|c| c.attribute(&self.doc, &a.name)) {
+                a.next = k(c);
+            }
+        }
+        let event = crate::workspace::radar::show(ui, ("attributes", self.ws_id), &axes, size, true);
+        let channel_id = egui::Id::new(("ws_radar_channel", self.ws_id));
+        match event {
+            Some(crate::workspace::radar::Event::Drag { axis, value }) => {
+                let name = axes[axis].name.clone();
+                let Some(v) = self.sheet.attr_values(&name).cloned() else { return false };
+                let Some((base, karma)) = self.doc.attribute(&name).map(|a| (a.base, a.karma)) else { return false };
+                let delta = value - v.value;
+                // The channel, chosen at the first step of the drag.
+                let base_channel: bool = ui.ctx().data(|d| d.get_temp(channel_id)).unwrap_or_else(|| {
+                    let b = if delta > 0 { priority && self.ws_points_left(&name) > 0 } else { karma == 0 && base > 0 };
+                    ui.ctx().data_mut(|d| d.insert_temp(channel_id, b));
+                    b
+                });
+                let cmd = if base_channel {
+                    let room = if delta > 0 { self.ws_points_left(&name).max(0) } else { i32::MAX };
+                    let to = (base + delta.min(room)).clamp(0, crate::view::attribute_base_max(&v, base, karma));
+                    (to != base).then(|| Command::SetAttributeBase { attribute: name.clone(), value: to })
+                } else {
+                    let to = (karma + delta).clamp(0, crate::view::attribute_karma_max(&v, karma));
+                    (to != karma).then(|| Command::SetAttributeKarma { attribute: name.clone(), value: to })
+                };
+                return cmd.is_some_and(|c| self.doc.set(c));
+            }
+            Some(crate::workspace::radar::Event::Release { .. }) => ui.ctx().data_mut(|d| {
+                d.remove_temp::<bool>(channel_id);
+            }),
+            None => {}
+        }
+        false
+    }
+
+    /// Creation: the attribute (or, for Edge and the special attributes,
+    /// special) points left.
+    fn ws_points_left(&self, name: &str) -> i32 {
+        let Some(b) = &self.budget else { return 0 };
+        let (total, used) = if matches!(name, "EDG" | "MAG" | "MAGAdept" | "RES" | "DEP") { b.special_points } else { b.attribute_points };
+        total - used
+    }
 }

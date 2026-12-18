@@ -831,12 +831,12 @@ fn skill_matches(filter: &str, only_rated: bool, name: &str, rating: i32) -> boo
 }
 
 /// Creation: the highest base (attribute points) an attribute can take.
-fn attribute_base_max(v: &calc::AttributeValues, base: i32, karma: i32) -> i32 {
+pub(crate) fn attribute_base_max(v: &calc::AttributeValues, base: i32, karma: i32) -> i32 {
     (v.total_max - v.total_min - v.free_base - karma).max(base)
 }
 
 /// Creation: the highest karma levels an attribute can take.
-fn attribute_karma_max(v: &calc::AttributeValues, karma: i32) -> i32 {
+pub(crate) fn attribute_karma_max(v: &calc::AttributeValues, karma: i32) -> i32 {
     (v.total_max - v.total_base).max(karma)
 }
 

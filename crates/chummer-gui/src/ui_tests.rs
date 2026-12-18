@@ -1670,6 +1670,45 @@ fn rating_zero_is_blank_everywhere() {
     assert!(h.find_where(|t| t.contains("The Add button above")).is_none(), "{:?}", h.on_screen());
 }
 
+/// The attribute radar's vertex of `attr` and a point `steps` whole
+/// values further out (from its last frame's geometry).
+fn radar_drag_points(h: &Harness, i: usize, attr: &str, steps: i32) -> (Pos2, Pos2) {
+    let (c, ring, n): (Pos2, f32, usize) = h.ctx.data(|d| d.get_temp(egui::Id::new("radar_geometry"))).expect("the radar was drawn");
+    let sheet = &h.app.views[i].sheet;
+    let axes = crate::workspace::radar::axes(h.app.views[i].ch(), sheet, None);
+    let k = axes.iter().position(|a| a.name == attr).expect("the axis");
+    let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / n as f32;
+    let dir = Vec2::new(a.cos(), a.sin());
+    let at = |v: i32| c + dir * ring * (v as f32 / axes[k].max as f32);
+    (at(axes[k].natural), at(axes[k].natural + steps))
+}
+
+/// Creation: dragging a radar vertex out raises the attribute (snapping,
+/// within its range), and one undo takes the whole drag back.
+#[test]
+fn radar_drag_raises_an_attribute() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 1000.0);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.frames(30);
+    let agi = |h: &Harness| h.app.views[i].sheet.attr_values("AGI").map(|v| v.value).unwrap();
+    let before = agi(&h);
+    let (from, to) = radar_drag_points(&h, i, "AGI", 2);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![Event::PointerMoved(from)]);
+    h.frame(vec![button(from, true)]);
+    for k in 1..=8 {
+        h.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+    }
+    h.frame(vec![button(to, false)]);
+    h.frames(3);
+    assert_eq!(agi(&h), before + 2, "{:?}", h.app.status);
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.frames(3);
+    assert_eq!(agi(&h), before, "one undo for the drag");
+}
+
 /// Item pages: opening the catalog (beside or under the inventory)
 /// moves none of the inventory's rows; a lifestyle's editor is in its
 /// details.

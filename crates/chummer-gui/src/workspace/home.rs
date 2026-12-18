@@ -653,11 +653,18 @@ impl App {
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
                             ui.painter().rect_filled(rect, CornerRadius::same(6), ws.well);
                             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials(&e.display_name()), widgets::bold(11.5), ws.accent);
-                            ui.vertical(|ui| {
+                            // A portrait of the build, at the right.
+                            let axes = super::radar::saved_axes(&e.attributes);
+                            let room = ui.available_width() - if axes.len() >= 3 { 54.0 } else { 0.0 };
+                            ui.allocate_ui_with_layout(egui::vec2(room.max(40.0), 30.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_min_width(room.max(40.0));
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add(egui::Label::new(RichText::new(e.display_name()).font(widgets::bold(13.5)).color(ws.text)).truncate());
                                 ui.add(egui::Label::new(RichText::new(about(e)).size(11.5).color(ws.muted)).truncate());
                             });
+                            if axes.len() >= 3 {
+                                super::radar::show(ui, ("home", &e.path), &axes, 44.0, false);
+                            }
                         });
                         match &e.error {
                             Some(err) => {

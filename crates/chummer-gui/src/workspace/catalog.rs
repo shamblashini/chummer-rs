@@ -1722,6 +1722,16 @@ impl CharacterView {
         self.ws_gear.catalog.as_ref().map_or((Vec::new(), None), |c| (c.tags(), c.shown()))
     }
 
+    /// The sheet after the catalog's picked record is added (on the page
+    /// shown), for the attribute radar's before → after.
+    pub(crate) fn ws_catalog_preview_sheet(&self) -> Option<&Sheet> {
+        let c = self.ws_gear.catalog.as_ref()?;
+        if self.ws_catalog_page(self.tab) != Some(c.page) {
+            return None;
+        }
+        c.preview.as_ref().and_then(|(_, p)| p.as_ref().ok()).map(|p| &p.sheet)
+    }
+
     /// The selected record's preview after the purchase, for the budget
     /// strip.
     pub(crate) fn ws_catalog_preview_after(&self) -> Option<After> {
