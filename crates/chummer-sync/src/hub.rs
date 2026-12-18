@@ -105,6 +105,9 @@ pub struct CampaignHub {
     /// none is answered before it is there.
     commit: Mutex<()>,
     dirty: AtomicBool,
+    /// A change that must be on disk before it is answered (the
+    /// campaign's rulesets): saved once the request is done.
+    save_soon: AtomicBool,
     /// Connected devices that joined: their connections' outboxes.
     sessions: Mutex<BTreeMap<EndpointId, Vec<(u64, Outbox)>>>,
     /// The engine's settings revision the authority's presets are from.
@@ -170,9 +173,12 @@ impl CampaignHub {
     fn prepare(a: &mut Authority, engine: &Engine) -> bool {
         let lib = engine.settings();
         a.set_presets(lib.clone());
-        let seeded = a.seed_rulesets(&lib);
+        let (seeded, missing) = a.seed_rulesets(&lib);
         if seeded {
             tracing::info!("{}: keeps its rulesets now ({})", a.campaign(), a.rulesets().map(|r| r.key.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        if !missing.is_empty() {
+            tracing::warn!("{}: settings presets its characters name that the server does not have (they use Standard until the GM sends them): {}", a.campaign(), missing.join(", "));
         }
         engine.set_campaign_presets(&a.presets_scope(), a.ruleset_presets());
         seeded
@@ -211,6 +217,7 @@ impl CampaignHub {
             saving: Mutex::new(()),
             commit: Mutex::new(()),
             dirty: AtomicBool::new(dirty),
+            save_soon: AtomicBool::new(false),
             sessions: Mutex::default(),
             last_change: AtomicI64::new(0),
             snapshotted: Mutex::default(),
@@ -422,6 +429,14 @@ impl CampaignHub {
         drop(a);
         self.record(applied, rolled);
         drop(commit);
+        // The campaign's rules on disk before anyone hears of them (a
+        // crash must not take players back to the old ones).
+        if self.save_soon.swap(false, Ordering::AcqRel) {
+            if let Err(e) = self.save_now() {
+                tracing::warn!("{}: could not save the campaign's rules: {e}", self.id);
+                return msg::encode(&ServerMessage::Error(format!("the server could not save the change: {e}")));
+            }
+        }
         // The caller is up to date with what its answer carries.
         if let Some(r) = &reply {
             self.authority().mark_sent(caller.device, r);
@@ -649,7 +664,8 @@ impl CampaignHub {
         if let Some(ch) = self.authority().state_at(&self.engine, id, version) {
             return Ok(ch);
         }
-        self.history.state_at(&self.engine, id, version)
+        let scope = self.authority().presets_scope();
+        self.history.state_at(&self.engine, id, version, Some(&scope))
     }
 
     fn admin(&self, caller: &Caller, req: AdminRequest) -> (Option<ServerMessage>, Vec<EndpointId>) {
@@ -782,6 +798,7 @@ impl CampaignHub {
                     drop(a);
                     if added {
                         self.install_rulesets();
+                        self.save_soon.store(true, Ordering::Release);
                     }
                     (AdminReply::Done, everyone())
                 }
@@ -790,6 +807,7 @@ impl CampaignHub {
                     drop(a);
                     if changed {
                         self.install_rulesets();
+                        self.save_soon.store(true, Ordering::Release);
                     }
                     (AdminReply::Done, everyone())
                 }
@@ -807,6 +825,7 @@ impl CampaignHub {
                             Err(e) => unswitched.push(format!("{}: {e}", a.character_name(&id).unwrap_or(id.0.as_str()))),
                         }
                     }
+                    self.save_soon.store(true, Ordering::Release);
                     (AdminReply::Rules { unswitched }, notify)
                 }
             })

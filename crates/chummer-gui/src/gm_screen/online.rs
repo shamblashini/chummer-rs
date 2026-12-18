@@ -210,6 +210,9 @@ pub struct GmOnline {
     /// The rules last sent, and when (sent again when the server still
     /// has others after a while: the request may have been lost).
     rules_sent: Option<(Option<msg::CampaignRules>, std::time::Instant)>,
+    /// The engine scope of the campaign's rulesets here, once joined (it
+    /// stays the same for the session).
+    scope: std::cell::OnceCell<String>,
 }
 
 impl GmScreen {
@@ -233,7 +236,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, on_server: Default::default(), rules_sent: None });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, on_server: Default::default(), rules_sent: None, scope: Default::default() });
         self.online_docs(engine, views);
         Ok(())
     }
@@ -530,7 +533,12 @@ impl GmScreen {
     /// The engine scope of the campaign's rulesets at this GM's app (its
     /// campaign presets), once joined.
     pub fn rules_scope(&self) -> Option<String> {
-        self.online.as_ref()?.session.try_replica()?.presets_scope()
+        let o = self.online.as_ref()?;
+        if let Some(s) = o.scope.get() {
+            return Some(s.clone());
+        }
+        let s = o.session.try_replica()?.presets_scope()?;
+        Some(o.scope.get_or_init(|| s).clone())
     }
 
     /// The GM sets the campaign's rules (`preset` empty: none). Online,

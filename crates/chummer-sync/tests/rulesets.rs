@@ -135,6 +135,10 @@ async fn a_gm_edit_reaches_players_at_once() -> Result<()> {
     let v2 = rules("House", 2500);
     admin(&t.gm, AdminRequest::PutRuleset { key: "house.xml".into(), xml: v2.clone(), base: Some(base) }).await?;
     until("the edit to reach the player", || shared(&t.player, "house.xml").is_some_and(|x| x.contains("<nuyenperbpwftm>2500<"))).await?;
+    // On disk before it was answered: a crash keeps it.
+    let file = chummer_sync::hub::campaign_dir(&dir.join("server").join("campaigns"), &t.campaign).join(chummer_sync::hub::AUTHORITY_FILE);
+    let saved = chummer_sync::Authority::load(&file)?;
+    assert!(saved.rulesets().any(|r| r.key == "house.xml" && r.xml.contains("<nuyenperbpwftm>2500<")), "saved with the campaign");
     // An edit made on the old copy (another device) is refused...
     assert!(admin(&t.gm, AdminRequest::PutRuleset { key: "house.xml".into(), xml: rules("House", 3000), base: Some(base) }).await.is_err(), "a stale edit");
     // ... and so is the same file of the GM's brought in again.

@@ -163,10 +163,12 @@ impl History {
 
     /// The character as it was at `version`: the newest snapshot not after
     /// it, with the entries after the snapshot applied again.
-    pub fn state_at(&self, engine: &Engine, id: &CharacterId, version: u64) -> Result<Character, String> {
+    /// `scope`: the campaign's rulesets ([`Character::settings_scope`]).
+    pub fn state_at(&self, engine: &Engine, id: &CharacterId, version: u64, scope: Option<&str>) -> Result<Character, String> {
         let snap = self.snapshots(id).into_iter().rfind(|v| *v <= version).ok_or("this version is older than the character's history")?;
         let bytes = std::fs::read(self.dir.join(format!("{}.{snap}.snap", stem(id)))).map_err(|e| e.to_string())?;
         let mut ch = command::restore(&bytes).map_err(|e| e.to_string())?;
+        ch.settings_scope = scope.map(str::to_owned);
         for e in self.entries(id).into_iter().filter(|e| e.version > snap && e.version <= version) {
             command::apply(&mut ch, engine, &e.env).map_err(|r| format!("version {} did not apply again: {}", e.version, r.reason))?;
         }

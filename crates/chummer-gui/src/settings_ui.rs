@@ -326,18 +326,8 @@ impl SettingsEditor {
             if !self.gm_scopes.contains(&c.scope) {
                 return false;
             }
-            let edited = CharacterSettings { raw: d.clone(), file: None, campaign: None };
-            let hash = edited.content_hash();
-            let presets: Vec<CharacterSettings> = lib
-                .campaign_presets(&c.scope)
-                .map(|p| match &p.campaign {
-                    Some(pc) if pc.key == c.key => CharacterSettings { raw: d.clone(), file: None, campaign: Some(std::sync::Arc::new(settings::CampaignSource { hash, ..(**pc).clone() })) },
-                    _ => p.clone(),
-                })
-                .collect();
-            self.outbox.push((c.scope.clone(), c.key.clone(), d.to_xml_string(), self.draft_base.or(Some(c.hash))));
-            engine.set_campaign_presets(&c.scope, presets);
-            self.message = Some((format!("Saved {}: every player of {} gets it now", d.get("name"), c.campaign), false));
+            let base = self.draft_base.unwrap_or(c.hash);
+            self.send_to_campaign(engine, &c, &d, base);
             self.revert();
             return false;
         }
@@ -357,6 +347,33 @@ impl SettingsEditor {
                 false
             }
         }
+    }
+
+    /// Puts `raw` in place of the campaign's ruleset `c` (this app is its
+    /// GM): for the app to send, with the version it replaces (`base`),
+    /// and in use here at once.
+    fn send_to_campaign(&mut self, engine: &Engine, c: &settings::CampaignSource, raw: &Element, base: [u8; 32]) {
+        let lib = engine.settings();
+        let hash = CharacterSettings { raw: raw.clone(), file: None, campaign: None }.content_hash();
+        let presets: Vec<CharacterSettings> = lib
+            .campaign_presets(&c.scope)
+            .map(|p| match &p.campaign {
+                Some(pc) if pc.key == c.key => CharacterSettings { raw: raw.clone(), file: None, campaign: Some(std::sync::Arc::new(settings::CampaignSource { hash, ..(**pc).clone() })) },
+                _ => p.clone(),
+            })
+            .collect();
+        self.outbox.push((c.scope.clone(), c.key.clone(), raw.to_xml_string(), Some(base)));
+        engine.set_campaign_presets(&c.scope, presets);
+        self.message = Some((format!("Saved {} for {}: every player gets it now", raw.get("name"), c.campaign), false));
+    }
+
+    /// The ruleset of a campaign this app is the GM of that has the key
+    /// of the user's preset `p` (the campaign's own copy of it).
+    fn campaign_copy(&self, lib: &settings::SettingsLibrary, p: &CharacterSettings) -> Option<std::sync::Arc<settings::CampaignSource>> {
+        if !p.is_user() {
+            return None;
+        }
+        self.gm_scopes.iter().find_map(|s| lib.campaign_presets(s).find(|c| c.key() == p.key()).and_then(|c| c.campaign.clone()))
     }
 
     fn finish_import(&mut self, done: Option<Result<settings::Imported, String>>, lang: &Language) -> bool {
@@ -517,6 +534,19 @@ impl SettingsEditor {
                 ui.label(RichText::new(format!("{} {}", crate::workspace::icons::PENCIL_SIMPLE, lang.tr("Unsaved changes"))).color(warn).strong());
             }
         });
+        // A preset of the user's whose campaign (they are its GM) keeps its
+        // own copy: editing this one does not change the campaign's.
+        if let Some(c) = self.campaign_copy(&engine.settings(), preset) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{} {}", crate::workspace::icons::WARNING, lang.tr_fmt("Campaign {0} has its own copy of this file: changes here do not reach it", &[&c.campaign]))).color(warn))
+                    .on_hover_text(lang.tr("Edit the campaign's copy under the campaign in this list, or send this preset to the campaign to replace its copy."));
+                let send = ui.add_enabled_ui(!self.dirty, |ui| crate::workspace::dialog::button(ui, &lang.tr("Send to the campaign"), false)).inner;
+                if send.on_hover_text(lang.tr("Replace the campaign's copy with this preset: every player gets it at once")).on_disabled_hover_text(lang.tr("Save your changes first")).clicked() {
+                    let raw = preset.raw.clone();
+                    self.send_to_campaign(engine, &c, &raw, c.hash);
+                }
+            });
+        }
         let missing = engine.missing_custom_data(preset);
         if !missing.is_empty() {
             let hint = if preset.campaign.is_some() { lang.tr("Ask your GM for these custom data folders.") } else { String::new() };

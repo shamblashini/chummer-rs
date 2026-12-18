@@ -3263,6 +3263,15 @@ fn gm_edits_the_campaigns_rules() {
     frames_until(&mut h, "the change on the server", |h| server_has(h, &|x| x.contains(&want)));
     assert_eq!(engine.settings().campaign_presets(&scope).find(|p| p.key() == key).map(|p| p.flag("allowinitiationincreatemode")), Some(!initiation), "in use here");
     assert_eq!(std::fs::read(dir.join(&key)).unwrap(), own_before, "the GM's own file is untouched");
+    // The GM's own file says the campaign has its own copy, and can
+    // replace it.
+    let own = engine.settings().presets.iter().find(|p| p.key() == key && p.is_user()).cloned().expect("the GM's file");
+    h.app.settings_editor.current = Some(crate::settings_ui::ui_key(&own));
+    h.frames(3);
+    assert!(h.find_where(|t| t.contains("has its own copy of this file: changes here do not reach it")).is_some(), "{:?}", h.on_screen());
+    h.click_text("Send to the campaign");
+    let back = format!("<allowinitiationincreatemode>{}</allowinitiationincreatemode>", if initiation { "True" } else { "False" });
+    frames_until(&mut h, "the GM's file on the server", |h| server_has(h, &|x| x.contains(&back)));
     h.app.show_settings = false;
     let _ = std::fs::remove_file(dir.join(&key));
     engine.reload_settings().unwrap();
@@ -3282,6 +3291,10 @@ fn campaign_default_preset_starts_the_wizards() {
     // By name too (what older files hold), and the first for none.
     assert_eq!(crate::wizard::preset_index(engine, &p.name(), None), i);
     assert_eq!(crate::wizard::preset_index(engine, "", None), 0);
+    // Required by the campaign: only it is offered.
+    let only = crate::wizard::offered(engine, None, Some(&p.key()));
+    assert_eq!(only.iter().map(|o| o.key()).collect::<Vec<_>>(), [p.key()]);
+    assert_eq!(crate::wizard::offered(engine, None, None).len(), presets.len());
     let c = chummer_core::campaign::Campaign { default_settings: p.key(), ..Default::default() };
     let back: chummer_core::campaign::Campaign = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back.default_settings, p.key(), "kept in the campaign file");

@@ -441,7 +441,7 @@ impl App {
         self.ws.bring_new = Some(c.key.clone());
         let scope = c.session.try_replica().and_then(|r| r.presets_scope());
         self.wizard = Some(match self.joined_rules(i) {
-            Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset, scope),
+            Some(r) => crate::wizard::Wizard::with_preset(&self.engine, &r.preset, scope, r.required),
             None => crate::wizard::Wizard::new(),
         });
     }

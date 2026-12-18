@@ -662,11 +662,11 @@ impl GmScreen {
         }
         if ui.button(lang.tr("New character…")).on_hover_text(lang.tr("Make a character for the campaign, with its settings file for new characters")).clicked() {
             ui.close();
-            self.wizard = Some(crate::wizard::Wizard::with_preset(engine, &self.campaign.default_settings, self.rules_scope()));
+            self.wizard = Some(crate::wizard::Wizard::with_preset(engine, &self.campaign.default_settings, self.rules_scope(), self.campaign.settings_required));
         }
         if ui.button(lang.tr("New Critter…")).clicked() {
             ui.close();
-            self.critter = Some(crate::gm_ui::CritterWizard::with_preset(engine, &self.campaign.default_settings, self.rules_scope()));
+            self.critter = Some(crate::gm_ui::CritterWizard::with_preset(engine, &self.campaign.default_settings, self.rules_scope(), self.campaign.settings_required));
         }
         if ui.button(lang.tr("NPC from PACKS Kit…")).clicked() {
             ui.close();

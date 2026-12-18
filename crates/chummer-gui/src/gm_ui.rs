@@ -38,6 +38,8 @@ pub struct CritterWizard {
     error: Option<String>,
     /// The campaign the critter is made for (its rulesets come first).
     scope: Option<String>,
+    /// The preset the campaign requires: only it is offered.
+    only: Option<String>,
 }
 
 pub enum CritterResult {
@@ -48,8 +50,8 @@ pub enum CritterResult {
 
 impl CritterWizard {
     /// Starting on the preset `key` names (a campaign's default).
-    pub fn with_preset(engine: &Engine, key: &str, scope: Option<String>) -> Self {
-        CritterWizard { preset: crate::wizard::preset_index(engine, key, scope.as_deref()), scope, ..CritterWizard::new() }
+    pub fn with_preset(engine: &Engine, key: &str, scope: Option<String>, only: bool) -> Self {
+        CritterWizard { preset: crate::wizard::preset_index(engine, key, scope.as_deref()), only: (only && !key.is_empty()).then(|| key.to_owned()), scope, ..CritterWizard::new() }
     }
 
     pub fn new() -> Self {
@@ -66,11 +68,12 @@ impl CritterWizard {
             name: String::new(),
             error: None,
             scope: None,
+            only: None,
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, engine: &Engine, lang: &Language) -> CritterResult {
-        let presets = crate::wizard::creation_presets(engine, self.scope.as_deref());
+        let presets = crate::wizard::offered(engine, self.scope.as_deref(), self.only.as_deref());
         if presets.is_empty() {
             return CritterResult::Cancel;
         }

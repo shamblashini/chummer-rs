@@ -1110,10 +1110,19 @@ impl App {
         // here, and go to its server.
         self.settings_editor.gm_scopes = self.gm.as_ref().and_then(|g| g.rules_scope()).into_iter().collect();
         reload |= self.settings_editor.window(ctx, &self.engine, &self.lang, &mut open);
+        // Each goes once the campaign's session takes it; with the
+        // campaign closed, the change is dropped and the campaign's copy
+        // put back.
         for (scope, key, xml, base) in std::mem::take(&mut self.settings_editor.outbox) {
-            let sent = self.gm.as_mut().filter(|g| g.rules_scope().as_deref() == Some(scope.as_str())).is_some_and(|g| g.send_ruleset(key, xml, base));
-            if !sent {
-                self.status = Some((self.lang.tr("The campaign is not open: the change was not sent"), true));
+            match self.gm.as_mut() {
+                Some(g) if g.rules_scope().as_deref() == Some(scope.as_str()) => {
+                    g.send_ruleset(key, xml, base);
+                }
+                Some(g) if g.is_online() && g.rules_scope().is_none() => self.settings_editor.outbox.push((scope, key, xml, base)),
+                _ => {
+                    self.engine.remove_campaign_presets(&scope);
+                    self.status = Some((self.lang.tr("The campaign is not open: the change was not sent"), true));
+                }
             }
         }
         self.show_settings = open;

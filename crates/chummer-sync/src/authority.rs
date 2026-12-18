@@ -770,7 +770,17 @@ impl Authority {
     /// Whether `key` names a preset the campaign's characters can use:
     /// one of its rulesets or a built-in.
     pub fn knows_preset(&self, key: &str) -> bool {
-        self.rulesets.contains_key(key) || self.builtin_doc(key).is_some()
+        self.ruleset_for(key).is_some() || self.builtin_doc(key).is_some()
+    }
+
+    /// The ruleset a character's `<settings>` names: by key, then GUID,
+    /// then name (as presets resolve, `SettingsLibrary::find_in`).
+    fn ruleset_for(&self, key: &str) -> Option<&Ruleset> {
+        let key = key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        self.rulesets.get(key).or_else(|| self.rulesets.values().find(|r| !r.id.is_empty() && r.id.eq_ignore_ascii_case(key))).or_else(|| self.rulesets.values().find(|r| r.name == key))
     }
 
     fn builtin_doc(&self, key: &str) -> Option<&SharedPreset> {
@@ -826,27 +836,35 @@ impl Authority {
     /// Fills the rulesets of a campaign saved before it kept its own: the
     /// rules' preset and those its characters use, from `lib` (the
     /// server's settings folder, where they were kept before). Returns
-    /// whether any was added.
-    pub fn seed_rulesets(&mut self, lib: &SettingsLibrary) -> bool {
+    /// whether any was added, and the presets named that the folder does
+    /// not have (their characters fall back to Standard).
+    pub fn seed_rulesets(&mut self, lib: &SettingsLibrary) -> (bool, Vec<String>) {
         if !self.rulesets.is_empty() {
-            return false;
+            return (false, Vec::new());
         }
-        let keys: Vec<String> = self.rules.iter().map(|r| r.preset.clone()).chain(self.chars.values().map(|c| c.ch.field("settings"))).collect();
-        let mut added = false;
+        let keys: Vec<String> = self.rules.iter().map(|r| r.preset.clone()).chain(self.chars.values().map(|c| c.ch.field("settings"))).filter(|k| !k.trim().is_empty()).collect();
+        let (mut added, mut missing) = (false, Vec::new());
         for key in keys {
-            let Some(p) = lib.find(&key).filter(|p| !p.is_builtin()) else { continue };
-            if self.rulesets.contains_key(&key) {
-                continue;
-            }
-            if let Ok(r) = Ruleset::new(&key, &p.raw.to_xml_string()) {
-                self.rulesets.insert(key, r);
-                added = true;
+            match lib.find(&key) {
+                Some(p) if p.is_builtin() => {}
+                // Under its file name; characters naming it by GUID or
+                // name still find it.
+                Some(p) if !self.rulesets.contains_key(&p.key()) => match Ruleset::new(&p.key(), &p.raw.to_xml_string()) {
+                    Ok(r) => {
+                        self.rulesets.insert(r.key.clone(), r);
+                        added = true;
+                    }
+                    Err(e) => missing.push(format!("{key} ({e})")),
+                },
+                Some(_) => {}
+                None if !missing.contains(&key) => missing.push(key),
+                None => {}
             }
         }
         if added {
             self.membership_rev += 1;
         }
-        added
+        (added, missing)
     }
 
     /// The built-in presets `peer`'s app has (its join says).
@@ -866,7 +884,7 @@ impl Authority {
         }
         let mut out: Vec<SharedPreset> = Vec::new();
         for key in keys {
-            let doc = match self.rulesets.get(&key) {
+            let doc = match self.ruleset_for(&key) {
                 Some(r) => Some(r.shared()),
                 None => self.builtin_doc(&key).cloned(),
             };
@@ -1325,7 +1343,7 @@ impl Authority {
 
     /// The name of the preset `key` names, for messages.
     fn ruleset_name(&self, key: &str) -> String {
-        self.rulesets.get(key).map(|r| r.name.clone()).or_else(|| self.builtin_doc(key).map(|d| d.name.clone())).unwrap_or_else(|| key.to_owned())
+        self.ruleset_for(key).map(|r| r.name.clone()).or_else(|| self.builtin_doc(key).map(|d| d.name.clone())).unwrap_or_else(|| key.to_owned())
     }
 
     pub fn set_roll_settings(&mut self, s: RollSettings) {
@@ -2010,6 +2028,9 @@ struct AuthorityFile {
 pub struct Ruleset {
     pub key: String,
     pub name: String,
+    /// The preset's GUID (older characters name their preset by it).
+    #[serde(default)]
+    pub id: String,
     /// The `<settings>` element, as [`CharacterSettings::raw`] writes it.
     pub xml: String,
     /// [`CharacterSettings::content_hash`].
@@ -2026,7 +2047,7 @@ impl Ruleset {
         }
         let raw = chummer_core::settings::parse_settings_file(xml).map_err(|e| format!("{key}: {e}"))?;
         let p = CharacterSettings { raw, file: None, campaign: None };
-        Ok(Ruleset { key: key.to_owned(), name: p.name(), xml: p.raw.to_xml_string(), hash: p.content_hash() })
+        Ok(Ruleset { key: key.to_owned(), name: p.name(), id: p.id(), xml: p.raw.to_xml_string(), hash: p.content_hash() })
     }
 
     /// As members are sent it.
