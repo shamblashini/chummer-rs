@@ -776,11 +776,15 @@ fn shots_catalog_qualities() {
 /// A page's catalog for a kind (beside the page): opened, then each of
 /// `picks` searched and picked; both themes, 1000 and 1500 wide.
 fn catalog_page_shots(name: &str, file: &str, tab: Tab, kind: &str, picks: &[&str]) {
+    catalog_page_shots_of(name, &fixture(file), tab, kind, picks);
+}
+
+fn catalog_page_shots_of(name: &str, file: &std::path::Path, tab: Tab, kind: &str, picks: &[&str]) {
     for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
         for w in [1000.0, 1500.0] {
             let mut h = Harness::new(theme);
             h.size = Vec2::new(w, 900.0);
-            let i = h.open(&fixture(file));
+            let i = h.open(file);
             h.app.active = i;
             h.app.home = None;
             h.app.views[i].ws_go(Section::Page(tab));
@@ -831,4 +835,10 @@ fn shots_summon_card() {
             h.shot(&format!("{tag}-{name}-card"));
         }
     }
+}
+
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_catalog_ai_programs() {
+    catalog_page_shots_of("aiprograms", &super::ai_fixture("Munin.chum5"), Tab::AdvancedPrograms, "aiprogram", &["Browse", "Exploit"]);
 }

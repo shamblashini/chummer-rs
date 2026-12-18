@@ -2615,6 +2615,8 @@ pub(crate) fn kind_columns(tag: &str) -> &'static [(&'static str, &'static str)]
         "power" => &[("PP", "points"), ("Levels", "levels"), ("Action", "action")],
         "complexform" => &[("Target", "target"), ("Duration", "duration"), ("FV", "fv")],
         "spell" => &[("Type", "type"), ("Range", "range"), ("Duration", "duration"), ("Drain", "dv")],
+        // Its category is under its name.
+        "aiprogram" => &[],
         _ => select::columns(tag),
     }
 }

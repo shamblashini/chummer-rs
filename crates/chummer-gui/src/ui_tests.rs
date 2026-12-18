@@ -112,6 +112,15 @@ fn fixture(name: &str) -> PathBuf {
     p
 }
 
+/// A fixture made an A.I. (Advanced Programs shown): a copy with `<ai>`.
+fn ai_fixture(name: &str) -> PathBuf {
+    let text = std::fs::read_to_string(fixture(name)).unwrap();
+    let text = text.replacen("<created>False</created>", "<created>False</created>\n  <ai>True</ai>", 1);
+    let p = scratch().join(format!("ai-{name}"));
+    std::fs::write(&p, text).unwrap();
+    p
+}
+
 /// A spread of fixtures for the default run: creation and career,
 /// magician, adept, technomancer, AI, critter, vehicles, compressed.
 /// The two career characters (slow pages) land in different shards.
@@ -1582,6 +1591,25 @@ fn summon_card_adds_a_spirit() {
     h.key(Key::Z, Modifiers::COMMAND);
     h.frames(2);
     assert!(spirits(&h).is_empty(), "one undo");
+}
+
+/// An A.I.'s programs come from the catalog beside its page.
+#[test]
+fn ai_programs_from_the_catalog() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = Vec2::new(1500.0, 900.0);
+    let i = h.open(&ai_fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Page(Tab::AdvancedPrograms));
+    h.frames(3);
+    h.click_where("the Add button", |t| t.starts_with("Add program"));
+    h.frames(30);
+    assert!(catalog_shown(&h), "the catalog opens: {:?}", h.on_screen());
+    let n = h.app.views[i].ch().items("aiprograms", "aiprogram").len();
+    catalog_search(&mut h, i, "Browse");
+    h.frames(4);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(h.app.views[i].ch().items("aiprograms", "aiprogram").len(), n + 1, "{:?}", h.app.status);
 }
 
 /// Item pages: opening the catalog (beside or under the inventory)
