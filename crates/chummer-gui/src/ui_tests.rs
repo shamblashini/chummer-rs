@@ -4121,6 +4121,85 @@ fn knowledge_fallback_and_gaps() {
     }
 }
 
+/// Rule help: a roll's rule chip unfolds the rule (from the knowledge
+/// base); with Learning on, "?" hints show rules and game terms in rule
+/// texts are underlined; a house rule shows first, the book text folded.
+/// The texts are invented.
+#[test]
+fn rule_chips_hints_and_house_rules() {
+    use chummer_core::knowledge::concepts::concept;
+    use chummer_core::knowledge::{Edit, Entry, Kind};
+    scratch();
+    let entry = |id: &str, text: &str| {
+        let c = concept(id).unwrap();
+        Entry::of_record(Kind::Rule, c.file, c.record, c.title, &c.source(), text.into())
+    };
+    let composure = entry("composure", "COMPOSURE\n\nAn invented calm: roll it against the limit, and a glitch means you blink first.");
+    // (Another rule than other tests use: the knowledge base is shared.)
+    let defense = entry("take_aim", "TAKE AIM\n\nAn invented stance: stand still and hope.");
+    crate::knowledge_ui::with_own(|s| {
+        s.add(&composure).unwrap();
+        s.add(&entry("limits", "TESTS AND LIMITS\n\nAn invented cap on hits.")).unwrap();
+        s.add(&defense).unwrap();
+        s.set_edit(&defense.key, &Edit { title: "Take Aim".into(), tags: vec!["house rule".into()], text: "At our table: +2 dice per aim, invented.".into() }).unwrap();
+    })
+    .unwrap();
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        crate::rules_help::set_learning(false);
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.ws.chat_folded = Some(false);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        go_special(&mut h, Section::Play);
+        h.frames(4);
+        assert!(h.find_text("?").is_none(), "no hints with Learning off: {:?}", h.on_screen());
+        h.click_text("Composure");
+        h.frames(6);
+        let chip = h.find_where(|t| t.contains("Composure") && t.contains(crate::workspace::icons::CARET_RIGHT)).unwrap_or_else(|| panic!("a folded chip: {:?}", h.on_screen()));
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-rule-chip-folded"));
+        }
+        h.click_at(chip.center());
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("you blink first")).is_some(), "unfolded: {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-rule-chip-unfolded"));
+        }
+        // Learning on: a "?" beside the wound modifier, its rule on hover;
+        // the game terms of the rule text underlined.
+        crate::rules_help::set_learning(true);
+        h.frames(3);
+        let q = h.find_text("?").unwrap_or_else(|| panic!("a hint: {:?}", h.on_screen()));
+        h.frame(vec![Event::PointerMoved(q.center())]);
+        h.frames(40);
+        assert!(h.find_where(|t| t.contains("Import your PDFs")).is_some(), "the hint's rule (not in this base: its page): {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-rule-hint"));
+        }
+        assert!(h.find_text("limit").is_some(), "the term on its own (underlined): {:?}", h.on_screen());
+        // A house rule first, the book text folded under it.
+        h.frame(vec![Event::PointerMoved(Pos2::new(4.0, 500.0))]);
+        crate::knowledge_ui::request(&h.ctx, crate::knowledge_ui::Request::Show(defense.key.clone()));
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("House rule")).is_some() && h.find_text("Book text").is_some(), "{:?}", h.on_screen());
+        assert!(h.find_where(|t| t.contains("stand still")).is_none(), "the book text folded");
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-house-rule"));
+        }
+        h.app.show_knowledge = false;
+        // The switch, in Settings › Appearance.
+        h.app.open_settings(crate::settings_page::Part::Appearance);
+        h.frames(4);
+        assert!(h.find_text(&h.app.lang.tr("Learning")).is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-learning-switch"));
+        }
+    }
+    crate::rules_help::set_learning(false);
+}
+
 /// The knowledge base: the palette finds an entry by its text, the
 /// Knowledge window shows it, a GM's edit shows its changes and can be
 /// taken back, and the record's book link in the Master Index shows the

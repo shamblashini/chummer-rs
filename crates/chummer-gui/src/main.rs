@@ -37,6 +37,7 @@ mod knowledge_ui;
 mod knowledge_sync;
 mod prefs;
 mod relationships_ui;
+mod rules_help;
 mod play_ui;
 mod ruleset_ui;
 mod safety;

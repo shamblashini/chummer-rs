@@ -476,6 +476,10 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
                 }
             });
         }
+        // The rules of the roll (soak, defense, Edge …), folded; the newest
+        // open with the learning aids on.
+        let edge = r.rec.edge.is_some() || r.rec.follow.is_some();
+        crate::rules_help::roll_chips(ui, lang, &r.rec.label, edge, r.at(), newest && crate::rules_help::learning());
     });
 }
 

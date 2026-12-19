@@ -10,6 +10,7 @@
 //! GM's change is an [`Edit`] kept apart from it, so the app can show the
 //! original next to the edit ([`diff`]) and take the edit back.
 
+pub mod concepts;
 pub mod pack;
 pub mod pdf;
 

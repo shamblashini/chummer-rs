@@ -58,7 +58,7 @@ impl Part {
     /// What it holds, in a line (the page's head).
     fn blurb(self) -> &'static str {
         match self {
-            Part::Appearance => "How the app looks, how large, in which language, and the guide for new characters.",
+            Part::Appearance => "How the app looks, how large, in which language, the guide for new characters, and help learning the rules.",
             Part::Files => "Autosave, backups of the files you save over, and where your own files are.",
             Part::HouseRules => "The rules a character is built and played with: presets of options, karma costs and books.",
             Part::Sourcebooks => "Link your sourcebook PDFs: page references then open at the page.",
@@ -71,7 +71,7 @@ impl Part {
     /// The words the search finds it by (English; `lang.tr`).
     fn keywords(self) -> &'static [&'static str] {
         match self {
-            Part::Appearance => &["Theme", "Dark", "Light", "Size", "Zoom", "Scale", "Language", "Guided creation"],
+            Part::Appearance => &["Theme", "Dark", "Light", "Size", "Zoom", "Scale", "Language", "Guided creation", "Learning", "Rules", "Hints"],
             Part::Files => &["Autosave", "Backups", "Restore backup", "Folders", "User data folder"],
             Part::HouseRules => &["Character settings", "Presets", "Build method", "Karma costs", "Books", "Custom data", "Options"],
             Part::Sourcebooks => &["PDF", "Books", "Pages"],
@@ -291,6 +291,13 @@ impl App {
                     self.settings_saved(&ctx);
                 }
                 help(ui, &self.lang.tr("Walk through character creation one step at a time."));
+                heading(ui, &self.lang.tr("Learning the rules"));
+                let learning = crate::rules_help::learning();
+                if widgets::toggle_pill(ui, learning, &self.lang.tr("Learning")).clicked() {
+                    crate::rules_help::set_learning(!learning);
+                    self.settings_saved(&ctx);
+                }
+                help(ui, &self.lang.tr("\"?\" beside actions and modifiers shows their rule, game terms in rule texts are underlined, and the rules of the newest roll open by themselves. The rules come from your knowledge base."));
             }
             Part::Files => {
                 let mut changed = false;

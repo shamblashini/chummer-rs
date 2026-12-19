@@ -157,6 +157,29 @@ fn total(ui: &mut egui::Ui, f: &Formula, limit: Option<&Formula>, lang: &chummer
 }
 
 /// The dice of a roll, small: hits filled, ones outlined.
+/// The rule of a defense choice.
+fn defense_rule(c: Choice, melee: bool) -> &'static str {
+    match c {
+        Choice::FullDefense => "full_defense",
+        Choice::Dodge => "dodge",
+        Choice::Block => "block",
+        Choice::Parry => "parry",
+        _ if melee => "melee_defense",
+        _ => "ranged_defense",
+    }
+}
+
+/// The rule chips of an exchange's roll: its rules, and Edge's when used.
+fn rule_chips(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, ids: &[&str], r: &RollRecord, salt: (u64, &str)) {
+    let edge = (r.edge.is_some() || r.follow.is_some()).then_some("edge_effects");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+        for c in ids.iter().copied().chain(edge).filter_map(chummer_core::knowledge::concepts::concept) {
+            ui.vertical(|ui| crate::rules_help::chip(ui, lang, c, salt, false));
+        }
+    });
+}
+
 fn dice_row(ui: &mut egui::Ui, r: &RollRecord) {
     let ws = theme::ws(ui);
     let o = r.outcome();
@@ -272,10 +295,12 @@ fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &m
     if let Some(r) = &e.defense.roll {
         ui.label(widgets::overline(&lang.tr_fmt("Defense: {0}", &[&lang.tr(Choice::from_key(&e.defense.choice).label())]), &ws));
         dice_row(ui, r);
+        rule_chips(ui, lang, &[defense_rule(Choice::from_key(&e.defense.choice), matches!(e.attack.kind, AttackKind::Melee | AttackKind::Ram))], r, (e.id, "defense"));
     }
     if let Some(r) = &e.soak.roll {
         ui.label(widgets::overline(&lang.tr("Damage resistance"), &ws));
         dice_row(ui, r);
+        rule_chips(ui, lang, &["soak"], r, (e.id, "soak"));
     }
     if let Some(r) = &e.feedback_roll.roll {
         ui.label(widgets::overline(&lang.tr("Biofeedback"), &ws));

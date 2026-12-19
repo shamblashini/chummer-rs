@@ -443,7 +443,11 @@ impl CharacterView {
                     } else {
                         ui.label(RichText::new(penalty).size(11.5).color(ws.muted));
                     }
+                    crate::rules_help::hint(ui, lang, "wound_modifiers");
                     sustain_tag(ui, &s, lang);
+                    if s.sustain_modifier != 0 {
+                        crate::rules_help::hint(ui, lang, "spellcasting");
+                    }
                     ui.label(RichText::new(format!("{} {}", lang.tr("Armor"), s.armor)).size(11.5).color(ws.muted));
                 });
                 changed |= self.play_damage(ui, lang);
@@ -486,6 +490,7 @@ impl CharacterView {
                     r.on_hover_text(lang.tr("Damage code, e.g. 8P AP-2 or 6S"));
                 }
                 widgets::check(ui, &mut self.play.damage.soak_roll, &lang.tr("Soak roll"));
+                crate::rules_help::hint(ui, lang, "soak");
                 let apply = ui.add_enabled_ui(parsed.is_some(), |ui| widgets::button(ui, None, &lang.tr("Apply"), Look::Secondary, 26.0)).inner.clicked();
                 if let (true, Some(a)) = (apply, parsed) {
                     let (t, r) = campaign_ui::damage_character(self.play.roller.rng(), a, &self.doc, &self.sheet, self.play.damage.soak_roll);
@@ -568,6 +573,7 @@ impl CharacterView {
             } else {
                 ui.label(widgets::mono("—", 28.0, ws.muted));
                 ui.label(RichText::new(lang.tr("Roll at the start of each combat turn.")).size(11.5).color(ws.muted));
+                crate::rules_help::hint(ui, lang, "initiative");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -878,6 +884,8 @@ impl CharacterView {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let open = self.play.reloading.as_deref() == Some(guid.as_str());
                 let look = if open { Look::Outline } else { Look::Secondary };
+                // (Right to left: the "?" shows after the button.)
+                crate::rules_help::hint(ui, lang, "reload");
                 if widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Reload"), look, 24.0).clicked() {
                     self.play.reloading = if open { None } else { Some(guid.clone()) };
                     self.play.ammo.for_weapon(&guid);
@@ -1070,6 +1078,7 @@ impl CharacterView {
                     cmd = Some(Command::SustainSpell { spell: spell.clone(), force, focus });
                     on_focus = false;
                 }
+                crate::rules_help::hint(ui, lang, "spellcasting");
             });
             ui.data_mut(|d| d.insert_temp(id, (spell, force, on_focus)));
         } else if self.sheet.sustained.is_empty() {

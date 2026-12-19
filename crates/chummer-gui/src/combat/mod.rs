@@ -548,7 +548,7 @@ impl CombatUi {
                         hit.1 = true;
                     }
                 }
-                if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !over_undo {
+                if crate::rules_help::tip_with_rule(resp, cx.lang, tip, crate::rules_help::action_rule(label, cx.lang)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !over_undo {
                     hit.0 = true;
                 }
             });

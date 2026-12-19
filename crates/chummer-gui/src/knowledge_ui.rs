@@ -404,7 +404,7 @@ enum CardAction {
 /// small headings in title case, a heading that only repeats the
 /// entry's title is left out (it is shown above), and a list of a
 /// section's parts is a list.
-fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui::Color32) {
+pub(crate) fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui::Color32) {
     let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
     let caps = |s: &str| s.chars().any(char::is_alphabetic) && !s.chars().any(char::is_lowercase) && s.chars().count() < 70;
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -440,7 +440,7 @@ fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui
         } else if caps(para) && !para.contains('\n') {
             ui.add(egui::Label::new(RichText::new(title_case(para)).font(widgets::bold(size)).color(color)).wrap().selectable(true));
         } else {
-            ui.add(egui::Label::new(RichText::new(para).size(size).color(color)).wrap().selectable(true));
+            crate::rules_help::prose(ui, para, title, size, color);
         }
     }
 }
@@ -518,7 +518,7 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
     }
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("kb_card").max_height(340.0).show(ui, |ui| {
-        entry_text(ui, f.view.text(), f.view.title(), 12.5, ws.text);
+        crate::rules_help::rule_body(ui, lang, f, 12.5);
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -1089,7 +1089,7 @@ impl KnowledgeWindow {
         if self.show_changes && v.changed() {
             changes(ui, v.entry.original.as_deref().unwrap_or_default(), v.text());
         } else {
-            entry_text(ui, v.text(), v.title(), 13.0, ws.text);
+            crate::rules_help::rule_body(ui, lang, f, 13.0);
         }
         open
     }
