@@ -476,6 +476,15 @@ impl CharacterView {
         r
     }
 
+    /// Put the character back as it was when it opened (one change).
+    pub fn ws_restore_opened(&mut self, engine: &Engine) -> bool {
+        let changed = self.doc.restore_opened();
+        if changed {
+            self.recompute(engine);
+        }
+        changed
+    }
+
     /// A background save of this character (`Doc::save_job`) to `path`
     /// succeeded.
     pub fn doc_saved(&mut self, path: &std::path::Path, revision: u64) {

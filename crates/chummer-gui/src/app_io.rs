@@ -50,6 +50,8 @@ struct Saving {
     /// `Doc::revision` when the copy was taken.
     revision: u64,
     then: Then,
+    /// An autosave: no message when it is written.
+    auto: bool,
 }
 
 /// The open, save and dialog jobs in flight.
@@ -192,6 +194,27 @@ impl App {
         started
     }
 
+    /// Save a copy of character `idx` as a .chumrs (a dialog); the
+    /// character goes on in its own file.
+    pub(crate) fn save_copy(&mut self, idx: usize) {
+        let Some(v) = self.views.get(idx) else { return };
+        let stem = v.path().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| v.ch().display_name());
+        let dir = v.path().and_then(|p| p.parent().map(Path::to_path_buf));
+        let job = v.doc().export_job_lazy();
+        bg::spawn(&self.ctx, format!("{STATUS}save-copy"), self.lang.tr("Saving a copy…"), move || {
+            let mut d = rfd::FileDialog::new().add_filter("chummer-rs character", &[chumrs::EXTENSION]).set_file_name(format!("{stem} (copy).{}", chumrs::EXTENSION));
+            if let Some(dir) = dir.filter(|d| d.is_dir()) {
+                d = d.set_directory(dir);
+            }
+            let out = d.save_file()?;
+            let out = if chummer_core::chum5lz::is_chummer_file(&out) { out.with_extension(chumrs::EXTENSION) } else { with_extension(out, chumrs::EXTENSION) };
+            Some(match job(out.clone()) {
+                Ok(()) => (format!("Saved a copy as {}", crate::app_io::shown_name(&out)), false),
+                Err(e) => (format!("Could not save {}: {e}", crate::app_io::shown_name(&out)), true),
+            })
+        });
+    }
+
     /// Export to Chummer5a: first the notice that chummer-rs and
     /// Chummer5a differ (until "Don't show this again"), then the export.
     pub(crate) fn export_chummer(&mut self, idx: usize) {
@@ -273,8 +296,146 @@ impl App {
         if !bg::spawn(&self.ctx, id, self.lang.tr_fmt("Saving {0}…", &[&name]), job) {
             return false;
         }
-        self.io.saving.push(Saving { view, path, revision, then });
+        self.io.saving.push(Saving { view, path, revision, then, auto: false });
         true
+    }
+
+    // ----- autosave -----
+
+    /// Each frame: write the local characters that changed once nothing
+    /// changed for a moment (at once after the window lost focus), and
+    /// give a new character its file in the library.
+    pub(crate) fn autosave_tick(&mut self, now: f64) {
+        for i in 0..self.views.len() {
+            let v = &self.views[i];
+            if v.doc().is_online() || v.campaign_member.is_some() {
+                continue;
+            }
+            let id = v.ws_id();
+            let rev = v.doc().revision();
+            let stamp = v.path().and_then(|p| crate::autosave::Stamp::of(&p));
+            let e = self.autosave.entry(id).or_insert_with(|| crate::autosave::Entry { seen: rev, changed_at: now, stamp, ..Default::default() });
+            if rev != e.seen {
+                e.seen = rev;
+                e.changed_at = now;
+            }
+            // (A new character gets its file at once.)
+            let new = v.path().is_none();
+            let needs = v.ch().dirty || new;
+            if !needs || (!new && !e.now && now - e.changed_at < crate::autosave::DEBOUNCE) || bg::busy(&format!("save:{id}")) {
+                continue;
+            }
+            e.now = false;
+            self.autosave_write(i);
+        }
+    }
+
+    /// Write every local character with changes now (the window lost
+    /// focus): on the next frame, without the pause.
+    pub(crate) fn autosave_soon(&mut self) {
+        for e in self.autosave.values_mut() {
+            e.now = true;
+        }
+    }
+
+    /// Where character `i` is written: its file; a new character a free
+    /// name in the library; when its file changed elsewhere, a conflict
+    /// copy beside it (true).
+    fn autosave_target(&self, i: usize) -> Option<(PathBuf, bool)> {
+        let v = &self.views[i];
+        let path = match v.path() {
+            Some(p) if chummer_core::chum5lz::is_chummer_file(&p) => p.with_extension(chumrs::EXTENSION),
+            Some(p) => p,
+            None => {
+                let lib = chummer_core::paths::library_dir()?;
+                std::fs::create_dir_all(&lib).ok()?;
+                let name = v.ch().display_name();
+                let stem: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+                let stem = if stem.trim().is_empty() { "Character".to_owned() } else { stem.trim().to_owned() };
+                chummer_core::paths::free_name(&lib, &stem, chumrs::EXTENSION)
+            }
+        };
+        let known = self.autosave.get(&v.ws_id()).and_then(|e| e.stamp);
+        if crate::autosave::changed_elsewhere(&path, known) {
+            return Some((crate::autosave::conflict_path(&path, chummer_core::campaign::now_ms()), true));
+        }
+        Some((path, false))
+    }
+
+    /// Start writing character `i` (quietly; a backup of its file at
+    /// most every [`crate::autosave::BACKUP_EVERY`]).
+    fn autosave_write(&mut self, i: usize) {
+        let view = self.views[i].ws_id();
+        let Some((path, conflict)) = self.autosave_target(i) else {
+            if let Some(e) = self.autosave.get_mut(&view) {
+                e.state = crate::autosave::State::Failed(self.lang.tr("no folder to keep it in"));
+            }
+            return;
+        };
+        let v = &self.views[i];
+        let revision = v.doc().revision();
+        let job = v.doc().save_job(path.clone());
+        let e = self.autosave.entry(view).or_default();
+        let backup = !conflict && path.exists() && e.backed_up.is_none_or(|t| t.elapsed() >= crate::autosave::BACKUP_EVERY);
+        e.state = if conflict { crate::autosave::State::Conflict(path.clone()) } else { crate::autosave::State::Saving };
+        let started = if backup {
+            e.backed_up = Some(std::time::Instant::now());
+            bg::spawn(&self.ctx, format!("save:{view}"), "", crate::backups::wrap(path.clone(), job))
+        } else {
+            bg::spawn(&self.ctx, format!("save:{view}"), "", job)
+        };
+        if started {
+            self.io.saving.push(Saving { view, path, revision, then: Then::Nothing, auto: true });
+        }
+    }
+
+    /// Write every local character with changes at once, on this thread
+    /// (closing a tab, quitting): nothing is lost. False when one could
+    /// not be written.
+    pub(crate) fn autosave_flush(&mut self, only: Option<usize>) -> bool {
+        let mut ok = true;
+        for i in 0..self.views.len() {
+            if only.is_some_and(|o| o != i) {
+                continue;
+            }
+            let v = &self.views[i];
+            if v.doc().is_online() || v.campaign_member.is_some() || !(v.ch().dirty || v.path().is_none()) {
+                continue;
+            }
+            let id = v.ws_id();
+            // A write still running finishes first.
+            bg::wait(&format!("save:{id}"), std::time::Duration::from_secs(10));
+            let Some((path, conflict)) = self.autosave_target(i) else {
+                ok = false;
+                continue;
+            };
+            let revision = self.views[i].doc().revision();
+            let r = (self.views[i].doc().save_job(path.clone()))();
+            match r {
+                Ok(()) => {
+                    self.views[i].doc_saved(&path, revision);
+                    let e = self.autosave.entry(id).or_default();
+                    e.stamp = crate::autosave::Stamp::of(&path);
+                    e.state = if conflict { crate::autosave::State::Conflict(path) } else { crate::autosave::State::Saved };
+                }
+                Err(err) => {
+                    ok = false;
+                    self.autosave.entry(id).or_default().state = crate::autosave::State::Failed(err.to_string());
+                }
+            }
+        }
+        ok
+    }
+
+    /// The header chip of local character `view`: (text, a problem).
+    pub(crate) fn autosave_chip(&self, view: u64) -> (String, bool) {
+        use crate::autosave::State;
+        match self.autosave.get(&view).map(|e| &e.state) {
+            Some(State::Saving) => (self.lang.tr("Saving…"), false),
+            Some(State::Failed(e)) => (self.lang.tr_fmt("Couldn't save: {0}", &[e]), true),
+            Some(State::Conflict(p)) => (self.lang.tr_fmt("Changed elsewhere: kept in {0}", &[&shown_name(p)]), true),
+            _ => (self.lang.tr("Saved"), false),
+        }
     }
 
     /// The unsaved-changes dialog's Save on quitting: saves every
@@ -389,6 +550,7 @@ impl App {
             match bg::take::<std::io::Result<()>>(&id) {
                 None if bg::busy(&id) => self.io.saving.push(s),
                 None => self.saved(s, Err(std::io::Error::other("the save failed"))),
+                Some(r) if s.auto => self.autosaved(s, r),
                 Some(r) => self.saved(s, r),
             }
         }
@@ -457,6 +619,29 @@ impl App {
         if self.io.loading.is_empty() {
             self.io.start_tab = None;
             self.io.startup = false;
+        }
+    }
+
+    /// An autosave finished: the file as it is now is the app's.
+    fn autosaved(&mut self, s: Saving, r: std::io::Result<()>) {
+        use crate::autosave::State;
+        let idx = self.views.iter().position(|v| v.ws_id() == s.view);
+        let e = self.autosave.entry(s.view).or_default();
+        match r {
+            Ok(()) => {
+                e.stamp = crate::autosave::Stamp::of(&s.path);
+                if !matches!(e.state, State::Conflict(_)) {
+                    e.state = State::Saved;
+                }
+                if let Some(i) = idx {
+                    let first = self.views[i].path().is_none();
+                    self.views[i].doc_saved(&s.path, s.revision);
+                    if first {
+                        self.remember(&s.path);
+                    }
+                }
+            }
+            Err(err) => e.state = State::Failed(err.to_string()),
         }
     }
 

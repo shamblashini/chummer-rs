@@ -386,7 +386,8 @@ impl App {
                 continue;
             }
             let mut name = v.doc().display_name();
-            if v.ch().dirty {
+            // (A local character is written as it changes: no mark.)
+            if v.ch().dirty && v.campaign_member.is_some() {
                 name.push_str(" •");
             }
             // A character that lives on a campaign's server (the GM's view
@@ -920,14 +921,12 @@ impl App {
                     Some(_) => (icons::CLOUD_CHECK, self.lang.tr("Synced"), ws.accent),
                     None if v.campaign_member.is_some() => (icons::USERS_THREE, self.lang.tr("Campaign"), ws.muted),
                     None => {
-                        let state = if v.path().is_none() {
-                            self.lang.tr("not saved yet")
-                        } else if v.ch().dirty {
-                            self.lang.tr("unsaved changes")
+                        let (text, problem) = self.autosave_chip(id);
+                        if problem {
+                            (icons::WARNING, text, ws.warning)
                         } else {
-                            self.lang.tr("saved")
-                        };
-                        (icons::FLOPPY_DISK, format!("{} · {state}", self.lang.tr("Local file")), ws.muted)
+                            (icons::CHECK_CIRCLE, text, ws.muted)
+                        }
                     }
                 }
             }
@@ -1338,7 +1337,7 @@ impl App {
                 if let DocKey::Character(_) = doc {
                     let r = widgets::icon_button(ui, icons::DOTS_THREE_VERTICAL, 22.0).on_hover_text(self.lang.tr("Save, print, export, close"));
                     egui::Popup::menu(&r).show(|ui| {
-                        for c in [Cmd::Save, Cmd::SaveAs, Cmd::Print, Cmd::Export, Cmd::ExportChummer, Cmd::Close] {
+                        for c in [Cmd::Save, Cmd::SaveAs, Cmd::RestoreOpened, Cmd::Print, Cmd::Export, Cmd::ExportChummer, Cmd::Close] {
                             if c == Cmd::Close {
                                 ui.separator();
                                 // Turned off from the chip it shows.
@@ -2042,6 +2041,7 @@ impl App {
             let enabled = match c {
                 Cmd::Save => has || self.home == Some(Home::Campaign),
                 Cmd::SaveAs | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => has,
+                Cmd::RestoreOpened => has && self.current().is_some_and(|i| !self.views[i].doc().is_online() && self.views[i].campaign_member.is_none()),
                 Cmd::Undo => undo.is_some(),
                 Cmd::Redo => redo.is_some(),
                 Cmd::Dark => kind != ThemeKind::Dark,
@@ -2161,14 +2161,23 @@ impl App {
             Cmd::NewCritter => self.critter = Some(crate::gm_ui::CritterWizard::new()),
             Cmd::Open => self.ws.palette.show_open(),
             Cmd::OpenFile => self.open_dialog(),
+            // Characters are written as they change: Save writes what is
+            // pending now and says so.
             Cmd::Save if has => {
-                self.save(self.active, false);
+                self.status = Some(if self.autosave_flush(None) { (self.lang.tr("Everything is saved"), false) } else { (self.lang.tr("Could not save everything: see the character's header"), true) });
             }
             Cmd::Save if self.home == Some(Home::Campaign) => {
                 self.save_campaign(false);
             }
-            Cmd::SaveAs if has => {
-                self.save(self.active, true);
+            Cmd::SaveAs if has => self.save_copy(self.active),
+            Cmd::RestoreOpened if has => {
+                let i = self.active;
+                let engine = self.engine.clone();
+                if self.views[i].ws_restore_opened(&engine) {
+                    self.status = Some((self.lang.tr("Restored to when it was opened (Undo takes it back)"), false));
+                } else {
+                    self.status = Some((self.lang.tr("Nothing changed since it was opened"), false));
+                }
             }
             Cmd::Print if has => self.show_print = true,
             Cmd::Export if has => self.show_export = true,
@@ -2200,7 +2209,7 @@ impl App {
             Cmd::GuidedCreation => self.set_guided(!crate::view::guided_preference()),
             Cmd::About => self.open_settings(crate::settings_page::Part::About),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Cmd::Save | Cmd::SaveAs | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => {}
+            Cmd::Save | Cmd::SaveAs | Cmd::RestoreOpened | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => {}
         }
     }
 }

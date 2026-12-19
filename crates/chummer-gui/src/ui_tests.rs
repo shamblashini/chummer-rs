@@ -2437,36 +2437,23 @@ fn workspace_quality_level_stepper() {
     assert!(h.find_text("Focused Concentration 4").is_some(), "shown: {:?}", h.on_screen());
 }
 
-/// Closing a changed character asks first; Cancel keeps it, Don't save
-/// closes it, with Ctrl+W.
+/// Closing a changed character writes its change first (no question:
+/// nothing is lost), with Ctrl+W.
 #[test]
-fn close_changed_document_asks_first() {
+fn close_changed_document_writes_it_first() {
     use chummer_core::command::Command;
-    let kind = ThemeKind::Dark;
-    let mut h = Harness::new(kind);
-    let path = fixture("Munin.chum5");
-    let original = std::fs::read(&path).unwrap();
-    h.open(&path);
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.open(&fixture("Munin.chum5"));
     h.open(&fixture("Soma.chum5"));
+    let path = h.app.views[0].path().unwrap();
     h.app.select(crate::Mdi::Character(0));
     h.frames(1);
     h.app.views[0].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
-    h.frames(2);
-    assert!(h.app.views[0].ch().dirty);
     h.key(Key::W, Modifiers::COMMAND);
-    h.frames(1);
-    assert!(matches!(h.app.pending, Some(crate::Pending::CloseTab(0))), "Ctrl+W asks first");
-    h.click_text(&h.app.lang.tr("Cancel"));
-    h.frames(1);
-    assert!(h.app.pending.is_none());
-    assert_eq!(h.app.views.len(), 2);
-    h.key(Key::W, Modifiers::COMMAND);
-    h.frames(1);
-    h.click_text(&h.app.lang.tr("Don't save"));
     h.frames(2);
+    assert!(h.app.pending.is_none(), "no question");
     assert_eq!(h.app.views.len(), 1, "closed");
-    assert_eq!(std::fs::read(&path).unwrap(), original, "not saved");
-    // Close the last one too (unchanged: no question).
+    assert_eq!(chummer_core::chumrs::load_any(&path).unwrap().0.field("alias"), "Ghost", "written");
     h.key(Key::W, Modifiers::COMMAND);
     h.frames(2);
     assert!(h.app.views.is_empty());
@@ -4184,8 +4171,8 @@ fn gm_knowledge_base_reaches_an_online_player() {
     frames_until(&mut hp, "Anna's copy gone", |_| crate::knowledge_ui::campaign_text(&campaign, &key).is_none());
 }
 
-/// A middle click on a document tab closes it, as its × does: at once
-/// when saved, asking first when it has unsaved changes.
+/// A middle click on a document tab closes it, as its × does (a change
+/// is written first).
 #[test]
 fn middle_click_closes_a_tab() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -4195,21 +4182,17 @@ fn middle_click_closes_a_tab() {
     h.app.active = a;
     h.app.home = None;
     h.frames(3);
-    // Unsaved changes: it asks.
+    // Changed: written, then closed.
     h.app.views[a].doc_mut().set(chummer_core::command::Command::SetField { key: "age".into(), value: "31".into() });
+    let path = h.app.views[a].path().unwrap();
     h.frames(2);
     let tab = h.texts.iter().find(|(t, r)| t.starts_with("Munin") && r.top() < 40.0).map(|(_, r)| *r).unwrap_or_else(|| panic!("Munin's tab: {:?}", h.on_screen()));
     h.middle_click_at(tab.center());
     h.frames(2);
-    assert_eq!(h.app.views.len(), 2, "not closed with unsaved changes");
-    assert!(matches!(h.app.pending, Some(crate::Pending::CloseTab(_))), "it asks");
-    h.app.pending = None;
-    // Saved: closed at once.
-    let tab = h.texts.iter().find(|(t, r)| t == "Serpent" && r.top() < 40.0).map(|(_, r)| *r).expect("Serpent's tab");
-    h.middle_click_at(tab.center());
-    h.frames(2);
-    assert_eq!(h.app.views.len(), 1);
-    assert_eq!(h.app.views[0].ch().display_name(), "Munin");
+    assert_eq!(h.app.views.len(), 1, "closed");
+    assert!(h.app.pending.is_none());
+    assert_eq!(chummer_core::chumrs::load_any(&path).unwrap().0.field("age"), "31", "its change written");
+    assert_eq!(h.app.views[0].ch().display_name(), "Serpent");
 }
 
 /// An item's ⋯ menu has "Pin to board…": it asks which board (here: no
@@ -4311,4 +4294,73 @@ fn item_card_opens_its_item() {
     h.frames(3);
     assert!(h.app.home.is_none() && h.app.active == i, "its character in front");
     assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(guid.as_str()), "the item selected");
+}
+
+/// Local characters are written as they change (no Save): in place after
+/// a pause, the chip saying so; a file changed elsewhere is never written
+/// over (a conflict copy, named in the chip); "Restore to when it was
+/// opened" is one change Undo takes back; a new character gets its file
+/// in the library. Both themes.
+#[test]
+fn autosave_in_place_conflicts_and_restore() {
+    use chummer_core::command::Command;
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        let path = h.app.views[i].path().unwrap();
+        let alias0 = h.app.views[i].ch().field("alias");
+        h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
+        h.frames(2);
+        assert!(h.app.views[i].ch().dirty, "not yet: it waits for a pause");
+        h.frames(40);
+        assert!(!h.app.views[i].ch().dirty, "written: {:?}", h.app.status);
+        assert_eq!(chummer_core::chumrs::load_any(&path).unwrap().0.field("alias"), "Ghost");
+        assert!(h.find_text("Saved").is_some(), "the chip: {:?}", h.on_screen());
+        if shots {
+            h.shot(&format!("{tag}-autosave-saved"));
+        }
+        // Another app writes the file; the next change goes to a copy.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut other = chummer_core::chumrs::load_any(&path).unwrap().0;
+        other.set_field("alias", "Changed by another install of the app");
+        chummer_core::chumrs::write(&path, &other, &Default::default()).unwrap();
+        h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost 2".into() }).unwrap();
+        h.frames(45);
+        assert_eq!(chummer_core::chumrs::load_any(&path).unwrap().0.field("alias"), "Changed by another install of the app", "not written over");
+        let now = h.app.views[i].path().unwrap();
+        assert!(now.file_name().unwrap().to_string_lossy().contains("(conflict "), "went on in a copy: {}", now.display());
+        assert_eq!(chummer_core::chumrs::load_any(&now).unwrap().0.field("alias"), "Ghost 2");
+        assert!(h.find_where(|t| t.starts_with("Changed elsewhere: kept in")).is_some(), "the chip: {:?}", h.on_screen());
+        if shots {
+            h.shot(&format!("{tag}-autosave-conflict"));
+        }
+        // Back to when it was opened: one change; Undo takes it back.
+        let engine = h.app.engine.clone();
+        assert!(h.app.views[i].ws_restore_opened(&engine));
+        assert_eq!(h.app.views[i].ch().field("alias"), alias0);
+        h.app.views[i].doc_mut().undo();
+        assert_eq!(h.app.views[i].ch().field("alias"), "Ghost 2", "Undo takes the restore back");
+        h.app.views[i].ws_restore_opened(&engine);
+        h.frames(3);
+        if shots {
+            h.shot(&format!("{tag}-autosave-restored"));
+        }
+        h.close_all();
+    }
+    // A new character (no file): its file in the library at once.
+    let mut h = Harness::new(ThemeKind::Dark);
+    let mut ch = chummer_core::character::Character::load(&fixture("Soma.chum5")).unwrap();
+    ch.file = None;
+    ch.set_field("name", "Library Test Soma");
+    let v = crate::view::CharacterView::new(ch, &h.app.engine);
+    h.app.views.push(v);
+    h.frames(3);
+    let lib = chummer_core::paths::library_dir().unwrap();
+    let p = h.app.views[0].path().expect("a file now");
+    assert!(p.starts_with(&lib) && p.is_file(), "{} in {}", p.display(), lib.display());
+    let _ = std::fs::remove_file(&p);
 }

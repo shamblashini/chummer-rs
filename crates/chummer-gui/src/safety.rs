@@ -509,6 +509,10 @@ impl App {
         }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
         let lost_focus = std::mem::replace(&mut self.ux.safety.focused, focused) && !focused;
+        if lost_focus {
+            // Changes are written at once (not after the pause).
+            self.autosave_soon();
+        }
         let last = *self.ux.safety.last_autosave.get_or_insert(now);
         let due = self.ux.prefs.autosave_every().is_some_and(|every| now.duration_since(last) >= every);
         let refresh = due || lost_focus || self.ux.safety.last_snapshot.is_none_or(|t| now.duration_since(t) >= SNAPSHOT_EVERY);

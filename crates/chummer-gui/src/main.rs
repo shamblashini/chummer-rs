@@ -3,6 +3,7 @@
 
 mod ai_ui;
 mod app_io;
+mod autosave;
 mod backups;
 mod bg;
 mod browser;
@@ -111,6 +112,8 @@ struct App {
     /// A home tab in front of the characters, if one is selected.
     home: Option<Home>,
     show_dice: bool,
+    /// Each local character's autosave (`autosave`), by view.
+    autosave: std::collections::HashMap<u64, autosave::Entry>,
     /// The Dice Roller's chat (its composer, the pool builder, typed
     /// lines).
     dice_chat: gm_screen::chat::ChatState,
@@ -212,6 +215,7 @@ impl App {
             active: 0,
             home: None,
             show_dice: false,
+            autosave: Default::default(),
             dice_chat: Default::default(),
             browser: Default::default(),
             dice: Default::default(),
@@ -305,7 +309,10 @@ impl App {
             self.home = Some(Home::Campaign);
             return;
         } else {
-            if self.views[idx].ch().dirty && !force {
+            // A local character: its changes are written now; asked only
+            // when that fails (or for a character with no file yet that
+            // cannot get one).
+            if self.views[idx].ch().dirty && !force && !self.autosave_flush(Some(idx)) {
                 self.pending = Some(Pending::CloseTab(idx));
                 return;
             }
@@ -818,6 +825,12 @@ impl App {
     /// One frame.
     fn frame(&mut self, ctx: &egui::Context) {
         self.poll_io();
+        // Local characters are written as they change (no Save).
+        let now = ctx.input(|i| i.time);
+        self.autosave_tick(now);
+        if self.autosave.values().any(|e| matches!(e.state, autosave::State::Saving)) || self.views.iter().any(|v| v.ch().dirty && !v.doc().is_online()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         self.follow_settings();
         // Which campaigns require their rules (the settings pickers of
         // their characters offer nothing else).
@@ -833,7 +846,12 @@ impl App {
         }
         ruleset_ui::set_required_rules(ctx, required);
         let gm_dirty = self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views));
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (gm_dirty || self.settings_editor.dirty || self.views.iter().any(|v| v.ch().dirty)) {
+        // Quitting: the local characters' changes are written now; asked
+        // only about what is not written as it changes (the campaign, the
+        // house rules) or a write that failed.
+        let quitting = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
+        let flushed = !quitting || self.autosave_flush(None);
+        if quitting && (gm_dirty || self.settings_editor.dirty || !flushed || self.views.iter().any(|v| v.ch().dirty && v.campaign_member.is_some())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Quit);
         }

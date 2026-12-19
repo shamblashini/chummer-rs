@@ -149,7 +149,8 @@ pub fn finished_with(prefix: &str) -> Vec<String> {
 /// The labels of the jobs still running, oldest first.
 pub fn running() -> Vec<String> {
     let jobs = lock();
-    let mut v: Vec<(&Instant, &String)> = jobs.values().filter(|j| j.done.lock().map(|d| d.is_none()).unwrap_or(false)).map(|j| (&j.started, &j.label)).collect();
+    // (A job without a label runs quietly: autosaves.)
+    let mut v: Vec<(&Instant, &String)> = jobs.values().filter(|j| !j.label.is_empty() && j.done.lock().map(|d| d.is_none()).unwrap_or(false)).map(|j| (&j.started, &j.label)).collect();
     v.sort();
     // The same job several times (a campaign put online for each of its
     // characters) is one line, counted: "Putting the campaign online… ×4".

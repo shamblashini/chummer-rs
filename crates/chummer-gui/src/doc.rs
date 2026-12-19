@@ -91,6 +91,9 @@ pub struct Doc {
     /// (the history of earlier sessions, the guide's place); saved again
     /// with it.
     extras: Extras,
+    /// A local character as it was when it opened ("Restore to when it
+    /// was opened").
+    opened: Option<Vec<u8>>,
 }
 
 impl Deref for Doc {
@@ -121,7 +124,18 @@ pub struct LogLine {
 
 impl Doc {
     fn of(kind: Kind, engine: Arc<Engine>) -> Doc {
-        Doc { kind, engine, extras: Extras::default() }
+        let opened = match &kind {
+            Kind::Local(s) => Some(chummer_core::command::snapshot(s.ch())),
+            Kind::Online(_) => None,
+        };
+        Doc { kind, engine, extras: Extras::default(), opened }
+    }
+
+    /// Put a local character back as it was when it opened: one change
+    /// (it can be undone). False when nothing changed since.
+    pub fn restore_opened(&mut self) -> bool {
+        let Some(snapshot) = self.opened.clone() else { return false };
+        self.apply(Command::Revert { snapshot, what: "Restored to when it was opened".into(), from: 0, to: 0 }).is_ok_and(|r| r.changed)
     }
 
     /// Take what a `.chumrs` kept besides the character (see
