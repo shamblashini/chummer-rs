@@ -153,7 +153,7 @@ impl GmScreen {
 
     /// The chat column; `fold` (docked, not in its own window) is set
     /// when its fold button is clicked.
-    pub fn ws_sidebar(&mut self, ui: &mut egui::Ui, env: &mut Env, height: f32, mut fold: Option<&mut bool>) -> Option<Action> {
+    pub fn ws_sidebar(&mut self, ui: &mut egui::Ui, env: &mut Env, height: f32, fold: Option<&mut bool>) -> Option<Action> {
         let ws = theme::ws(ui);
         let lang = env.lang;
         let view = self.online_view(env.net);
@@ -164,7 +164,7 @@ impl GmScreen {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let name = self.title(env.views);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(f) = fold.as_deref_mut() {
+                    if let Some(f) = fold {
                         if widgets::icon_button(ui, icons::CARET_DOUBLE_LEFT, 22.0).on_hover_text(lang.tr("Fold the chat")).clicked() {
                             *f = true;
                         }
