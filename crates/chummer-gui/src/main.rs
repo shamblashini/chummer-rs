@@ -498,6 +498,18 @@ impl App {
     /// its dialog started; `io.campaign_then` says what follows a save.
     fn save_campaign(&mut self, save_as: bool) -> bool {
         let Some(gm) = self.gm.as_mut() else { return false };
+        // Put online: the file names the server (written once, whatever
+        // keeps the campaign now).
+        // (Kept until the write starts: another may still be running.)
+        if gm.save_now {
+            let started = self.save_campaign_file(false);
+            if started {
+                if let Some(g) = self.gm.as_mut() {
+                    g.save_now = false;
+                }
+            }
+            return started;
+        }
         // Kept on its server: its changes go there as they are made (the
         // file stays as it was).
         if !save_as && gm.doc_mode() {
@@ -512,6 +524,13 @@ impl App {
             }
             return true;
         }
+        self.save_campaign_file(save_as)
+    }
+
+    /// The campaign's file written (on another thread, after asking for a
+    /// file when it has none or with `save_as`).
+    fn save_campaign_file(&mut self, save_as: bool) -> bool {
+        let Some(gm) = self.gm.as_mut() else { return false };
         match gm.save_target(save_as) {
             Ok(Some(p)) => self.save_campaign_to(&p),
             Ok(None) => {
@@ -564,7 +583,7 @@ impl App {
     }
 
     /// Open a joined campaign's character (or bring its tab front).
-    fn open_player(&mut self, campaign: usize, id: chummer_sync::CharacterId) {
+    pub(crate) fn open_player(&mut self, campaign: usize, id: chummer_sync::CharacterId) {
         let Some(c) = self.online.joined.get(campaign) else { return };
         let key = (c.key.clone(), id.clone());
         if let Some(i) = self.views.iter().position(|v| v.doc().player_key().as_ref() == Some(&key)) {

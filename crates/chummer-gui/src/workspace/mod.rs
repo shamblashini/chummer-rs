@@ -354,7 +354,8 @@ pub struct Workspace {
     pub move_form: Option<u64>,
     /// A character moved into a joined campaign: once it arrives there,
     /// its tab closes and its file goes to the archive.
-    pub archive_on_arrival: Option<(u64, std::path::PathBuf)>,
+    /// (The tab, its file, and the campaign and id it goes to there.)
+    pub archive_on_arrival: Option<(u64, std::path::PathBuf, (String, chummer_sync::CharacterId))>,
 }
 
 /// A place in the app: a document and its section.

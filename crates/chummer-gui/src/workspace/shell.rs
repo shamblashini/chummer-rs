@@ -72,7 +72,7 @@ impl App {
             // Put online: the file keeps where the campaign now runs.
             // (After a save still running: a second save now would be
             // refused, and the server's address must reach the file.)
-            if !crate::bg::busy(crate::app_io::CAMPAIGN_SAVE) && self.gm.as_mut().is_some_and(|g| std::mem::take(&mut g.save_now)) {
+            if !crate::bg::busy(crate::app_io::CAMPAIGN_SAVE) && self.gm.as_ref().is_some_and(|g| g.save_now) {
                 self.save_campaign(false);
             }
         }
@@ -793,6 +793,17 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (glyph, text, color) = self.ws_sync_state(doc);
                     match space {
+                        // A character's or the campaign's problem (a joined one's too): a
+                        // short chip; what happened and what to do in its popover.
+                        _ if matches!(doc, DocKey::Character(_) | DocKey::Campaign) && glyph == icons::WARNING => {
+                            let chip = egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
+                            let r = ui.add(chip).on_hover_text(self.lang.tr("What happened, and what to do"));
+                            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match doc {
+                                DocKey::Character(view) if self.ws_index(view).is_some_and(|i| self.views[i].doc().is_online()) => self.sync_popover(ui, view),
+                                DocKey::Character(view) => self.autosave_popover(ui, view),
+                                _ => self.campaign_doc_popover(ui),
+                            });
+                        }
                         // A joined campaign: the state opens its actions.
                         Space::Player(k) => {
                             let r = ui.add(egui::Button::new(RichText::new(format!("{text}  {glyph}")).size(12.0).color(color)).frame(false)).on_hover_text(self.lang.tr("Sync now, your invite link, leave"));
@@ -817,17 +828,6 @@ impl App {
                                         }
                                     }
                                 }
-                            });
-                        }
-                        // A local character's problem: a short chip; what
-                        // happened and what to do in its popover.
-                        _ if matches!(doc, DocKey::Character(_) | DocKey::Campaign) && glyph == icons::WARNING => {
-                            let chip = egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
-                            let r = ui.add(chip).on_hover_text(self.lang.tr("What happened, and what to do"));
-                            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match doc {
-                                DocKey::Character(view) if self.ws_index(view).is_some_and(|i| self.views[i].doc().is_online()) => self.sync_popover(ui, view),
-                                DocKey::Character(view) => self.autosave_popover(ui, view),
-                                _ => self.campaign_doc_popover(ui),
                             });
                         }
                         _ => {

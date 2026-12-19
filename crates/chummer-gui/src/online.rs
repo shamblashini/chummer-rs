@@ -120,6 +120,12 @@ impl Online {
         }
     }
 
+    /// The server in this app's folder (tests).
+    #[cfg(test)]
+    pub(crate) fn host_dir(&self) -> Option<PathBuf> {
+        self.host_dir.clone()
+    }
+
     /// Whether local campaigns run on the server in this app.
     pub fn hosts(&self) -> bool {
         self.host_dir.is_some()
@@ -229,6 +235,14 @@ impl Online {
         let key = link.campaign.to_string();
         if let Some(c) = self.joined.iter().find(|c| c.key == key) {
             return Ok(c.session.clone());
+        }
+        // The server in this app (a port of its own each start): not kept
+        // in the list of joined campaigns.
+        let host = link.server.host();
+        if matches!(host.rsplit_once(':').map_or(host, |(h, _)| h), "127.0.0.1" | "localhost" | "[::1]") {
+            let j = chummer_sync::joined::Joined { link: link.to_string(), name: String::new(), gm: true };
+            let i = self.open_session(&j, engine)?;
+            return Ok(self.joined[i].session.clone());
         }
         let mut j = self.list.add(link);
         if !j.gm {

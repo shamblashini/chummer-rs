@@ -372,6 +372,14 @@ impl App {
             }
             return;
         };
+        // An archived copy (a character that moved into a campaign) is
+        // read-only: never written over.
+        if std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+            if let Some(e) = self.autosave.get_mut(&view) {
+                e.state = crate::autosave::State::Failed(self.lang.tr("the file is read-only (an archived copy): Save a copy… to go on with it"));
+            }
+            return;
+        }
         let v = &self.views[i];
         let revision = v.doc().revision();
         let job = v.doc().save_job(path.clone());
@@ -412,6 +420,11 @@ impl App {
                 ok = false;
                 continue;
             };
+            if std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+                ok = false;
+                self.autosave.entry(id).or_default().state = crate::autosave::State::Failed(self.lang.tr("the file is read-only (an archived copy): Save a copy… to go on with it"));
+                continue;
+            }
             let revision = self.views[i].doc().revision();
             let r = (self.views[i].doc().save_job(path.clone()))();
             match r {
@@ -465,7 +478,7 @@ impl App {
                 dismiss = true;
             }
         } else if waiting > 0 {
-            ui.label(egui::RichText::new(self.lang.tr_fmt("Not connected to the campaign's server: {0} changes wait here and go once it is back.", &[&waiting])).size(12.5).color(ws.text));
+            ui.label(egui::RichText::new(self.lang.tr_fmt("Not connected to the campaign's server: your changes ({0}) wait here and go once it is back.", &[&waiting])).size(12.5).color(ws.text));
             ui.add_space(4.0);
             if ui.button(format!("{}  {}", crate::workspace::icons::ARROWS_CLOCKWISE, self.lang.tr("Try again"))).clicked() {
                 retry = true;
@@ -926,8 +939,8 @@ impl App {
         match to {
             Some(n) => {
                 self.bring_to(n, &ch);
-                if let Some(p) = path {
-                    self.ws.archive_on_arrival = Some((view, p));
+                if let (Some(p), Some(to)) = (path, self.ws.open_on_arrival.clone()) {
+                    self.ws.archive_on_arrival = Some((view, p, to));
                 }
             }
             None => {

@@ -4984,6 +4984,17 @@ fn move_to_campaign_and_make_a_local_copy() {
     assert!(!path.exists(), "the file moved");
     let archived = path.parent().unwrap().join("archive").join(path.file_name().unwrap());
     assert!(archived.is_file() && std::fs::metadata(&archived).unwrap().permissions().readonly(), "{}", archived.display());
+    // The archived copy opens, but is never written over.
+    let before = std::fs::read(&archived).unwrap();
+    h.app.open(&archived);
+    h.wait_loaded(1);
+    let a = h.app.views.iter().position(|v| v.path().as_deref() == Some(archived.as_path())).expect("the archived copy open");
+    h.app.views[a].doc_mut().apply(chummer_core::command::Command::SetField { key: "alias".into(), value: "Changed".into() }).unwrap();
+    h.app.active = a;
+    h.frames(45);
+    assert_eq!(std::fs::read(&archived).unwrap(), before, "not written over");
+    assert!(h.find_where(|t| t.ends_with("Couldn't save")).is_some(), "{:?}", h.on_screen());
+    h.app.close_tab(a, true);
     let m = h.app.gm.as_ref().unwrap().campaign.members.iter().find(|m| m.name == name).map(|m| m.id).expect("a member now");
     let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
     let cid = crate::gm_screen::online::character_id(m);
@@ -5014,4 +5025,178 @@ fn move_to_campaign_and_make_a_local_copy() {
     let p = copy.path().expect("a file");
     assert!(p.starts_with(chummer_core::paths::library_dir().unwrap()) && p.to_string_lossy().contains("(copy)"), "{}", p.display());
     assert!(!copy.doc().is_online() && copy.campaign_member.is_none(), "a local character");
+}
+
+/// The server in this app across a restart (a new port): the campaign
+/// opens from it again, with what changed.
+#[test]
+fn the_server_in_the_app_after_a_restart() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let path = campaign_file();
+    h.app.open_campaign(&path);
+    frames_until(&mut h, "on the server in the app", |h| h.app.gm.as_ref().unwrap().doc_mode());
+    let n = h.app.gm.as_ref().unwrap().campaign.members.len();
+    let gm = h.app.gm.as_mut().unwrap();
+    gm.campaign.gm_notes = "Before the restart.".into();
+    gm.dirty = true;
+    h.frames(30);
+    assert!(h.app.close_campaign(false));
+    // The app starts again: the same folder, a new port.
+    let dir = h.app.online.host_dir().unwrap();
+    h.app.online.set_host_dir(Some(dir));
+    h.app.open_campaign(&path);
+    frames_until(&mut h, "the campaign from the server again", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode() && g.campaign.gm_notes == "Before the restart."));
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.members.len(), n);
+    let joined = std::fs::read_to_string(chummer_sync::joined::JoinedList::path(&chummer_sync::joined::dir().unwrap())).unwrap_or_default();
+    assert!(!joined.contains("127.0.0.1"), "the server in the app is not kept as a joined campaign: {joined}");
+}
+
+/// A campaign whose server cannot be reached opens as it was last known
+/// (kept here), is not written to its file, and its change goes to the
+/// server once it is back.
+#[test]
+fn a_campaign_whose_server_is_gone_waits_here() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let dir = scratch().join(format!("gone-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rt = h.app.online.handle();
+    let start = |h: &mut Harness, addr: Option<std::net::SocketAddr>| {
+        let server = chummer_sync::server::Server::open(&dir, h.app.engine.clone(), None).unwrap();
+        server.add_admin(h.app.online.secret().unwrap().public(), "GM").unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind(addr.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap()))).unwrap();
+        let at = listener.local_addr().unwrap();
+        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = rt.spawn(server.clone().serve(listener, async move {
+            let _ = rx.await;
+        }));
+        (server, at, stop, task)
+    };
+    let (server, at, stop, task) = start(&mut h, None);
+    let file = campaign_file();
+    h.app.open_campaign(&file);
+    {
+        let url: chummer_net::invite::ServerUrl = format!("http://{at}").parse().unwrap();
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
+    }
+    frames_until(&mut h, "online with its document", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
+    // Put online writes the file once (it names the server); then never.
+    frames_until(&mut h, "the file naming the server", |_| chummer_core::campaign::Campaign::load(&file).is_ok_and(|c| c.server.is_some()));
+    h.frames(20);
+    assert!(h.app.close_campaign(false));
+    let before = std::fs::read(&file).unwrap();
+    // The server goes away.
+    let _ = stop.send(());
+    rt.block_on(task).unwrap().unwrap();
+    server.save_all();
+    drop(server);
+    h.app.open_campaign(&file);
+    h.frames(5);
+    assert!(h.app.gm.as_ref().unwrap().doc_mode(), "kept on its server: {:?}", h.app.status);
+    let gm = h.app.gm.as_mut().unwrap();
+    gm.campaign.gm_notes = "Written while the server was gone.".into();
+    gm.dirty = true;
+    h.frames(5);
+    assert!(h.app.close_campaign(false), "nothing to ask: it waits here");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the file is not written");
+    // Back (same address): the change goes up.
+    let (server, _at, _stop, _task) = start(&mut h, Some(at));
+    h.app.open_campaign(&file);
+    let cid: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
+    frames_until(&mut h, "the change on the server", |_| {
+        server.campaign(&cid).is_some_and(|hub| {
+            let a = hub.authority();
+            let mut c = chummer_core::campaign::Campaign::default();
+            crate::gm_screen::campaign_doc::apply(&mut c, a.campaign_doc().1).is_ok() && c.gm_notes == "Written while the server was gone."
+        })
+    });
+}
+
+/// A player's character when the campaign's server cannot be reached:
+/// the chip says Offline · N waiting and opens a popover (what happened,
+/// Try again); both themes.
+#[test]
+fn a_players_chip_offline_with_changes_waiting() {
+    use chummer_core::command::Command;
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        let dir = scratch().join(format!("waiting-{tag}-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = h.app.online.handle();
+        let server = chummer_sync::server::Server::open(&dir, h.app.engine.clone(), None).unwrap();
+        server.add_admin(h.app.online.secret().unwrap().public(), "GM").unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let url: chummer_net::invite::ServerUrl = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = rt.spawn(server.clone().serve(listener, async move {
+            let _ = rx.await;
+        }));
+        h.app.open_campaign(&campaign_file());
+        {
+            let App { gm, online, engine, views, .. } = &mut h.app;
+            gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
+        }
+        frames_until(&mut h, "online", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
+        let pc = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+        let c = crate::gm_screen::online::character_id(pc);
+        let gm = gm_session(&h);
+        let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+        // Anna reaches the server through a relay this test can cut.
+        let relay = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let relay_url: chummer_net::invite::ServerUrl = format!("http://{}", relay.local_addr().unwrap()).parse().unwrap();
+        let target = gm.link().server.host().to_owned();
+        let conns: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>> = Default::default();
+        let relay_task = {
+            let conns = conns.clone();
+            rt.spawn(async move {
+                while let Ok((mut a, _)) = relay.accept().await {
+                    let target = target.clone();
+                    let t = tokio::spawn(async move {
+                        if let Ok(mut b) = tokio::net::TcpStream::connect(target).await {
+                            let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+                        }
+                    });
+                    conns.lock().unwrap().push(t.abort_handle());
+                }
+            })
+        };
+        let link = chummer_net::invite::InviteLink { server: relay_url, member: Some(member), ..gm.link().clone() };
+        // Anna's app.
+        let mut hp = Harness::new(kind);
+        hp.size = WIDE;
+        let prt = hp.app.online.handle();
+        let anna = {
+            let _g = prt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), hp.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+        };
+        assert_eq!(prt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        frames_until(&mut hp, "her character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
+        // (As the app runs a joined campaign's session.)
+        prt.spawn(anna.clone().keep_synced(std::time::Duration::from_secs(30)));
+        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+        hp.app.open_player(0, c.clone());
+        hp.app.home = None;
+        frames_until(&mut hp, "Synced", |h| h.find_where(|t| t.starts_with("Synced")).is_some());
+        // The server cannot be reached; she changes her character.
+        relay_task.abort();
+        for c in conns.lock().unwrap().drain(..) {
+            c.abort();
+        }
+        let _ = (&stop, &task);
+
+        let i = hp.app.active;
+        hp.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Offline".into() }).unwrap();
+        anna.sync_soon();
+        frames_until(&mut hp, "the waiting chip", |h| h.find_where(|t| t.ends_with("Offline · 1 waiting")).is_some());
+        hp.click_where("the chip", |t| t.ends_with("Offline · 1 waiting"));
+        hp.frames(2);
+        assert!(hp.find_where(|t| t.contains("wait here and go once it is back")).is_some(), "{:?}", hp.on_screen());
+        assert!(hp.find_where(|t| t.ends_with("Try again")).is_some());
+        if shots {
+            hp.shot(&format!("{tag}-player-offline-waiting"));
+        }
+        hp.app.online.joined.pop().unwrap().session.close();
+    }
 }

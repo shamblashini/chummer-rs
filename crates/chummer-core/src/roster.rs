@@ -94,7 +94,8 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.is_dir() && depth < 2 {
+        // (`archive/`: characters that moved into a campaign, as they were.)
+        if p.is_dir() && depth < 2 && p.file_name().is_none_or(|n| n != "archive") {
             collect(&p, depth + 1, out);
         } else if crate::chum5lz::is_character_file(&p) {
             out.push(p);

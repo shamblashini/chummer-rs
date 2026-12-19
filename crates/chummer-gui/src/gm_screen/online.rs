@@ -321,7 +321,9 @@ impl GmScreen {
         let local = self.hosted.is_some();
         let o = self.online.as_mut().expect("online");
         let session = o.session.clone();
-        let have: Vec<CharacterId> = session.try_replica().map(|r| r.characters().cloned().collect()).unwrap_or_default();
+        // (What the server has: its membership lists them before their
+        // sheets arrive.)
+        let have: Vec<CharacterId> = session.try_replica().map(|r| r.characters().cloned().chain(r.membership().into_iter().flat_map(|m| m.characters.iter().map(|c| c.id.clone()))).collect()).unwrap_or_default();
         let engine = session.engine().clone();
         let mut reqs = Vec::new();
         let mut failed = Vec::new();
@@ -407,6 +409,9 @@ impl GmScreen {
                 // (The server's document is asked for all the same: the
                 // changes kept here are made on it.)
                 o.doc.kept = Some((k.version, k.base.clone()));
+                // Kept on its server already (reachable or not): the file
+                // is not written; changes wait here until it answers.
+                o.doc.imported = true;
                 if k.mine != k.base {
                     o.doc.touch();
                 }
@@ -787,7 +792,7 @@ impl GmScreen {
                     eprintln!("chummer-rs: the campaign's last change stays here until it opens again: {e}");
                 }
             }
-            if let Some((version, base)) = o.doc.base.clone() {
+            if let Some((version, base)) = o.doc.base.clone().or_else(|| o.doc.kept.clone()) {
                 let key = self.kept_key();
                 super::campaign_doc::keep(&key, &super::campaign_doc::Kept { version, base, mine });
             }

@@ -25,7 +25,7 @@ pub struct CampaignHost {
     dir: PathBuf,
     /// When the last copies were taken, and the campaigns' files' newest
     /// change then.
-    copied: (std::time::Instant, Option<std::time::SystemTime>),
+    copied: (std::time::Instant, std::sync::Arc<std::sync::Mutex<Option<std::time::SystemTime>>>),
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// Held while the app runs: the folder is this app's.
     _lock: std::fs::File,
@@ -57,7 +57,7 @@ impl CampaignHost {
         rt.spawn(server.clone().serve(listener, async move {
             let _ = rx.await;
         }));
-        Ok(CampaignHost { url, server, dir: dir.to_owned(), copied: (std::time::Instant::now(), newest), stop: Some(stop), _lock: lock })
+        Ok(CampaignHost { url, server, dir: dir.to_owned(), copied: (std::time::Instant::now(), std::sync::Arc::new(std::sync::Mutex::new(newest))), stop: Some(stop), _lock: lock })
     }
 
     pub fn url(&self) -> &ServerUrl {
@@ -76,12 +76,18 @@ impl CampaignHost {
         if self.copied.0.elapsed() < COPY_EVERY {
             return;
         }
-        self.server.save_all();
-        let newest = newest_change(&self.dir);
-        if newest != self.copied.1 {
-            keep_copies(&self.dir);
-        }
-        self.copied = (std::time::Instant::now(), newest);
+        self.copied.0 = std::time::Instant::now();
+        // (On a thread of its own: the files may be large.)
+        let (server, dir, last) = (self.server.clone(), self.dir.clone(), self.copied.1.clone());
+        std::thread::spawn(move || {
+            server.save_all();
+            let newest = newest_change(&dir);
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if newest != *last {
+                keep_copies(&dir);
+                *last = newest;
+            }
+        });
     }
 
     /// Makes campaign `id` here unless it is here already. Returns whether

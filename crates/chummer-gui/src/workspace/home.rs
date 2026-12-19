@@ -516,14 +516,19 @@ impl App {
         let Some((key, id)) = self.ws.open_on_arrival.clone() else { return };
         let Some(i) = self.online.joined.iter().position(|c| c.key == key) else {
             self.ws.open_on_arrival = None;
+            self.ws.archive_on_arrival = None;
             return;
         };
         let here = self.online.joined[i].session.try_replica().is_some_and(|r| r.character(&id).is_some());
         if here {
             self.ws.open_on_arrival = None;
-            // Moved there: the local tab closes, the file is archived.
-            if let Some((view, path)) = self.ws.archive_on_arrival.take() {
+            // Moved there: the local tab closes, the file is archived
+            // (only this character's arrival does it).
+            if self.ws.archive_on_arrival.as_ref().is_some_and(|(_, _, to)| *to == (key.clone(), id.clone())) {
+                let (view, path, _) = self.ws.archive_on_arrival.take().expect("checked");
                 self.finish_move(view, &path);
+            } else {
+                self.ws.archive_on_arrival = None;
             }
             self.open_player(i, id);
         }
