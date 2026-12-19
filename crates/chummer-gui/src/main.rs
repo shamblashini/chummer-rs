@@ -6,6 +6,7 @@ mod app_io;
 mod autosave;
 mod backups;
 mod bg;
+mod books_ui;
 mod campaign_host;
 mod browser;
 mod canvas;
@@ -147,6 +148,7 @@ struct App {
     new_campaign_form: Option<(String, Option<chummer_net::invite::ServerUrl>)>,
     pdfs: SourcebookLibrary,
     sources_window: pdf_ui::SourcesWindow,
+    books_view: books_ui::BooksView,
     browser: browser::DataBrowser,
     dice: dice_ui::DiceRoller,
     recent: Vec<PathBuf>,
@@ -189,6 +191,7 @@ impl App {
             .map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())
             .unwrap_or_default();
         let sources_window = pdf_ui::SourcesWindow::new(&engine.store);
+        let books_view = books_ui::BooksView::new(&engine.store);
         let mut app = App {
             show_knowledge: false,
             knowledge: Default::default(),
@@ -210,6 +213,7 @@ impl App {
             new_campaign_form: None,
             pdfs: SourcebookLibrary::load(),
             sources_window,
+            books_view,
             engine: Arc::new(engine),
             lang: Language::load(&lang_dir, &code),
             languages: Language::available(&lang_dir),
@@ -933,6 +937,10 @@ impl App {
             }
         }
         self.show_knowledge = open;
+        books_ui::tick(ctx, &self.pdfs, &self.lang);
+        if let Some((path, page, label)) = self.books_view.ui(ctx, &self.lang) {
+            books_ui::open(&self.pdfs, &path, page, &label, &mut self.status);
+        }
         let mut open = self.show_export;
         if open {
             workspace::dialog::window(ctx, "export_character", &self.lang.tr("Export Character"), &mut open, egui::vec2(460.0, 220.0), true, |ui| self.export_ui(ui));

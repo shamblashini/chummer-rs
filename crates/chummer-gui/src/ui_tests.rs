@@ -4080,6 +4080,66 @@ fn knowledge_rule_comes_first_in_the_palette() {
     }
 }
 
+/// The books index: pages in Ctrl+K under "In the books", the search
+/// view grouped by book, and the indexing chip. The pages are invented.
+#[test]
+fn books_index_in_the_palette_and_its_view() {
+    use chummer_core::knowledge::books::{BooksIndex, Pdf};
+    scratch();
+    let path = chummer_core::knowledge::books::default_path().unwrap();
+    let mut ix = BooksIndex::open(&path).unwrap();
+    let outline = |a: &str, b: &str| vec![(1, 0, a.to_owned()), (2, 1, b.to_owned())];
+    let page = |w: &str| format!("Some invented text before. The {w} rule says to stand very still and count to ten; then the turn passes. More invented words after the rule.");
+    for (book, a, b, words) in [("SR5", "Combat", "Holding Still", ["statue stance", "statue stance"]), ("RG", "Killshots", "Stances", ["statue stance", "turtle stance"]), ("~House notes", "Notes", "Table Rulings", ["statue stance", "pause"])] {
+        let pdf = Pdf { book: book.into(), path: format!("/invented/{book}.pdf").into(), offset: 0 };
+        ix.store(&pdf, &(1, 1, book.into()), &[page(words[0]), page(words[1])], &outline(a, b)).unwrap();
+    }
+    drop(ix);
+    for theme in [ThemeKind::Dark, ThemeKind::Light] {
+        let tag = if theme == ThemeKind::Dark { "dark" } else { "light" };
+        let mut h = Harness::new(theme);
+        h.key(Key::K, Modifiers::COMMAND);
+        h.frame(Vec::new());
+        h.type_text("statue stance");
+        h.frames(3);
+        assert!(h.find_text("IN THE BOOKS").is_some(), "{:?}", h.on_screen());
+        assert!(h.find_where(|t| t == "SR5 p. 1" || t == "SR5 p. 2").is_some(), "the printed page: {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-books-palette"));
+        }
+        // The last row opens the view.
+        for _ in 0..10 {
+            if h.find_text("Search the books").is_some() {
+                break;
+            }
+            h.key(Key::ArrowDown, Modifiers::NONE);
+            h.frames(2);
+        }
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(3);
+        assert!(h.app.books_view.open, "{:?}", h.on_screen());
+        assert!(h.find_text("House notes").is_some() && h.find_text("search only").is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-books-view"));
+        }
+        // A book filter: RG only.
+        h.click_text("RG 1");
+        h.frames(3);
+        assert!(h.find_text("House notes").is_none(), "{:?}", h.on_screen());
+        h.app.books_view.open = false;
+        // The chip while it indexes.
+        let label = crate::books_ui::indexing_label(&h.app.lang, 12, 35);
+        let id = format!("books-index-shot-{tag}");
+        crate::bg::spawn(&h.ctx.clone(), id.clone(), label.clone(), || std::thread::sleep(std::time::Duration::from_secs(3)));
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains(&label)).is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-books-indexing"));
+        }
+        crate::bg::wait(&id, std::time::Duration::from_secs(5));
+    }
+}
+
 /// A record with no entry of its own shows its family's, labelled; the
 /// Gaps queue lists records with no text and fills one by hand. The
 /// texts are invented.

@@ -52,6 +52,7 @@ pub struct SourcesWindow {
 /// The file dialogs of the Sourcebooks window (`bg`).
 const PICK_FOLDER: &str = "dialog:pdf-folder";
 const PICK_BOOK: &str = "dialog:pdf-book";
+const PICK_SEARCH_ONLY: &str = "dialog:pdf-search-only";
 /// Importing from a Chummer5a Wine prefix (`bg`).
 const IMPORT: &str = "pdf-import";
 
@@ -89,6 +90,8 @@ impl SourcesWindow {
         ui.weak(lang.tr("Empty: your system's PDF app (at the page when it is a browser, SumatraPDF, Acrobat or a viewer listed under Choose…). In a command, {page} and {path} are replaced, and {url} is the book as a link for browsers (with #page)."));
         ui.separator();
         self.actions_ui(ui, lib, lang);
+        ui.separator();
+        changed |= search_only_ui(ui, lib, lang);
         ui.separator();
 
         ui.horizontal(|ui| {
@@ -191,6 +194,14 @@ impl SourcesWindow {
         changed |= self.poll_scan(lib);
         if let Some(Some(dir)) = crate::bg::take::<Option<PathBuf>>(PICK_FOLDER) {
             self.start_scan(dir);
+        }
+        if let Some(Some(files)) = crate::bg::take::<Option<Vec<PathBuf>>>(PICK_SEARCH_ONLY) {
+            for f in files {
+                if !lib.search_only.contains(&f) {
+                    lib.search_only.push(f);
+                    changed = true;
+                }
+            }
         }
         if let Some(f) = crate::bg::take::<Option<PathBuf>>(PICK_BOOK) {
             if let (Some(code), Some(f)) = (self.choosing.take(), f) {
@@ -377,6 +388,44 @@ impl SourcesWindow {
 }
 
 /// Short name for a Wine prefix: "Steam 12345" for Proton, else the folder.
+/// PDFs that are no book of the game data, only searched (Ctrl+K and
+/// the books search): the list, each with its ×, and the button that
+/// adds more. Returns true when the library changed.
+fn search_only_ui(ui: &mut egui::Ui, lib: &mut SourcebookLibrary, lang: &Language) -> bool {
+    let ws = crate::theme::ws(ui);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(crate::theme::strong(ui, lang.tr("Search only")));
+        ui.label(egui::RichText::new(lang.tr("Other PDFs (errata, older editions, your own notes): searched with the books, never linked to the game data.")).size(11.5).color(ws.muted));
+    });
+    let mut gone = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+        for (i, p) in lib.search_only.iter().enumerate() {
+            let name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            let ink = if p.is_file() { ws.text } else { ws.error };
+            egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.control)).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin { left: 10, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(icons::icon(icons::FILE_PDF, 13.0, ws.muted));
+                    ui.label(egui::RichText::new(name).size(12.0).color(ink)).on_hover_text(p.display().to_string());
+                    if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Stop searching this PDF")).clicked() {
+                        gone = Some(i);
+                    }
+                });
+            });
+        }
+        if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add PDFs to search…"), Look::Secondary, 26.0).clicked() {
+            crate::bg::dialog(ui.ctx(), PICK_SEARCH_ONLY, || rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_files());
+        }
+    });
+    if let Some(i) = gone {
+        lib.search_only.remove(i);
+        changed = true;
+    }
+    changed
+}
+
 fn prefix_label(p: &std::path::Path) -> String {
     if p.file_name().is_some_and(|f| f == "pfx") {
         if let Some(app) = p.parent().and_then(|a| a.file_name()) {

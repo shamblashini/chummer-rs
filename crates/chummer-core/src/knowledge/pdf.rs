@@ -213,6 +213,11 @@ fn spans(inner: &str, bold_font: bool) -> Vec<Span> {
     out
 }
 
+/// XML text with its entities written out ("&amp;" → "&").
+pub fn unescape_text(s: &str) -> String {
+    unescape(s)
+}
+
 fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();

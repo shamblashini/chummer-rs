@@ -2131,6 +2131,8 @@ impl App {
             Target::Member(id) => self.gm_action(Some(crate::gm_screen::Action::Open(id))),
             Target::File(path) => self.open(&path),
             Target::Knowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Show(key)),
+            Target::BookPage { path, pdf_page, label } => crate::books_ui::open(&self.pdfs, &path, pdf_page, &label, &mut self.status),
+            Target::SearchBooks(q) => self.books_view.show(&q),
             Target::Raise { raise, .. } => {
                 if let Some(i) = self.current() {
                     self.views[i].ws_raise(raise);

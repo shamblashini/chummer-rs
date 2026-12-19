@@ -846,6 +846,36 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             std::fs::write(Path::new(out).join("jumps.tsv"), &jumps)?;
             print!("{summary}");
         }
+        Some("books-index") => {
+            // The full-text index of the library's PDFs (--db: where).
+            let path = opt("--db").map(PathBuf::from).or_else(knowledge::books::default_path).context("no data folder")?;
+            let mut ix = knowledge::books::BooksIndex::open(&path)?;
+            let t = std::time::Instant::now();
+            let n = ix.update(&knowledge::books::pdfs(&lib), |d, n| eprint!("\r{d}/{n}"), &cancel)?;
+            eprintln!();
+            let size: u64 = ["", "-wal"].iter().filter_map(|x| std::fs::metadata(format!("{}{x}", path.display())).ok()).map(|m| m.len()).sum();
+            println!("{} read, {} kept, {} dropped, {} failed; {} pages read; {} pages in all; {:.1} s; {:.1} MB", n.read, n.kept, n.dropped, n.failed, n.pages, ix.pages(), t.elapsed().as_secs_f64(), size as f64 / 1e6);
+        }
+        Some("books-search") => {
+            let path = opt("--db").map(PathBuf::from).or_else(knowledge::books::default_path).context("no data folder")?;
+            let ix = knowledge::books::BooksIndex::open(&path)?;
+            let mut words = Vec::new();
+            let mut it = rest[1..].iter();
+            while let Some(a) = it.next() {
+                if a.starts_with("--") {
+                    it.next();
+                } else {
+                    words.push(a.clone());
+                }
+            }
+            let t = std::time::Instant::now();
+            let hits = ix.search(&words.join(" "), &[], 20);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            for h in &hits {
+                println!("{} p. {} (PDF {})  {}", h.book, h.printed, h.pdf_page, h.section);
+            }
+            println!("{} hits in {ms:.1} ms", hits.len());
+        }
         Some("coverage") => {
             // How many records of the game data have a text, by kind:
             // their own entry, a family's (a variant), or none.

@@ -218,6 +218,11 @@ pub enum Target {
     Record { kind: usize, index: usize },
     /// A knowledge-base entry: show it.
     Knowledge(String),
+    /// A page of a PDF: open it in the PDF viewer (file, page in the
+    /// file, "SR5 p. 195").
+    BookPage { path: std::path::PathBuf, pdf_page: i32, label: String },
+    /// The books search view, for this text.
+    SearchBooks(String),
     /// A page of the campaign: a board, a battle map, Activity...
     Page(crate::gm_screen::drawer::GmPage),
     /// A campaign member's character, as a tab of its own.
@@ -254,6 +259,8 @@ pub enum Kind {
     Record,
     /// A definition or rule from the knowledge base.
     Knowledge,
+    /// A page of the user's PDFs (the books index), after the rest.
+    Book,
 }
 
 /// One line of the palette.
@@ -465,7 +472,7 @@ impl Palette {
     }
 
     fn results(&mut self, entries: &[Entry], lang: &Language) -> Vec<Entry> {
-        let key = (format!("{}{}", if self.opening { "open:" } else { "" }, self.query), entries.len(), crate::knowledge_ui::generation());
+        let key = (format!("{}{}", if self.opening { "open:" } else { "" }, self.query), entries.len(), crate::knowledge_ui::generation() * 100_000 + crate::books_ui::generation());
         if let Some((k, r)) = &self.cache {
             if *k == key {
                 return r.clone();
@@ -477,7 +484,9 @@ impl Palette {
             // together: "full defense" finds the rule first.
             let knowledge = crate::knowledge_ui::palette_entries(&self.query, lang);
             let records: &[Entry] = self.records.as_deref().map_or(&[], Vec::as_slice);
-            search_in(&[entries, records, &knowledge], &self.query, SHOWN)
+            let mut r = search_in(&[entries, records, &knowledge], &self.query, SHOWN);
+            r.extend(book_entries(&self.query, lang));
+            r
         } else {
             search(entries, &self.query, SHOWN)
         };
@@ -559,6 +568,15 @@ impl Palette {
                 }
                 egui::ScrollArea::vertical().max_height(ROW * 8.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (i, e) in results.iter().enumerate() {
+                        // The pages of the books: a group of their own.
+                        if e.kind == Kind::Book && (i == 0 || results[i - 1].kind != Kind::Book) {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(widgets::overline(&lang.tr("In the books"), &ws));
+                            });
+                            ui.add_space(4.0);
+                        }
                         // Game data from a book the character cannot use:
                         // said, so it does not look missing from the menus.
                         let marked = self.books.as_ref().and_then(|b| b.outside(e).map(|book| (b.who.clone(), book)));
@@ -600,7 +618,9 @@ impl Palette {
                             ui.label(icons::icon(icons::ARROW_RIGHT, 12.0, ws.muted));
                             ui.label(widgets::mono(preview(e, self.character, lang), 12.5, if e.enabled { ws.accent } else { ws.muted }));
                         });
-                        if !e.detail.is_empty() {
+                        if e.kind == Kind::Book {
+                            ui.add(egui::Label::new(crate::books_ui::snippet_job(&e.detail, 11.5, &ws, width - 24.0, 3)).selectable(false));
+                        } else if !e.detail.is_empty() {
                             ui.label(RichText::new(&e.detail).size(11.0).color(ws.muted));
                         }
                     });
@@ -645,9 +665,44 @@ fn preview(e: &Entry, character: bool, lang: &Language) -> String {
         Target::Record { kind, .. } if character && buy_tag(*kind).is_some() => lang.tr("Buy from the catalog"),
         Target::Record { .. } => lang.tr("Master Index"),
         Target::Knowledge(_) => lang.tr("Read the definition"),
+        Target::BookPage { .. } => lang.tr("Open in the PDF viewer"),
+        Target::SearchBooks(_) => lang.tr("Search the books"),
         Target::Raise { preview, .. } => preview.clone(),
         Target::Page(_) | Target::Member(_) | Target::File(_) => lang.tr("Open"),
     }
+}
+
+/// The pages of the books for `query` (a few), and the row that opens
+/// the books search view.
+fn book_entries(query: &str, lang: &Language) -> Vec<Entry> {
+    if query.trim().chars().count() < 3 || crate::books_ui::indexed().is_empty() {
+        return Vec::new();
+    }
+    let hits = crate::books_ui::search(query, &[], 5);
+    let mut out: Vec<Entry> = hits
+        .iter()
+        .map(|h| Entry {
+            kind: Kind::Book,
+            icon: icons::BOOK_OPEN,
+            title: crate::books_ui::short_section(h),
+            detail: h.snippet.clone(),
+            hint: crate::books_ui::place(h),
+            keywords: query.to_owned(),
+            enabled: true,
+            target: Target::BookPage { path: h.path.clone(), pdf_page: h.pdf_page, label: crate::books_ui::place(h) },
+        })
+        .collect();
+    out.push(Entry {
+        kind: Kind::Book,
+        icon: icons::MAGNIFYING_GLASS,
+        title: lang.tr_fmt("Search the books for \"{0}\"", &[&query.trim()]),
+        detail: lang.tr("Every page, by book, with book filters"),
+        hint: String::new(),
+        keywords: query.to_owned(),
+        enabled: true,
+        target: Target::SearchBooks(query.trim().to_owned()),
+    });
+    out
 }
 
 /// One result row: icon, title over detail, hint; the selected one is
@@ -669,7 +724,7 @@ fn row(ui: &mut egui::Ui, e: &Entry, selected: bool, width: f32) -> egui::Respon
         let right = rect.right() - 12.0 - hint.size().x - if hint.size().x > 0.0 { 10.0 } else { 0.0 };
         let clip = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(right, rect.bottom()));
         let title = painter.layout_no_wrap(e.title.clone(), FontId::proportional(13.0), ink);
-        let detail = painter.layout_no_wrap(e.detail.clone(), FontId::proportional(11.5), ws.muted);
+        let detail = if e.kind == Kind::Book { painter.layout_job(crate::books_ui::snippet_job(&e.detail, 11.5, &ws, (right - left).max(10.0), 1)) } else { painter.layout_no_wrap(e.detail.clone(), FontId::proportional(11.5), ws.muted) };
         let top = rect.center().y - (title.size().y + detail.size().y) / 2.0;
         painter.with_clip_rect(clip).galley(egui::pos2(left, top), title.clone(), ink);
         painter.with_clip_rect(clip).galley(egui::pos2(left, top + title.size().y), detail, ws.muted);

@@ -265,6 +265,9 @@ pub enum OpenError {
 pub struct SourcebookLibrary {
     pub books: BTreeMap<String, Sourcebook>,
     pub viewer: String,
+    /// PDFs that are no book of the game data (other editions, errata):
+    /// only searched (the books index), never linked to records.
+    pub search_only: Vec<PathBuf>,
 }
 
 impl SourcebookLibrary {
@@ -285,6 +288,9 @@ impl SourcebookLibrary {
                 lib.books.insert(b.get("code"), Sourcebook { path, offset: b.get_i32("offset").unwrap_or(0) });
             }
         }
+        if let Some(extra) = root.child("searchonly") {
+            lib.search_only = extra.children_named("path").map(|p| PathBuf::from(p.text())).filter(|p| !p.as_os_str().is_empty()).collect();
+        }
         lib
     }
 
@@ -303,6 +309,13 @@ impl SourcebookLibrary {
             books.push(e);
         }
         root.push(books);
+        if !self.search_only.is_empty() {
+            let mut extra = Element::new("searchonly");
+            for p in &self.search_only {
+                extra.push(Element::with_text("path", p.display().to_string()));
+            }
+            root.push(extra);
+        }
         root
     }
 
@@ -329,7 +342,16 @@ impl SourcebookLibrary {
         if !path.is_file() {
             return Err(OpenError::Missing { book: r.book.clone(), path: path.clone() });
         }
-        let page = (r.page + offset).max(1).to_string();
+        self.command_for_page(path, (r.page + offset).max(1))
+    }
+
+    /// The argv that would open the PDF at `path` at its page `pdf_page`
+    /// (counted in the file, not printed).
+    pub fn command_for_page(&self, path: &std::path::Path, pdf_page: i32) -> Result<Vec<String>, OpenError> {
+        if !path.is_file() {
+            return Err(OpenError::Missing { book: String::new(), path: path.to_path_buf() });
+        }
+        let page = pdf_page.max(1).to_string();
         let path = path.display().to_string();
         // No viewer set: the system's PDF app (at the page, when it is
         // a browser or a viewer we know).
@@ -350,6 +372,16 @@ impl SourcebookLibrary {
     /// Open the PDF at the referenced page. The viewer runs detached.
     pub fn open(&self, r: &SourceRef) -> Result<(), OpenError> {
         let argv = self.command_for(r)?;
+        Self::run(&argv)
+    }
+
+    /// Open the PDF at `path` at its page `pdf_page`.
+    pub fn open_page(&self, path: &std::path::Path, pdf_page: i32) -> Result<(), OpenError> {
+        let argv = self.command_for_page(path, pdf_page)?;
+        Self::run(&argv)
+    }
+
+    fn run(argv: &[String]) -> Result<(), OpenError> {
         Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())

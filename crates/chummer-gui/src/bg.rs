@@ -146,6 +146,13 @@ pub fn finished_with(prefix: &str) -> Vec<String> {
     lock().iter().filter(|(k, j)| k.starts_with(prefix) && j.done.lock().map(|d| d.is_some()).unwrap_or(false)).map(|(k, _)| k.clone()).collect()
 }
 
+/// Change what a running job's line says (its progress).
+pub fn set_label(id: &str, label: impl Into<String>) {
+    if let Some(j) = lock().get_mut(id) {
+        j.label = label.into();
+    }
+}
+
 /// The labels of the jobs still running, oldest first.
 pub fn running() -> Vec<String> {
     let jobs = lock();
