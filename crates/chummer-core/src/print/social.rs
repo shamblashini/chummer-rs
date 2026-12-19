@@ -43,9 +43,9 @@ fn contact(ctx: &Ctx, c: &Element) -> Element {
     add(&mut out, "role", ctx.lang.data_name("contacts.xml", "", &c.get("role")));
     copy(&mut out, c, "location");
     let connection = c.get_i32("connection").unwrap_or(0);
-    let shown = if c.get_bool("group").unwrap_or(false) { format!("{}({connection})", ctx.s("String_Group")) } else { connection.to_string() };
+    let shown = if crate::contacts::is_group(ctx.ch, c) { format!("{}({connection})", ctx.s("String_Group")) } else { connection.to_string() };
     add(&mut out, "connection", shown);
-    add(&mut out, "loyalty", c.get_i32("loyalty").unwrap_or(0).to_string());
+    add(&mut out, "loyalty", crate::contacts::loyalty(ctx.ch, c).to_string());
     // `DisplayMetatypeMethod`: "Metatype (Metavariant)" of the linked
     // character, else the contact's own text, through metatypes.xml.
     let metatype = match &linked {

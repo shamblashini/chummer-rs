@@ -1399,10 +1399,17 @@ fn contact_modifiers(ctx: &mut Ctx<'_>, node: &Element, guid: &str) {
 /// `addcontact`: a new contact (read-only unless `<canwrite>`), linked by
 /// an `AddContact` improvement whose unique name is the contact guid.
 fn add_contact(ctx: &mut Ctx<'_>, node: &Element) {
-    let loyalty = node.child_text("loyalty").map_or(1, |v| ctx.int(&v));
+    // The forced values go into the contact too, so the saved file and
+    // exports say what the improvements make of it.
+    let forced = node.child_text("forcedloyalty").map(|v| ctx.int(&v)).filter(|l| *l > 0);
+    let loyalty = forced.or_else(|| node.child_text("loyalty").map(|v| ctx.int(&v))).unwrap_or(1);
     let connection = node.child_text("connection").map_or(1, |v| ctx.int(&v));
     let guid = new_guid();
-    let c = contact_element(&guid, connection, loyalty, node.child("group").is_some(), node.child("canwrite").is_none());
+    let group = node.child("group").is_some() || node.child("forcegroup").is_some();
+    let mut c = contact_element(&guid, connection, loyalty, group, node.child("canwrite").is_none());
+    if node.child("free").is_some() {
+        c.set_child_text("free", "True");
+    }
     ctx.out.added.push(("contacts".into(), c));
     let mut i = ctx.imp("AddContact", &guid);
     i.unique_name = guid.clone();

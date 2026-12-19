@@ -198,7 +198,7 @@ fn points(ctx: &Ctx, out: &mut Element) {
         add(out, k, v.to_string());
     }
     add(out, "contactpoints", s.contact_points.to_string());
-    let used: i32 = ch.items("contacts", "contact").iter().filter(|c| !c.get_bool("free").unwrap_or(false)).map(|c| c.get_i32("connection").unwrap_or(0) + c.get_i32("loyalty").unwrap_or(0)).sum();
+    let used: i32 = ch.items("contacts", "contact").iter().filter(|c| !crate::contacts::is_free(ch, c)).map(|c| c.get_i32("connection").unwrap_or(0) + crate::contacts::loyalty(ch, c)).sum();
     add(out, "contactpointsused", used.to_string());
     for f in ["cfplimit", "ainormalprogramlimit", "aiadvancedprogramlimit", "spelllimit"] {
         add(out, f, ch.doc.get_i32(f).unwrap_or(0).to_string());

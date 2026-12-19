@@ -40,34 +40,6 @@ pub fn karma_breakdown(ch: &Character, sheet: &Sheet, rules: &Rules, settings: &
 // Contacts
 // ---------------------------------------------------------------------------
 
-fn improved_for(ch: &Character, kind: &str, c: &Element) -> bool {
-    let guid = c.get("guid");
-    ch.improvements.of_kind(kind).any(|i| i.improved_name.eq_ignore_ascii_case(&guid))
-}
-
-/// `Contact.Free`: flagged free or made free by a ContactMakeFree improvement.
-fn contact_free(ch: &Character, c: &Element) -> bool {
-    c.get_bool("free").unwrap_or(false) || improved_for(ch, "ContactMakeFree", c)
-}
-
-/// `Contact.IsGroup`, including ContactForceGroup improvements.
-fn contact_is_group(ch: &Character, c: &Element) -> bool {
-    c.get_bool("group").unwrap_or(false) || improved_for(ch, "ContactForceGroup", c)
-}
-
-/// `Contact.Loyalty`: the highest ContactForcedLoyalty, else 1 for groups.
-fn contact_loyalty(ch: &Character, c: &Element) -> i32 {
-    let guid = c.get("guid");
-    let forced = ch.improvements.of_kind("ContactForcedLoyalty").filter(|i| i.improved_name.eq_ignore_ascii_case(&guid)).map(|i| standard_round(i.val)).max().unwrap_or(0);
-    if forced > 0 {
-        forced
-    } else if contact_is_group(ch, c) {
-        1
-    } else {
-        c.get_i32("loyalty").unwrap_or(1)
-    }
-}
-
 /// `Contact.Connection`, capped by [`connection_maximum`].
 fn contact_connection(ch: &Character, c: &Element) -> i32 {
     c.get_i32("connection").unwrap_or(1).min(connection_maximum(ch))
@@ -87,10 +59,10 @@ fn friends_in_high_places(ch: &Character) -> bool {
 /// `Contact.ContactPoints`: connection + loyalty, +1 family, +2 blackmail,
 /// with ContactKarmaDiscount and the ContactKarmaMinimum floor.
 pub fn contact_points(ch: &Character, c: &Element) -> i32 {
-    if contact_free(ch, c) {
+    if crate::contacts::is_free(ch, c) {
         return 0;
     }
-    let mut v = f64::from(contact_connection(ch, c) + contact_loyalty(ch, c));
+    let mut v = f64::from(contact_connection(ch, c) + crate::contacts::loyalty(ch, c));
     if c.get_bool("family").unwrap_or(false) {
         v += 1.0;
     }
@@ -124,7 +96,7 @@ pub fn contact_points_used(ch: &Character) -> (i32, i32) {
     let fihp = friends_in_high_places(ch);
     let (mut used, mut high) = (0, 0);
     for c in ch.items("contacts", "contact") {
-        if !is_contact(c) || contact_is_group(ch, c) {
+        if !is_contact(c) || crate::contacts::is_group(ch, c) {
             continue;
         }
         let cost = contact_points(ch, c);
@@ -154,15 +126,15 @@ fn enemy_karma(ch: &Character, settings: &CharacterSettings) -> i32 {
     let sum: i32 = ch
         .items("contacts", "contact")
         .iter()
-        .filter(|c| crate::contacts::ContactType::of(c) == crate::contacts::ContactType::Enemy && !contact_free(ch, c))
-        .map(|c| c.get_i32("connection").unwrap_or(0) + c.get_i32("loyalty").unwrap_or(0))
+        .filter(|c| crate::contacts::ContactType::of(c) == crate::contacts::ContactType::Enemy && !crate::contacts::is_free(ch, c))
+        .map(|c| c.get_i32("connection").unwrap_or(0) + crate::contacts::loyalty(ch, c))
         .sum();
     sum * per
 }
 
 /// Group contacts are paid as positive qualities (`PositiveQualityKarma`).
 fn group_contact_karma(ch: &Character, rules: &Rules) -> i32 {
-    ch.items("contacts", "contact").iter().filter(|c| is_contact(c) && contact_is_group(ch, c)).map(|c| contact_points(ch, c)).sum::<i32>() * rules.karma_contact
+    ch.items("contacts", "contact").iter().filter(|c| is_contact(c) && crate::contacts::is_group(ch, c)).map(|c| contact_points(ch, c)).sum::<i32>() * rules.karma_contact
 }
 
 // ---------------------------------------------------------------------------

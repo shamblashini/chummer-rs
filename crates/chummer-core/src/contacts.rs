@@ -49,6 +49,59 @@ impl ContactType {
     }
 }
 
+// What improvements make of a contact (a quality's `addcontact` or
+// `selectcontact`): read these, not the saved fields.
+
+/// Whether an improvement fixes the contact's free flag, group flag or
+/// loyalty (the user cannot change it).
+pub fn forced(ch: &Character, c: &Element) -> Forced {
+    Forced {
+        free: improved_for(ch, "ContactMakeFree", c),
+        group: improved_for(ch, "ContactForceGroup", c),
+        loyalty: forced_loyalty(ch, c) > 0,
+    }
+}
+
+/// What [`forced`] says is fixed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Forced {
+    pub free: bool,
+    pub group: bool,
+    pub loyalty: bool,
+}
+
+fn forced_loyalty(ch: &Character, c: &Element) -> i32 {
+    let guid = c.get("guid");
+    ch.improvements.of_kind("ContactForcedLoyalty").filter(|i| i.improved_name.eq_ignore_ascii_case(&guid)).map(|i| crate::expr::standard_round(i.val)).max().unwrap_or(0)
+}
+
+fn improved_for(ch: &Character, kind: &str, c: &Element) -> bool {
+    let guid = c.get("guid");
+    ch.improvements.of_kind(kind).any(|i| i.improved_name.eq_ignore_ascii_case(&guid))
+}
+
+/// `Contact.Free`: flagged free or made free by a ContactMakeFree improvement.
+pub fn is_free(ch: &Character, c: &Element) -> bool {
+    c.get_bool("free").unwrap_or(false) || improved_for(ch, "ContactMakeFree", c)
+}
+
+/// `Contact.IsGroup`, including ContactForceGroup improvements.
+pub fn is_group(ch: &Character, c: &Element) -> bool {
+    c.get_bool("group").unwrap_or(false) || improved_for(ch, "ContactForceGroup", c)
+}
+
+/// `Contact.Loyalty`: the highest ContactForcedLoyalty, else 1 for groups.
+pub fn loyalty(ch: &Character, c: &Element) -> i32 {
+    let forced = forced_loyalty(ch, c);
+    if forced > 0 {
+        forced
+    } else if is_group(ch, c) {
+        1
+    } else {
+        c.get_i32("loyalty").unwrap_or(1)
+    }
+}
+
 /// A new `<contact>` as `Contact.Save` writes it in 5.226 (a fresh
 /// `Contact`: connection and loyalty 1, group enabled).
 pub fn new_element(kind: ContactType, name: &str, role: &str, connection: i32, loyalty: i32) -> Element {

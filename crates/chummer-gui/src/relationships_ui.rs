@@ -331,13 +331,16 @@ impl RelationshipsPanel {
             }
             self.mugshot(ui, &guid, 26.0);
             let max = chummer_core::chargen::connection_maximum(ch);
-            let group = c.get_bool("group").unwrap_or(false);
+            let forced = contacts::forced(ch, c);
+            let group = contacts::is_group(ch, c);
             widgets::cell(ui, COL_NAME, 26.0, |ui| changed |= name_field(ui, ch, c, linked.as_ref(), lang, COL_NAME - 22.0));
             widgets::cell(ui, COL_LOCATION, 26.0, |ui| changed |= text_field(ui, ch, &guid, c, "location", COL_LOCATION - 22.0, true));
             widgets::cell(ui, COL_ROLE, 26.0, |ui| changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, COL_ROLE - 26.0, true));
             widgets::cell(ui, COL_RATING, 26.0, |ui| changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang));
             widgets::cell(ui, COL_RATING, 26.0, |ui| {
-                let r = int_field(ui, ch, &guid, c, "loyalty", 1..=6, !read_only && !group, lang);
+                // Fixed by a group or a quality: what it counts as.
+                let fixed = read_only || group || forced.loyalty;
+                let r = int_field(ui, ch, &guid, c, "loyalty", 1..=6, !fixed, lang);
                 changed |= r;
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -349,9 +352,10 @@ impl RelationshipsPanel {
             // Under the name, the flags as small check boxes.
             ui.add_space(26.0);
             ui.spacing_mut().item_spacing.x = 14.0;
-            changed |= flag_field(ui, ch, &guid, c, "free", &lang.tr("Free"), !read_only);
+            let forced = contacts::forced(ch, c);
+            changed |= flag_field(ui, ch, &guid, c, "free", &lang.tr("Free"), !read_only && !forced.free);
             let group_enabled = c.get_bool("groupenabled").unwrap_or(true);
-            changed |= flag_field(ui, ch, &guid, c, "group", &lang.tr("Group"), !read_only && group_enabled);
+            changed |= flag_field(ui, ch, &guid, c, "group", &lang.tr("Group"), !read_only && group_enabled && !forced.group);
             changed |= flag_field(ui, ch, &guid, c, "blackmail", &lang.tr("Blackmail"), !read_only);
             changed |= flag_field(ui, ch, &guid, c, "family", &lang.tr("Family"), !read_only);
         });
@@ -689,6 +693,9 @@ fn text_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &st
 #[allow(clippy::too_many_arguments)]
 fn int_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, range: std::ops::RangeInclusive<i32>, enabled: bool, lang: &Language) -> bool {
     let mut v = c.get_i32(key).unwrap_or(1);
+    if key == "loyalty" {
+        v = contacts::loyalty(ch, c);
+    }
     if !enabled {
         // Read-only (set by what added it): the number as text.
         let ws = crate::theme::ws(ui);
@@ -704,7 +711,11 @@ fn int_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str
 }
 
 fn flag_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, label: &str, enabled: bool) -> bool {
-    let mut v = c.get_bool(key).unwrap_or(false);
+    let mut v = match key {
+        "free" => contacts::is_free(ch, c),
+        "group" => contacts::is_group(ch, c),
+        _ => c.get_bool(key).unwrap_or(false),
+    };
     if !enabled {
         // Read-only: a mark and the word, nothing to click.
         let ws = crate::theme::ws(ui);

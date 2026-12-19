@@ -207,3 +207,24 @@ fn career_levels_cost_karma_each() {
     assert_eq!(copies(s.ch(), "Focused Concentration").len(), 1);
     assert_eq!(s.ch().karma, 100 - 24);
 }
+
+/// A contact a quality adds takes its forced loyalty, group and free
+/// flags (Made Man: loyalty 3, a free group), in the saved contact and in
+/// what the rules count.
+#[test]
+fn added_contact_takes_forced_values() {
+    let engine = Engine::load().unwrap();
+    let mut s = Session::new(mystic_adept(&engine));
+    let before = s.ch().items("contacts", "contact").len();
+    s.apply(&engine, add("Made Man", 1)).unwrap();
+    let ch = s.ch();
+    let contacts = ch.items("contacts", "contact");
+    assert_eq!(contacts.len(), before + 1);
+    let c = contacts.last().unwrap();
+    assert_eq!(c.get_i32("loyalty"), Some(3), "saved loyalty");
+    assert_eq!(chummer_core::contacts::loyalty(ch, c), 3);
+    assert!(chummer_core::contacts::is_group(ch, c) && c.get_bool("group") == Some(true));
+    assert!(chummer_core::contacts::is_free(ch, c) && c.get_bool("free") == Some(true));
+    let f = chummer_core::contacts::forced(ch, c);
+    assert!(f.loyalty && f.group && f.free);
+}
