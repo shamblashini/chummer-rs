@@ -8,6 +8,9 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
+/// A campaign's files: (relative path, bytes).
+pub type Files = Vec<(String, Vec<u8>)>;
+
 /// What a part of a transfer holds at most (a picture bigger goes alone).
 pub const PART_BYTES: usize = 16 << 20;
 

@@ -218,7 +218,7 @@ impl Server {
     }
 
     /// Part `part` of [`Server::export_campaign`], and whether more follow.
-    fn export_part(&self, id: &CampaignId, part: u32) -> Result<(Vec<(String, Vec<u8>)>, bool), String> {
+    fn export_part(&self, id: &CampaignId, part: u32) -> Result<(crate::archive::Files, bool), String> {
         let hub = self.campaign(id).ok_or("no such campaign")?;
         if part == 0 {
             hub.save_now().map_err(|e| e.to_string())?;
