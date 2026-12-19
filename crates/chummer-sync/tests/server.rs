@@ -218,6 +218,20 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     let learning = |s: &PlayerSession| s.replica().membership().and_then(|m| m.members.iter().find(|x| x.id == m.you).and_then(|x| x.learning));
     until("Bob to get the suggestion", || learning(&bob) == Some(true)).await?;
     assert!(admin(&bob, AdminRequest::SetLearning { member: anna_key.public(), on: Some(false) }).await.is_err(), "players do not suggest");
+    // The notes vault: a shared GM page reaches Bob without its secret;
+    // Bob's own page reaches the GM and not Anna.
+    let mut page = chummer_core::campaign::notes::NotePage::new("Mama Z", None);
+    page.body = "Sells guns.\n::: gm\nWorks for Lone Star.\n:::\n".into();
+    page.share = chummer_core::campaign::notes::NoteShare::Everyone;
+    gm.edit_notes(|n| n.put(page.clone()));
+    gm.sync_soon();
+    until("Bob to see the page", || bob.replica().notes().shown().get(&page.id).is_some_and(|p| p.body == "Sells guns.\n")).await?;
+    let diary = chummer_core::campaign::notes::NotePage::new("Bob's diary", None);
+    bob.edit_notes(|n| n.put(diary.clone()));
+    bob.sync_soon();
+    until("the GM to read Bob's page", || gm.replica().notes().shown().contains_key(&diary.id)).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!anna.replica().notes().shown().contains_key(&diary.id), "a private page");
     until("his character on them", || bob.replica().character(&own).is_some_and(|c| c.field("settings") == "bob-rules.xml")).await?;
     assert!(bob.edit_now(&own, Command::SwitchSettings { key: "Standard.xml".into() }).is_err() || {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -381,6 +395,12 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     gm.edit_now(&pc, gain(3.0, "moving day"))?;
     let k = karma(&gm, &pc);
     admin(&gm, AdminRequest::PutCampaignDoc { base: 0, doc: b"the GM's notes".to_vec() }).await?;
+    // A notes page with a secret block.
+    let mut page = chummer_core::campaign::notes::NotePage::new("Mama Z", None);
+    page.body = "Sells guns.\n::: gm\nWorks for Lone Star.\n:::\n".into();
+    gm.edit_notes(|n| n.put(page.clone()));
+    gm.sync_soon();
+    until("the page on the server", || a.server.campaign(&campaign).is_some_and(|h| h.notes().pages().any(|p| p.id == page.id))).await?;
     gm.post(None, false, ChatBody::Text("before the move".into()));
     until("the edit and the line on the server", || {
         a.server.campaign(&campaign).is_some_and(|h| {
@@ -427,6 +447,7 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
         assert!(auth.chat_for(&auth.gm()).iter().any(|l| l.body == ChatBody::Text("before the move".into())));
     }
     assert!(!hub.history().entries(&pc).is_empty(), "the history came along");
+    assert!(hub.notes().pages().any(|p| p.id == page.id && p.body == page.body), "the page came along, its secret too");
     assert_eq!(std::fs::read(b_dir.join("campaigns").join(campaign.to_string()).join("blobs").join("picture"))?, picture, "the picture came along");
     assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true }).await.is_err(), "here already");
     // The GM goes on there.

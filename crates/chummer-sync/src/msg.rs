@@ -432,6 +432,8 @@ pub enum ClientMessage {
     /// The GM's knowledge base for the campaign (GMs only; answered with
     /// [`ServerMessage::Knowledge`]).
     Knowledge { id: u64, req: crate::knowledge::KnowledgeRequest },
+    /// Changes to notes vault pages (answered with [`ServerMessage::Notes`]).
+    Notes(Vec<crate::notes::NoteOp>),
 }
 
 /// What a member posts to the chat.
@@ -688,6 +690,9 @@ pub enum ServerMessage {
     /// The GM's campaign document (to GM devices only, when it changed;
     /// see [`AdminRequest::PutCampaignDoc`]).
     CampaignDoc { version: u64, doc: Vec<u8> },
+    /// Notes vault pages this member sees (their view), and the answer to
+    /// their [`ClientMessage::Notes`].
+    Notes(crate::notes::NotesReply),
 }
 
 #[derive(Debug, thiserror::Error)]

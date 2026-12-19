@@ -125,6 +125,10 @@ pub enum Event {
     History(HistoryPage),
     /// Boards changed ([`Replica::scenes`]).
     Scenes,
+    /// Notes vault pages changed ([`Replica::notes`]).
+    Notes,
+    /// Edits made on an old revision of a page, kept as these new pages.
+    NoteConflicts(Vec<chummer_core::campaign::PageId>),
     /// Someone pinged a scene ([`Replica::pings`]).
     Ping,
     /// The campaign's knowledge base changed ([`Replica::knowledge`]).
@@ -185,6 +189,8 @@ pub struct Replica {
     history: BTreeMap<CharacterId, HistoryPage>,
     /// The boards and battle scenes we see, and our changes to them.
     scenes: crate::scenes::SceneCopies,
+    /// The notes vault pages we see, and our changes to them.
+    notes: crate::notes::NoteCopies,
     /// Pings received, newest last, with when (Unix ms; not saved).
     pings: VecDeque<(crate::scenes::Ping, i64)>,
     /// The campaign's knowledge base, as last sent (not saved: sent again
@@ -230,6 +236,7 @@ impl Replica {
             campaign_doc: None,
             history: BTreeMap::new(),
             scenes: Default::default(),
+            notes: Default::default(),
             pings: VecDeque::new(),
             knowledge: None,
             knowledge_outbox: Vec::new(),
@@ -386,6 +393,15 @@ impl Replica {
     /// Change our copies (and queue the changes for the server).
     pub fn scenes_mut(&mut self) -> &mut crate::scenes::SceneCopies {
         &mut self.scenes
+    }
+
+    /// The notes vault pages we see.
+    pub fn notes(&self) -> &crate::notes::NoteCopies {
+        &self.notes
+    }
+
+    pub fn notes_mut(&mut self) -> &mut crate::notes::NoteCopies {
+        &mut self.notes
     }
 
     // ----- the chat -----
@@ -743,6 +759,15 @@ impl Replica {
                 ev.extend(self.scenes.take(&r).into_iter().map(|e| Event::Error(format!("a board change was refused: {e}"))));
                 ev
             }
+            ServerMessage::Notes(r) => {
+                let (refused, conflicts) = self.notes.take(&r);
+                let mut ev = vec![Event::Notes];
+                ev.extend(refused.into_iter().map(|e| Event::Error(format!("a notes change was refused: {e}"))));
+                if !conflicts.is_empty() {
+                    ev.push(Event::NoteConflicts(conflicts));
+                }
+                ev
+            }
             ServerMessage::BlobToken { .. } => Vec::new(),
             ServerMessage::Knowledge(k) => {
                 self.knowledge = Some(k);
@@ -977,6 +1002,7 @@ impl Replica {
             chat: self.chat.iter().cloned().collect(),
             chat_outbox: self.chat_outbox.clone(),
             scenes: self.scenes.clone(),
+            notes: self.notes.clone(),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -1020,6 +1046,7 @@ impl Replica {
             campaign_doc: None,
             history: BTreeMap::new(),
             scenes: f.scenes,
+            notes: f.notes,
             pings: VecDeque::new(),
             knowledge: None,
             knowledge_outbox: Vec::new(),
@@ -1104,6 +1131,8 @@ struct ReplicaFile {
     chat_outbox: Vec<ChatPost>,
     #[serde(default)]
     scenes: crate::scenes::SceneCopies,
+    #[serde(default)]
+    notes: crate::notes::NoteCopies,
 }
 
 #[derive(Serialize, Deserialize)]

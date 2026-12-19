@@ -388,6 +388,14 @@ impl PlayerSession {
         self.inner.flush.notify_one();
     }
 
+    /// Change the notes vault (queued for the server, shown at once).
+    pub fn edit_notes<R>(&self, f: impl FnOnce(&mut crate::notes::NoteCopies) -> R) -> R {
+        let r = f(self.replica().notes_mut());
+        self.save_soon();
+        self.inner.flush.notify_one();
+        r
+    }
+
     /// Change the boards (queued for the server, shown at once).
     pub fn edit_scenes<R>(&self, f: impl FnOnce(&mut crate::scenes::SceneCopies) -> R) -> R {
         let r = f(self.replica().scenes_mut());
@@ -825,6 +833,12 @@ impl PlayerSession {
         let ops = self.replica().scenes().outbox().to_vec();
         if !ops.is_empty() {
             let reply = self.request(conn, &ClientMessage::Scenes(ops)).await?;
+            let _ = self.handle(reply);
+        }
+        // Notes vault changes.
+        let ops = self.replica().notes().outbox().to_vec();
+        if !ops.is_empty() {
+            let reply = self.request(conn, &ClientMessage::Notes(ops)).await?;
             let _ = self.handle(reply);
         }
         // The GM's knowledge base, in order.

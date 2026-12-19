@@ -1,6 +1,7 @@
 //! A campaign as files, to move it between servers or keep a backup:
 //! everything a server keeps of it (its folder: the authority with the
-//! characters, their history, boards, pictures, the knowledge base), as
+//! characters, their history, boards, pictures, the knowledge base, the
+//! notes vault), as
 //! (relative path, bytes). Sent in parts ([`parts`]); a backup file is
 //! one [`Backup`].
 

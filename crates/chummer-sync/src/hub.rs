@@ -124,6 +124,8 @@ pub struct CampaignHub {
     /// The GM's knowledge base for the members (`knowledge.json`; the
     /// pack is a blob).
     knowledge: Mutex<KnowledgeStore>,
+    /// The notes vault (`notes/`).
+    notes: Mutex<crate::notes::NoteStore>,
 }
 
 impl std::fmt::Debug for CampaignHub {
@@ -225,6 +227,7 @@ impl CampaignHub {
             blobs: chummer_core::blob::Store::new(dir.join("blobs")),
             blob_tokens: Mutex::default(),
             knowledge: Mutex::new(KnowledgeStore::open(&dir.join("knowledge.json"))),
+            notes: Mutex::new(crate::notes::NoteStore::open(&dir.join("notes"))),
         }
     }
 
@@ -403,6 +406,10 @@ impl CampaignHub {
                 if let Some(k) = self.knowledge().outgoing(peer) {
                     msgs.push(ServerMessage::Knowledge(k));
                 }
+                let n = self.notes().outgoing(peer, role);
+                if !n.is_empty() {
+                    msgs.push(ServerMessage::Notes(n));
+                }
             }
             for m in msgs {
                 let payload = msg::encode(&m);
@@ -496,6 +503,7 @@ impl CampaignHub {
                 // Its boards come whole (it may have missed changes).
                 self.scenes().forget(&peer);
                 self.knowledge().forget(&peer);
+                self.notes().forget(&peer);
                 // What else it was not sent (rolls, chat, the GM's view)
                 // follows as pushes.
                 notify.push(peer);
@@ -547,6 +555,20 @@ impl CampaignHub {
                 drop(st);
                 let notify = if changed { self.online() } else { Vec::new() };
                 (Some(ServerMessage::Scenes(ScenesReply { updates, acked, refused })), notify)
+            }
+            ClientMessage::Notes(ops) => {
+                let a = self.authority();
+                let Some(role) = a.role(&peer) else { return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new()) };
+                let name = crate::feed::member_label(&a.member_infos(), &peer).0;
+                drop(a);
+                let mut st = self.notes();
+                let (mut reply, changed) = st.apply(peer, role, &name, ops);
+                let views = st.outgoing(peer, role);
+                drop(st);
+                reply.pages = views.pages;
+                reply.gone = views.gone;
+                let notify = if changed { self.online() } else { Vec::new() };
+                (Some(ServerMessage::Notes(reply)), notify)
             }
             ClientMessage::Ping(mut p) => {
                 let a = self.authority();
@@ -601,6 +623,10 @@ impl CampaignHub {
         lockwatch::lock(&self.knowledge, "knowledge")
     }
 
+    pub fn notes(&self) -> Guard<'_, crate::notes::NoteStore> {
+        lockwatch::lock(&self.notes, "notes")
+    }
+
     pub fn scenes(&self) -> Guard<'_, SceneStore> {
         lockwatch::lock(&self.scenes, "scenes")
     }
@@ -618,8 +644,8 @@ impl CampaignHub {
     /// A picture, for the holder of `token`: the GM any, a player those
     /// shown in the boards they see.
     pub fn blob_get(&self, token: &str, id: &chummer_core::blob::BlobId) -> Result<Vec<u8>, BlobRefusal> {
-        let (_, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
-        if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) {
+        let (peer, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
+        if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) && !self.notes().may_fetch(&peer, role, id) {
             return Err(BlobRefusal::NotFound);
         }
         self.blobs.get(id).ok_or(BlobRefusal::NotFound)

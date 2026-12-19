@@ -1832,7 +1832,7 @@ impl Authority {
             ServerMessage::CampaignDoc { version, .. } => {
                 self.doc_sent.insert(peer, *version);
             }
-            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) | ServerMessage::Scenes(_) | ServerMessage::BlobToken { .. } | ServerMessage::Ping(_) | ServerMessage::Knowledge(_) => {}
+            ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) | ServerMessage::Scenes(_) | ServerMessage::BlobToken { .. } | ServerMessage::Ping(_) | ServerMessage::Knowledge(_) | ServerMessage::Notes(_) => {}
         }
     }
 

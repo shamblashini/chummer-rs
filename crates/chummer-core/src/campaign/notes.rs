@@ -116,6 +116,11 @@ pub fn view_for(page: &NotePage, v: Reader) -> Option<NotePage> {
     let mut out = page.clone();
     if v != Reader::Gm && page.gm_owned() {
         out.body = strip_gm(&page.body);
+        // (When and by whom it last changed would say a secret changed;
+        // a player does not write the GM's pages, so needs no revision.)
+        out.rev = 0;
+        out.updated_by.clear();
+        out.updated_at = 0;
     }
     Some(out)
 }

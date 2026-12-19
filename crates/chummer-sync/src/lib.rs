@@ -33,6 +33,7 @@ pub mod journal;
 pub mod lockwatch;
 pub mod knowledge;
 pub mod msg;
+pub mod notes;
 pub mod persist;
 pub mod player;
 pub mod replica;
