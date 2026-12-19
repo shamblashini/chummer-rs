@@ -305,8 +305,8 @@ impl App {
             if let Some((ci, id)) = self.ws.save_copy.take() {
                 let ch = self.online.joined.get(ci).and_then(|c| c.session.try_replica().and_then(|r| r.character(&id).cloned()));
                 match ch.map(|mut ch| self.engine.save(&mut ch, &path)) {
-                    Some(Ok(())) => self.status = Some((self.lang.tr_fmt("Saved a copy to {0}", &[&path.display()]), false)),
-                    Some(Err(e)) => self.status = Some((format!("{}: {e}", path.display()), true)),
+                    Some(Ok(())) => self.status = Some((self.lang.tr_fmt("Saved a copy to {0}", &[&crate::app_io::shown_name(&path)]), false)),
+                    Some(Err(e)) => self.status = Some((format!("{}: {e}", crate::app_io::shown_name(&path)), true)),
                     None => self.status = Some((self.lang.tr("The character is not here yet; try again in a moment."), true)),
                 }
             }
@@ -577,7 +577,7 @@ impl App {
                     self.bring_to(i, &ch);
                     return;
                 }
-                Err(e) => self.status = Some((format!("{}: {e}", p.display()), true)),
+                Err(e) => self.status = Some((format!("{}: {e}", crate::app_io::shown_name(&p)), true)),
             },
             None => {}
         }

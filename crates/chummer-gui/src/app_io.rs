@@ -26,6 +26,11 @@ use crate::view::{CharacterView, Tab};
 use crate::workspace::dialog;
 use crate::App;
 
+/// A file as a message names it: its name, without the folders.
+pub(crate) fn shown_name(p: &Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 /// What to do once a save succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Then {
@@ -263,8 +268,8 @@ impl App {
             }
             let out = with_extension(d.save_file()?, "chum5");
             Some(match job(out.clone()) {
-                Ok(()) => (format!("Exported to {}", out.display()), false),
-                Err(e) => (format!("Could not export {}: {e}", out.display()), true),
+                Ok(()) => (format!("Exported to {}", crate::app_io::shown_name(&out)), false),
+                Err(e) => (format!("Could not export {}: {e}", crate::app_io::shown_name(&out)), true),
             })
         });
     }
@@ -404,7 +409,7 @@ impl App {
                 // The job failed outright.
                 None if !bg::busy(&load_id(&path)) => {
                     self.io.loading.remove(0);
-                    self.status = Some((format!("Could not open {}", path.display()), true));
+                    self.status = Some((format!("Could not open {}", crate::app_io::shown_name(&path)), true));
                 }
                 None => break,
                 Some(r) => {
@@ -503,9 +508,9 @@ impl App {
         }
         self.remember(path);
         self.status = Some(if chummer_core::chum5lz::is_chummer_file(path) {
-            (self.lang.tr_fmt("Opened {0} (a Chummer5a file: Save offers to keep it or save as .chumrs)", &[&path.display().to_string()]), false)
+            (self.lang.tr_fmt("Opened {0}. It is a Chummer5a file: saving asks whether to keep that format or use .chumrs.", &[&shown_name(path)]), false)
         } else {
-            (format!("Opened {}", path.display()), false)
+            (format!("Opened {}", crate::app_io::shown_name(path)), false)
         });
         if self.io.loading.is_empty() {
             self.io.start_tab = None;
@@ -520,14 +525,14 @@ impl App {
                 if let Some(i) = idx {
                     self.views[i].doc_saved(&s.path, s.revision);
                 }
-                self.status = Some((format!("Saved {}", s.path.display()), false));
+                self.status = Some((format!("Saved {}", crate::app_io::shown_name(&s.path)), false));
                 self.remember(&s.path);
                 if let (Then::CloseTab, Some(i)) = (s.then, idx) {
                     self.close_tab(i, true);
                 }
             }
             Err(e) => {
-                self.status = Some((format!("Could not save {}: {e}", s.path.display()), true));
+                self.status = Some((format!("Could not save {}: {e}", crate::app_io::shown_name(&s.path)), true));
                 if s.then == Then::Quit {
                     self.io.quitting = false;
                 }
@@ -579,13 +584,13 @@ impl App {
         if path.as_ref().is_some_and(|p| gm.path.as_ref() != Some(p)) {
             // Another campaign is open now; that one was written.
             if let Some(p) = path {
-                self.status = Some((format!("Saved {}", p.display()), false));
+                self.status = Some((format!("Saved {}", crate::app_io::shown_name(&p)), false));
             }
             return;
         }
         match (gm.saved(&mut self.views, r), path) {
             (Ok(()), Some(p)) => {
-                self.status = Some((format!("Saved {}", p.display()), false));
+                self.status = Some((format!("Saved {}", crate::app_io::shown_name(&p)), false));
                 self.remember(&p);
                 match then {
                     Then::CloseTab => {

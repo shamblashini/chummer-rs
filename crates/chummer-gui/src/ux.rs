@@ -57,7 +57,7 @@ impl App {
             return;
         };
         if let Err(e) = prefs::open_folder(&dir) {
-            self.status = Some((format!("Could not open {}: {e}", dir.display()), true));
+            self.status = Some((format!("Could not open {}: {e}", crate::app_io::shown_name(&dir)), true));
         }
     }
 

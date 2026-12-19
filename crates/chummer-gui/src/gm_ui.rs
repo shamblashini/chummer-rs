@@ -441,7 +441,7 @@ impl PacksWindow {
             self.message = Some(match packs::save(dir, &self.file_name, &kit, &merged) {
                 Ok(p) => {
                     self.doc = None;
-                    (format!("{} {}", lang.tr_fmt("PACKS Kit \"{0}\" created.", &[&self.kit_name.trim()]), p.display()), false)
+                    (format!("{} {}", lang.tr_fmt("PACKS Kit \"{0}\" created.", &[&self.kit_name.trim()]), crate::app_io::shown_name(&p)), false)
                 }
                 Err(e) => (lang.tr(&e.to_string()), true),
             });

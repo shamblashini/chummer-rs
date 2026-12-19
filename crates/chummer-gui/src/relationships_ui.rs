@@ -482,7 +482,7 @@ impl RelationshipsPanel {
                 if ui.button(lang.tr("Open Character")).clicked() {
                     match contacts::resolve(c, &contacts::startup_dir(), ch.file.as_deref()) {
                         Some(LinkedPath::Found(p)) => request_open(ui.ctx(), p),
-                        _ => *status = Some((lang.tr_fmt("The save file {0} could not be found.", &[&c.get("file")]), true)),
+                        _ => *status = Some((lang.tr_fmt("The save file {0} could not be found.", &[&crate::app_io::shown_name(std::path::Path::new(&c.get("file")))]), true)),
                     }
                     ui.close();
                 }
@@ -650,11 +650,11 @@ fn import_contacts(ch: &mut Doc, f: &Path, xml: Result<String, String>, status: 
     match xml.and_then(|xml| ch.apply(Command::ImportContacts { xml }).map_err(|e| e.reason)) {
         Ok(r) => {
             let n = r.count.unwrap_or(0);
-            *status = Some((format!("Added {n} contacts from {}", f.display()), false));
+            *status = Some((format!("Added {n} contacts from {}", crate::app_io::shown_name(f)), false));
             n > 0
         }
         Err(e) => {
-            *status = Some((format!("{}: {e}", f.display()), true));
+            *status = Some((format!("{}: {e}", crate::app_io::shown_name(f)), true));
             false
         }
     }

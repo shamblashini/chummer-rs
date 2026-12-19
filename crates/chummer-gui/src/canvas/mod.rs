@@ -854,7 +854,7 @@ impl Canvas {
                         let off = n as f64 * 30.0 * u;
                         self.add_picture(scene, img, [at[0] + off, at[1] + off], who, u, &mut out);
                     }
-                    Err(e) => out.status = Some((format!("{}: {e}", path.display()), true)),
+                    Err(e) => out.status = Some((format!("{}: {e}", crate::app_io::shown_name(path)), true)),
                 }
             }
         }

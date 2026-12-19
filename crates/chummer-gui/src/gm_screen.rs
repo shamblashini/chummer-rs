@@ -275,7 +275,7 @@ fn doc_ref<'a>(live: &'a BTreeMap<MemberId, Live>, views: &'a [CharacterView], i
 /// missing): `<name>.chummercampaign`, numbered when taken.
 pub(crate) fn campaign_file_for(name: &str) -> Result<PathBuf, String> {
     let dir = chummer_core::paths::user_dir(chummer_core::paths::UserDir::Campaigns).ok_or("no folder for campaigns")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", crate::app_io::shown_name(&dir)))?;
     Ok(free_file(&dir, name))
 }
 
@@ -459,7 +459,7 @@ impl GmScreen {
         Box::new(move || {
             let mut saved = Vec::new();
             for (id, p, revision, job) in linked {
-                job().map_err(|e| format!("Could not save {}: {e}", p.display()))?;
+                job().map_err(|e| format!("Could not save {}: {e}", crate::app_io::shown_name(&p)))?;
                 saved.push((id, p, revision));
             }
             campaign.save(&file).map_err(|e| e.to_string())?;
@@ -618,7 +618,7 @@ impl GmScreen {
                 let m = if link { Member::linked(MemberKind::Player, path, &ch) } else { Member::embedded(MemberKind::Player, &ch) };
                 self.add_member(m, ch, engine);
             }
-            Err(e) => *status = Some((format!("{}: {e}", path.display()), true)),
+            Err(e) => *status = Some((format!("{}: {e}", crate::app_io::shown_name(path)), true)),
         }
     }
 

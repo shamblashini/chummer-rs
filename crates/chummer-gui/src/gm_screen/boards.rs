@@ -803,7 +803,7 @@ impl GmScreen {
                     o.locked = true;
                     add = Some(o);
                 }
-                Err(e) => *env.status = Some((format!("{}: {e}", path.display()), true)),
+                Err(e) => *env.status = Some((format!("{}: {e}", crate::app_io::shown_name(&path)), true)),
             }
         }
         let mut g = s.grid;

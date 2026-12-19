@@ -271,7 +271,7 @@ impl SettingsEditor {
         match res {
             Ok(path) => {
                 let key = path.file_name().map(|f| f.to_string_lossy().into_owned());
-                self.message = Some((format!("Created {}", path.display()), false));
+                self.message = Some((format!("Created {}", crate::app_io::shown_name(&path)), false));
                 self.show(key);
                 true
             }
@@ -301,11 +301,11 @@ impl SettingsEditor {
         let (Some(path), Some(d)) = (preset.file.clone(), self.draft.clone()) else { return false };
         match std::fs::write(&path, settings::export_string(&d)) {
             Ok(()) => {
-                self.message = Some((format!("Saved {}", path.display()), false));
+                self.message = Some((format!("Saved {}", crate::app_io::shown_name(&path)), false));
                 // The reloaded preset becomes the new draft.
                 self.revert();
                 if let Err(e) = engine.reload_settings() {
-                    self.message = Some((format!("Saved {}, but could not read the presets again: {e}", path.display()), true));
+                    self.message = Some((format!("Saved {}, but could not read the presets again: {e}", crate::app_io::shown_name(&path)), true));
                 }
                 true
             }
@@ -346,7 +346,7 @@ impl SettingsEditor {
     fn finish_import(&mut self, done: Option<Result<settings::Imported, String>>, lang: &Language) -> bool {
         match done {
             Some(Ok(i)) => {
-                self.message = Some((lang.tr_fmt("Imported {0} as {1}", &[&i.name, &i.path.display()]), false));
+                self.message = Some((lang.tr_fmt("Imported {0} as {1}", &[&i.name, &crate::app_io::shown_name(&i.path)]), false));
                 self.show(Some(i.key));
                 true
             }
@@ -587,7 +587,7 @@ impl SettingsEditor {
                 crate::bg::spawn(ui.ctx(), format!("{}settings-export", crate::app_io::STATUS), lang.tr("Exporting…"), move || {
                     let out = rfd::FileDialog::new().add_filter("Chummer settings", &["xml"]).set_file_name(file).save_file()?;
                     Some(match settings::export(&preset, &out) {
-                        Ok(()) => (format!("Saved {}", out.display()), false),
+                        Ok(()) => (format!("Saved {}", crate::app_io::shown_name(&out)), false),
                         Err(e) => (format!("Could not save: {e}"), true),
                     })
                 });

@@ -451,7 +451,7 @@ impl App {
                 self.gm = Some(gm);
                 self.home = Some(Home::Campaign);
                 self.remember(path);
-                self.status = Some((format!("Opened {}", path.display()), false));
+                self.status = Some((format!("Opened {}", crate::app_io::shown_name(path)), false));
             }
             Err(e) => self.status = Some((e, true)),
         }
@@ -628,7 +628,7 @@ impl App {
             bg::spawn(ui.ctx(), format!("{}export", app_io::STATUS), self.lang.tr("Exporting…"), move || {
                 let out = rfd::FileDialog::new().set_file_name(name).save_file()?;
                 Some(match chummer_core::export::export(&ch, &engine, &lang, &format, &out) {
-                    Ok(()) => (format!("Exported to {}", out.display()), false),
+                    Ok(()) => (format!("Exported to {}", crate::app_io::shown_name(&out)), false),
                     Err(e) => (e.to_string(), true),
                 })
             });
@@ -674,7 +674,7 @@ impl App {
                 let out = std::env::temp_dir().join(format!("chummer-rs-{name}.html"));
                 Some(match trace::time("print render (xslt)", || chummer_core::print::render(&xml, &path, &out)) {
                     Ok(()) => match crate::open::open(&out) {
-                        Ok(()) => (format!("Opened {}", out.display()), false),
+                        Ok(()) => (format!("Opened {}", crate::app_io::shown_name(&out)), false),
                         Err(e) => (format!("Sheet written to {} (could not open it: {e})", out.display()), true),
                     },
                     Err(e) => (e.to_string(), true),

@@ -198,7 +198,7 @@ impl GmScreen {
         }
         let Some(map) = self.city.as_mut() else { return };
         if let Err(e) = map.save() {
-            *env.status = Some((format!("city-overrides.json: {e}"), true));
+            *env.status = Some((lang.tr_fmt("Could not save the map changes: {0}", &[&e]), true));
         }
     }
 }
