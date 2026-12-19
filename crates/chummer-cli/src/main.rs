@@ -846,6 +846,21 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             std::fs::write(Path::new(out).join("jumps.tsv"), &jumps)?;
             print!("{summary}");
         }
+        Some("explain-rule") => {
+            // Development: what the parser makes of a rule (pages around it).
+            let (Some(book), Some(page), Some(name)) = (rest.get(1), rest.get(2).and_then(|p| p.parse::<i32>().ok()), rest.get(3)) else { bail!("usage: knowledge explain-rule <book> <page> <name>") };
+            let b = lib.books.get(book.as_str()).and_then(|b| b.path.clone().map(|p| (p, b.offset))).context("book not linked")?;
+            let p = (page + b.1) as u32;
+            let pdf = chummer_core::knowledge::pdf::RULE_PAGES_BEFORE;
+            let pages = import::read_pages(&b.0, p.saturating_sub(pdf), p + 2 + chummer_core::knowledge::pdf::RULE_LIST_PAGES).unwrap_or_default();
+            let body = import::sample_fonts(&b.0, &import::spread(&[p])).body().context("no body font")?;
+            let outline = import::read_outline(&b.0);
+            let hints = chummer_core::knowledge::pdf::outline_pages(&outline, p, name);
+            match chummer_core::knowledge::pdf::extract_rule(&pages, p, name, &body, &hints) {
+                chummer_core::knowledge::pdf::Outcome::Found(f) => println!("found on PDF page {}: {} characters\n{}", f.page, f.text.chars().count(), f.text),
+                o => println!("{o:?} (hints {hints:?})"),
+            }
+        }
         Some("explain") => {
             // Development: how the parser reads a PDF page.
             let (Some(book), Some(page), Some(name)) = (rest.get(1), rest.get(2).and_then(|p| p.parse::<i32>().ok()), rest.get(3)) else { bail!("usage: knowledge explain <book> <page> <name>") };

@@ -336,7 +336,10 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
     // Page furniture (running heads, page numbers) sits in the margins.
     let lines: Vec<&Line> = page.lines.iter().filter(|l| l.top > h * 0.045 && l.top + l.height < h * 0.955).collect();
     // Column edges from where body lines start.
-    let mut lefts: Vec<f32> = lines.iter().filter(|l| is_body(l) && l.width > w * 0.15).map(|l| l.left).collect();
+    // (Text in the body's family a size or so off counts: a box set
+    // larger has columns of its own.)
+    let near_body = |l: &Line| l.font.base() == body.0 && (l.font.size - body.1).abs() <= 1.6 && !l.font.white();
+    let mut lefts: Vec<f32> = lines.iter().filter(|l| (is_body(l) || near_body(l)) && l.width > w * 0.15).map(|l| l.left).collect();
     lefts.sort_by(f32::total_cmp);
     let mut cols: Vec<(f32, usize)> = Vec::new();
     for x in lefts {
@@ -361,7 +364,17 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
     for i in 1..edges.len() {
         group[i] = group[i - 1] + usize::from(edges[i] - edges[i - 1] >= w * 0.2);
     }
-    let col_of = |l: &Line| group[edge_of(l)];
+    // A line far right of its column's edge, with no edge of its own and
+    // text beside it on its left (a column with only a few lines on this
+    // page, beside a box), is read as a column of its own after it.
+    let far = |l: &Line| {
+        l.left - edges[edge_of(l)] > w * 0.3
+            && (is_body(l) || near_body(l))
+            && lines.iter().any(|m| (m.top - l.top).abs() < l.height && l.left - m.right() > w * 0.04 && l.left - m.left > w * 0.25 && (is_body(m) || near_body(m)))
+            // (Several lines start there: not a line broken at a glyph.)
+            && lines.iter().filter(|m| (m.left - l.left).abs() < 4.0 && (is_body(m) || near_body(m))).count() >= 2
+    };
+    let col_of = |l: &Line| if far(l) { 8 + group[edge_of(l)] } else { group[edge_of(l)] };
     let full = |l: &Line| edges.len() > 1 && l.width > w * 0.55;
     // Bands: full-width lines split the page top to bottom.
     let mut splits: Vec<f32> = lines.iter().filter(|l| full(l)).map(|l| l.top).collect();
@@ -391,7 +404,7 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
     // Join lines on the same row of the same column.
     let mut out: Vec<Row> = Vec::new();
     for ((band, col, ..), l) in keyed {
-        let col_left = if full(l) { edges[0] } else { edges[edge_of(l)] };
+        let col_left = if full(l) { edges[0] } else if far(l) { l.left } else { edges[edge_of(l)] };
         let col = band * 16 + col;
         if let Some(r) = out.last_mut() {
             // (Not body text and a box beside it.)
@@ -405,7 +418,9 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
             if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && !apart && (r.body == is_body(l) || inline) {
                 let gap = l.left - r.right;
                 let ends_space = r.spans.last().is_some_and(|s| s.text.ends_with(' '));
-                if gap > 1.5 && !ends_space && !l.spans.first().is_some_and(|s| s.text.starts_with(' ')) {
+                // (No space before a comma or full stop set on its own.)
+                let punct = l.spans.first().is_some_and(|s| s.text.starts_with([',', '.', ';', ':', ')']));
+                if gap > 1.5 && !ends_space && !punct && !l.spans.first().is_some_and(|s| s.text.starts_with(' ')) {
                     r.spans.push(Span { text: " ".into(), bold: false, italic: false });
                 }
                 r.spans.extend(l.spans.iter().cloned());
@@ -512,6 +527,17 @@ fn score(heading: &str, variants: &[Vec<String>], run_in: bool) -> Option<(u8, u
 /// name "Throw Cake" is the part "CAKE" of "THROW …").
 /// Scored as a heading that is the name's start (level 2).
 fn score_list(heading: &str, variants: &[Vec<String>]) -> Option<(u8, usize)> {
+    // The same words in another order ("EJECT WIDGET CLIP" for "Eject
+    // Clip (Widget)").
+    let mut hw = words(heading);
+    hw.sort();
+    for v in variants.iter().filter(|v| v.len() >= 2) {
+        let mut vw = v.clone();
+        vw.sort();
+        if vw == hw {
+            return Some((3, v.len()));
+        }
+    }
     let t = strip_brackets(heading.trim().trim_end_matches([':', '.']));
     let lower = t.to_lowercase();
     let parts: Vec<Vec<String>> = lower.split([',', '/']).flat_map(|p| p.split(" or ")).map(words).filter(|w| !w.is_empty()).collect();
@@ -662,6 +688,13 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
     for p in ordered {
         all.extend(rows(p, &body));
     }
+    // Rules: text a point smaller in the body's family is body text too
+    // (a chapter's small print).
+    if rule.is_some() {
+        for r in all.iter_mut().filter(|r| !r.body && !r.font.white() && r.font.base() == body.0 && (r.font.size - body.1).abs() <= 1.1 && !caps(&r.text())) {
+            r.body = true;
+        }
+    }
     let mut variants = name_variants(name);
     // An action's type after its name ("Fire Full-Auto Simple").
     if rule.is_some() {
@@ -688,7 +721,9 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
         }
     }
     for (n, p) in tries.into_iter().enumerate() {
-        let far = n >= hinted && p.abs_diff(page) > 2;
+        // A hinted page (where the rules before were, a bookmark) or one
+        // more than two pages off takes only the very name.
+        let far = n < hinted || p.abs_diff(page) > 2;
         match anchor(&all, p, &variants, &body, rule.is_some()) {
             Some(Ok((i, a))) if far && !names_exactly(&all, i, a, &variants) => {}
             Some(Err(())) if far => {}
@@ -838,7 +873,9 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32), 
                     (n, prev_top, own) = (k + 1, h.top, own + 1);
                 }
                 let short = |sc: &(u8, usize)| !(sc.0 == 2 && variants.iter().all(|v| sc.1 > v.len() && v.len() <= 2));
-                if n > lines && score(&whole, variants, false).filter(short).or_else(|| score_list(&whole, variants)).is_none() {
+                // ("NAME: A SUBTITLE" names it by what comes before the colon.)
+                let titled = whole.split_once(':').is_some_and(|(head, _)| score(head, variants, false).is_some_and(|sc| sc.0 == 3));
+                if n > lines && !titled && score(&whole, variants, false).filter(short).or_else(|| score_list(&whole, variants)).is_none() {
                     best = None;
                 }
             }
@@ -855,7 +892,9 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32), 
             });
             // The text after it starts a sentence (not the rest of one
             // from somewhere else on the page).
-            let first_body = after.iter().take(6).find(|q| q.body);
+            // (A rule: not a narrow box's text interleaved beside it.)
+            let boxed = |q: &Row| rule && q.page == r.page && q.col == r.col && (q.col_left - r.col_left).abs() > 20.0 && rows.iter().any(|o| o.page == q.page && o.col == q.col && (o.col_left - r.col_left).abs() < 2.0 && o.body && (o.top - q.top).abs() < q.height);
+            let first_body = after.iter().take(6).find(|q| q.body && !boxed(q));
             let starts = first_body.is_some_and(|q| !q.text().trim_start().starts_with(char::is_lowercase));
             if near && starts {
                 found.push((sc, false, i, Anchor::Heading { lines }));
@@ -976,6 +1015,8 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
     let mut listing: Option<f32> = None;
     // The entry ended at a heading or a chapter (not at the last page).
     let mut ended = false;
+    // (The end at a jump: the text after it is another entry's.)
+    let mut done = false;
     let mut out: Vec<(String, Brk)> = Vec::new();
     let mut prev: Option<&Row> = None;
     let mut prose = false;
@@ -1025,6 +1066,12 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
         // Body text across the columns of a page that has columns is not
         // the entry's (credits, a dedication).
         if i > start && r.body && r.wide && !first.wide {
+            // (A rule's sentence goes on past a page-wide table.)
+            let open = rule && prev.is_some_and(|p| p.body && !sentence_end(p.text().trim_end()) && !p.text().trim_end().ends_with(':'));
+            if open {
+                continue;
+            }
+            ended = true;
             break;
         }
         if i > start {
@@ -1049,7 +1096,10 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
                     }
                     // After a box's title, an item's entry does not go on
                     // into the box's parts.
-                    if same || higher || (part && prose && item && titled) {
+                    // (A chapter's big section titles are one level, whatever
+                    // their size.)
+                    let big = rule && is_heading(r, body) && r.font.size >= body.1 * 1.75 && first.font.size >= body.1 * 1.75;
+                    if same || higher || big || (part && prose && item && titled) {
                         ended = true;
                         break;
                     }
@@ -1096,6 +1146,14 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
             }
             continue;
         }
+        // A rule: a narrow box's lines interleaved with the entry's in the
+        // same column (their own left edge, side by side with the entry's
+        // lines) are not the entry's.
+        let near = prev.unwrap_or(first);
+        let beside = |q: &Row| q.page == r.page && q.col == r.col && (q.col_left - near.col_left).abs() < 2.0 && (q.top - r.top).abs() < r.height;
+        if rule && near.page == r.page && near.col == r.col && (near.col_left - r.col_left).abs() > 20.0 && rows.iter().any(beside) {
+            continue;
+        }
         let text = r.text();
         // At a jump to another column or page: after a finished sentence,
         // a fragment that starts in lower case (or with a digit) is the
@@ -1104,9 +1162,10 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
             let last = p.text();
             let last = last.trim_end();
             // ("see p." goes on with the page number.)
-            let ended = last.ends_with(['.', '!', '?', '”']) && !last.ends_with("p.") && !last.ends_with("pp.");
+            let ended = sentence_end(last);
             let fragment = text.trim_start().starts_with(|c: char| c.is_lowercase() || c.is_ascii_digit() || c == ')');
             if ended && fragment {
+                done = true;
                 break;
             }
             let tail: String = last.chars().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect();
@@ -1128,12 +1187,21 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
         prev = Some(r);
     }
     // A rule's entry that would go on past its last page is not cut off.
+    let ended = ended || done;
     if rule && !ended && rows.last().is_some_and(|r| r.page >= if listing.is_some() { last_listed } else { last_page }) {
         return None;
     }
     // Body text, not just headings.
     out.truncate(through);
     has_body.then(|| (join(&out), jumps))
+}
+
+/// Whether `t` ends a sentence: a full stop (not "see p."), or one
+/// inside a closing quote ("… an “N”" goes on).
+fn sentence_end(t: &str) -> bool {
+    let t = t.trim_end();
+    let inner = t.strip_suffix(['”', '"', ')']).unwrap_or(t);
+    inner.ends_with(['.', '!', '?']) && !inner.ends_with("p.") && !inner.ends_with("pp.")
 }
 
 /// Whether row `r` starts a new paragraph after row `p` (an indent, a
@@ -1588,6 +1656,8 @@ mod tests {
         assert_eq!(score_list("LIFT UP/SET DOWN WIDGET", &name_variants("Lift Up")), Some((2, 2)));
         assert_eq!(score_list("THROW CREAM-PIE, FRUIT TART", &v), None);
         assert_eq!(score_list("SPONGE-CAKE", &v), None, "not a list");
+        assert_eq!(score_list("EJECT WIDGET CLIP", &name_variants("Eject Clip (Widget)")), Some((3, 3)), "the same words in another order");
+        assert!(sentence_end("It ends here.") && sentence_end("“It ends.”") && !sentence_end("marked with an “N”") && !sentence_end("see p."));
     }
 
     #[test]
