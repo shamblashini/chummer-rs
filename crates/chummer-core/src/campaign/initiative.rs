@@ -400,6 +400,17 @@ impl Encounter {
         c.score = c.score.saturating_sub(taken);
     }
 
+    /// A player rolled `member`'s initiative themselves (`/init`, their
+    /// Initiative card): its combatant takes that score and those dice,
+    /// less the 10s later passes have taken. False when it has none here.
+    pub fn take_player_roll(&mut self, member: MemberId, score: i32, dice: Vec<u8>) -> bool {
+        let taken = i32::try_from(self.pass.saturating_sub(1)).unwrap_or(i32::MAX).saturating_mul(10);
+        let Some(c) = self.combatants.iter_mut().find(|c| c.member == Some(member)) else { return false };
+        c.score = score.saturating_sub(taken);
+        c.rolled = dice;
+        true
+    }
+
     /// Blitz: roll 5d6 for this round (the caller spends the Edge).
     pub fn blitz(&mut self, i: usize, rng: &mut Rng) {
         let Some(c) = self.combatants.get_mut(i) else { return };
@@ -526,6 +537,18 @@ mod tests {
 
     fn names(e: &Encounter) -> Vec<&str> {
         e.order().into_iter().map(|i| e.combatants[i].name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_players_own_roll_is_taken() {
+        let mut e = enc(&[("a", 12, 1)]);
+        let m = MemberId::random();
+        e.combatants.push(Combatant::for_member(m, "Munin"));
+        e.pass = 2;
+        assert!(e.take_player_roll(m, 17, vec![3, 4]));
+        let c = e.combatants.iter().find(|c| c.member == Some(m)).unwrap();
+        assert_eq!((c.score, c.rolled.clone()), (7, vec![3, 4]), "pass 2: 10 taken");
+        assert!(!e.take_player_roll(MemberId::random(), 9, vec![]));
     }
 
     #[test]

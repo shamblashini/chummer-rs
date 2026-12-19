@@ -203,6 +203,9 @@ pub struct GmOnline {
     name: String,
     /// The replica's roll revision last taken.
     rolls_rev: u64,
+    /// When it went online here: players' initiative rolls since then
+    /// reach the tracker (not the old ones in the log).
+    since: i64,
     /// Members whose character the server has had: when one goes from
     /// it (its player took it out), it leaves the campaign here too.
     on_server: std::collections::BTreeSet<MemberId>,
@@ -236,7 +239,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, on_server: Default::default(), rules_sent: None, scope: Default::default() });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, scope: Default::default() });
         self.online_docs(engine, views);
         Ok(())
     }
@@ -955,12 +958,22 @@ impl GmScreen {
             })
             .collect();
         drop(r);
+        let since = o.since;
         for mut r in new {
             if self.rolls.iter().any(|x| x.id == r.id) {
                 continue;
             }
             if let Some(m) = r.member.and_then(|m| self.campaign.member(m)) {
                 r.who = m.name.clone();
+            }
+            // A player's own initiative roll (/init, their Initiative
+            // card): the tracker takes it for their character.
+            if let (true, Some(m), Some(score)) = (r.player.is_some() && r.rec.at >= since, r.member, r.rec.score()) {
+                if let Some(e) = self.campaign.encounters.get_mut(self.encounter) {
+                    if e.take_player_roll(m, score, r.rec.dice.clone()) {
+                        self.dirty = true;
+                    }
+                }
             }
             self.rolls.insert(0, r);
         }

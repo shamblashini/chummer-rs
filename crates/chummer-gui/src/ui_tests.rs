@@ -4240,3 +4240,41 @@ fn dice_roller_is_a_roll_log() {
         h.shot(&format!("{tag}-dice-roller-chat"));
     }
 }
+
+/// A player's own initiative roll (`/init`, their Initiative card)
+/// reaches the GM's encounter: their character's combatant takes it.
+#[test]
+fn a_players_initiative_reaches_the_gm_tracker() {
+    use chummer_core::dice::RollRecord;
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let pc = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+    let c = crate::gm_screen::online::character_id(pc);
+    let rt = h.app.online.handle();
+    let gm = gm_session(&h);
+    let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+    let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+    let anna = {
+        let _g = rt.enter();
+        chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+    };
+    assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+    frames_until(&mut h, "Anna's character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
+    {
+        let App { gm, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+    }
+    h.frames(2);
+    // Her roll: base 9, dice 4 and 5.
+    let roll = RollRecord { at: chummer_core::campaign::now_ms(), label: "Initiative".into(), pool: 2, initiative: Some(9), dice: vec![4, 5], ..Default::default() };
+    anna.roll_as(Some(c.clone()), None, roll, false, None);
+    let score = |h: &Harness| {
+        let gm = h.app.gm.as_ref().unwrap();
+        gm.campaign.encounters.iter().flat_map(|e| e.combatants.iter()).find(|x| x.member == Some(pc)).map(|x| x.score)
+    };
+    frames_until(&mut h, "her score in the tracker", |h| score(h) == Some(18));
+    assert!(h.app.close_campaign(true));
+    h.frames(1);
+}
