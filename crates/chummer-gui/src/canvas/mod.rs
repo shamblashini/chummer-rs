@@ -2971,12 +2971,17 @@ mod tests {
     fn the_top_object_is_hit_and_lines_only_near_them() {
         let mut s = Scene::new("b", SceneKind::Board);
         let (a, b) = (rect(0.0, 0.0, 100.0, 100.0), rect(20.0, 0.0, 100.0, 100.0));
+        let filled = Object::new(Layer::Objects, 0.0, 400.0, 100.0, 100.0, Kind::Shape { shape: ShapeKind::Rect, stroke: Rgba::WHITE, fill: Rgba::WHITE, width: 2.0 });
         let line = Object::new(Layer::Objects, 0.0, 200.0, 100.0, 100.0, Kind::Line { points: vec![[-50.0, -50.0], [50.0, 50.0]], color: Rgba::WHITE, width: 2.0, arrow: false });
-        for o in [&a, &b, &line] {
+        for o in [&a, &b, &filled, &line] {
             s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
         }
-        assert_eq!(Canvas::hit(&s, [30.0, 0.0], 1.0), Some(b.id));
-        assert_eq!(Canvas::hit(&s, [-40.0, 0.0], 1.0), Some(a.id));
+        // An outline-only rectangle takes clicks on its lines only (e20bdc1).
+        assert_eq!(Canvas::hit(&s, [-40.0, 0.0], 1.0), None, "inside an unfilled rectangle, away from its lines");
+        assert_eq!(Canvas::hit(&s, [-50.0, 0.0], 1.0), Some(a.id), "on its outline");
+        assert_eq!(Canvas::hit(&s, [70.0, 10.0], 1.0), Some(b.id), "on the other's outline");
+        // A filled one: anywhere inside.
+        assert_eq!(Canvas::hit(&s, [0.0, 400.0], 1.0), Some(filled.id));
         assert_eq!(Canvas::hit(&s, [0.0, 200.0], 1.0), Some(line.id));
         assert_eq!(Canvas::hit(&s, [40.0, 160.0], 1.0), None, "inside the line's box but far from it");
     }
