@@ -177,7 +177,8 @@ impl TurnHelper {
                 let n = ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(13.0)).color(if short { ws.muted } else { ws.text })).sense(egui::Sense::click()));
                 toggle |= n.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 if let Some(c) = a.initiative {
-                    widgets::small_chip(ui, &lang.tr_fmt("−{0} Initiative", &[&c]), if short { ws.error } else { ws.warning });
+                    let tip = if a.cost == Cost::Interrupt { lang.tr("Taken out of turn, at the cost of Initiative") } else { lang.tr_fmt("A {0} Action that also costs Initiative", &[&lang.tr(a.cost.label())]) };
+                    widgets::small_chip(ui, &lang.tr_fmt("−{0} Initiative", &[&c]), if short { ws.error } else { ws.warning }).on_hover_text(tip);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(p) = pool {
@@ -188,7 +189,10 @@ impl TurnHelper {
                 });
             });
             if !a.summary.is_empty() {
-                let s = ui.add(egui::Label::new(RichText::new(&a.summary).size(11.5).color(ws.muted)).truncate().sense(egui::Sense::click()));
+                // Two lines, then cut.
+                let mut job = egui::text::LayoutJob::single_section(a.summary.clone(), egui::TextFormat { font_id: egui::FontId::proportional(11.5), color: ws.muted, ..Default::default() });
+                job.wrap = egui::text::TextWrapping { max_width: ui.available_width(), max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+                let s = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
                 toggle |= s.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             }
         });
