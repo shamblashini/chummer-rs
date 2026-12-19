@@ -683,6 +683,11 @@ pub struct KnowledgeWindow {
     /// The gap being filled: its index in `gaps`, and the text typed.
     gap: Option<usize>,
     gap_text: String,
+    /// Gaps of books without a linked PDF are listed too.
+    gaps_unlinked: bool,
+    /// The gaps of one book, of one kind (None: all).
+    gaps_book: Option<String>,
+    gaps_kind: Option<String>,
 }
 
 /// The records the books describe that have no text in any knowledge
@@ -817,7 +822,7 @@ impl KnowledgeWindow {
         let h = ui.available_height();
         ui.columns(2, |cols| {
             // Entries, or the records still without text.
-            let n_gaps = self.gaps.as_ref().map(|(_, g)| g.len());
+            let n_gaps = self.gaps.as_ref().map(|(_, g)| g.iter().filter(|t| self.gap_shown(lang, pdfs, t)).count());
             let gaps_label = match n_gaps {
                 Some(n) => lang.tr_fmt("Gaps · {0}", &[&n]),
                 None => lang.tr("Gaps"),
@@ -892,22 +897,69 @@ impl KnowledgeWindow {
 
     /// The gaps by book: a heading with how many are left, then a row
     /// per record.
+    /// Whether gap `t` is shown under the filters.
+    fn gap_shown(&self, lang: &Language, pdfs: &SourcebookLibrary, t: &import::Target) -> bool {
+        (self.gaps_unlinked || pdfs.is_linked(&t.source.book)) && self.gaps_book.as_ref().is_none_or(|b| *b == t.source.book) && self.gaps_kind.as_ref().is_none_or(|k| *k == record_kind(lang, t))
+    }
+
+    /// The next gap shown after index `from` (or at it).
+    fn next_gap(&self, lang: &Language, pdfs: &SourcebookLibrary, from: usize) -> Option<usize> {
+        let (_, gaps) = self.gaps.as_ref()?;
+        (from..gaps.len()).find(|&i| self.gap_shown(lang, pdfs, &gaps[i]))
+    }
+
     fn gaps_list(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary) {
         let ws = crate::theme::ws(ui);
+        // The filters: book, kind, and books without a PDF.
+        let (books, kinds) = {
+            let Some((_, gaps)) = &self.gaps else { return };
+            let mut books: Vec<String> = gaps.iter().filter(|g| self.gaps_unlinked || pdfs.is_linked(&g.source.book)).map(|g| g.source.book.clone()).collect();
+            books.dedup();
+            let mut kinds: Vec<String> = gaps.iter().map(|g| record_kind(lang, g)).collect();
+            kinds.sort();
+            kinds.dedup();
+            (books, kinds)
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let all = lang.tr("All books");
+            crate::combo::Combo::from_id_salt("kb_gaps_book").selected_text(self.gaps_book.clone().unwrap_or_else(|| all.clone())).width(110.0).show_ui(ui, |ui| {
+                crate::combo::selectable_value(ui, &mut self.gaps_book, None, all.clone());
+                for b in &books {
+                    crate::combo::selectable_value(ui, &mut self.gaps_book, Some(b.clone()), b.clone());
+                }
+            });
+            let all = lang.tr("All kinds");
+            crate::combo::Combo::from_id_salt("kb_gaps_kind").selected_text(self.gaps_kind.clone().unwrap_or_else(|| all.clone())).width(130.0).show_ui(ui, |ui| {
+                crate::combo::selectable_value(ui, &mut self.gaps_kind, None, all.clone());
+                for k in &kinds {
+                    crate::combo::selectable_value(ui, &mut self.gaps_kind, Some(k.clone()), k.clone());
+                }
+            });
+            if widgets::toggle_pill(ui, self.gaps_unlinked, &lang.tr("Include books without a PDF")).clicked() {
+                self.gaps_unlinked = !self.gaps_unlinked;
+                if !self.gaps_unlinked && self.gaps_book.as_ref().is_some_and(|b| !pdfs.is_linked(b)) {
+                    self.gaps_book = None;
+                }
+            }
+        });
+        ui.add_space(4.0);
         let Some((_, gaps)) = &self.gaps else { return };
-        if gaps.is_empty() {
+        let shown: Vec<usize> = (0..gaps.len()).filter(|&i| self.gap_shown(lang, pdfs, &gaps[i])).collect();
+        if shown.is_empty() {
             widgets::empty_state(ui, icons::CHECK_CIRCLE, &lang.tr("No gaps"), &lang.tr("Every record of your books has a text."));
             return;
         }
         let mut left: HashMap<&str, usize> = HashMap::new();
-        for g in gaps {
-            *left.entry(g.source.book.as_str()).or_default() += 1;
+        for &i in &shown {
+            *left.entry(gaps[i].source.book.as_str()).or_default() += 1;
         }
         let mut pick = None;
         egui::ScrollArea::vertical().id_salt("kb_gaps").auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let mut book = "";
-            for (i, g) in gaps.iter().enumerate() {
+            for &i in &shown {
+                let g = &gaps[i];
                 if g.source.book != book {
                     book = &g.source.book;
                     ui.add_space(4.0);
@@ -929,18 +981,21 @@ impl KnowledgeWindow {
     /// next" (Ctrl+Enter) writes it to the user's own knowledge base.
     fn gap_filler(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary) -> Option<SourceRef> {
         let ws = crate::theme::ws(ui);
-        let Some((gen, gaps)) = &mut self.gaps else { return None };
-        let Some(t) = self.gap.and_then(|i| gaps.get(i)).cloned() else {
+        // (The gap picked may be hidden by a filter changed since.)
+        if self.gap.is_some_and(|i| self.gaps.as_ref().and_then(|(_, g)| g.get(i)).is_none_or(|t| !self.gap_shown(lang, pdfs, t))) {
+            self.gap = None;
+        }
+        let Some(t) = self.gap.and_then(|i| self.gaps.as_ref().and_then(|(_, g)| g.get(i))).cloned() else {
             widgets::empty_state(ui, icons::NOTE_PENCIL, &lang.tr("Fill the gaps"), &lang.tr("Pick a record on the left, read its page and write its text. It goes to your own knowledge base, which your campaigns can share."));
             return None;
         };
         let mut open = None;
         dialog::heading(ui, &t.name);
-        let left = gaps.iter().filter(|g| g.source.book == t.source.book).count();
+        let left = self.gaps.as_ref().map_or(0, |(_, g)| g.iter().filter(|g| g.source.book == t.source.book).count());
         ui.label(RichText::new(format!("{} · {} · {}", record_kind(lang, &t), t.source, lang.tr("no text yet"))).size(11.5).color(ws.muted));
         ui.label(RichText::new(lang.tr_fmt("{0} left in {1}", &[&left, &t.source.book])).size(11.5).color(ws.accent));
         ui.add_space(4.0);
-        if pdfs.is_linked(&t.source.book) && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
+        if pdfs.is_linked(&t.source.book) && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr_fmt("Open p. {0}", &[&t.source.page]), Look::Secondary, 24.0).clicked() {
             open = Some(t.source.clone());
         }
         ui.add_space(4.0);
@@ -961,16 +1016,18 @@ impl KnowledgeWindow {
             if matches!(r, Ok(Ok(()))) {
                 record(knowledge::pack::Op::Write { entry, edit });
                 // Filled: off the list (without reading every gap again).
-                gaps.remove(i);
-                *gen = generation();
+                if let Some((gen, gaps)) = &mut self.gaps {
+                    gaps.remove(i);
+                    *gen = generation();
+                }
                 self.gap_text.clear();
-                self.gap = (i < gaps.len()).then_some(i);
+                self.gap = self.next_gap(lang, pdfs, i);
             } else {
                 self.report(r.and_then(|r| r.map_err(|e| e.to_string())));
             }
         } else if skip {
             self.gap_text.clear();
-            self.gap = (i + 1 < gaps.len()).then_some(i + 1);
+            self.gap = self.next_gap(lang, pdfs, i + 1);
         }
         open
     }

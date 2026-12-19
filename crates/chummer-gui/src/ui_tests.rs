@@ -4094,6 +4094,10 @@ fn knowledge_fallback_and_gaps() {
         h.frames(2);
         h.click_text(&h.app.lang.tr("Gaps"));
         h.frames(3);
+        // (No PDF is linked here: the books without one are hidden at first.)
+        assert!(h.find_text("Gaps · 0").is_some(), "{:?}", h.on_screen());
+        h.click_text(&h.app.lang.tr("Include books without a PDF"));
+        h.frames(3);
         assert!(h.find_where(|t| t.starts_with("Gaps · ")).is_some(), "counted: {:?}", h.on_screen());
         let first = h.app.knowledge.first_gap().expect("a gap");
         h.app.knowledge.pick_gap(0);
