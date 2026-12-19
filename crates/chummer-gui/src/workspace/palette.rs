@@ -295,13 +295,22 @@ pub fn rank(text: &str, needle: &str) -> Option<u32> {
     Some(quality * 1000 + text.find(first).unwrap_or(0).min(999) as u32)
 }
 
-/// The entries matching `needle`, best first: by [`rank`] of the title
-/// (keywords count, one step worse), then kind, then shorter titles.
-/// Disabled entries go last. With nothing typed, entries keep their
-/// order, grouped by kind. At most `limit`.
+/// The entries matching `needle`, best first: a title that is just
+/// what was typed, then by [`rank`] of the title (keywords count, one
+/// step worse), then kind, then shorter titles. Disabled entries go
+/// last. With nothing typed, entries keep their order, grouped by kind.
+/// At most `limit`.
 pub fn search(entries: &[Entry], needle: &str, limit: usize) -> Vec<Entry> {
-    let mut hits: Vec<(u32, &Entry)> = entries
+    search_in(&[entries], needle, limit)
+}
+
+/// [`search`] over several lists at once, ranked together (the app's
+/// entries, the game data's records and the knowledge base's hits).
+pub fn search_in(lists: &[&[Entry]], needle: &str, limit: usize) -> Vec<Entry> {
+    let typed = needle.trim();
+    let mut hits: Vec<(u32, &Entry)> = lists
         .iter()
+        .flat_map(|l| l.iter())
         .filter_map(|e| {
             let by_title = rank(&e.title, needle);
             let by_all = || rank(&format!("{} {} {}", e.title, e.detail, e.keywords), needle).map(|r| r + 4000);
@@ -312,7 +321,7 @@ pub fn search(entries: &[Entry], needle: &str, limit: usize) -> Vec<Entry> {
         // Nothing typed yet: everything in its own order, by kind.
         hits.sort_by_key(|(_, e)| e.kind);
     } else {
-        hits.sort_by_key(|(r, e)| (!e.enabled, *r, e.kind, e.title.len()));
+        hits.sort_by_key(|(r, e)| (!e.enabled, !e.title.trim().eq_ignore_ascii_case(typed), *r, e.kind, e.title.len()));
     }
     hits.into_iter().take(limit).map(|(_, e)| e.clone()).collect()
 }
@@ -453,16 +462,15 @@ impl Palette {
             }
         }
         let _s = crate::trace::span("palette search");
-        let mut r = search(entries, &self.query, SHOWN);
-        if !self.opening && self.query.trim().chars().count() >= RECORDS_FROM {
-            if let Some(recs) = &self.records {
-                // Records after everything else that matched.
-                let room = SHOWN.saturating_sub(r.len()).max(12);
-                r.extend(search(recs, &self.query, room));
-            }
-            // Then definitions and rules (full-text: by their text too).
-            r.extend(crate::knowledge_ui::palette_entries(&self.query, lang));
-        }
+        let r = if !self.opening && self.query.trim().chars().count() >= RECORDS_FROM {
+            // Commands, records, and definitions and rules ranked
+            // together: "full defense" finds the rule first.
+            let knowledge = crate::knowledge_ui::palette_entries(&self.query, lang);
+            let records: &[Entry] = self.records.as_deref().map_or(&[], Vec::as_slice);
+            search_in(&[entries, records, &knowledge], &self.query, SHOWN)
+        } else {
+            search(entries, &self.query, SHOWN)
+        };
         self.cache = Some((key, r.clone()));
         r
     }
@@ -707,6 +715,9 @@ mod tests {
         let titles = |v: Vec<Entry>| v.into_iter().map(|e| e.title).collect::<Vec<_>>();
         // Same rank: the section before the record; shorter first.
         assert_eq!(titles(search(&entries, "skill", 10)), vec!["Skills", "Skillwires"]);
+        // A title that is just what was typed comes first, whatever kind.
+        let ruled = [entry(Kind::Command, "Full Auto Mode"), entry(Kind::Knowledge, "Full defense"), entry(Kind::Record, "Full Defense Kit")];
+        assert_eq!(titles(search_in(&[&ruled[..1], &ruled[1..]], "full defense", 10)), vec!["Full defense", "Full Defense Kit"]);
         // Disabled entries last; keywords find entries after title hits.
         assert_eq!(titles(search(&entries, "sa", 10)), vec!["Save As…", "Save"]);
         assert_eq!(titles(search(&entries, "abil", 10)), vec!["Martial Arts"]);

@@ -3998,6 +3998,53 @@ fn workspace_palette_buys_records() {
     assert!(h.find_text("Essy Motors DroneMaster").is_some(), "{:?}", h.on_screen());
 }
 
+/// A rule entry (from the game data's list of actions) comes first in
+/// Ctrl+K when its name is typed, before items whose text mentions it,
+/// and Enter shows it. The texts are invented.
+#[test]
+fn knowledge_rule_comes_first_in_the_palette() {
+    use chummer_core::knowledge::{Entry, Kind};
+    use chummer_core::sources::SourceRef;
+    let rule = Entry::of_record(Kind::Rule, "actions.xml", "3f40af85-650f-4398-8224-a0cb29415c1d", "Full Defense", &SourceRef { book: "SR5".into(), page: 168 }, "FULL DEFENSE\n\nAn invented ruling: you stand very still and hope the full defense holds.\n\n\u{2022} STANDING STILL\n\u{2022} HOPING".into());
+    let item = Entry::item("gear.xml", "invented-wall", "Invented Wall", &SourceRef { book: "SR5".into(), page: 450 }, "A wall to hide behind while on full defense.".into());
+    // (The scratch folders first: the knowledge base is then theirs.)
+    scratch();
+    crate::knowledge_ui::with_own(|s| {
+        s.add(&rule).unwrap();
+        s.add(&item).unwrap();
+    })
+    .unwrap();
+    for theme in [ThemeKind::Dark, ThemeKind::Light] {
+        let mut h = Harness::new(theme);
+        h.key(Key::K, Modifiers::COMMAND);
+        h.frame(Vec::new());
+        h.type_text("full defense");
+        h.frames(2);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.app.ws.palette.needs_records() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.frame(Vec::new());
+        }
+        h.frames(2);
+        // (The first drawn: the list, not the preview under it.)
+        let first = |name: &str| h.texts.iter().find(|(t, _)| t == name).map(|(_, r)| *r);
+        let (rule_at, item_at) = (first("Full Defense"), first("Invented Wall"));
+        assert!(rule_at.zip(item_at).is_some_and(|(r, i)| r.top() < i.top()), "the rule first: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.starts_with("Rule · SR5 p. 168")).is_some(), "labelled a rule: {:?}", h.on_screen());
+        let tag = if theme == ThemeKind::Dark { "dark" } else { "light" };
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-rule-palette"));
+        }
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(3);
+        assert!(h.app.show_knowledge, "Enter opened the Knowledge window");
+        assert!(h.find_where(|t| t.contains("stand very still")).is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-rule-window"));
+        }
+    }
+}
+
 /// The knowledge base: the palette finds an entry by its text, the
 /// Knowledge window shows it, a GM's edit shows its changes and can be
 /// taken back, and the record's book link in the Master Index shows the

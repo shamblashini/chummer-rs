@@ -388,6 +388,63 @@ enum CardAction {
     Pdf,
 }
 
+/// An entry's text as read: the book's heading lines in capitals become
+/// small headings in title case, a heading that only repeats the
+/// entry's title is left out (it is shown above), and a list of a
+/// section's parts is a list.
+fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui::Color32) {
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let caps = |s: &str| s.chars().any(char::is_alphabetic) && !s.chars().any(char::is_lowercase) && s.chars().count() < 70;
+    ui.spacing_mut().item_spacing.y = 6.0;
+    for (n, para) in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
+        if n == 0 && caps(para) && words(para) == words(title) {
+            continue;
+        }
+        if para.lines().all(|l| l.starts_with('\u{2022}')) {
+            let items: Vec<String> = para.lines().map(|l| format!("\u{2022}  {}", title_case(l.trim_start_matches('\u{2022}').trim()))).collect();
+            ui.add(egui::Label::new(RichText::new(items.join("\n")).size(size).color(color)).wrap().selectable(true));
+        } else if caps(para) && !para.contains('\n') {
+            ui.add(egui::Label::new(RichText::new(title_case(para)).font(widgets::bold(size)).color(color)).wrap().selectable(true));
+        } else {
+            ui.add(egui::Label::new(RichText::new(para).size(size).color(color)).wrap().selectable(true));
+        }
+    }
+}
+
+/// "SLOW MAN'S LEVER (SIMPLE)" as "Slow Man's Lever (Simple)"; text
+/// with small letters stays as it is.
+fn title_case(s: &str) -> String {
+    if s.chars().any(char::is_lowercase) {
+        return s.to_owned();
+    }
+    let small = ["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "v", "vs", "with"];
+    let mut out = String::with_capacity(s.len());
+    for (i, w) in s.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let lower = w.to_lowercase();
+        if i > 0 && small.contains(&lower.as_str()) {
+            out.push_str(&lower);
+            continue;
+        }
+        // The first letter after any opening bracket or quote.
+        let mut up = true;
+        for c in lower.chars() {
+            if up && c.is_alphanumeric() {
+                out.extend(c.to_uppercase());
+                up = false;
+            } else {
+                out.push(c);
+                if matches!(c, '-' | '/') {
+                    up = true;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// An entry in a popup: title, text, and what can be done with it.
 fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Option<CardAction> {
     let ws = crate::theme::ws(ui);
@@ -397,7 +454,7 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
     ui.label(RichText::new(source_line(lang, &f.view, f.own)).size(11.0).color(ws.muted));
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("kb_card").max_height(340.0).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(f.view.text()).size(12.5).color(ws.text)).wrap().selectable(true));
+        entry_text(ui, f.view.text(), f.view.title(), 12.5, ws.text);
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -449,12 +506,26 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
     }
     let mut out = Vec::new();
     let mut edits = Vec::new();
-    for (h, own) in search(query, 8) {
+    let mut seen: Vec<(String, String, i32)> = Vec::new();
+    for (h, own) in search(query, 12) {
+        // A rule and an action on the same page are one ruling.
+        let same = (h.title.to_lowercase(), h.book.clone(), h.page);
+        if seen.contains(&same) {
+            continue;
+        }
+        seen.push(same);
+        let what = lang.tr(if h.kind == Kind::Rule { "Rule" } else { "Definition" });
         let where_ = match SourceRef::new(&h.book, &h.page.to_string()) {
-            Some(s) => format!("{} · {s}", lang.tr("Definition")),
-            None => lang.tr("Definition"),
+            Some(s) => format!("{what} · {s}"),
+            None => what,
         };
-        out.push(PEntry { kind: PKind::Knowledge, icon: icons::BOOK_BOOKMARK, title: h.title.clone(), detail: format!("{where_} · {}", h.snippet), hint: String::new(), keywords: String::new(), enabled: true, target: Target::Knowledge(h.key.clone()) });
+        // (The full-text search found it: what was typed finds it here too.)
+        // (Not the title again: the text starts with the book's heading.)
+        let snippet = match h.snippet.get(..h.title.len()) {
+            Some(head) if head.eq_ignore_ascii_case(&h.title) => h.snippet[h.title.len()..].trim_start(),
+            _ => h.snippet.as_str(),
+        };
+        out.push(PEntry { kind: PKind::Knowledge, icon: if h.kind == Kind::Rule { icons::SCALES } else { icons::BOOK_BOOKMARK }, title: h.title.clone(), detail: format!("{where_} · {snippet}"), hint: String::new(), keywords: query.to_owned(), enabled: true, target: Target::Knowledge(h.key.clone()) });
         // "Edit definition" for the best few of the user's own, after.
         if own && edits.len() < 3 {
             edits.push(PEntry {
@@ -713,7 +784,7 @@ impl KnowledgeWindow {
         if self.show_changes && v.changed() {
             changes(ui, v.entry.original.as_deref().unwrap_or_default(), v.text());
         } else {
-            ui.add(egui::Label::new(RichText::new(v.text()).size(13.0).color(ws.text)).wrap().selectable(true));
+            entry_text(ui, v.text(), v.title(), 13.0, ws.text);
         }
         open
     }
@@ -876,4 +947,15 @@ fn changes(ui: &mut egui::Ui, old: &str, new: &str) {
     }
     job.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(job).wrap().selectable(true));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn book_headings_in_title_case() {
+        assert_eq!(super::title_case("SLOW MAN’S LEVER (SIMPLE)"), "Slow Man’s Lever (Simple)");
+        assert_eq!(super::title_case("THROW CREAM-PIE, SPONGE-CAKE OR FLAN"), "Throw Cream-Pie, Sponge-Cake or Flan");
+        assert_eq!(super::title_case("LIFT UP/SET DOWN WIDGET"), "Lift Up/Set Down Widget");
+        assert_eq!(super::title_case("Already Mixed"), "Already Mixed");
+    }
 }
