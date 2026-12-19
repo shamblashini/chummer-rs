@@ -478,6 +478,19 @@ impl Authority {
     }
 
     /// Renames the campaign (members are told with the next membership).
+    /// The campaign is another one now (a copy of it, restored from a
+    /// backup beside it).
+    pub fn set_campaign(&mut self, id: CampaignId) {
+        self.campaign = id;
+        let scope = id.to_string();
+        for c in self.chars.values_mut() {
+            c.ch.settings_scope = Some(scope.clone());
+            c.base.settings_scope = Some(scope.clone());
+        }
+        self.membership_rev += 1;
+        self.gm_rev += 1;
+    }
+
     pub fn set_name(&mut self, name: &str) {
         if self.name != name {
             self.name = name.to_owned();

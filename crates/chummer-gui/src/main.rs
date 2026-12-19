@@ -474,10 +474,12 @@ impl App {
         };
         let path = if chummer_sync::archive::Backup::is_backup(&head) {
             match self.restore_campaign(path) {
-                Ok(f) => {
+                Ok(Some(f)) => {
                     restored = f;
                     restored.as_path()
                 }
+                // Asked first (a copy, or in its place).
+                Ok(None) => return,
                 Err(e) => {
                     self.status = Some((e, true));
                     return;
@@ -956,6 +958,16 @@ impl App {
         self.export_question(ctx);
         self.move_dialog(ctx);
         self.export_campaign_done();
+        self.restore_dialog(ctx);
+        // A copy restored beside its campaign: its own name, once its
+        // document is here.
+        if let (Some((id, name)), Some(g)) = (self.ws.rename_restored.clone(), self.gm.as_mut()) {
+            if g.campaign.id == id && g.doc_mode() {
+                g.campaign.name = name;
+                g.changed = true;
+                self.ws.rename_restored = None;
+            }
+        }
         let mut open = self.show_print;
         if open {
             workspace::dialog::window(ctx, "character_sheet", &self.lang.tr("Character Sheet"), &mut open, egui::vec2(560.0, 240.0), true, |ui| self.print_ui(ui));

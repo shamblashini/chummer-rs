@@ -269,6 +269,23 @@ impl Server {
         self.import_staged(id, &staging)
     }
 
+    /// A copy of a campaign from files (a backup), under the new id `as_id`
+    /// and `name`: both campaigns go on side by side.
+    pub fn import_campaign_as(&self, as_id: &CampaignId, name: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+        if self.campaign(as_id).is_some() {
+            return Err(ALREADY_ON_SERVER.into());
+        }
+        let staging = self.inner.dir.join("incoming").join(as_id.to_string());
+        let _ = std::fs::remove_dir_all(&staging);
+        crate::archive::write_files(&staging, files)?;
+        let path = staging.join(hub::AUTHORITY_FILE);
+        let mut a = Authority::load(&path).map_err(|e| format!("not a campaign: {e}"))?;
+        a.set_campaign(*as_id);
+        a.set_name(name);
+        a.save(&path).map_err(|e| e.to_string())?;
+        self.import_staged(as_id, &staging)
+    }
+
     fn import_staged(&self, id: &CampaignId, staging: &Path) -> Result<(), String> {
         // This server keeps it now; it is checked before it goes in place.
         let path = staging.join(hub::AUTHORITY_FILE);

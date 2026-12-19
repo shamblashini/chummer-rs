@@ -385,7 +385,20 @@ impl GmScreen {
         match record.map(|r| r.server) {
             Some(Some(link)) => s.campaign.server = Some(link),
             Some(None) => s.campaign.server = None,
-            None => {}
+            // Not opened here before: an older file names the server it
+            // was put online on. When that server has it, it is opened
+            // there (no copy here: another device's, or a state root
+            // lost); when it does not, it is imported here. Not reachable
+            // now: there all the same (changes wait here).
+            None => {
+                if let Some(link) = s.campaign.server.clone() {
+                    match online::server_has(net, &link) {
+                        Some(false) => s.campaign.server = None,
+                        Some(true) => campaign_doc::note_runs(&s.campaign.id.to_string(), Some(path), Some(link)),
+                        None => {}
+                    }
+                }
+            }
         }
         // A local campaign runs on the server in this app.
         if s.campaign.server.is_none() {

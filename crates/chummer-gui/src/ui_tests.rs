@@ -292,6 +292,22 @@ impl Harness {
         self.raster.render(&self.prims, 1.0, [self.size.x as usize, self.size.y as usize], bg, &dir.join(format!("{name}.png")));
     }
 
+    /// A frame where the window is asked to close (the user quits).
+    fn frame_close(&mut self) {
+        self.time += 1.0 / 30.0;
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), predicted_dt: 1.0 / 30.0, focused: true, modifiers: self.mods, ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let app = &mut self.app;
+        let out = self.ctx.run(input, |ctx| {
+            let mut frame = eframe::Frame::_new_kittest();
+            eframe::App::update(app, ctx, &mut frame);
+        });
+        self.texts.clear();
+        for cs in &out.shapes {
+            collect_text(&cs.shape, cs.clip_rect, &mut self.texts);
+        }
+    }
+
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.frame(Vec::new());
@@ -5150,9 +5166,38 @@ fn a_campaign_backup_round_trip() {
     let b = chummer_sync::archive::Backup { campaign: id.to_string(), name: c.name.clone(), made: 0, files };
     std::fs::write(&backup, b.to_bytes()).unwrap();
     assert!(h.app.close_campaign(false));
-    // Here, where it is already: never over it.
+    // Here, where it is already: asked. A copy beside it (the default).
     h.app.open_campaign(&backup);
-    assert!(h.app.gm.is_none() && h.app.status.as_ref().is_some_and(|(s, e)| *e && s.contains("on this computer already")), "{:?}", h.app.status);
+    h.frames(2);
+    assert!(h.app.gm.is_none() && h.find_text("Restore as a copy").is_some(), "{:?}", h.on_screen());
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("dark-restore-ask");
+    }
+    h.click_text("Restore as a copy");
+    frames_until(&mut h, "the copy", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode() && g.campaign.name.contains("(restored ")));
+    let copy = h.app.gm.as_ref().unwrap().campaign.id;
+    assert_ne!(copy, c.id);
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.gm_notes, "Kept in the backup.");
+    let copy_id: chummer_net::invite::CampaignId = copy.to_string().parse().unwrap();
+    assert!(hub_of(&h).is_some() && h.app.online.running_host().unwrap().server().campaign(&copy_id).is_some(), "both");
+    assert!(h.app.close_campaign(false));
+    // In its place (asked twice): the campaign as it was in the backup.
+    h.app.open_campaign(&path);
+    frames_until(&mut h, "the campaign", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode()));
+    let g = h.app.gm.as_mut().unwrap();
+    g.campaign.gm_notes = "Changed after the backup.".into();
+    g.changed = true;
+    frames_until(&mut h, "the change on the server", |h| hub_of(h).is_some_and(|hub| {
+        let mut x = Campaign::default();
+        crate::gm_screen::campaign_doc::apply(&mut x, hub.authority().campaign_doc().1).is_ok() && x.gm_notes == "Changed after the backup."
+    }));
+    h.app.open_campaign(&backup);
+    h.frames(2);
+    h.click_text("Replace…");
+    h.frames(2);
+    h.click_text("Replace it: click again");
+    frames_until(&mut h, "the campaign replaced", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode() && g.campaign.id == c.id && g.campaign.gm_notes == "Kept in the backup."));
+    assert!(h.app.close_campaign(false));
     // Another computer: a new server in the app.
     let mut h2 = Harness::new(ThemeKind::Dark);
     h2.app.open_campaign(&backup);
@@ -5503,4 +5548,90 @@ fn a_player_moves_a_character_into_a_joined_campaign() {
     assert!(hp.app.views.iter().all(|v| v.path().as_deref() != Some(path.as_path())), "its local tab closed");
     frames_until(&mut hp, "its campaign tab", |h| h.app.views.iter().any(|v| v.doc().is_online() && v.ch().display_name() == name));
     hp.app.online.joined.pop().unwrap().session.close();
+}
+
+/// An older campaign file naming the server it was put online on, opened
+/// where the app has no note of it (another device, a state root lost):
+/// opened there when that server has it (no copy here); imported here
+/// when it does not. The header says where it lives.
+#[test]
+fn an_older_file_opens_its_campaign_where_it_runs() {
+    use chummer_core::campaign::{Campaign, ServerLink};
+    let mut h = Harness::new(ThemeKind::Dark);
+    let (url, server) = test_server(&mut h);
+    let file = campaign_file();
+    h.app.open_campaign(&file);
+    put_online(&mut h, url.clone());
+    frames_until(&mut h, "moved", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
+    let link = h.app.gm.as_ref().unwrap().campaign.server.clone().unwrap();
+    let id = h.app.gm.as_ref().unwrap().campaign.id;
+    assert!(h.app.close_campaign(false));
+    // Another device of the GM's, with a file as older apps wrote it.
+    let old = scratch().join(format!("older-{}.chummercampaign", std::process::id()));
+    let mut c = Campaign::load(&file).unwrap();
+    c.server = Some(link.clone());
+    c.save(&old).unwrap();
+    let mut h2 = Harness::new(ThemeKind::Dark);
+    h2.size = WIDE;
+    server.add_admin(h2.app.online.secret().unwrap().public(), "GM's laptop").unwrap();
+    crate::gm_screen::campaign_doc::forget_record(&id.to_string());
+    h2.app.open_campaign(&old);
+    frames_until(&mut h2, "opened on its server", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_some() && g.doc_mode()));
+    let nid: chummer_net::invite::CampaignId = id.to_string().parse().unwrap();
+    assert!(h2.app.online.running_host().is_none_or(|x| x.server().campaign(&nid).is_none()), "no copy here");
+    h2.app.home = Some(Home::Campaign);
+    h2.frames(3);
+    let host = url.host().to_owned();
+    assert!(h2.find_where(|t| t.ends_with(&format!("· {host}"))).is_some(), "where it lives: {:?}", h2.on_screen());
+    assert!(h2.app.close_campaign(false));
+    // A file naming a server that does not have its campaign: imported here.
+    let other = scratch().join(format!("older-2-{}.chummercampaign", std::process::id()));
+    let mut c2 = Campaign::load(&campaign_file()).unwrap();
+    c2.server = Some(ServerLink { url: url.to_string(), public_url: String::new(), campaign: c2.id.to_string() });
+    c2.save(&other).unwrap();
+    h2.app.open_campaign(&other);
+    frames_until(&mut h2, "imported here", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_none() && g.hosted.is_some() && g.doc_mode()));
+    h2.frames(3);
+    assert!(h2.find_where(|t| t.ends_with("· this computer")).is_some(), "where it lives: {:?}", h2.on_screen());
+}
+
+/// Quitting waits for the local characters' writes, and tells how many
+/// changes no server has taken (kept here) before closing.
+#[test]
+fn quitting_waits_for_writes_and_tells_about_unsent_changes() {
+    use chummer_core::command::Command;
+    let mut h = Harness::new(ThemeKind::Dark);
+    let i = h.open(&fixture("Munin.chum5"));
+    let path = h.app.views[i].path().unwrap();
+    h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Quitting".into() }).unwrap();
+    // The window is asked to close at once (before the pause).
+    h.frame_close();
+    assert_eq!(chummer_core::chumrs::load_any(&path).unwrap().0.field("alias"), "Quitting", "written before closing");
+    assert!(h.app.pending.is_none(), "nothing to ask");
+    // Changes a server has not taken: told, kept.
+    let rt = h.app.online.handle();
+    let anna = {
+        let link = chummer_net::invite::InviteLink { server: "http://127.0.0.1:9".parse().unwrap(), campaign: chummer_net::invite::CampaignId::random(), member: None };
+        let _g = rt.enter();
+        chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+    };
+    h.app.online.joined.push(crate::online::JoinedCampaign { key: "unsent".into(), session: anna.clone(), gm: false });
+    // Her character, as a server once gave it (the server is gone now).
+    let c = chummer_sync::CharacterId::new("anna");
+    {
+        let me = anna.replica().me().unwrap_or_else(|| chummer_net::SecretKey::generate().public());
+        let mut auth = chummer_sync::Authority::new(anna.link().campaign, chummer_net::SecretKey::generate().public(), "GM");
+        auth.add_member(me, chummer_net::invite::Role::Player, "Anna");
+        auth.add_character(c.clone(), Some(me), h.app.views[i].ch().clone()).unwrap();
+        let chummer_sync::msg::ClientMessage::Join { have, .. } = anna.replica().join_message(&h.app.engine, "Anna", None) else { unreachable!() };
+        let (membership, pushes) = auth.join(me, "Anna", &have).unwrap();
+        anna.replica().handle(&h.app.engine, chummer_sync::msg::ServerMessage::Joined { membership, pushes });
+    }
+    anna.edit_now(&c, Command::SetField { key: "alias".into(), value: "Waiting".into() }).unwrap();
+    assert_eq!(h.app.unsent(), 1);
+    h.frame_close();
+    assert!(matches!(h.app.pending, Some(crate::Pending::Unsent(1))), "told");
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("could not reach the campaign's server")).is_some(), "{:?}", h.on_screen());
+    h.app.online.joined.pop().unwrap().session.close();
 }

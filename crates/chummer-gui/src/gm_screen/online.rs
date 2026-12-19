@@ -34,6 +34,27 @@ pub(crate) fn put_online_job(id: &chummer_core::campaign::CampaignId) -> String 
     format!("gm-put-online:{id}")
 }
 
+/// Whether the server `link` names has its campaign (`None`: not known,
+/// e.g. not reachable, or this device may not ask).
+pub(crate) fn server_has(net: &mut Online, link: &ServerLink) -> Option<bool> {
+    let url: ServerUrl = link.url.parse().ok()?;
+    let id: CampaignId = link.campaign.parse().ok()?;
+    let connect = net.connect_job(url).ok()?;
+    let rt = net.handle();
+    rt.block_on(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+            let c = connect.await.ok()?;
+            match c.server_request(chummer_net::wire::ServerRequest::Campaigns).await.ok()? {
+                chummer_net::wire::ServerReply::Campaigns(list) => Some(list.iter().any(|x| x.id == id)),
+                _ => None,
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    })
+}
+
 /// The server's character id of a member.
 pub fn character_id(m: MemberId) -> CharacterId {
     CharacterId::new(m.to_string())

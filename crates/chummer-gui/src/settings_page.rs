@@ -315,9 +315,14 @@ impl App {
                     ui.label(RichText::new(self.lang.tr("versions of each file")).size(12.5).color(ws.text));
                 });
                 help(ui, &self.lang.tr("Saving over a file keeps its previous version."));
-                if widgets::button(ui, Some(icons::CLOCK_COUNTER_CLOCKWISE), &self.lang.tr("Restore a backup…"), widgets::Look::Secondary, 26.0).on_hover_text(self.lang.tr("Earlier versions kept when you saved over a file")).clicked() {
-                    self.show_restore_backup();
-                }
+                ui.horizontal(|ui| {
+                    if widgets::button(ui, Some(icons::CLOCK_COUNTER_CLOCKWISE), &self.lang.tr("Restore a backup…"), widgets::Look::Secondary, 26.0).on_hover_text(self.lang.tr("Earlier versions kept when you saved over a file")).clicked() {
+                        self.show_restore_backup();
+                    }
+                    if widgets::button(ui, Some(icons::FOLDER_OPEN), &self.lang.tr("Show backups folder"), widgets::Look::Ghost, 26.0).on_hover_text(self.lang.tr("The characters' earlier versions and the copies of your campaigns kept on this computer")).clicked() {
+                        self.open_folder(crate::backups::backups_dir());
+                    }
+                });
                 // (Its own heading and line.)
                 ui.add_space(8.0);
                 if let Some(dir) = crate::prefs::folders_ui(ui, &self.lang) {

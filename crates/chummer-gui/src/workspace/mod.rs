@@ -350,6 +350,10 @@ pub struct Workspace {
     pub leave_sure: Option<u64>,
     /// A character brought into a campaign, opened once it arrives.
     pub open_on_arrival: Option<(String, chummer_sync::CharacterId)>,
+    /// A backup of a campaign that exists, asked about.
+    pub restore_ask: Option<RestoreAsk>,
+    /// A campaign restored as a copy takes its new name once opened.
+    pub rename_restored: Option<(chummer_core::campaign::CampaignId, String)>,
     /// The Move to campaign dialog, for this character tab.
     pub move_form: Option<u64>,
     /// A character moved into a joined campaign: once it arrives there,
@@ -475,4 +479,14 @@ mod nav_tests {
         // Closed documents are skipped.
         assert_eq!(n.back(|p| p.0 != DocKey::Home), Some(b));
     }
+}
+
+/// A backup whose campaign exists (here, or on its server).
+#[derive(Clone, Debug)]
+pub struct RestoreAsk {
+    pub backup: std::path::PathBuf,
+    pub name: String,
+    pub remote: Option<chummer_core::campaign::ServerLink>,
+    /// Replace was clicked once.
+    pub sure: bool,
 }

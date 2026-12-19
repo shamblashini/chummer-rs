@@ -55,6 +55,8 @@ fn tree(doc: &[u8]) -> Result<Value, String> {
 /// the boards, the members' characters as they are here) is kept.
 pub fn apply(c: &mut Campaign, doc: &[u8]) -> Result<(), String> {
     let mut d: Campaign = serde_json::from_value(tree(doc)?).map_err(|e| format!("the campaign document is damaged: {e}"))?;
+    // (The campaign's own id: a copy restored beside it has another.)
+    d.id = c.id;
     d.server = c.server.take();
     d.scenes = std::mem::take(&mut c.scenes);
     for m in &mut d.members {
@@ -396,6 +398,13 @@ pub fn keep(id: &str, k: &Kept) {
     }
 }
 
+/// Forgets what was kept of `key` (the campaign was replaced).
+pub fn forget_kept(key: &str) {
+    if let Some(p) = kept_path(key) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 pub fn kept(id: &str) -> Option<Kept> {
     serde_json::from_slice(&std::fs::read(kept_path(id)?).ok()?).ok()
 }
@@ -425,6 +434,16 @@ pub fn records() -> Vec<Record> {
 /// Where campaign `id` runs, when known.
 pub fn record(id: &str) -> Option<Record> {
     records().into_iter().find(|r| r.campaign == id)
+}
+
+/// Forgets where campaign `id` runs (tests: another device, a state
+/// root lost).
+#[cfg(test)]
+pub fn forget_record(id: &str) {
+    let Some(p) = records_path() else { return };
+    let mut list = records();
+    list.retain(|r| r.campaign != id);
+    let _ = chummer_core::container::atomic_write(&p, &serde_json::to_vec_pretty(&list).expect("serialises"));
 }
 
 /// Notes where campaign `id` runs (and the file it came from).

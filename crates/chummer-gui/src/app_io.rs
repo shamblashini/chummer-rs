@@ -993,31 +993,137 @@ impl App {
     /// A campaign's backup opened: it comes back on the server in this app
     /// (opened as it was when exported). One the server here has already
     /// just opens.
-    pub(crate) fn restore_campaign(&mut self, path: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn restore_campaign(&mut self, path: &Path) -> Result<Option<PathBuf>, String> {
         let b = chummer_sync::archive::Backup::from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)?;
         let id: chummer_net::invite::CampaignId = b.campaign.parse().map_err(|e| format!("{e}"))?;
-        // Never over the campaign as it is now (here or on its server).
-        if let Some(s) = crate::gm_screen::campaign_doc::record(&b.campaign).and_then(|r| r.server) {
-            return Err(format!("{} runs on {} now: the backup was not brought back (open the campaign to go on there).", b.name, s.url));
+        // The campaign is here, or on its server: asked (a copy beside it,
+        // or in its place).
+        let remote = crate::gm_screen::campaign_doc::record(&b.campaign).and_then(|r| r.server);
+        let here = self.online.host(&self.engine)?.server().campaign(&id).is_some();
+        if remote.is_some() || here {
+            self.ws.restore_ask = Some(crate::workspace::RestoreAsk { backup: path.to_owned(), name: b.name.clone(), remote, sure: false });
+            return Ok(None);
         }
         let host = self.online.host(&self.engine)?;
-        match host.server().import_campaign(&id, &b.files) {
-            Ok(()) => {}
-            Err(e) if e == chummer_sync::server::ALREADY_ON_SERVER => return Err(format!("{} is on this computer already: the backup was not brought back over it (open the campaign to go on with it).", b.name)),
-            Err(e) => return Err(format!("Could not bring the campaign back: {e}")),
-        }
-        // Where it is opened from: the file it came from, else a new one
-        // naming it (its content is the server's).
-        if let Some(f) = crate::gm_screen::campaign_doc::record(&b.campaign).map(|r| PathBuf::from(r.file)).filter(|f| f.is_file()) {
-            return Ok(f);
-        }
-        let file = crate::gm_screen::campaign_file_for(&b.name)?;
-        let mut c = chummer_core::campaign::Campaign::new(&b.name);
-        c.id = b.campaign.parse().map_err(|_| "the backup's campaign id is not valid".to_owned())?;
-        c.save(&file).map_err(|e| e.to_string())?;
-        crate::gm_screen::campaign_doc::note_runs(&b.campaign, Some(&file), None);
-        Ok(file)
+        host.server().import_campaign(&id, &b.files).map_err(|e| format!("Could not bring the campaign back: {e}"))?;
+        restored_file(&b.campaign, &b.name).map(Some)
     }
+
+    /// The question when a backup's campaign exists: Restore as a copy
+    /// (a new campaign beside it; the default) or Replace (the campaign
+    /// as it is now goes to its server's deleted/ folder; on another
+    /// server only from its GM device, asked twice).
+    pub(crate) fn restore_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.ws.restore_ask.clone() else { return };
+        let mut choice: Option<bool> = None;
+        let mut cancel = false;
+        let mut sure = ask.sure;
+        dialog::modal(ctx, "restore_campaign", 480.0, |ui| {
+            dialog::heading(ui, &self.lang.tr_fmt("Bring back {0}", &[&ask.name]));
+            let where_ = match &ask.remote {
+                Some(s) => self.lang.tr_fmt("{0} runs on {1}.", &[&ask.name, &s.url]),
+                None => self.lang.tr_fmt("{0} is on this computer.", &[&ask.name]),
+            };
+            ui.label(format!("{where_} {}", self.lang.tr("The backup can come back as a copy beside it, or in its place.")));
+            dialog::buttons(ui, |ui| {
+                if dialog::button(ui, &self.lang.tr("Restore as a copy"), true).clicked() {
+                    choice = Some(false);
+                }
+                let replace = if sure { self.lang.tr("Replace it: click again") } else { self.lang.tr("Replace…") };
+                if dialog::button(ui, &replace, false).on_hover_text(self.lang.tr("The campaign as it is now goes to its server's deleted folder")).clicked() {
+                    if sure {
+                        choice = Some(true);
+                    } else {
+                        sure = true;
+                    }
+                }
+                if dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if let Some(a) = self.ws.restore_ask.as_mut() {
+            a.sure = sure;
+        }
+        if cancel {
+            self.ws.restore_ask = None;
+        }
+        let Some(replace) = choice else { return };
+        self.ws.restore_ask = None;
+        let r = if replace { self.restore_replace(&ask) } else { self.restore_copy(&ask) };
+        match r {
+            Ok(Some(file)) => self.open_campaign(&file),
+            Ok(None) => {}
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    fn restore_copy(&mut self, ask: &crate::workspace::RestoreAsk) -> Result<Option<PathBuf>, String> {
+        let b = chummer_sync::archive::Backup::from_bytes(&std::fs::read(&ask.backup).map_err(|e| e.to_string())?)?;
+        let day: String = chummer_core::chargen::iso_from_unix(chummer_core::campaign::now_ms() / 1000).chars().take(10).collect();
+        let name = format!("{} (restored {day})", b.name);
+        let new = chummer_core::campaign::CampaignId::random();
+        let id: chummer_net::invite::CampaignId = new.to_string().parse().map_err(|e| format!("{e}"))?;
+        self.online.host(&self.engine)?.server().import_campaign_as(&id, &name, &b.files).map_err(|e| format!("Could not bring the campaign back: {e}"))?;
+        let file = restored_file(&new.to_string(), &name)?;
+        self.ws.rename_restored = Some((new, name));
+        Ok(Some(file))
+    }
+
+    fn restore_replace(&mut self, ask: &crate::workspace::RestoreAsk) -> Result<Option<PathBuf>, String> {
+        let b = chummer_sync::archive::Backup::from_bytes(&std::fs::read(&ask.backup).map_err(|e| e.to_string())?)?;
+        let id: chummer_net::invite::CampaignId = b.campaign.parse().map_err(|e| format!("{e}"))?;
+        // Not open while it is replaced; what it kept here goes too.
+        if self.gm.as_ref().is_some_and(|g| g.campaign.id.to_string() == b.campaign) {
+            self.close_campaign(true);
+        }
+        let key = crate::gm_screen::campaign_doc::kept_key(&b.campaign, ask.remote.as_ref().map(|s| s.url.as_str()));
+        crate::gm_screen::campaign_doc::forget_kept(&key);
+        match &ask.remote {
+            None => {
+                let host = self.online.host(&self.engine)?;
+                host.server().delete_campaign(&id)?;
+                host.server().import_campaign(&id, &b.files).map_err(|e| format!("Could not bring the campaign back: {e}"))?;
+                restored_file(&b.campaign, &b.name).map(Some)
+            }
+            Some(s) => {
+                let url: chummer_net::invite::ServerUrl = s.url.parse().map_err(|e| format!("{e}"))?;
+                let connect = self.online.connect_job(url.clone())?;
+                let rt = self.online.handle();
+                let files = b.files;
+                rt.block_on(async move {
+                    let c = connect.await?;
+                    if !c.is_admin() {
+                        return Err(format!("Only the GM device of {} can replace the campaign there.", url.host()));
+                    }
+                    c.server_request(chummer_net::wire::ServerRequest::DeleteCampaign { id }).await.map_err(|e| e.to_string())?;
+                    let parts = chummer_sync::archive::parts(files);
+                    let n = parts.len();
+                    for (i, files) in parts.into_iter().enumerate() {
+                        c.server_request(chummer_net::wire::ServerRequest::ImportCampaign { id, part: i as u32, files, done: i + 1 == n }).await.map_err(|e| e.to_string())?;
+                    }
+                    Ok::<(), String>(())
+                })?;
+                restored_file(&b.campaign, &b.name).map(Some)
+            }
+        }
+    }
+}
+
+/// The file a restored campaign opens from: the one it came from, else a
+/// new one naming it (its content is the server's).
+fn restored_file(campaign: &str, name: &str) -> Result<PathBuf, String> {
+    if let Some(f) = crate::gm_screen::campaign_doc::record(campaign).map(|r| PathBuf::from(r.file)).filter(|f| f.is_file()) {
+        return Ok(f);
+    }
+    let file = crate::gm_screen::campaign_file_for(name)?;
+    let mut c = chummer_core::campaign::Campaign::new(name);
+    c.id = campaign.parse().map_err(|_| "the backup's campaign id is not valid".to_owned())?;
+    c.save(&file).map_err(|e| e.to_string())?;
+    if crate::gm_screen::campaign_doc::record(campaign).is_none() {
+        crate::gm_screen::campaign_doc::note_runs(campaign, Some(&file), None);
+    }
+    Ok(file)
 }
 
 impl App {

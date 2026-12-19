@@ -474,6 +474,9 @@ impl App {
             if row(ui, icons::EXPORT, self.lang.tr("Export the campaign…"), "").on_hover_text(self.lang.tr("A backup of everything: characters with their history, boards, chat, rolls, rules; Open Campaign brings it back")).clicked() {
                 out = Some(SpaceDo::ExportCampaign);
             }
+            if row(ui, icons::FOLDER_OPEN, self.lang.tr("Show backups folder"), "").on_hover_text(self.lang.tr("The copies of your campaigns kept on this computer")).clicked() {
+                out = Some(SpaceDo::BackupsFolder);
+            }
             if row(ui, icons::X, self.lang.tr("Close the GM campaign"), "").clicked() {
                 out = Some(SpaceDo::CloseCampaign);
             }
@@ -903,6 +906,7 @@ impl App {
                 self.close_campaign(false);
             }
             Some(SpaceDo::ExportCampaign) => self.export_campaign(),
+            Some(SpaceDo::BackupsFolder) => self.open_folder(crate::backups::backups_dir()),
             Some(SpaceDo::Bring(i)) => self.ws.bring = Some(super::home::BringForm { campaign: i, search: String::new() }),
             Some(SpaceDo::Leave(i)) => {
                 self.ws.leave_sure = None;
@@ -938,7 +942,12 @@ impl App {
             }
             DocKey::Campaign => match self.gm.as_ref() {
                 Some(g) if g.doc_error().is_some() => (icons::WARNING, self.lang.tr("Couldn't save"), ws.warning),
-                g => (icons::USERS_THREE, g.map(|g| g.title(&self.views)).unwrap_or_default(), ws.muted),
+                // Where it lives: this computer, or its server.
+                Some(g) => match g.campaign.server.as_ref() {
+                    Some(s) => (icons::CLOUD, format!("{} · {}", g.title(&self.views), s.url.parse::<chummer_net::invite::ServerUrl>().map(|u| u.host().to_owned()).unwrap_or_else(|_| s.url.clone())), ws.muted),
+                    None => (icons::DESKTOP, format!("{} · {}", g.title(&self.views), self.lang.tr("this computer")), ws.muted),
+                },
+                None => (icons::USERS_THREE, String::new(), ws.muted),
             },
             DocKey::Home => (icons::INFO, format!("chummer-rs {}", env!("CARGO_PKG_VERSION")), ws.muted),
             DocKey::Joined(k) => match self.joined_index(k) {
@@ -2279,6 +2288,7 @@ enum SpaceDo {
     CloseCampaign,
     /// Save the GM campaign (true: under another name).
     ExportCampaign,
+    BackupsFolder,
 }
 
 /// The space switcher's button: the space's icon and name, and a caret.
