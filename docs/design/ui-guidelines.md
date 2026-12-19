@@ -271,6 +271,14 @@ their own slots.
 3. Google and Microsoft both keep "/" for combinations, paths and fractions,
    and say not to use it loosely as "or".
 
+**Design the separator out first (2026-12-20).** Before writing " · ",
+try in order:
+1. a layout slot: its own line, its own column, or a muted trailing slot;
+2. brackets that qualify the word before them: `Specialization (7 karma)`;
+3. a short sentence: `Bought for 7 karma`.
+Use " · " only when two peer facts truly share one line and none of these
+fit. A label in a field, button, combo or placeholder never carries one.
+
 **What the request is really about,** too many separators, is fixed by R2
 and R3. The new roll card has no separator at all. The rule that stops it
 coming back: **at most one " · " per line. If you need two, split the line
