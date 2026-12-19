@@ -1,14 +1,10 @@
-//! Dice roller window, and the roller and roll log of the Workspace's
-//! Play screen (`workspace/play.rs`), which keeps one per character (and,
-//! for a character of an online campaign, reports each roll to the GM:
-//! [`DiceRoller::take_new`]).
+//! The roller and roll log behind every chat that rolls: a character's
+//! (`workspace/play.rs`; for a character of an online campaign each roll
+//! is reported to the GM: [`DiceRoller::take_new`]) and the Dice
+//! Roller's (no character).
 
 use chummer_core::dice::{self, Glitch, Rng};
 use chummer_core::lang::Language;
-use eframe::egui;
-
-use crate::workspace::icons;
-use crate::workspace::widgets::{self, Look};
 
 /// What a logged roll came to.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,10 +105,6 @@ impl Default for DiceRoller {
 }
 
 impl DiceRoller {
-    pub fn set_pool(&mut self, pool: u32) {
-        self.pool = pool;
-    }
-
     /// Newest first.
     pub fn history(&self) -> &[Entry] {
         &self.history
@@ -207,40 +199,6 @@ impl DiceRoller {
     /// The random source, for rolls logged another way (a soak roll).
     pub fn rng(&mut self) -> &mut Rng {
         &mut self.rng
-    }
-
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        ui.horizontal(|ui| {
-            ui.label(lang.tr("Dice"));
-            let mut pool = self.pool as i32;
-            if widgets::num_stepper(ui, "dice_pool", &mut pool, 1, 100, &lang.tr("Fewer dice"), &lang.tr("More dice")).changed() {
-                self.pool = pool.clamp(1, 100) as u32;
-            }
-            let limit = lang.tr("Limit");
-            widgets::check(ui, &mut self.use_limit, &limit);
-            let mut l = self.limit as i32;
-            if ui.add_enabled_ui(self.use_limit, |ui| widgets::num_stepper(ui, "dice_limit", &mut l, 0, 50, &lang.tr_fmt("Lower {0}", &[&limit]), &lang.tr_fmt("Raise {0}", &[&limit]))).inner.changed() {
-                self.limit = l.clamp(0, 50) as u32;
-            }
-            widgets::check(ui, &mut self.rule_of_six, &lang.tr("Rule of Six (Edge)"));
-        });
-        if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll"), Look::Primary, 26.0).clicked() {
-            self.roll_as("", self.pool, self.use_limit.then_some(self.limit));
-        }
-        if let Some(Entry { outcome: Outcome::Hits(r), at, .. }) = self.history.first() {
-            ui.separator();
-            let key = ("dice-roller", *at, r.dice.len());
-            crate::dice_anim::sr_dice(ui, key, &r.dice, 26.0, *at, true);
-            let color = if r.glitch == Glitch::None { crate::theme::palette(ui).good } else { crate::theme::palette(ui).bad };
-            crate::dice_anim::result(ui, key, r.dice.len(), &hits_text(lang, r.hits, r.glitch), 20.0, color, *at);
-        }
-        if !self.history.is_empty() {
-            ui.separator();
-            ui.weak(lang.tr("Roll history"));
-            for h in &self.history {
-                ui.label(h.line(lang));
-            }
-        }
     }
 }
 

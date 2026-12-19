@@ -94,6 +94,30 @@ impl App {
         self.ws_pin_dialog(ctx);
     }
 
+    /// The Dice Roller: the chat in roll-log mode (no character): the
+    /// rolls made here, the pool builder, `/r` and `/help`.
+    pub(crate) fn dice_chat(&mut self, ui: &mut egui::Ui, height: f32) {
+        use crate::gm_screen::chat::{self, ChatCtx, ChatDo, LocalLine};
+        use crate::gm_screen::GmRoll;
+        use chummer_sync::msg::ChatBody;
+        let rolls: Vec<GmRoll> = self.dice.history().iter().filter_map(|e| e.record().map(|r| GmRoll { open: true, ..GmRoll::new("", None, r) })).collect();
+        let ctx = ChatCtx { lang: &self.lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets: Vec::new(), mine: Vec::new(), names: Vec::new(), modifier: None, edge: None, members: Vec::new(), edge_ats: Vec::new() };
+        let now = chummer_core::campaign::now_ms();
+        match chat::chat_ui(ui, &mut self.dice_chat, &ctx, height) {
+            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
+                let keep = self.dice.rule_of_six;
+                self.dice.rule_of_six = edge;
+                self.dice.roll_as(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit);
+                self.dice.rule_of_six = keep;
+            }
+            Some(ChatDo::Expr(r)) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::Dice(r) }),
+            Some(ChatDo::Text(t)) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::Text(t) }),
+            Some(ChatDo::Emote(t)) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::Emote(t) }),
+            Some(ChatDo::Init | ChatDo::SkillRoll { .. }) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(self.lang.tr("That rolls for a character: use the chat on its page.")) }),
+            _ => {}
+        }
+    }
+
     /// "Pin to board…": which of the campaign's boards (or a new one).
     fn ws_pin_dialog(&mut self, ctx: &egui::Context) {
         use crate::gm_screen::boards::{clear_pin, pending_pin};
@@ -1804,8 +1828,8 @@ impl App {
                     v.ws_dialogs_in(vctx, &engine, lang, &self.pdfs, &mut self.status);
                 }
                 if let Some(pool) = roll {
-                    self.dice.set_pool(pool);
-                    self.show_dice = true;
+                    // Into the character's roll log (its chat).
+                    self.views[i].ws_roll_pool("", pool);
                 }
             }
             DocKey::Campaign => {
@@ -1832,7 +1856,10 @@ impl App {
                 self.gm_action(action);
             }
             DocKey::Home => match key.panel {
-                PanelId::Dice => scroll(ui, &mut |ui| self.dice.ui(ui, &self.lang)),
+                PanelId::Dice => {
+                    let h = ui.available_height();
+                    self.dice_chat(ui, h);
+                }
                 PanelId::Initiative => {
                     let chars = self.initiative_characters();
                     scroll(ui, &mut |ui| self.initiative.ui(ui, &self.lang, &chars));
@@ -2127,7 +2154,11 @@ impl App {
             Cmd::JoinCampaign => self.online.join = Some((String::new(), self.online.display_name())),
             Cmd::Undo => self.undo(),
             Cmd::Redo => self.redo(),
-            Cmd::DiceRoller => self.show_dice = true,
+            // The roll log in its own window (the chat, rolling here).
+            Cmd::DiceRoller => {
+                self.show_dice = true;
+                self.ws_pop(ctx, PanelId::Dice, true);
+            }
             Cmd::Initiative => self.show_initiative = true,
             Cmd::MasterIndex => self.ws_go(DocKey::Home, Section::DataBrowser),
             Cmd::Roster => self.ws_go(DocKey::Home, Section::Home),

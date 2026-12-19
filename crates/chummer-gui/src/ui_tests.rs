@@ -4215,3 +4215,28 @@ fn item_menu_pins_to_a_board() {
     assert!(card.link.starts_with("item:"));
     assert!(h.find_where(|t| t.contains("Open your campaign")).is_some(), "{:?}", h.on_screen());
 }
+
+/// The Dice Roller is the chat in roll-log mode: `/r 6` rolls there,
+/// and the pool builder rolls too; both themes.
+#[test]
+fn dice_roller_is_a_roll_log() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        h.app.show_dice = true;
+        h.frames(3);
+        h.click_where("the composer", |t| t.starts_with("Message, /r 2d6"));
+        h.type_text("/r 6 Perception");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(3);
+        assert_eq!(h.app.dice.history().len(), 1, "rolled: {:?}", h.on_screen());
+        assert!(h.find_text("Perception").is_some(), "its card: {:?}", h.on_screen());
+        let dice = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::DICE_FIVE).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the builder's button");
+        h.click_at(dice.center());
+        h.frames(2);
+        h.click_where("Roll 6", |t| t.starts_with("Roll 6"));
+        h.frames(3);
+        assert_eq!(h.app.dice.history().len(), 2);
+        h.shot(&format!("{tag}-dice-roller-chat"));
+    }
+}

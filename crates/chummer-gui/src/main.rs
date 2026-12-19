@@ -111,6 +111,9 @@ struct App {
     /// A home tab in front of the characters, if one is selected.
     home: Option<Home>,
     show_dice: bool,
+    /// The Dice Roller's chat (its composer, the pool builder, typed
+    /// lines).
+    dice_chat: gm_screen::chat::ChatState,
     /// The Knowledge window (definitions and rules).
     show_knowledge: bool,
     knowledge: knowledge_ui::KnowledgeWindow,
@@ -209,6 +212,7 @@ impl App {
             active: 0,
             home: None,
             show_dice: false,
+            dice_chat: Default::default(),
             browser: Default::default(),
             dice: Default::default(),
             recent,
@@ -852,9 +856,10 @@ impl App {
             let mut open = self.show_dice;
             let mut pop = false;
             if open {
-                workspace::dialog::window(ctx, "dice_roller", &self.lang.tr("Dice Roller"), &mut open, egui::vec2(380.0, 320.0), false, |ui| {
+                workspace::dialog::window(ctx, "dice_roller", &self.lang.tr("Dice Roller"), &mut open, egui::vec2(380.0, 480.0), false, |ui| {
                     pop = self.ws_pop_button(ui);
-                    self.dice.ui(ui, &self.lang)
+                    let h = (ui.available_height() - 8.0).clamp(240.0, 600.0);
+                    self.dice_chat(ui, h)
                 });
             }
             self.show_dice = open;
