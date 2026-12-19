@@ -969,7 +969,7 @@ fn shots_unlocks_shown() {
         h.frames(6);
         h.click_where("the grade", |t| t == "Betaware");
         h.frames(3);
-        let r = h.find_where(|t| t.starts_with("Standard (")).expect("Standard listed");
+        let r = h.find_where(|t| t.contains("Standard (ess")).expect("Standard listed");
         h.frame(vec![egui::Event::PointerMoved(r.center())]);
         h.frames(40);
         h.shot(&format!("{tag}-grade-blocked"));

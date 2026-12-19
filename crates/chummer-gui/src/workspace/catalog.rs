@@ -2242,7 +2242,7 @@ impl CharacterView {
             career: self.doc.created,
             quality_taken: if slot.kind.tag == "quality" { items::quality::taken(&self.doc, r) } else { 0 },
             grade_blocks: if matches!(slot.kind.tag, "cyberware" | "bioware") { items::cyberware::blocked_grades(&self.doc, slot.kind.tag == "bioware") } else { Vec::new() },
-            grades_offered: if matches!(slot.kind.tag, "cyberware" | "bioware") { items::cyberware::grades(&self.doc, &self.store, slot.kind.tag == "bioware", r) } else { Vec::new() },
+            grades_offered: if matches!(slot.kind.tag, "cyberware" | "bioware") { items::cyberware::grades_with(&self.doc, &self.store, slot.kind.tag == "bioware", r, true) } else { Vec::new() },
             power_max: if slot.kind.tag == "power" { items::magic::power::total_maximum_levels(r.el(), self.sheet.attr("MAG"), self.doc.flag("ignorerules")).max(1) } else { 1 },
             decimals: self.rules.essence_decimals,
         })
@@ -2879,13 +2879,15 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                         // Blocked by a quality: in the list, greyed, saying
                         // which. Not offered for this ware (its banned or
                         // forced grades, the Adapsin variants): left out.
-                        let why = cx.grade_blocks.iter().find(|(n, _)| g.name.contains(n.as_str())).map(|(_, from)| lang.tr_fmt("{0} rules this grade out", &[from]));
-                        if why.is_none() && !cx.grades_offered.is_empty() && !cx.grades_offered.contains(&g.name) {
+                        if !cx.grades_offered.is_empty() && !cx.grades_offered.contains(&g.name) {
                             continue;
                         }
+                        let why = cx.grade_blocks.iter().find(|(n, _)| g.name.contains(n.as_str())).map(|(_, from)| lang.tr_fmt("{0} rules this grade out", &[from]));
                         match why {
                             Some(w) => {
-                                ui.add_enabled(false, egui::Button::selectable(false, label)).on_disabled_hover_text(w);
+                                // Clearly weaker: a ⊘ and the faint text colour.
+                                let weak = ws.muted.gamma_multiply(0.55);
+                                ui.add_enabled(false, egui::Button::selectable(false, RichText::new(format!("{}  {label}", icons::PROHIBIT)).color(weak))).on_disabled_hover_text(w);
                             }
                             None => {
                                 if crate::combo::selectable_label(ui, cur == g.name, label).clicked() {

@@ -102,6 +102,12 @@ pub fn blocked_grades(ch: &Character, bioware: bool) -> Vec<(String, String)> {
 /// are shown only when the character has the matching improvement, and
 /// then replace their plain counterparts; "None" only when forced.
 pub fn grades(ch: &Character, store: &DataStore, bioware: bool, rec: Record<'_>) -> Vec<String> {
+    grades_with(ch, store, bioware, rec, false)
+}
+
+/// [`grades`], with the grades a quality rules out kept in
+/// (`with_disabled`): what the ware offers this character at all.
+pub fn grades_with(ch: &Character, store: &DataStore, bioware: bool, rec: Record<'_>, with_disabled: bool) -> Vec<String> {
     let Ok(doc) = store.doc(data_source(bioware).0) else { return Vec::new() };
     let names: Vec<String> = doc.child("grades").map(|g| g.children_named("grade").map(|e| e.get("name")).collect()).unwrap_or_default();
     let force = rec.get("forcegrade");
@@ -110,7 +116,7 @@ pub fn grades(ch: &Character, store: &DataStore, bioware: bool, rec: Record<'_>)
     }
     let banned: Vec<String> = rec.el().child("bannedgrades").map(|b| b.children_named("grade").map(Element::text).collect()).unwrap_or_default();
     let disabled_kind = if bioware { "DisableBiowareGrade" } else { "DisableCyberwareGrade" };
-    let disabled: Vec<String> = ch.improvements.of_kind(disabled_kind).map(|i| i.improved_name.clone()).collect();
+    let disabled: Vec<String> = if with_disabled { Vec::new() } else { ch.improvements.of_kind(disabled_kind).map(|i| i.improved_name.clone()).collect() };
     let adapsin = !bioware && ch.improvements.has("Adapsin");
     let burnout = ch.improvements.has("BurnoutsWay");
     let is_adapsin = |n: &str| n.contains("(Adapsin)");

@@ -69,8 +69,8 @@ impl ChoicePicker {
             // Beside the grid, when there is room: the priorities as a
             // pentagon (a decoration that shows the balance; it eases
             // when rows swap).
-            if ui.available_width() >= 820.0 {
-                let size = 170.0;
+            if ui.available_width() >= 850.0 {
+                let size = 205.0;
                 let w = ui.available_width() - size - 16.0;
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
