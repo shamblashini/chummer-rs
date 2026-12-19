@@ -63,11 +63,13 @@ impl App {
         let doc = self.ws_doc();
         self.ws_dialog_homes(doc);
         self.ws_restore_pops(ctx);
-        if doc == DocKey::Campaign {
+        // The open campaign follows its server whatever is in front (its
+        // characters' tabs too); its sheets and feed when it is shown.
+        {
             let engine = self.engine.clone();
             if let Some(gm) = self.gm.as_mut() {
                 let _s = crate::trace::span("gm screen begin_frame");
-                gm.begin_frame(&engine, &mut self.views, &mut self.online);
+                gm.begin_frame(&engine, &mut self.views, &mut self.online, doc == DocKey::Campaign);
             }
             // Put online: the file keeps where the campaign now runs.
             // (After a save still running: a second save now would be
@@ -1884,9 +1886,10 @@ impl App {
                 if let Some(gm) = self.gm.as_mut() {
                     gm.ws_track_dialogs(vctx);
                     // Behind another document, the first popped panel
-                    // runs the campaign's frame (new log lines, sheets).
+                    // brings the sheets and the feed up to date (the
+                    // server's side runs every frame).
                     if own_frame {
-                        gm.begin_frame(&engine, &mut self.views, &mut self.online);
+                        gm.sheets_frame(&engine, &mut self.views);
                     }
                     let panel = match key.panel {
                         PanelId::Gm(p) => Some(p),

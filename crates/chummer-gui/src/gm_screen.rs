@@ -589,11 +589,19 @@ impl GmScreen {
 
     /// Start of a frame: what arrived online, the mailbox,
     /// sheets and the feed of members that changed.
-    pub fn begin_frame(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView], net: &mut crate::online::Online) {
+    /// The members' sheets and the feed (a popped-out panel while the
+    /// campaign is behind another document).
+    pub fn sheets_frame(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView]) {
+        crate::trace::time("gm sheets + feed", || self.sync(engine, views));
+    }
+
+    pub fn begin_frame(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView], net: &mut crate::online::Online, shown: bool) {
         let mut notice = self.notice.take();
         crate::trace::time("gm online tick", || self.online_tick(net, engine, views, &mut notice));
         self.notice = notice;
-        crate::trace::time("gm sheets + feed", || self.sync(engine, views));
+        if shown {
+            crate::trace::time("gm sheets + feed", || self.sync(engine, views));
+        }
     }
 
     // ----- roster -----

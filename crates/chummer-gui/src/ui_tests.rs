@@ -4999,8 +4999,9 @@ fn move_to_campaign_and_make_a_local_copy() {
     let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
     let cid = crate::gm_screen::online::character_id(m);
     frames_until(&mut h, "on the server", |h| h.app.online.running_host().and_then(|x| x.server().campaign(&id)).is_some_and(|hub| hub.authority().character(&cid).is_some()));
-    // Its tab (the server's): Synced; Make a local copy.
-    h.app.home = Some(Home::Campaign);
+    // Its tab (the server's), with the GM screen never in front: Synced;
+    // Make a local copy.
+    assert_ne!(h.app.home, Some(Home::Campaign));
     let backed = |h: &mut Harness| {
         let App { gm, views, .. } = &mut h.app;
         gm.as_mut().unwrap().member_doc_mut(views, m).is_some_and(|d| d.is_online())
