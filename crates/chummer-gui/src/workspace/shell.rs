@@ -553,7 +553,9 @@ impl App {
                         };
                     let (r, closed) = doc_tab(ui, t, on, &self.lang.tr("Close"));
                     let k = (t.doc, t.section);
-                    if closed {
+                    // The × or a middle click: the same close (it asks
+                    // about unsaved changes).
+                    if closed || (t.closable && r.middle_clicked()) {
                         close = Some(k);
                     } else if r.clicked() {
                         pick = Some(k);

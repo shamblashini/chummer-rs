@@ -302,6 +302,14 @@ impl Harness {
         self.frame(vec![button(false)]);
     }
 
+    /// A middle click at `pos`.
+    fn middle_click_at(&mut self, pos: Pos2) {
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+    }
+
     /// Where the last frame drew `text` (exactly, ignoring surrounding
     /// spaces); the last one drawn, which is the topmost.
     fn find_text(&self, text: &str) -> Option<Rect> {
@@ -4105,4 +4113,32 @@ fn gm_knowledge_base_reaches_an_online_player() {
     crate::knowledge_ui::set_shared(&campaign, false);
     frames_until(&mut h, "the server's copy cleared", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| k.pack.is_none())));
     frames_until(&mut hp, "Anna's copy gone", |_| crate::knowledge_ui::campaign_text(&campaign, &key).is_none());
+}
+
+/// A middle click on a document tab closes it, as its × does: at once
+/// when saved, asking first when it has unsaved changes.
+#[test]
+fn middle_click_closes_a_tab() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let a = h.open(&fixture("Munin.chum5"));
+    let _b = h.open(&fixture("Serpent.chum5"));
+    h.app.active = a;
+    h.app.home = None;
+    h.frames(3);
+    // Unsaved changes: it asks.
+    h.app.views[a].doc_mut().set(chummer_core::command::Command::SetField { key: "age".into(), value: "31".into() });
+    h.frames(2);
+    let tab = h.texts.iter().find(|(t, r)| t.starts_with("Munin") && r.top() < 40.0).map(|(_, r)| *r).unwrap_or_else(|| panic!("Munin's tab: {:?}", h.on_screen()));
+    h.middle_click_at(tab.center());
+    h.frames(2);
+    assert_eq!(h.app.views.len(), 2, "not closed with unsaved changes");
+    assert!(matches!(h.app.pending, Some(crate::Pending::CloseTab(_))), "it asks");
+    h.app.pending = None;
+    // Saved: closed at once.
+    let tab = h.texts.iter().find(|(t, r)| t == "Serpent" && r.top() < 40.0).map(|(_, r)| *r).expect("Serpent's tab");
+    h.middle_click_at(tab.center());
+    h.frames(2);
+    assert_eq!(h.app.views.len(), 1);
+    assert_eq!(h.app.views[0].ch().display_name(), "Munin");
 }
