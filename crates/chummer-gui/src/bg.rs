@@ -151,7 +151,16 @@ pub fn running() -> Vec<String> {
     let jobs = lock();
     let mut v: Vec<(&Instant, &String)> = jobs.values().filter(|j| j.done.lock().map(|d| d.is_none()).unwrap_or(false)).map(|j| (&j.started, &j.label)).collect();
     v.sort();
-    v.into_iter().map(|(_, l)| l.clone()).collect()
+    // The same job several times (a campaign put online for each of its
+    // characters) is one line, counted: "Putting the campaign online… ×4".
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for (_, l) in v {
+        match out.iter_mut().find(|(x, _)| x == l) {
+            Some(e) => e.1 += 1,
+            None => out.push((l.clone(), 1)),
+        }
+    }
+    out.into_iter().map(|(l, n)| if n > 1 { format!("{l} ×{n}") } else { l }).collect()
 }
 
 /// Waits (up to `limit`) for the jobs whose id starts with `prefix`, at

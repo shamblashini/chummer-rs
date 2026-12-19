@@ -147,8 +147,12 @@ impl CombatUi {
                     let guid = v.get("guid");
                     let mode = rigging::mode_of(v);
                     let drone = chummer_core::items::vehicle::is_drone(v);
+                    // Exactly the panel's inner width (what is in view: a
+                    // wide row above may have widened the panel's ui).
+                    let inner = (ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()) - 22.0).max(120.0);
                     egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        ui.set_width(inner);
+                        ui.set_max_width(inner);
                         ui.horizontal(|ui| {
                             let mut on = this.console.picked.contains(&guid);
                             if ui.checkbox(&mut on, "").on_hover_text(lang.tr("Pick for a group action")).changed() {
@@ -268,12 +272,12 @@ impl CombatUi {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let token = deployed(cx, &member, &guid);
                                     // Icons (the row is narrow), what they do on hover.
-                                    if ui.add_enabled_ui(token.is_some(), |ui| widgets::icon_button(ui, icons::CROSSHAIR, 22.0)).inner.on_hover_text(lang.tr("Aim")).on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
+                                    if ui.add_enabled_ui(token.is_some(), |ui| widgets::button(ui, Some(icons::CROSSHAIR), "", widgets::Look::Secondary, 22.0)).inner.on_hover_text(lang.tr("Aim")).on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
                                         if let Some(id) = token {
                                             this.aim = Some(Aim::new(id, wg.clone(), super::AimKind::Weapon));
                                         }
                                     }
-                                    if chummer_core::play::ammo::uses_ammo(w) && widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, 22.0).on_hover_text(lang.tr("Reload")).clicked() {
+                                    if chummer_core::play::ammo::uses_ammo(w) && widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), "", widgets::Look::Secondary, 22.0).on_hover_text(lang.tr("Reload")).clicked() {
                                         out.effects.push(Effect::Reload { member: member.clone(), weapon: wg.clone() });
                                     }
                                 });

@@ -969,7 +969,9 @@ impl GmScreen {
         let ws = theme::ws(ui);
         let mut c = s.conditions;
         let before = c;
-        egui::Grid::new("battle_conditions").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        // The name over its switch: a switch beside its name was wider
+        // than the panel (and widened it, cutting what is below).
+        ui.vertical(|ui| {
             let rows: [(&str, [&str; 4], &mut u8); 4] = [
                 ("Visibility", ["Clear", "Light", "Moderate", "Heavy"], &mut c.visibility),
                 ("Light", ["Full", "Partial", "Dim", "Dark"], &mut c.light),
@@ -977,6 +979,7 @@ impl GmScreen {
                 ("Glare", ["None", "Weak", "Moderate", "Blinding"], &mut c.glare),
             ];
             // Four levels each: a switch, one click (not a list to open).
+            ui.spacing_mut().item_spacing.y = 2.0;
             for (name, levels, v) in rows {
                 ui.label(egui::RichText::new(lang.tr(name)).size(11.5).color(ws.muted));
                 let labels: Vec<String> = levels.iter().map(|l| lang.tr(l)).collect();
@@ -984,7 +987,7 @@ impl GmScreen {
                 if let Some(k) = widgets::segmented(ui, &items, (*v as usize).min(3), 22.0) {
                     *v = k as u8;
                 }
-                ui.end_row();
+                ui.add_space(4.0);
             }
         });
         if c != before {

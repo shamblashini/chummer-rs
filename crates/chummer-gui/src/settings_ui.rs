@@ -146,6 +146,17 @@ impl SettingsEditor {
         self.save(engine)
     }
 
+    /// Show preset `key` ([`ui_key`]), unless an unsaved draft of another
+    /// is open (it stays).
+    pub fn show_preset(&mut self, key: String) {
+        if self.dirty || self.current.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.current = Some(key);
+        self.draft = None;
+        self.draft_base = None;
+    }
+
     /// Show the options matching the Settings page's search.
     pub fn find_option(&mut self, query: &str) {
         let q = query.trim().to_lowercase();

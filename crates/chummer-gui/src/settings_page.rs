@@ -120,6 +120,10 @@ impl App {
         if let Some(key) = crate::settings_ui::take_option_request(ctx) {
             if let Some(o) = crate::settings_defs::OPTIONS.iter().find(|o| o.key == key) {
                 self.open_settings(Part::HouseRules);
+                // On the preset of the character it was asked from.
+                if let Some(p) = self.views.get(self.active).and_then(|v| self.engine.settings().resolve_for(v.ch()).map(crate::settings_ui::ui_key)) {
+                    self.settings_editor.show_preset(p);
+                }
                 self.settings_editor.find_option(o.label);
             }
         }
