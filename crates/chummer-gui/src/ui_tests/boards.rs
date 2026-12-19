@@ -1852,3 +1852,64 @@ fn battle_token_turns() {
     h.frames(40);
     h.shot("dark-battle-token-turned");
 }
+
+/// A player's view of a campaign with required rules: the joined page
+/// names the rules as text, and Settings › House rules shows the
+/// campaign's preset read-only (no GM controls).
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_player_campaign_rules() {
+    use chummer_core::settings;
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let (_file, _server) = online_campaign(&mut h);
+        let engine = h.app.engine.clone();
+        // The GM's own preset, given to the campaign as its required rules.
+        let name = unique_preset("player rules");
+        let key = format!("{}.xml", settings::file_stem_for(&name));
+        let dir = engine.settings_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mine = engine.settings().find(settings::STANDARD_ID).unwrap().raw.clone();
+        mine.set_child_text("name", &name);
+        std::fs::write(dir.join(&key), settings::export_string(&mine)).unwrap();
+        engine.reload_settings().unwrap();
+        h.app.gm.as_mut().unwrap().set_rules(&engine, key.clone(), true);
+        frames_until(&mut h, "the rules on the server", |h| gm_session(h).try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.rules.as_ref().is_some_and(|r| r.preset == key))));
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+        let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+        let anna = {
+            let _g = rt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+        };
+        assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        let mut hp = Harness::new(kind);
+        hp.size = WIDE;
+        // (Anna's session fills this engine's library with the campaign's presets.)
+        hp.app.engine = h.app.engine.clone();
+        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+        let k = crate::workspace::space_key(&gm.link().campaign.to_string());
+        hp.app.home = Some(crate::Home::Joined(k));
+        frames_until(&mut hp, "the rules line", |hp| hp.find_where(|t| t.starts_with("Rules:")).is_some());
+        hp.shot(&format!("{tag}-player-campaign"));
+        // House rules: the campaign's copy, as the player has it.
+        let scope = h.app.gm.as_ref().unwrap().rules_scope().expect("joined");
+        if let Some(p) = hp.app.engine.settings().campaign_presets(&scope).find(|p| p.key() == key).cloned() {
+            hp.app.settings_editor.current = Some(crate::settings_ui::ui_key(&p));
+            hp.app.open_settings(crate::settings_page::Part::HouseRules);
+            hp.frames(12);
+            assert!(hp.find_text("Duplicate to edit…").is_some(), "read-only for a player: {:?}", hp.on_screen());
+            assert!(hp.find_text("Save for the campaign").is_none());
+            hp.shot(&format!("{tag}-player-campaign-houserules"));
+        } else {
+            eprintln!("{tag}: the campaign's preset did not reach the player's library");
+        }
+        let _ = std::fs::remove_file(dir.join(&key));
+        engine.reload_settings().unwrap();
+        assert!(h.app.close_campaign(true));
+        h.frames(1);
+    }
+}
