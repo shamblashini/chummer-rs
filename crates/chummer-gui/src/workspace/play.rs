@@ -1034,28 +1034,55 @@ impl CharacterView {
         use chummer_core::play::sustain;
         let ws = theme::ws(ui);
         let mut cmd = None;
+        // Each on two lines: its name and ×; its Force, what it costs and
+        // on whom (a note saved with it).
         for (i, s) in self.sheet.sustained.clone().into_iter().enumerate() {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
-            let mut row = ui.new_child(egui::UiBuilder::new().id_salt(("ws_sustained", i)).max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            let w = ui.available_width();
             if i > 0 {
-                row.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0_f32, ws.divider));
+                let y = ui.cursor().top() + 1.0;
+                ui.painter().hline(ui.cursor().left()..=ui.cursor().left() + w, y, egui::Stroke::new(1.0_f32, ws.divider));
+                ui.add_space(4.0);
             }
-            row.spacing_mut().item_spacing.x = 6.0;
-            if widgets::icon_button(&mut row, icons::X, 22.0).on_hover_text(lang.tr_fmt("Release {0}", &[&s.name])).clicked() {
-                cmd = Some(Command::ReleaseSpell { entry: s.guid.clone() });
-            }
-            match &s.focus {
-                Some((_, f)) => {
-                    widgets::small_chip(&mut row, &lang.tr("on a focus"), ws.accent).on_hover_text(format!("{f}\n{}", lang.tr_fmt("A sustaining focus holds it: no dice lost ({0}).", &[&sustain::FOCUS_CITE])));
-                }
-                None => {
-                    widgets::small_chip(&mut row, &format!("\u{2212}{}", sustain::PENALTY), ws.warning).on_hover_text(lang.tr_fmt("{0} dice on all tests while you sustain it ({1}).", &[&-sustain::PENALTY, &sustain::CITE]));
-                }
-            }
-            widgets::small_chip(&mut row, &lang.tr_fmt("Force {0}", &[&s.force]), ws.text);
-            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(lang.data_name("spells.xml", "", &s.name)).size(12.5).color(ws.text)).truncate());
+            ui.horizontal(|ui| {
+                ui.set_width(w);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr_fmt("Release {0}", &[&s.name])).clicked() {
+                        cmd = Some(Command::ReleaseSpell { entry: s.guid.clone() });
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(lang.data_name("spells.xml", "", &s.name)).size(12.5).color(ws.text)).truncate());
+                    });
+                });
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let left = ui.cursor().left();
+                widgets::small_chip(ui, &lang.tr_fmt("Force {0}", &[&s.force]), ws.text);
+                match &s.focus {
+                    Some((_, f)) => {
+                        widgets::small_chip(ui, &lang.tr("on a focus"), ws.accent).on_hover_text(format!("{f}\n{}", lang.tr_fmt("A sustaining focus holds it: no dice lost ({0}).", &[&sustain::FOCUS_CITE])));
+                    }
+                    None if s.concentration => {
+                        widgets::small_chip(ui, &lang.tr(sustain::CONCENTRATION), ws.accent).on_hover_text(lang.tr_fmt("Focused Concentration sustains one spell up to its rating without a penalty ({0}).", &[&sustain::CONCENTRATION_CITE]));
+                    }
+                    None => {
+                        widgets::small_chip(ui, &format!("\u{2212}{}", sustain::PENALTY), ws.warning).on_hover_text(lang.tr_fmt("{0} dice on all tests while you sustain it ({1}).", &[&-sustain::PENALTY, &sustain::CITE]));
+                    }
+                }
+                let mut note = s.note.clone();
+                // Too little room after the chips: on its own line.
+                // (The card's width: the wrapped row may offer more.)
+                let mut room = w - (ui.cursor().left() - left);
+                if room < 90.0 {
+                    ui.end_row();
+                    room = w;
+                }
+                let nw = (room - 2.0).clamp(60.0, 220.0);
+                if ui.push_id(("ws_sustained_note", &s.guid), |ui| widgets::text_field(ui, &mut note, &lang.tr("on whom"), nw)).inner.changed() {
+                    cmd = Some(Command::SetSustainedNote { entry: s.guid.clone(), note });
+                }
+            });
+            ui.add_space(2.0);
         }
         // A spell to sustain: the known Sustained spells, its Force (Magic
         // to start), a focus that can hold it, and Sustain.
@@ -1705,10 +1732,19 @@ pub(crate) fn sustain_tag(ui: &mut egui::Ui, s: &chummer_core::calc::Sheet, lang
         return;
     }
     let ws = theme::ws(ui);
-    let list: Vec<String> = s.sustained.iter().map(|x| match &x.focus {
-        Some(_) => format!("{} ({}) · {}", lang.data_name("spells.xml", "", &x.name), lang.tr_fmt("Force {0}", &[&x.force]), lang.tr("on a focus")),
-        None => format!("{} ({}) {}", lang.data_name("spells.xml", "", &x.name), lang.tr_fmt("Force {0}", &[&x.force]), -chummer_core::play::sustain::PENALTY),
-    }).collect();
+    let list: Vec<String> = s
+        .sustained
+        .iter()
+        .map(|x| {
+            let name = if x.note.is_empty() { lang.data_name("spells.xml", "", &x.name) } else { format!("{} → {}", lang.data_name("spells.xml", "", &x.name), x.note) };
+            let force = lang.tr_fmt("Force {0}", &[&x.force]);
+            match &x.focus {
+                Some(_) => format!("{name} ({force}) · {}", lang.tr("on a focus")),
+                None if x.concentration => format!("{name} ({force}) · {}", lang.tr(chummer_core::play::sustain::CONCENTRATION)),
+                None => format!("{name} ({force}) {}", -chummer_core::play::sustain::PENALTY),
+            }
+        })
+        .collect();
     let tip = format!("{}\n{}\n{}", lang.tr("Sustained spells, on all tests:"), list.join("\n"), chummer_core::play::sustain::CITE);
     widgets::tag(ui, &lang.tr_fmt("Sustaining {0}", &[&s.sustain_modifier]), ws.warning, ws.warning).on_hover_text(tip);
 }

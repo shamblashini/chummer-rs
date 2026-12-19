@@ -1181,6 +1181,13 @@ fn play_sustaining_card() {
         assert_eq!(h.app.views[i].sheet.sustained.len(), 1, "sustained: {:?}", h.on_screen());
         assert_eq!(pool(&h), before - 2, "the pools lose 2 dice");
         assert!(h.find_where(|t| t.starts_with("Sustaining -2") || t.starts_with("Sustaining −2")).is_some(), "the tag: {:?}", h.on_screen());
+        // On whom: typed in the row, saved with it.
+        h.click_text("on whom");
+        h.frames(1);
+        h.type_text("the troll");
+        h.key(Key::Tab, Modifiers::NONE);
+        h.frames(2);
+        assert_eq!(h.app.views[i].sheet.sustained[0].note, "the troll");
         h.click_text("Sustain");
         h.frames(3);
         h.shot(&format!("{tag}-play-sustaining"));
@@ -1197,5 +1204,12 @@ fn play_sustaining_card() {
         assert!(h.find_where(|t| t.contains("Sustained spells -2") || t.contains("Sustained spells −2")).is_some(), "the roller's modifier: {:?}", h.on_screen());
         assert!(h.find_text("Roll 4 dice").is_some(), "6 typed, 2 off: {:?}", h.on_screen());
         h.shot(&format!("{tag}-play-sustaining-roller"));
+        // Focused Concentration 3: the Force 3 spell is free.
+        let p = chummer_core::items::Purchase { qty: 1.0, rating: 3, cost_multiplier: 1.0, free: true, ..Default::default() };
+        h.app.views[i].doc_mut().apply(chummer_core::command::Command::AddItem { tag: "quality".into(), record: chummer_core::command::RecordRef { id: String::new(), name: "Focused Concentration".into() }, purchase: p }).unwrap();
+        h.frames(4);
+        assert!(h.find_text("Focused Concentration").is_some(), "{:?}", h.on_screen());
+        assert_eq!(h.app.views[i].sheet.sustain_modifier, 0);
+        h.shot(&format!("{tag}-play-sustaining-concentration"));
     }
 }

@@ -262,7 +262,8 @@ pub fn resolve(rng: &mut Rng, a: Attack, d: Defender, t: Tracks, roll_soak: bool
 /// and armor, onto its condition monitors. Returns the tracks before and
 /// what happened.
 pub fn damage_character(rng: &mut Rng, a: Attack, ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet, roll_soak: bool) -> (Tracks, DamageResult) {
-    let d = Defender { body: chummer_core::calc::soak_body(ch, sheet), armor: sheet.armor, bonus: 0 };
+    // Sustained spells cost soak dice too (SR5 p. 281); wounds do not.
+    let d = Defender { body: chummer_core::calc::soak_body(ch, sheet), armor: sheet.armor, bonus: sheet.sustain_modifier };
     let t = Tracks {
         physical: sheet.physical_cm,
         stun: sheet.stun_cm,
@@ -334,7 +335,8 @@ pub fn quick_pools(ch: &chummer_core::character::Character, sheet: &chummer_core
     // resistance (SR5 p. 169, p. 281).
     let m = sheet.dice_modifier();
     let rea_int = sheet.attr("REA") + sheet.attr("INT") + m;
-    let soak = chummer_core::calc::soak_body(ch, sheet) + sheet.armor;
+    // Damage resistance: sustained spells only (SR5 p. 281).
+    let soak = (chummer_core::calc::soak_body(ch, sheet) + sheet.armor + sheet.sustain_modifier).max(0);
     let fixed = [("Defense", rea_int), ("Damage Resistance", soak), ("Composure", (sheet.composure + m).max(0)), ("Judge Intentions", (sheet.judge_intentions + m).max(0))];
     let mut out: Vec<Pool> = fixed.into_iter().map(|(l, p)| Pool { label: lang.tr(l), pool: p, spec: None }).collect();
     let mut best: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
@@ -360,7 +362,7 @@ mod tests {
         let lang = Language::default();
         let pools = quick_pools(&ch, &sheet, &lang, 6);
         assert_eq!(pools[0], Pool { label: "Defense".into(), pool: sheet.attr("REA") + sheet.attr("INT") + sheet.dice_modifier(), spec: None });
-        assert_eq!(pools[1].pool, sheet.attr("BOD") + sheet.armor);
+        assert_eq!(pools[1].pool, sheet.attr("BOD") + sheet.armor + sheet.sustain_modifier);
         assert_eq!((pools[2].pool, pools[3].pool), (sheet.composure + sheet.dice_modifier(), sheet.judge_intentions + sheet.dice_modifier()));
         let skills = &pools[4..];
         assert!(skills.len() <= 6 && !skills.is_empty());
