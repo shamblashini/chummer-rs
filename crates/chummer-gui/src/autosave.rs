@@ -65,8 +65,9 @@ pub enum State {
     Saving,
     /// The last write failed: why.
     Failed(String),
-    /// The file changed elsewhere: the character went on in this copy.
-    Conflict(PathBuf),
+    /// The file changed elsewhere: the character went on in `copy`;
+    /// `other` is the file as the other app left it.
+    Conflict { copy: PathBuf, other: PathBuf },
 }
 
 /// One character's autosave.

@@ -340,8 +340,8 @@ impl App {
 
     /// Where character `i` is written: its file; a new character a free
     /// name in the library; when its file changed elsewhere, a conflict
-    /// copy beside it (true).
-    fn autosave_target(&self, i: usize) -> Option<(PathBuf, bool)> {
+    /// copy beside it (with the file it was).
+    fn autosave_target(&self, i: usize) -> Option<(PathBuf, Option<PathBuf>)> {
         let v = &self.views[i];
         let path = match v.path() {
             Some(p) if chummer_core::chum5lz::is_chummer_file(&p) => p.with_extension(chumrs::EXTENSION),
@@ -357,9 +357,9 @@ impl App {
         };
         let known = self.autosave.get(&v.ws_id()).and_then(|e| e.stamp);
         if crate::autosave::changed_elsewhere(&path, known) {
-            return Some((crate::autosave::conflict_path(&path, chummer_core::campaign::now_ms()), true));
+            return Some((crate::autosave::conflict_path(&path, chummer_core::campaign::now_ms()), Some(path)));
         }
-        Some((path, false))
+        Some((path, None))
     }
 
     /// Start writing character `i` (quietly; a backup of its file at
@@ -376,8 +376,11 @@ impl App {
         let revision = v.doc().revision();
         let job = v.doc().save_job(path.clone());
         let e = self.autosave.entry(view).or_default();
-        let backup = !conflict && path.exists() && e.backed_up.is_none_or(|t| t.elapsed() >= crate::autosave::BACKUP_EVERY);
-        e.state = if conflict { crate::autosave::State::Conflict(path.clone()) } else { crate::autosave::State::Saving };
+        let backup = conflict.is_none() && path.exists() && e.backed_up.is_none_or(|t| t.elapsed() >= crate::autosave::BACKUP_EVERY);
+        e.state = match conflict {
+            Some(other) => crate::autosave::State::Conflict { copy: path.clone(), other },
+            None => crate::autosave::State::Saving,
+        };
         let started = if backup {
             e.backed_up = Some(std::time::Instant::now());
             bg::spawn(&self.ctx, format!("save:{view}"), "", crate::backups::wrap(path.clone(), job))
@@ -416,7 +419,10 @@ impl App {
                     self.views[i].doc_saved(&path, revision);
                     let e = self.autosave.entry(id).or_default();
                     e.stamp = crate::autosave::Stamp::of(&path);
-                    e.state = if conflict { crate::autosave::State::Conflict(path) } else { crate::autosave::State::Saved };
+                    e.state = match conflict {
+                        Some(other) => crate::autosave::State::Conflict { copy: path, other },
+                        None => crate::autosave::State::Saved,
+                    };
                 }
                 Err(err) => {
                     ok = false;
@@ -432,9 +438,68 @@ impl App {
         use crate::autosave::State;
         match self.autosave.get(&view).map(|e| &e.state) {
             Some(State::Saving) => (self.lang.tr("Saving…"), false),
-            Some(State::Failed(e)) => (self.lang.tr_fmt("Couldn't save: {0}", &[e]), true),
-            Some(State::Conflict(p)) => (self.lang.tr_fmt("Changed elsewhere: kept in {0}", &[&shown_name(p)]), true),
+            Some(State::Failed(_)) => (self.lang.tr("Couldn't save"), true),
+            Some(State::Conflict { .. }) => (self.lang.tr("Changed elsewhere"), true),
             _ => (self.lang.tr("Saved"), false),
+        }
+    }
+
+    /// The popover of a problem chip (Changed elsewhere, Couldn't save):
+    /// what happened and what can be done.
+    pub(crate) fn autosave_popover(&mut self, ui: &mut egui::Ui, view: u64) {
+        use crate::autosave::State;
+        let Some(state) = self.autosave.get(&view).map(|e| e.state.clone()) else { return };
+        let ws = crate::theme::ws(ui);
+        ui.set_max_width(360.0);
+        let mut open = None;
+        let mut folder = None;
+        let mut clear = false;
+        let mut retry = false;
+        match &state {
+            State::Conflict { copy, other } => {
+                ui.label(egui::RichText::new(self.lang.tr_fmt("{0} was changed by another app, so your changes went to {1}.", &[&shown_name(other), &shown_name(copy)])).size(12.5).color(ws.text));
+                ui.add_space(4.0);
+                if ui.button(format!("{}  {}", crate::workspace::icons::ARROW_SQUARE_OUT, self.lang.tr("Open the copy on disk"))).on_hover_text(shown_name(other)).clicked() {
+                    open = Some(other.clone());
+                }
+                if ui.button(format!("{}  {}", crate::workspace::icons::FOLDER_OPEN, self.lang.tr("Show in folder"))).clicked() {
+                    folder = copy.parent().map(Path::to_path_buf);
+                }
+                if ui.button(format!("{}  {}", crate::workspace::icons::X, self.lang.tr("Dismiss"))).clicked() {
+                    clear = true;
+                }
+            }
+            State::Failed(why) => {
+                ui.label(egui::RichText::new(self.lang.tr_fmt("Your changes could not be written: {0}", &[why])).size(12.5).color(ws.text));
+                ui.add_space(4.0);
+                if ui.button(format!("{}  {}", crate::workspace::icons::ARROWS_CLOCKWISE, self.lang.tr("Retry"))).clicked() {
+                    retry = true;
+                }
+            }
+            _ => {}
+        }
+        if let Some(p) = open {
+            ui.close();
+            self.open(&p);
+        }
+        if let Some(d) = folder {
+            ui.close();
+            if let Err(e) = crate::prefs::open_folder(&d) {
+                self.status = Some((format!("Could not open the folder: {e}"), true));
+            }
+        }
+        if clear {
+            ui.close();
+            if let Some(e) = self.autosave.get_mut(&view) {
+                e.state = State::Saved;
+            }
+        }
+        if retry {
+            ui.close();
+            if let Some(e) = self.autosave.get_mut(&view) {
+                e.now = true;
+                e.state = State::Saving;
+            }
         }
     }
 
@@ -630,7 +695,7 @@ impl App {
         match r {
             Ok(()) => {
                 e.stamp = crate::autosave::Stamp::of(&s.path);
-                if !matches!(e.state, State::Conflict(_)) {
+                if !matches!(e.state, State::Conflict { .. }) {
                     e.state = State::Saved;
                 }
                 if let Some(i) = idx {

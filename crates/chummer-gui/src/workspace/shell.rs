@@ -817,6 +817,14 @@ impl App {
                                 }
                             });
                         }
+                        // A local character's problem: a short chip; what
+                        // happened and what to do in its popover.
+                        _ if matches!(doc, DocKey::Character(_)) && glyph == icons::WARNING => {
+                            let DocKey::Character(view) = doc else { unreachable!() };
+                            let chip = egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
+                            let r = ui.add(chip).on_hover_text(self.lang.tr("What happened, and what to do"));
+                            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.autosave_popover(ui, view));
+                        }
                         _ => {
                             ui.label(RichText::new(text).size(12.0).color(color));
                             ui.label(icons::icon(glyph, 14.0, color));

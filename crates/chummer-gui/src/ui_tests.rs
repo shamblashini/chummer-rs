@@ -4334,10 +4334,28 @@ fn autosave_in_place_conflicts_and_restore() {
         let now = h.app.views[i].path().unwrap();
         assert!(now.file_name().unwrap().to_string_lossy().contains("(conflict "), "went on in a copy: {}", now.display());
         assert_eq!(chummer_core::chumrs::load_any(&now).unwrap().0.field("alias"), "Ghost 2");
-        assert!(h.find_where(|t| t.starts_with("Changed elsewhere: kept in")).is_some(), "the chip: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.ends_with("Changed elsewhere")).is_some(), "the chip: {:?}", h.on_screen());
         if shots {
             h.shot(&format!("{tag}-autosave-conflict"));
         }
+        // Its popover: what happened; the other version opens in a tab of
+        // its own; Dismiss clears the warning.
+        h.click_where("the chip", |t| t.ends_with("Changed elsewhere"));
+        h.frames(2);
+        assert!(h.find_where(|t| t.contains("was changed by another app")).is_some(), "{:?}", h.on_screen());
+        if shots {
+            h.shot(&format!("{tag}-autosave-conflict-popover"));
+        }
+        h.click_where("Open the copy on disk", |t| t.ends_with("Open the copy on disk"));
+        h.wait_loaded(2);
+        assert!(h.app.views.iter().any(|v| v.path().as_deref() == Some(path.as_path())), "the other version in its own tab");
+        h.app.active = i;
+        h.frames(2);
+        h.click_where("the chip", |t| t.ends_with("Changed elsewhere"));
+        h.frames(2);
+        h.click_where("Dismiss", |t| t.ends_with("Dismiss"));
+        h.frames(2);
+        assert!(h.find_where(|t| t.ends_with("Changed elsewhere")).is_none(), "dismissed");
         // Back to when it was opened: one change; Undo takes it back.
         let engine = h.app.engine.clone();
         assert!(h.app.views[i].ws_restore_opened(&engine));
