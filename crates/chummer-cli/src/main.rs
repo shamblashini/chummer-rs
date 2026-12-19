@@ -846,6 +846,40 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             std::fs::write(Path::new(out).join("jumps.tsv"), &jumps)?;
             print!("{summary}");
         }
+        Some("coverage") => {
+            // How many records of the game data have a text, by kind:
+            // their own entry, a family's (a variant), or none.
+            let engine = Engine::load()?;
+            let store = db()?;
+            let mut rows: std::collections::BTreeMap<String, [usize; 5]> = Default::default();
+            for t in import::targets(&engine.store) {
+                let kind = if t.kind == knowledge::Kind::Rule {
+                    "Rules and actions".to_owned()
+                } else {
+                    chummer_core::data::BROWSABLE.iter().find(|b| b.1 == t.file).map_or_else(|| format!("Other ({})", t.file.trim_end_matches(".xml")), |b| b.0.to_owned())
+                };
+                let r = rows.entry(kind).or_default();
+                let linked = lib.is_linked(&t.source.book);
+                r[0] += 1;
+                r[1] += usize::from(linked);
+                if store.contains(&knowledge::record_key(&t.file, &t.record)) {
+                    r[2] += 1;
+                } else if t.kind == knowledge::Kind::Item && store.related(&t.file, &t.name).is_some() {
+                    r[3] += 1;
+                } else if linked {
+                    r[4] += 1;
+                }
+            }
+            println!("kind\trecords\tPDF linked\town text\tfamily's text\tno text (PDF linked)");
+            let mut total = [0usize; 5];
+            for (k, r) in &rows {
+                println!("{k}\t{}\t{}\t{}\t{}\t{}", r[0], r[1], r[2], r[3], r[4]);
+                for i in 0..5 {
+                    total[i] += r[i];
+                }
+            }
+            println!("Total\t{}\t{}\t{}\t{}\t{}", total[0], total[1], total[2], total[3], total[4]);
+        }
         Some("explain-rule") => {
             // Development: what the parser makes of a rule (pages around it).
             let (Some(book), Some(page), Some(name)) = (rest.get(1), rest.get(2).and_then(|p| p.parse::<i32>().ok()), rest.get(3)) else { bail!("usage: knowledge explain-rule <book> <page> <name>") };

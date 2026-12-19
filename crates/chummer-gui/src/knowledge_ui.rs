@@ -113,6 +113,9 @@ pub struct Found {
     pub view: View,
     /// From the user's own knowledge base (editable), not a campaign's.
     pub own: bool,
+    /// The record had no entry: this is the entry of the record it is a
+    /// variant of (its title).
+    pub via: Option<String>,
 }
 
 /// Asked from a popup or the palette; the app opens the window for it.
@@ -184,7 +187,7 @@ impl Shared {
     }
 
     fn get(&self, key: &str) -> Option<Found> {
-        self.stores().find_map(|(s, own)| s.get(key).map(|view| Found { view, own }))
+        self.stores().find_map(|(s, own)| s.get(key).map(|view| Found { view, own, via: None }))
     }
 }
 
@@ -195,7 +198,10 @@ pub fn lookup(r: &SourceRef, f: &Find) -> Option<Found> {
     if let Some(hit) = g.cache.get(&k) {
         return hit.clone();
     }
-    let hit = g.stores().find_map(|(s, own)| s.find(&f.file, &f.record, &f.name, &r.book, r.page).map(|view| Found { view, own }));
+    let hit = g.stores().find_map(|(s, own)| s.find(&f.file, &f.record, &f.name, &r.book, r.page).map(|view| Found { view, own, via: None })).or_else(|| {
+        // None of its own: the entry of the record it is a variant of.
+        g.stores().find_map(|(s, own)| s.related(&f.file, &f.name).map(|view| Found { via: Some(view.title().to_owned()), view, own }))
+    });
     g.cache.insert(k, hit.clone());
     hit
 }
@@ -415,7 +421,20 @@ fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui
         if n == 0 && caps(para) && words(para) == words(title) {
             continue;
         }
-        if para.lines().all(|l| l.starts_with('\u{2022}')) {
+        if para.contains('\t') {
+            // A table's header and row(s): a small grid, the header muted.
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).corner_radius(egui::CornerRadius::same(4)).fill(crate::theme::ws(ui).well).show(ui, |ui| {
+                egui::Grid::new(("kb_table", n, para.len())).num_columns(para.lines().map(|l| l.split('\t').count()).max().unwrap_or(1)).spacing([14.0, 4.0]).show(ui, |ui| {
+                    for (i, line) in para.lines().enumerate() {
+                        for cell in line.split('\t') {
+                            let t = RichText::new(cell).size(size - 1.0);
+                            ui.label(if i == 0 && para.lines().count() > 1 { t.color(crate::theme::ws(ui).muted).font(widgets::bold(size - 1.5)) } else { t.color(color) });
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        } else if para.lines().all(|l| l.starts_with('\u{2022}')) {
             let items: Vec<String> = para.lines().map(|l| format!("\u{2022}  {}", title_case(l.trim_start_matches('\u{2022}').trim()))).collect();
             ui.add(egui::Label::new(RichText::new(items.join("\n")).size(size).color(color)).wrap().selectable(true));
         } else if caps(para) && !para.contains('\n') {
@@ -428,7 +447,6 @@ fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui
 
 /// "SLOW MAN'S LEVER (SIMPLE)" as "Slow Man's Lever (Simple)"; text
 /// with small letters stays as it is.
-#[cfg(test)]
 fn title_case(s: &str) -> String {
     title_case_with(s, &HashMap::new())
 }
@@ -495,6 +513,9 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
     ui.set_max_width(440.0);
     ui.label(RichText::new(f.view.title()).font(widgets::bold(14.0)).color(ws.text));
     ui.label(RichText::new(source_line(lang, &f.view, f.own)).size(11.0).color(ws.muted));
+    if let Some(o) = origin(lang, f) {
+        ui.label(RichText::new(format!("{} {o}", icons::ARROW_BEND_DOWN_RIGHT)).size(11.0).color(ws.accent));
+    }
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("kb_card").max_height(340.0).show(ui, |ui| {
         entry_text(ui, f.view.text(), f.view.title(), 12.5, ws.text);
@@ -504,7 +525,8 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
         if linked && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
             act = Some(CardAction::Pdf);
         }
-        if f.own && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Ghost, 24.0).clicked() {
+        // (A family's entry is edited from its own record, not a variant's.)
+        if f.own && f.via.is_none() && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Ghost, 24.0).clicked() {
             request(ui.ctx(), Request::Edit(f.view.entry.key.clone()));
             ui.close();
         }
@@ -526,6 +548,29 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
 }
 
 /// "Rule · SR5 p. 170 · house rule" under an entry's title.
+/// Where an entry's text comes from when it is not the record's own:
+/// another record's entry, a table, or the section it is part of.
+fn origin(lang: &Language, f: &Found) -> Option<String> {
+    if let Some(t) = &f.via {
+        return Some(lang.tr_fmt("From the {0} entry", &[t]));
+    }
+    let text = f.view.text();
+    let paras: Vec<&str> = text.split("\n\n").map(str::trim).collect();
+    let caps = |p: &str| p.chars().any(char::is_alphabetic) && !p.chars().any(char::is_lowercase) && !p.contains('\t') && p.chars().count() < 70;
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    if let Some(i) = paras.iter().position(|p| p.contains('\t')) {
+        return Some(match paras[..i].iter().rev().find(|p| caps(p)) {
+            Some(t) => lang.tr_fmt("From the {0} table", &[&title_case(t)]),
+            None => lang.tr("From a table"),
+        });
+    }
+    let first = paras.first().filter(|p| caps(p))?;
+    let (fw, tw) = (words(first), words(f.view.title()));
+    // (A heading "NAME: SUBTITLE" or "NAME (KIND)" is the record's own.)
+    let own = fw.starts_with(&tw) || tw.starts_with(&fw) || tw.iter().all(|w| fw.contains(w));
+    (!own).then(|| lang.tr_fmt("From the {0} section", &[&title_case(first)]))
+}
+
 fn source_line(lang: &Language, v: &View, own: bool) -> String {
     let mut parts = vec![lang.tr(if v.entry.kind == Kind::Rule { "Rule" } else { "Item" })];
     if let Some(s) = v.entry.source() {
@@ -631,6 +676,37 @@ pub struct KnowledgeWindow {
     /// (search, generation) the list is for.
     list_for: Option<(String, u64)>,
     running: Option<Running>,
+    /// The list shows the records with no text yet ("Gaps").
+    gaps_mode: bool,
+    /// The gaps and the generation they are for.
+    gaps: Option<(u64, Vec<import::Target>)>,
+    /// The gap being filled: its index in `gaps`, and the text typed.
+    gap: Option<usize>,
+    gap_text: String,
+}
+
+/// The records the books describe that have no text in any knowledge
+/// base, nor a family entry to show (see [`Store::related`]): books with
+/// a linked PDF first, then by book and page.
+fn find_gaps(engine: &Engine, pdfs: &SourcebookLibrary) -> Vec<import::Target> {
+    let g = shared();
+    let mut out: Vec<import::Target> = import::targets(&engine.store)
+        .into_iter()
+        .filter(|t| {
+            let key = knowledge::record_key(&t.file, &t.record);
+            !g.stores().any(|(s, _)| s.contains(&key)) && (t.kind == Kind::Rule || !g.stores().any(|(s, _)| s.related(&t.file, &t.name).is_some()))
+        })
+        .collect();
+    out.sort_by(|a, b| (!pdfs.is_linked(&a.source.book), &a.source.book, a.source.page, &a.name).cmp(&(!pdfs.is_linked(&b.source.book), &b.source.book, b.source.page, &b.name)));
+    out
+}
+
+/// What kind of record a data file and list hold, in words.
+fn record_kind(lang: &Language, t: &import::Target) -> String {
+    if t.kind == Kind::Rule {
+        return lang.tr("Rule");
+    }
+    chummer_core::data::BROWSABLE.iter().find(|b| b.1 == t.file).map_or_else(|| lang.tr("Item"), |b| lang.tr(b.0))
 }
 
 impl KnowledgeWindow {
@@ -735,11 +811,40 @@ impl KnowledgeWindow {
             self.list = if self.search.trim().is_empty() { all_titles(500) } else { search(&self.search, 200) };
             self.list_for = Some((self.search.clone(), gen));
         }
+        if self.gaps_mode && self.gaps.as_ref().is_none_or(|(g, _)| *g != gen) {
+            self.gaps = Some((gen, find_gaps(engine, pdfs)));
+        }
         let h = ui.available_height();
         ui.columns(2, |cols| {
+            // Entries, or the records still without text.
+            let n_gaps = self.gaps.as_ref().map(|(_, g)| g.len());
+            let gaps_label = match n_gaps {
+                Some(n) => lang.tr_fmt("Gaps · {0}", &[&n]),
+                None => lang.tr("Gaps"),
+            };
+            let (entries_tip, gaps_tip) = (lang.tr("The definitions and rules you have"), lang.tr("Records of your books with no text yet: fill them in by hand"));
+            if let Some(i) = widgets::segmented(&mut cols[0], &[(&lang.tr("Entries"), &entries_tip), (&gaps_label, &gaps_tip)], usize::from(self.gaps_mode), 26.0) {
+                self.gaps_mode = i == 1;
+                self.gap = None;
+            }
+            cols[0].add_space(6.0);
+            if self.gaps_mode {
+                let list = dialog::list_frame(&cols[0]);
+                list.show(&mut cols[0], |ui| {
+                    ui.set_min_height(h - 52.0);
+                    self.gaps_list(ui, lang, pdfs);
+                });
+                let ui = &mut cols[1];
+                egui::ScrollArea::vertical().id_salt("kb_gap").auto_shrink([false; 2]).max_height(h - 10.0).show(ui, |ui| {
+                    if let Some(s) = self.gap_filler(ui, lang, pdfs) {
+                        open_pdf = Some(s);
+                    }
+                });
+                return;
+            }
             let list = dialog::list_frame(&cols[0]);
             list.show(&mut cols[0], |ui| {
-                ui.set_min_height(h - 20.0);
+                ui.set_min_height(h - 52.0);
                 if self.list.is_empty() {
                     dialog::note(ui, if self.search.is_empty() { lang.tr("No entries yet. Import them from your PDFs, or write them.") } else { lang.tr("No matches") });
                 }
@@ -773,6 +878,103 @@ impl KnowledgeWindow {
         open_pdf
     }
 
+    /// The first gap listed (tests).
+    #[cfg(test)]
+    pub fn first_gap(&self) -> Option<import::Target> {
+        self.gaps.as_ref().and_then(|(_, g)| g.first().cloned())
+    }
+
+    /// Fill gap `i` next (tests).
+    #[cfg(test)]
+    pub fn pick_gap(&mut self, i: usize) {
+        self.gap = Some(i);
+    }
+
+    /// The gaps by book: a heading with how many are left, then a row
+    /// per record.
+    fn gaps_list(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary) {
+        let ws = crate::theme::ws(ui);
+        let Some((_, gaps)) = &self.gaps else { return };
+        if gaps.is_empty() {
+            widgets::empty_state(ui, icons::CHECK_CIRCLE, &lang.tr("No gaps"), &lang.tr("Every record of your books has a text."));
+            return;
+        }
+        let mut left: HashMap<&str, usize> = HashMap::new();
+        for g in gaps {
+            *left.entry(g.source.book.as_str()).or_default() += 1;
+        }
+        let mut pick = None;
+        egui::ScrollArea::vertical().id_salt("kb_gaps").auto_shrink([false; 2]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let mut book = "";
+            for (i, g) in gaps.iter().enumerate() {
+                if g.source.book != book {
+                    book = &g.source.book;
+                    ui.add_space(4.0);
+                    let linked = if pdfs.is_linked(book) { String::new() } else { format!(" · {}", lang.tr("no PDF linked")) };
+                    ui.label(RichText::new(format!("{book} · {}{linked}", lang.tr_fmt("{0} left", &[&left[book]]))).size(11.0).color(ws.muted));
+                }
+                if dialog::list_row(ui, self.gap == Some(i), &g.name, &format!("p. {}", g.source.page), false).clicked() {
+                    pick = Some(i);
+                }
+            }
+        });
+        if let Some(i) = pick {
+            self.gap = Some(i);
+            self.gap_text.clear();
+        }
+    }
+
+    /// Filling a gap: the record, its page, the text typed; "Save and
+    /// next" (Ctrl+Enter) writes it to the user's own knowledge base.
+    fn gap_filler(&mut self, ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary) -> Option<SourceRef> {
+        let ws = crate::theme::ws(ui);
+        let Some((gen, gaps)) = &mut self.gaps else { return None };
+        let Some(t) = self.gap.and_then(|i| gaps.get(i)).cloned() else {
+            widgets::empty_state(ui, icons::NOTE_PENCIL, &lang.tr("Fill the gaps"), &lang.tr("Pick a record on the left, read its page and write its text. It goes to your own knowledge base, which your campaigns can share."));
+            return None;
+        };
+        let mut open = None;
+        dialog::heading(ui, &t.name);
+        let left = gaps.iter().filter(|g| g.source.book == t.source.book).count();
+        ui.label(RichText::new(format!("{} · {} · {}", record_kind(lang, &t), t.source, lang.tr("no text yet"))).size(11.5).color(ws.muted));
+        ui.label(RichText::new(lang.tr_fmt("{0} left in {1}", &[&left, &t.source.book])).size(11.5).color(ws.accent));
+        ui.add_space(4.0);
+        if pdfs.is_linked(&t.source.book) && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
+            open = Some(t.source.clone());
+        }
+        ui.add_space(4.0);
+        dialog::notes_area(ui, "kb_gap_text", &mut self.gap_text, 14, &lang.tr("Type or paste the text from the book"));
+        let save_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let mut save = false;
+        let mut skip = false;
+        ui.horizontal(|ui| {
+            let ok = !self.gap_text.trim().is_empty();
+            save = ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::CHECK), &lang.tr("Save and next"), Look::Primary, 26.0)).inner.on_hover_text(lang.tr("Ctrl+Enter")).clicked() || (ok && save_key);
+            skip = widgets::button(ui, Some(icons::ARROW_RIGHT), &lang.tr("Skip"), Look::Ghost, 26.0).clicked();
+        });
+        let i = self.gap.unwrap_or_default();
+        if save {
+            let entry = Entry { key: knowledge::record_key(&t.file, &t.record), kind: t.kind, file: t.file.clone(), record: t.record.clone(), title: t.name.clone(), tags: Vec::new(), book: t.source.book.clone(), page: t.source.page, original: None };
+            let edit = Edit { title: t.name.clone(), tags: Vec::new(), text: self.gap_text.trim().to_owned() };
+            let r = with_own(|s| s.write(entry.clone(), &edit));
+            if matches!(r, Ok(Ok(()))) {
+                record(knowledge::pack::Op::Write { entry, edit });
+                // Filled: off the list (without reading every gap again).
+                gaps.remove(i);
+                *gen = generation();
+                self.gap_text.clear();
+                self.gap = (i < gaps.len()).then_some(i);
+            } else {
+                self.report(r.and_then(|r| r.map_err(|e| e.to_string())));
+            }
+        } else if skip {
+            self.gap_text.clear();
+            self.gap = (i + 1 < gaps.len()).then_some(i + 1);
+        }
+        open
+    }
+
     /// An entry: title, where it is from, the text (or the changes).
     fn viewer(&mut self, ui: &mut egui::Ui, lang: &Language, f: &Found, pdfs: &SourcebookLibrary) -> Option<SourceRef> {
         let ws = crate::theme::ws(ui);
@@ -780,6 +982,9 @@ impl KnowledgeWindow {
         let mut open = None;
         dialog::heading(ui, v.title());
         ui.label(RichText::new(source_line(lang, v, f.own)).size(11.5).color(ws.muted));
+        if let Some(o) = origin(lang, f) {
+            ui.label(RichText::new(format!("{} {o}", icons::ARROW_BEND_DOWN_RIGHT)).size(11.5).color(ws.accent));
+        }
         if f.own && v.changed() && book_changed(&v.entry.key) {
             dialog::warning(ui, lang.tr("The book text changed after your edit (a new import read it better). Show changes compares your text with the new one."));
         }

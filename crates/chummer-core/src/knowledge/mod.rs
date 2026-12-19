@@ -145,6 +145,25 @@ pub fn item_key(file: &str, record: &str) -> String {
     format!("item/{file}/{}", record.trim().to_lowercase())
 }
 
+/// The name a variant record shares with its family, lower case: the
+/// name without what is in brackets and after the first comma ("Fishing
+/// Pole (Good)", "Qi Focus, Individualized, Partial"). `None` when the
+/// name is no variant.
+pub fn variant_base(name: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in name.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            c if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let base = out.split(',').next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (!base.is_empty() && base != name.trim().to_lowercase()).then_some(base)
+}
+
 /// The key of a data record's entry: a rule's for the lists of rules and
 /// actions (`references.xml`, `actions.xml`), else an item's.
 pub fn record_key(file: &str, record: &str) -> String {

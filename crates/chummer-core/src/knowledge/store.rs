@@ -321,6 +321,21 @@ impl Store {
         }
     }
 
+    /// The entry of another record of `file` that `name` is a variant of
+    /// ("Fishing Pole (Good)": "Fishing Pole", or "Fishing Pole (Cheap)"
+    /// when only that one has an entry), for a record with none of its
+    /// own. The base itself first, then the first sibling by title.
+    pub fn related(&self, file: &str, name: &str) -> Option<View> {
+        let base = super::variant_base(name)?;
+        // (A saved item's data file may not be known: any file then.)
+        let sql = format!("{} WHERE (?1 = '' OR e.file = ?1) AND e.title LIKE ?2 ORDER BY length(e.title), e.title", Self::VIEW);
+        let like = format!("{}%", base.replace(['%', '_'], ""));
+        self.query(&sql, params![file, like])
+            .into_iter()
+            .filter(|v| !v.entry.title.eq_ignore_ascii_case(name.trim()) && super::variant_base(&v.entry.title).as_deref().unwrap_or(&v.entry.title.to_lowercase()) == base)
+            .min_by_key(|v| usize::from(!v.entry.title.eq_ignore_ascii_case(&base)))
+    }
+
     fn query(&self, sql: &str, p: impl rusqlite::Params) -> Vec<View> {
         let Ok(mut st) = self.db.prepare(sql) else { return Vec::new() };
         st.query_map(p, Self::view_row).map(|rows| rows.flatten().collect()).unwrap_or_default()
@@ -426,6 +441,22 @@ mod tests {
         over.original = Some("Something imported.".into());
         assert_eq!(s.import(&[over]).unwrap(), Imported::default());
         assert_eq!(s.get(&rule_key("w1")).unwrap().text(), "Hop twice.");
+    }
+
+    #[test]
+    fn variants_find_their_family() {
+        let mut s = Store::memory().unwrap();
+        let src = SourceRef { book: "XB".into(), page: 5 };
+        s.add(&Entry::item("gear.xml", "p1", "Wobble Pole (Cheap)", &src, "A cheap invented pole.".into())).unwrap();
+        s.add(&Entry::item("gear.xml", "p2", "Wobble Pole", &src, "The invented pole.".into())).unwrap();
+        s.add(&Entry::item("gear.xml", "p3", "Wobble Pole Holder", &src, "Holds it.".into())).unwrap();
+        assert_eq!(s.related("gear.xml", "Wobble Pole (Good)").unwrap().entry.title, "Wobble Pole", "the base first");
+        assert_eq!(s.related("", "Wobble Pole, Folding, Blue").unwrap().entry.title, "Wobble Pole", "any file");
+        assert!(s.related("gear.xml", "Wobble Pole").is_none(), "no variant");
+        assert!(s.related("weapons.xml", "Wobble Pole (Good)").is_none(), "another file");
+        s.delete(&item_key("gear.xml", "p2")).unwrap();
+        assert_eq!(s.related("gear.xml", "Wobble Pole (Good)").unwrap().entry.title, "Wobble Pole (Cheap)", "else a sibling");
+        assert_eq!(crate::knowledge::variant_base("Qi Focus, Individualized, Partial").as_deref(), Some("qi focus"));
     }
 
     #[test]

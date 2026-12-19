@@ -36,6 +36,25 @@ pub struct Target {
     pub kind: Kind,
 }
 
+/// Lists of the game data the books describe that the Master Index does
+/// not browse: `(file, container, item)`.
+pub const MORE: &[(&str, &str, &str)] = &[
+    ("armor.xml", "mods", "mod"),
+    ("martialarts.xml", "techniques", "technique"),
+    ("lifestyles.xml", "qualities", "quality"),
+    ("traditions.xml", "spirits", "spirit"),
+    ("spiritpowers.xml", "powers", "power"),
+    ("metamagic.xml", "arts", "art"),
+    ("powers.xml", "enhancements", "enhancement"),
+    ("vehicles.xml", "weaponmounts", "weaponmount"),
+    ("vehicles.xml", "weaponmountmods", "mod"),
+    ("drugcomponents.xml", "drugcomponents", "drugcomponent"),
+    ("lifemodules.xml", "modules", "module"),
+    ("paragons.xml", "mentors", "mentor"),
+    ("vessels.xml", "metatypes", "metatype"),
+    ("streams.xml", "spirits", "spirit"),
+];
+
 /// The game data's lists of rules and actions: `(file, container, item)`.
 /// Their records name a rule and its page, and become rule entries.
 pub const RULES: &[(&str, &str, &str)] = &[("references.xml", "rules", "rule"), ("actions.xml", "actions", "action")];
@@ -56,6 +75,18 @@ pub fn targets(store: &DataStore) -> Vec<Target> {
                 continue;
             }
             out.push(Target { file: (*file).to_owned(), record: id, name: r.name(), source, kind: Kind::Item });
+        }
+    }
+    // Records outside the browsed lists that the books describe too.
+    for (file, container, item) in MORE {
+        let Ok(doc) = store.doc(file) else { continue };
+        for r in data::records(&doc, container, item) {
+            let Some(source) = SourceRef::of(r.el()) else { continue };
+            // (Spirit powers have no id: their name is their key.)
+            let id = Some(r.id()).filter(|i| !i.is_empty()).unwrap_or_else(|| r.name());
+            if !id.is_empty() {
+                out.push(Target { file: (*file).to_owned(), record: id, name: r.name(), source, kind: Kind::Item });
+            }
         }
     }
     for (file, container, item) in RULES {
@@ -218,7 +249,20 @@ pub fn run(lib: &SourcebookLibrary, targets: &[Target], mut progress: impl FnMut
                     drift = i64::from(f.page) - i64::from(page);
                 }
                 o
-            } else { pdf::extract_kind(&pages, page, &t.name, pdf::kind_words(&t.file), &body) };
+            } else {
+                match pdf::extract_kind(&pages, page, &t.name, pdf::kind_words(&t.file), &body) {
+                    // Not a heading of its own: a row of a table, with the
+                    // opening text of its section.
+                    Outcome::NotFound => {
+                        let around = b.pages(page.saturating_sub(2), page + 1);
+                        match pdf::table_row(&around, page, &t.name, &body) {
+                            Some(text) => Outcome::Found(pdf::Found { text, page, jumps: Vec::new() }),
+                            None => Outcome::NotFound,
+                        }
+                    }
+                    o => o,
+                }
+            };
             let r = match outcome {
                 Outcome::Found(f) => Got::Found(Entry::of_record(t.kind, &t.file, &t.record, &t.name, &t.source, f.text), f.jumps),
                 Outcome::NotFound if pages.is_empty() => Got::NoBook,

@@ -4057,6 +4057,62 @@ fn knowledge_rule_comes_first_in_the_palette() {
     }
 }
 
+/// A record with no entry of its own shows its family's, labelled; the
+/// Gaps queue lists records with no text and fills one by hand. The
+/// texts are invented.
+#[test]
+fn knowledge_fallback_and_gaps() {
+    use chummer_core::knowledge::{record_key, Entry};
+    use chummer_core::sources::SourceRef;
+    scratch();
+    let medkit = Entry::item("gear.xml", "ae9c37df-6d82-44c1-aa21-6c87e45e2dc1", "Medkit", &SourceRef { book: "SR5".into(), page: 450 }, "MEDKIT\n\nAn invented box of bandages that hums.".into());
+    crate::knowledge_ui::with_own(|s| s.add(&medkit).unwrap()).unwrap();
+    for theme in [ThemeKind::Dark, ThemeKind::Light] {
+        let tag = if theme == ThemeKind::Dark { "dark" } else { "light" };
+        let mut h = Harness::new(theme);
+        // The variant's book link shows the family's entry, labelled.
+        let kind = chummer_core::data::BROWSABLE.iter().position(|b| b.1 == "gear.xml").unwrap();
+        let doc = h.app.engine.store.doc("gear.xml").unwrap();
+        let index = chummer_core::data::records(&doc, "gears", "gear").iter().position(|r| r.name() == "Medkit (Bullets & Bandages)").unwrap();
+        go_special(&mut h, Section::DataBrowser);
+        h.app.browser.show_record(&h.app.engine.store, kind, index);
+        h.frames(3);
+        h.click_text("BB p. 16");
+        h.frames(2);
+        assert!(h.find_where(|t| t.contains("bandages that hums")).is_some(), "the family's text: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.contains("From the Medkit entry")).is_some(), "labelled: {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-knowledge-fallback"));
+        }
+        egui::Popup::close_all(&h.ctx);
+        // The Gaps queue: pick the first, write it, it is filled.
+        h.app.show_knowledge = true;
+        h.frames(2);
+        h.click_text(&h.app.lang.tr("Gaps"));
+        h.frames(3);
+        assert!(h.find_where(|t| t.starts_with("Gaps · ")).is_some(), "counted: {:?}", h.on_screen());
+        let first = h.app.knowledge.first_gap().expect("a gap");
+        h.app.knowledge.pick_gap(0);
+        h.frames(2);
+        h.click_text(&h.app.lang.tr("Type or paste the text from the book"));
+        h.type_text("An invented text typed by hand.");
+        h.key(Key::Enter, Modifiers::COMMAND);
+        h.frames(3);
+        let key = record_key(&first.file, &first.record);
+        assert!(crate::knowledge_ui::get(&key).is_some_and(|f| f.view.text() == "An invented text typed by hand."), "filled");
+        h.app.knowledge.pick_gap(0);
+        h.frames(2);
+        h.click_text(&h.app.lang.tr("Type or paste the text from the book"));
+        h.type_text("Half typed");
+        h.frames(2);
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-knowledge-gaps"));
+        }
+        crate::knowledge_ui::with_own(|s| s.delete(&key).unwrap()).unwrap();
+        h.app.show_knowledge = false;
+    }
+}
+
 /// The knowledge base: the palette finds an entry by its text, the
 /// Knowledge window shows it, a GM's edit shows its changes and can be
 /// taken back, and the record's book link in the Master Index shows the

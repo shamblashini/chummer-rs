@@ -415,7 +415,10 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
             // A word or two in another font inside a body line (an italic
             // term set a size smaller) is part of the line.
             let inline = r.body && !is_body(l) && !l.font.white() && (l.font.size - body.1).abs() <= 2.0 && l.left - r.right < r.height && l.width < w * 0.25 && l.spans.iter().all(|s| s.italic || s.text.trim().is_empty()) && !caps(&l.text());
-            if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && !apart && (r.body == is_body(l) || inline) {
+            // A label a size larger in the body's family before a body
+            // value ("Point Cost: 2") is one line with it.
+            let label = !r.body && is_body(l) && !r.font.white() && r.font.base() == body.0 && (r.font.size - body.1).abs() <= 1.1 && !caps(&r.text()) && l.left - r.right < r.height * 1.5;
+            if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && !apart && (r.body == is_body(l) || inline || label) {
                 let gap = l.left - r.right;
                 let ends_space = r.spans.last().is_some_and(|s| s.text.ends_with(' '));
                 // (No space before a comma or full stop set on its own.)
@@ -425,7 +428,7 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
                 }
                 r.spans.extend(l.spans.iter().cloned());
                 r.right = l.right();
-                r.body &= is_body(l) || inline;
+                r.body = (r.body && (is_body(l) || inline)) || label;
                 continue;
             }
         }
@@ -748,6 +751,204 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
         }
     }
     Outcome::NotFound
+}
+
+// ---------------------------------------------------------------------------
+// Tables
+// ---------------------------------------------------------------------------
+
+/// A record found only as a row of a table: the text of its entry is the
+/// opening text of the section the table is in, the table's title, its
+/// header and the record's row (cells split by tabs).
+///
+/// The row's item cell names the record: the same words, or one of the
+/// things it lists ("Good hats/socks" is "Good Socks", "Red or blue widget"
+/// is "Blue Widget"). More than one row naming it equally well: none.
+pub fn table_row(pages: &[Page], page: u32, name: &str, body: &(String, f32)) -> Option<String> {
+    let variants = name_variants(name);
+    let mut ordered: Vec<&Page> = pages.iter().collect();
+    ordered.sort_by_key(|p| p.number);
+    for p in [page, page + 1, page.saturating_sub(1)] {
+        let Some(pg) = ordered.iter().find(|q| q.number == p) else { continue };
+        let lines = table_lines(pg, body);
+        // (rank: 2 the whole name, 1 its words less brackets; row index)
+        let mut hits: Vec<(u8, usize)> = Vec::new();
+        for (i, row) in lines.iter().enumerate() {
+            if row.len() < 2 {
+                continue;
+            }
+            // (A row in capitals is a sub-heading of the table.)
+            let best = row.iter().filter(|c| !caps(&c.text())).flat_map(|c| cell_names(&c.text())).filter_map(|n| variants.iter().position(|v| same_words(&n, v))).min();
+            if let Some(v) = best {
+                hits.push((if v == 0 { 2 } else { 1 }, i));
+            }
+        }
+        let top = hits.iter().map(|h| h.0).max()?;
+        let best: Vec<usize> = hits.iter().filter(|h| h.0 == top).map(|h| h.1).collect();
+        let [at] = best.as_slice() else { return None };
+        let at = *at;
+        // The header: the nearest row above of capitals only.
+        // The cell that names it, and the table's header: the nearest row
+        // above of capitals over it (two tables may stand side by side).
+        let named = lines[at].iter().find(|c| cell_names(&c.text()).iter().any(|n| variants.iter().any(|v| same_words(n, v)))).map_or(0.0, |c| c.left);
+        let over = |r: &Vec<&Line>| r.first().is_some_and(|f| f.left <= named + 6.0) && r.last().is_some_and(|l| l.right() + 6.0 >= named);
+        let header = lines[..at].iter().rposition(|r| r.len() >= 2 && r.iter().all(|c| caps(&c.text())) && over(r));
+        // The table's width: its header's (else the whole row); half the
+        // page when two titles stand side by side over one header row.
+        let (mut from, mut to) = header.map_or((f32::MIN, f32::MAX), |h| (lines[h][0].left - 12.0, lines[h].last().map_or(f32::MAX, |l| l.right() + 40.0)));
+        let mid = pg.width / 2.0;
+        let cell_size = lines[at][0].font.size;
+        let two = header.is_some_and(|h| lines[..h].iter().rev().take(4).any(|r| r.len() >= 2 && r.iter().all(|c| c.font.size > cell_size + 2.0) && r.iter().any(|c| c.left < mid) && r.iter().any(|c| c.left >= mid)));
+        if two {
+            if named < mid {
+                to = to.min(mid);
+            } else {
+                from = from.max(mid);
+            }
+        }
+        // Two tables under one header row: a column name comes again
+        // ("NAME SIZE COST WIDGET SIZE …"); the second starts at the
+        // column before the first repeat.
+        if let Some(h) = header {
+            let names: Vec<String> = lines[h].iter().map(|c| c.text().trim().to_lowercase()).collect();
+            if let Some(k) = (1..names.len()).find(|&k| names[..k].contains(&names[k])).filter(|&k| k >= 2) {
+                let split = lines[h][k - 1].left - 6.0;
+                if named < split {
+                    to = to.min(split);
+                } else {
+                    from = from.max(split);
+                }
+            }
+        }
+        let keep = |c: &&&Line| c.left >= from && c.left <= to;
+        let cells = |r: &Vec<&Line>| r.iter().filter(keep).map(|c| c.text().trim().to_owned()).collect::<Vec<_>>().join("\t");
+        let mut out = String::new();
+        // The table's title: one line above the header, larger than its cells.
+        let title = header.and_then(|h| lines[..h].iter().rev().take(4).find_map(|r| r.iter().find(|c| c.font.size > cell_size + 2.0 && c.left >= from - 50.0 && c.left <= to).filter(|_| r.iter().all(|c| c.font.size > cell_size + 2.0))).map(|c| c.text().trim().to_owned()));
+        // The opening text of the section the table is in, when the table
+        // is about it (a word of its heading in the table's title).
+        let about = |intro: &String| title.as_ref().is_some_and(|t| {
+            let tw = words(t);
+            intro.split("\n\n").next().is_some_and(|h| words(h).iter().any(|w| w.len() > 3 && tw.contains(w)))
+        });
+        if let Some(intro) = section_intro(&ordered, pg.number, title.as_deref().or(header.map(|h| lines[h][0].text()).as_deref()), body).filter(about) {
+            out.push_str(&intro);
+            out.push_str("\n\n");
+        }
+        if let Some(t) = title {
+            out.push_str(&t);
+            out.push_str("\n\n");
+        }
+        if let Some(h) = header {
+            out.push_str(&cells(&lines[h]));
+            out.push('\n');
+        }
+        out.push_str(&cells(&lines[at]));
+        return Some(out);
+    }
+    None
+}
+
+/// The lines of a page that are not body text nor page furniture, as
+/// table rows: lines at one height together, left to right.
+fn table_lines<'a>(page: &'a Page, body: &(String, f32)) -> Vec<Vec<&'a Line>> {
+    let h = page.height.max(1.0);
+    let mut ls: Vec<&Line> = page
+        .lines
+        .iter()
+        .filter(|l| l.top > h * 0.025 && l.top + l.height < h * 0.97)
+        .filter(|l| !(l.font.base() == body.0 && (l.font.size - body.1).abs() <= 0.6))
+        .collect();
+    ls.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+    let mut rows: Vec<Vec<&Line>> = Vec::new();
+    for l in ls {
+        match rows.last_mut() {
+            Some(r) if (r[0].top - l.top).abs() <= 3.0 && r[0].font.base() == l.font.base() => r.push(l),
+            _ => rows.push(vec![l]),
+        }
+    }
+    for r in &mut rows {
+        r.sort_by(|a, b| a.left.total_cmp(&b.left));
+    }
+    rows
+}
+
+/// What a table cell names, as words: the cell, and each thing it lists
+/// ("Good hats/socks" → "good hat", "good sock"; "Red or blue widget"
+/// → "red", "blue widget").
+fn cell_names(cell: &str) -> Vec<Vec<String>> {
+    let mut out = vec![words(cell), words(&strip_brackets(cell))];
+    let t = strip_brackets(cell);
+    for alt in t.split(" or ") {
+        out.push(words(alt));
+        // "Good hats/socks/caps": the words before the list go with each.
+        if let Some((head, list)) = alt.rsplit_once(' ').filter(|(_, l)| l.contains('/')) {
+            for item in list.split('/') {
+                out.push(words(&format!("{head} {item}")));
+            }
+        } else if alt.contains('/') {
+            out.extend(alt.split('/').map(words));
+        }
+    }
+    // What is in brackets goes with each ("Hats/caps (cheap)" → "hat
+    // cheap", "cap cheap").
+    let tail = words(&cell.chars().skip_while(|&c| c != '(').collect::<String>());
+    if !tail.is_empty() {
+        let more: Vec<Vec<String>> = out.iter().filter(|w| !w.ends_with(&tail)).map(|w| [w.clone(), tail.clone()].concat()).collect();
+        out.extend(more);
+    }
+    out.retain(|w| !w.is_empty());
+    out
+}
+
+/// The opening paragraph of the section a table titled `title` is in:
+/// the body text after the nearest heading before the table.
+fn section_intro(pages: &[&Page], page: u32, title: Option<&str>, body: &(String, f32)) -> Option<String> {
+    let mut all: Vec<Row> = Vec::new();
+    for p in pages.iter().filter(|p| p.number + 2 >= page && p.number <= page) {
+        all.extend(rows(p, body));
+    }
+    let heads = heading_family(&all, body);
+    let tw = title.map(words).unwrap_or_default();
+    let at = all.iter().position(|r| r.page == page && !tw.is_empty() && words(&r.text()) == tw).unwrap_or(all.len());
+    let h = all[..at].iter().rposition(|r| is_heading(r, body) && caps(&r.text()) && heads.as_deref().is_none_or(|f| f == r.font.base()))?;
+    // Only a section's heading (not an item's: the tables at the end of
+    // a chapter of items are not the last item's).
+    if all[h].font.size < body.1 * SECTION {
+        return None;
+    }
+    // A short opening before the tables, not a section of descriptions.
+    let between: usize = all[h + 1..at].iter().filter(|r| r.body).map(|r| r.text().len()).sum();
+    if between > 2500 || all[h + 1..at].iter().any(|r| is_heading(r, body)) {
+        return None;
+    }
+    let mut text = all[h].text().trim().to_owned();
+    let mut n = 0;
+    for r in &all[h + 1..at] {
+        if is_heading(r, body) {
+            break;
+        }
+        if !r.body {
+            continue;
+        }
+        let line = r.text().split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = line.as_str();
+        if n == 0 {
+            text.push_str("\n\n");
+        } else if let Some(stem) = text.strip_suffix('-').filter(|_| line.starts_with(char::is_lowercase)) {
+            // A word broken at the line end: [`finish`] decides on the hyphen.
+            text.truncate(stem.len());
+            text.push(BREAK);
+        } else {
+            text.push(' ');
+        }
+        text.push_str(line);
+        n += line.len();
+        if n > 700 && sentence_end(line) {
+            break;
+        }
+    }
+    (n > 0).then_some(text)
 }
 
 /// The rows of `pages` in reading order with what the parser makes of
@@ -1719,5 +1920,31 @@ mod tests {
         p += &filler(190, 100, 30);
         let pages = parse_xml(&xml(&[&p]));
         assert_eq!(found(extract(&pages, 10, "Soul Lamp")), "SOUL LAMP\n\nIt has a wee soul of its own.");
+    }
+
+    #[test]
+    fn a_record_in_a_table() {
+        let mut p = String::new();
+        p += &t(100, 100, 200, 1, "BUYING WIDGETS");
+        p += &t(130, 100, 330, 0, "Widgets of every kind are sold here.");
+        p += &filler(150, 100, 20);
+        p += &t(500, 100, 200, 6, "WIDGETS FOR SALE");
+        p += &t(530, 110, 40, 5, "PRICE");
+        p += &t(530, 180, 40, 5, "ITEM");
+        p += &t(550, 110, 30, 4, "5¥");
+        p += &t(550, 180, 150, 4, "Red or blue widget");
+        p += &t(570, 110, 30, 4, "10¥");
+        p += &t(570, 180, 150, 4, "Good hats/socks");
+        p += &filler(100, 460, 40);
+        let pages = parse_xml(&xml(&[&p]));
+        let body = body_font(&pages).unwrap();
+        let row = |n: &str| table_row(&pages, 10, n, &body);
+        let blue = row("Blue Widget").unwrap();
+        assert!(blue.starts_with("BUYING WIDGETS\n\nWidgets of every kind are sold here."), "the section's opening: {blue}");
+        assert!(blue.ends_with("\n\nWIDGETS FOR SALE\n\nPRICE\tITEM\n5¥\tRed or blue widget"), "the title, header and row: {blue}");
+        assert!(row("Good Socks").is_some_and(|t| t.ends_with("10¥\tGood hats/socks")), "one of a list");
+        assert_eq!(row("Green Widget"), None);
+        assert_eq!(cell_names("Good hats/socks"), vec![words("Good hats/socks"), words("Good hats/socks"), words("Good hats/socks"), words("good hats"), words("good socks")]);
+        assert!(cell_names("Hats/caps (cheap)").contains(&words("caps cheap")), "the brackets go with each");
     }
 }
