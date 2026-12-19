@@ -856,6 +856,44 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let size: u64 = ["", "-wal"].iter().filter_map(|x| std::fs::metadata(format!("{}{x}", path.display())).ok()).map(|m| m.len()).sum();
             println!("{} read, {} kept, {} dropped, {} failed; {} pages read; {} pages in all; {:.1} s; {:.1} MB", n.read, n.kept, n.dropped, n.failed, n.pages, ix.pages(), t.elapsed().as_secs_f64(), size as f64 / 1e6);
         }
+        Some("pdfium-bench") => {
+            // Render timings: every linked book, a few pages each.
+            let width: u32 = opt("--width").and_then(|v| v.parse().ok()).unwrap_or(1200);
+            println!("pdfium: {}", knowledge::pdfium::library_path().map(|p| p.display().to_string()).unwrap_or_else(|| "system".into()));
+            let (mut open_ms, mut render, mut glyphs, mut n) = (0.0, Vec::new(), Vec::new(), 0);
+            for (code, b) in &lib.books {
+                let Some(path) = &b.path else { continue };
+                let t = std::time::Instant::now();
+                let doc = match knowledge::pdfium::Doc::open(path) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        println!("{code}: {e}");
+                        continue;
+                    }
+                };
+                let outline = doc.outline().len();
+                open_ms += t.elapsed().as_secs_f64() * 1000.0;
+                let pages = doc.pages();
+                for p in [1, pages / 3, pages / 2, pages * 2 / 3].into_iter().filter(|p| *p >= 1) {
+                    let t = std::time::Instant::now();
+                    let pic = doc.render(p, width).map_err(anyhow::Error::msg)?;
+                    render.push(t.elapsed().as_secs_f64() * 1000.0);
+                    let t = std::time::Instant::now();
+                    let g = doc.glyphs(p);
+                    glyphs.push(t.elapsed().as_secs_f64() * 1000.0);
+                    if p == 1 && n < 3 {
+                        println!("{code}: {pages} pages, {outline} bookmarks, page 1 {}x{} px, {} characters", pic.width, pic.height, g.len());
+                    }
+                }
+                n += 1;
+            }
+            let stat = |v: &mut Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                (v.iter().sum::<f64>() / v.len().max(1) as f64, v.get(v.len() / 2).copied().unwrap_or(0.0), v.last().copied().unwrap_or(0.0))
+            };
+            let (r, g) = (stat(&mut render), stat(&mut glyphs));
+            println!("{n} books; open + outline {:.1} ms a book; render at {width} px: mean {:.0} ms, median {:.0} ms, max {:.0} ms ({} pages); characters: mean {:.0} ms, median {:.0} ms, max {:.0} ms", open_ms / n.max(1) as f64, r.0, r.1, r.2, render.len(), g.0, g.1, g.2);
+        }
         Some("books-search") => {
             let path = opt("--db").map(PathBuf::from).or_else(knowledge::books::default_path).context("no data folder")?;
             let ix = knowledge::books::BooksIndex::open(&path)?;

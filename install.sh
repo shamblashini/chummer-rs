@@ -47,6 +47,13 @@ fi
 rm -rf "$res"
 mkdir -p "$res"
 cp -r resources/data resources/lang resources/sheets resources/customdata resources/export "$res/"
+# The book viewer's pdfium, when fetched (tools/fetch-pdfium).
+if [ -d resources/pdfium ]; then
+    rm -rf "$res/pdfium"
+    cp -r resources/pdfium "$res/"
+else
+    echo "No pdfium: books open in your PDF viewer. Run tools/fetch-pdfium for the app's own viewer."
+fi
 install -Dm644 resources/xml_license.txt "$res/xml_license.txt"
 
 desktop="$PREFIX/share/applications/$app.desktop"

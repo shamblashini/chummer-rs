@@ -23,7 +23,12 @@ pub fn source_link(ui: &mut egui::Ui, lib: &SourcebookLibrary, lang: &Language, 
 }
 
 pub fn open(lib: &SourcebookLibrary, r: &SourceRef, status: &mut Status) {
+    // In the app's Book pane when it can; else the PDF viewer.
+    if crate::book_viewer::open_ref(lib, r, status) {
+        return;
+    }
     *status = Some(match lib.open(r) {
+        Ok(()) if lib.is_linked(&r.book) && !crate::book_viewer::can_view() => (format!("Opening {r} in the PDF viewer (the app's own viewer needs pdfium)"), false),
         Ok(()) => (format!("Opening {r}"), false),
         Err(e) => (e.to_string(), true),
     });

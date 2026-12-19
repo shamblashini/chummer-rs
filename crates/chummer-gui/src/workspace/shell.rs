@@ -82,6 +82,8 @@ impl App {
         if !(doc == DocKey::Campaign && self.ws_gm_out(crate::gm_screen::workspace::Panel::Chat)) {
             crate::trace::time("sidebar", || self.ws_sidebar(ctx, doc));
         }
+        // The Book pane, at the right of every page.
+        self.book.pane(ctx, &self.lang, &self.pdfs, &mut self.status);
         match doc {
             DocKey::Character(id) => crate::trace::time("character page", || self.ws_character(ctx, id)),
             DocKey::Campaign => crate::trace::time("gm screen", || self.ws_campaign(ctx)),
@@ -2131,7 +2133,7 @@ impl App {
             Target::Member(id) => self.gm_action(Some(crate::gm_screen::Action::Open(id))),
             Target::File(path) => self.open(&path),
             Target::Knowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Show(key)),
-            Target::BookPage { path, pdf_page, label } => crate::books_ui::open(&self.pdfs, &path, pdf_page, &label, &mut self.status),
+            Target::BookPage { path, book, pdf_page, label, query } => crate::books_ui::open(&self.pdfs, &path, &book, pdf_page, &label, &query, &mut self.status),
             Target::SearchBooks(q) => self.books_view.show(&q),
             Target::Raise { raise, .. } => {
                 if let Some(i) = self.current() {

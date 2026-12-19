@@ -19,6 +19,7 @@ flate2.workspace = true
 dirs.workspace = true
 # The knowledge base (SQLite with full-text search); not in the servers.
 rusqlite = { workspace = true, optional = true }
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"], optional = true }
 
 [dev-dependencies]
 # An independent LZMA decoder to check .chum5lz files against.
@@ -29,4 +30,4 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundatio
 
 [features]
 default = ["knowledge"]
-knowledge = ["dep:rusqlite"]
+knowledge = ["dep:rusqlite", "dep:pdfium-render"]

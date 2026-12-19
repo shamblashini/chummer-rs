@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Fetch the pinned pdfium (the PDF viewer and reader) into
+# resources/pdfium/, checked against packaging/pdfium.sha256.
+#
+#   tools/fetch-pdfium            this machine's build
+#   tools/fetch-pdfium win-x64    another (linux-x64, linux-arm64,
+#                                 win-x64, mac-arm64, mac-x64, mac-univ)
+#   tools/fetch-pdfium mac-univ DIR   into DIR instead
+#
+# The app finds it there (or through CHUMMER_PDFIUM, a file or folder).
+# Never commit it: resources/pdfium/ is in .gitignore.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+RELEASE=chromium/8206
+platform="${1:-}"
+if [ -z "$platform" ]; then
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) platform=linux-x64 ;;
+        Linux-aarch64) platform=linux-arm64 ;;
+        Darwin-*) platform=mac-univ ;;
+        MINGW*|MSYS*|CYGWIN*) platform=win-x64 ;;
+        *) echo "no pdfium build for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+    esac
+fi
+out="${2:-resources/pdfium}"
+file="pdfium-$platform.tgz"
+sum=$(awk -v f="$file" '$2 == f { print $1 }' packaging/pdfium.sha256)
+[ -n "$sum" ] || { echo "no checksum for $file in packaging/pdfium.sha256" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL -o "$tmp/$file" "https://github.com/bblanchon/pdfium-binaries/releases/download/$RELEASE/$file"
+echo "$sum  $tmp/$file" | sha256sum -c --quiet - 2>/dev/null || echo "$sum  $tmp/$file" | shasum -a 256 -c --quiet -
+mkdir -p "$tmp/x"
+tar xzf "$tmp/$file" -C "$tmp/x"
+rm -rf "$out"
+mkdir -p "$out/licenses"
+cp "$tmp"/x/lib/*.so "$tmp"/x/lib/*.dylib "$tmp"/x/bin/*.dll "$out/" 2>/dev/null || true
+cp "$tmp/x/LICENSE" "$out/licenses/pdfium-binaries.txt"
+cp "$tmp"/x/licenses/* "$out/licenses/"
+cp "$tmp/x/VERSION" "$out/VERSION"
+echo "pdfium $RELEASE ($platform) in $out:"
+ls "$out"

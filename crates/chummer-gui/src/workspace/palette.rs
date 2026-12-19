@@ -220,7 +220,7 @@ pub enum Target {
     Knowledge(String),
     /// A page of a PDF: open it in the PDF viewer (file, page in the
     /// file, "SR5 p. 195").
-    BookPage { path: std::path::PathBuf, pdf_page: i32, label: String },
+    BookPage { path: std::path::PathBuf, book: String, pdf_page: i32, label: String, query: String },
     /// The books search view, for this text.
     SearchBooks(String),
     /// A page of the campaign: a board, a battle map, Activity...
@@ -704,7 +704,7 @@ fn book_entries(query: &str, lang: &Language) -> Vec<Entry> {
             hint: crate::books_ui::place(h),
             keywords: query.to_owned(),
             enabled: true,
-            target: Target::BookPage { path: h.path.clone(), pdf_page: h.pdf_page, label: crate::books_ui::place(h) },
+            target: Target::BookPage { path: h.path.clone(), book: h.book.clone(), pdf_page: h.pdf_page, label: crate::books_ui::place(h), query: query.trim().to_owned() },
         })
         .collect();
     out.push(Entry {

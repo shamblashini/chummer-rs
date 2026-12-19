@@ -85,10 +85,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             name: linux-x86_64
             ext: ""
+            pdfium: linux-x64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             name: windows-x86_64
             ext: ".exe"
+            pdfium: win-x64
     runs-on: ${{ matrix.os }}
     env:
       LABEL: ${{ needs.version.outputs.label }}
@@ -109,6 +111,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --locked -p chummer-gui -p chummer-cli -p chummer-authority --target ${{ matrix.target }}
+      # The in-app book viewer: the pinned pdfium, checked against
+      # packaging/pdfium.sha256, with its licences (resources/pdfium).
+      - name: pdfium
+        shell: bash
+        run: tools/fetch-pdfium ${{ matrix.pdfium }}
 
       # Windows has no xsltproc for the character sheets: ship MSYS2's
       # build with the DLLs it needs and their licences.
@@ -186,7 +193,7 @@ jobs:
             cp -r packaging/authority "$dir/packaging/"
           fi
           mkdir -p "$dir/resources"
-          cp -r resources/data resources/lang resources/sheets resources/customdata resources/export resources/xml_license.txt "$dir/resources/"
+          cp -r resources/data resources/lang resources/sheets resources/customdata resources/export resources/pdfium resources/xml_license.txt "$dir/resources/"
           cp LICENSE README.md "$dir/"
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp -r xslt-bundle "$dir/xsltproc"
@@ -221,7 +228,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = "$env:RUNNER_TEMP\chummer-rs-install"
           Start-Process -Wait -FilePath ".\$env:SETUP" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=$dir"
-          foreach ($f in 'chummer-rs.exe','chummer-cli.exe','unins000.exe','xsltproc\xsltproc.exe','resources\data\skills.xml') {
+          foreach ($f in 'chummer-rs.exe','chummer-cli.exe','unins000.exe','xsltproc\xsltproc.exe','resources\data\skills.xml','resources\pdfium\pdfium.dll','resources\pdfium\licenses\pdfium.txt') {
             if (-not (Test-Path "$dir\$f")) { throw "missing $f" }
           }
           # File types and invite links belong to the stable channel.
@@ -269,6 +276,8 @@ jobs:
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             cargo build --release --locked -p chummer-gui -p chummer-cli -p chummer-authority --target $t
           done
+      - name: pdfium
+        run: tools/fetch-pdfium mac-univ
       - name: Package
         run: |
           set -e
@@ -286,6 +295,11 @@ jobs:
               -e "s|<string>io.github.shamblashini.chummer-rs</string>|<string>io.github.shamblashini.chummer-rs$SUFFIX</string>|" \
               packaging/Info.plist > "$app/Info.plist"
           cp -r resources/data resources/lang resources/sheets resources/customdata resources/export resources/xml_license.txt "$app/Resources/resources/"
+          # pdfium: the library with the other code (signed with the
+          # bundle), its licences with the resources.
+          mkdir -p "$app/Frameworks" "$app/Resources/resources/pdfium"
+          cp resources/pdfium/libpdfium.dylib "$app/Frameworks/"
+          cp -r resources/pdfium/licenses resources/pdfium/VERSION "$app/Resources/resources/pdfium/"
           # Icon from the SVG, if librsvg is available.
           if brew install librsvg >/dev/null 2>&1; then
             set=chummer-rs.iconset; mkdir -p $set

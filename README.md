@@ -61,6 +61,16 @@ Character sheets need `xsltproc`:
 - Linux: install the `xsltproc` (Debian, Ubuntu) or `libxslt` (Fedora,
   Arch) package. Without it, printing says so.
 
+Sourcebook PDFs open in the app's Book pane, drawn by
+[pdfium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause, with
+its parts under their own permissive licences, all in
+`resources/pdfium/licenses`; built by
+[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), MIT).
+Every package includes it. A build from source fetches it with
+`tools/fetch-pdfium` (pinned and checked against
+`packaging/pdfium.sha256`), or finds it through `CHUMMER_PDFIUM` (the
+library or its folder). Without it, books open in your PDF viewer.
+
 ### Channels: stable, delta and dev
 
 chummer-rs comes in three channels that install side by side, each with

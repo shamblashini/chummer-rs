@@ -126,6 +126,9 @@ pub enum Request {
     NewRule,
     /// Write the entry of an item that has none: (what, its page).
     NewItem(Find, Option<SourceRef>),
+    /// Text selected in the Book pane: the record it was opened for (if
+    /// any) gets it, or the gap being filled, or a new rule.
+    Selection { find: Option<Find>, source: SourceRef, text: String },
     #[default]
     Open,
 }
@@ -391,6 +394,10 @@ fn book_menu(lang: &Language, r: &SourceRef, find: &Find, found: Option<Found>, 
                 }
             });
         }
+    }
+    // (The Book pane makes entries for this record.)
+    if open.is_some() && !find.name.is_empty() {
+        crate::book_viewer::set_context(find.clone());
     }
     open
 }
@@ -748,6 +755,39 @@ impl KnowledgeWindow {
                 let (book, page) = (e.book.clone(), if e.page > 0 { e.page.to_string() } else { String::new() });
                 self.draft = Some(Draft { new: Some(e), title: f.name.clone(), book, page, ..Default::default() });
             }
+            Request::Selection { find, source, text } => {
+                // The gap being filled, when it is that record or that book.
+                let gap = self.gap.and_then(|i| self.gaps.as_ref().and_then(|(_, g)| g.get(i)));
+                let for_gap = self.gaps_mode && gap.is_some_and(|t| find.as_ref().map_or(t.source.book == source.book, |f| f.record == t.record && f.file == t.file));
+                if for_gap {
+                    if !self.gap_text.trim().is_empty() {
+                        self.gap_text.push_str("\n\n");
+                    }
+                    self.gap_text.push_str(&text);
+                    return;
+                }
+                self.gaps_mode = false;
+                match find {
+                    Some(f) => {
+                        self.handle(Request::NewItem(f, Some(source)));
+                    }
+                    None => {
+                        self.handle(Request::NewRule);
+                        if let Some(d) = &mut self.draft {
+                            // The first line as the title, when it looks like one.
+                            let first = text.lines().next().unwrap_or_default().trim();
+                            if first.chars().count() <= 60 {
+                                d.title = if first.chars().any(char::is_lowercase) { first.to_owned() } else { title_case(first) };
+                            }
+                            d.book = source.book.clone();
+                            d.page = source.page.to_string();
+                        }
+                    }
+                }
+                if let Some(d) = &mut self.draft {
+                    d.text = text;
+                }
+            }
         }
     }
 
@@ -997,6 +1037,7 @@ impl KnowledgeWindow {
         ui.add_space(4.0);
         if pdfs.is_linked(&t.source.book) && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr_fmt("Open p. {0}", &[&t.source.page]), Look::Secondary, 24.0).clicked() {
             open = Some(t.source.clone());
+            crate::book_viewer::set_context(Find::record(&t.file, &t.record, &t.name));
         }
         ui.add_space(4.0);
         dialog::notes_area(ui, "kb_gap_text", &mut self.gap_text, 14, &lang.tr("Type or paste the text from the book"));

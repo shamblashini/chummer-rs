@@ -200,7 +200,13 @@ pub fn snippet_job(text: &str, size: f32, ws: &theme::WsPalette, width: f32, row
 }
 
 /// Open a hit in the PDF viewer.
-pub fn open(lib: &SourcebookLibrary, path: &std::path::Path, pdf_page: i32, label: &str, status: &mut crate::pdf_ui::Status) {
+pub fn open(lib: &SourcebookLibrary, path: &std::path::Path, book: &str, pdf_page: i32, label: &str, query: &str, status: &mut crate::pdf_ui::Status) {
+    // In the Book pane when it can (the words marked).
+    let offset = lib.books.get(book).map_or(0, |b| b.offset);
+    if crate::book_viewer::open_page(path, book, offset, pdf_page, query) {
+        *status = None;
+        return;
+    }
     *status = Some(match lib.open_page(path, pdf_page) {
         Ok(()) => (format!("Opening {label}"), false),
         Err(chummer_core::sources::OpenError::Missing { path, .. }) => (format!("The PDF is not there any more: {}", path.display()), true),
@@ -221,6 +227,15 @@ pub struct BooksView {
     cache: Option<(CacheKey, Vec<BookHit>)>,
     /// When the text last changed (the search waits for a pause).
     typed_at: f64,
+}
+
+/// A hit picked in the view.
+pub struct Picked {
+    pub path: std::path::PathBuf,
+    pub book: String,
+    pub pdf_page: i32,
+    pub label: String,
+    pub query: String,
 }
 
 /// Text, books, index generation.
@@ -279,7 +294,7 @@ impl BooksView {
     }
 
     /// The window; returns a page to open (path, PDF page, label).
-    pub fn ui(&mut self, ctx: &egui::Context, lang: &Language) -> Option<(std::path::PathBuf, i32, String)> {
+    pub fn ui(&mut self, ctx: &egui::Context, lang: &Language) -> Option<Picked> {
         if !self.open {
             return None;
         }
@@ -290,7 +305,7 @@ impl BooksView {
         picked
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, lang: &Language) -> Option<(std::path::PathBuf, i32, String)> {
+    fn body(&mut self, ui: &mut egui::Ui, lang: &Language) -> Option<Picked> {
         let ws = theme::ws(ui);
         let mut picked = None;
         let indexed = indexed();
@@ -369,7 +384,7 @@ impl BooksView {
                 });
                 for h in hits.iter().filter(|h| &h.book == book).take(if all { usize::MAX } else { PER_BOOK }) {
                     if hit_row(ui, h, &ws).clicked() {
-                        picked = Some((h.path.clone(), h.pdf_page, place(h)));
+                        picked = Some(Picked { path: h.path.clone(), book: h.book.clone(), pdf_page: h.pdf_page, label: place(h), query: self.query.trim().to_owned() });
                     }
                 }
                 if *n > PER_BOOK && !all && ui.link(lang.tr_fmt("Show all {0}", &[n])).clicked() {

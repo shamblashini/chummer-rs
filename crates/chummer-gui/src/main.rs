@@ -6,6 +6,7 @@ mod app_io;
 mod autosave;
 mod backups;
 mod bg;
+mod book_viewer;
 mod books_ui;
 mod campaign_host;
 mod browser;
@@ -149,6 +150,7 @@ struct App {
     pdfs: SourcebookLibrary,
     sources_window: pdf_ui::SourcesWindow,
     books_view: books_ui::BooksView,
+    book: book_viewer::BookViewer,
     browser: browser::DataBrowser,
     dice: dice_ui::DiceRoller,
     recent: Vec<PathBuf>,
@@ -214,6 +216,7 @@ impl App {
             pdfs: SourcebookLibrary::load(),
             sources_window,
             books_view,
+            book: Default::default(),
             engine: Arc::new(engine),
             lang: Language::load(&lang_dir, &code),
             languages: Language::available(&lang_dir),
@@ -938,8 +941,8 @@ impl App {
         }
         self.show_knowledge = open;
         books_ui::tick(ctx, &self.pdfs, &self.lang);
-        if let Some((path, page, label)) = self.books_view.ui(ctx, &self.lang) {
-            books_ui::open(&self.pdfs, &path, page, &label, &mut self.status);
+        if let Some(p) = self.books_view.ui(ctx, &self.lang) {
+            books_ui::open(&self.pdfs, &p.path, &p.book, p.pdf_page, &p.label, &p.query, &mut self.status);
         }
         let mut open = self.show_export;
         if open {

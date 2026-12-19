@@ -21,6 +21,9 @@ pub mod import;
 pub mod books;
 
 #[cfg(feature = "knowledge")]
+pub mod pdfium;
+
+#[cfg(feature = "knowledge")]
 mod store;
 #[cfg(feature = "knowledge")]
 pub use store::{Hit, Imported, Store, StoreError};

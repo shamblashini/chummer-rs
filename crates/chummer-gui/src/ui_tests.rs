@@ -4157,6 +4157,119 @@ fn books_index_in_the_palette_and_its_view() {
     }
 }
 
+/// A small PDF of invented pages, with bookmarks: (heading, lines) per
+/// page.
+fn invented_pdf(path: &Path, pages: &[(&str, &[&str])]) {
+    let mut objs: Vec<String> = Vec::new();
+    let n = pages.len();
+    // 1 catalog, 2 pages, 3 outlines, 4 font, 5 bold font; then per page:
+    // page, contents, bookmark.
+    let page_id = |i: usize| 6 + i * 3;
+    objs.push("<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R /PageMode /UseOutlines >>".into());
+    objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", (0..n).map(|i| format!("{} 0 R", page_id(i))).collect::<Vec<_>>().join(" ")));
+    objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {n} >>", page_id(0) + 2, page_id(n - 1) + 2));
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into());
+    for (i, (head, lines)) in pages.iter().enumerate() {
+        let id = page_id(i);
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>", id + 1));
+        let mut c = format!("BT /F2 22 Tf 72 712 Td ({head}) Tj ET BT /F1 12 Tf 72 680 Td 16 TL");
+        for l in *lines {
+            c.push_str(&format!(" ({l}) Tj T*"));
+        }
+        c.push_str(" ET");
+        objs.push(format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()));
+        let mut b = format!("<< /Title ({head}) /Parent 3 0 R /Dest [{id} 0 R /Fit]");
+        if i > 0 {
+            b.push_str(&format!(" /Prev {} 0 R", page_id(i - 1) + 2));
+        }
+        if i + 1 < n {
+            b.push_str(&format!(" /Next {} 0 R", page_id(i + 1) + 2));
+        }
+        b.push_str(" >>");
+        objs.push(b);
+    }
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+    for o in offsets {
+        out.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
+    std::fs::write(path, out).unwrap();
+}
+
+/// The Book pane: an invented PDF at a page, its bookmarks, a search hit
+/// marked, and a selection made into a knowledge entry.
+#[test]
+fn book_pane_shows_marks_and_makes_an_entry() {
+    use chummer_core::knowledge::books::{BooksIndex, Pdf};
+    use chummer_core::sources::{SourceRef, Sourcebook};
+    if !crate::book_viewer::can_view() {
+        eprintln!("no pdfium (tools/fetch-pdfium): skipped");
+        return;
+    }
+    let dir = scratch();
+    let path = dir.join("invented-book.pdf");
+    let body1: &[&str] = &["Widgets are small things that hum.", "Every widget wants a name and a shelf.", "Keep them dry and away from gadgets."];
+    let body2: &[&str] = &["The statue stance: stand very still and count to ten.", "While in the statue stance a widget cannot be moved.", "Then the turn passes to the next widget in line."];
+    let body3: &[&str] = &["Gadgets click where widgets hum.", "A gadget is never a widget, whatever it says."];
+    invented_pdf(&path, &[("Widgets", body1), ("Statue Stance", body2), ("Gadgets", body3)]);
+    // The books index has the same invented pages (search in the book).
+    let mut ix = BooksIndex::open(&chummer_core::knowledge::books::default_path().unwrap()).unwrap();
+    let pdf = Pdf { book: "XW".into(), path: path.clone(), offset: 0 };
+    let text = |h: &str, b: &[&str]| format!("{h} {}", b.join(" "));
+    ix.store(&pdf, &(1, 1, "x".into()), &[text("Widgets", body1), text("Statue Stance", body2), text("Gadgets", body3)], &[(1, 0, "Widgets".into()), (2, 0, "Statue Stance".into()), (3, 0, "Gadgets".into())]).unwrap();
+    drop(ix);
+    for theme in [ThemeKind::Dark, ThemeKind::Light] {
+        let tag = if theme == ThemeKind::Dark { "dark" } else { "light" };
+        let mut h = Harness::new(theme);
+        h.app.pdfs.books.insert("XW".into(), Sourcebook { path: Some(path.clone()), offset: 0 });
+        // A book link: the pane at the page, the bookmarks beside it.
+        let mut status = None;
+        crate::pdf_ui::open(&h.app.pdfs, &SourceRef { book: "XW".into(), page: 2 }, &mut status);
+        assert!(status.is_none(), "{status:?}");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !h.app.book.ready(2) && std::time::Instant::now() < end {
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.frames(3);
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-book-pane"));
+        }
+        assert!(h.app.book.open && h.app.book.ready(2), "{:?}", h.on_screen());
+        assert!(h.find_text("Statue Stance").is_some(), "the bookmark: {:?}", h.on_screen());
+        assert_eq!(h.app.book.current_page(), 2);
+        // A search hit: the words marked.
+        let mut status = None;
+        crate::books_ui::open(&h.app.pdfs, &path, "XW", 2, "XW p. 2", "statue stance", &mut status);
+        h.frames(6);
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-book-hit"));
+        }
+        // A selection made into an entry.
+        assert!(h.app.book.select(2, "stand very still and count to ten"));
+        h.frames(3);
+        assert!(h.find_text("Make an entry from selection").is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-book-selection"));
+        }
+        h.click_text("Make an entry from selection");
+        h.frames(4);
+        assert!(h.app.show_knowledge, "the knowledge window");
+        assert!(h.find_where(|t| t.contains("stand very still and count to ten")).is_some(), "the text in the editor: {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-book-entry"));
+        }
+    }
+}
+
 /// A record with no entry of its own shows its family's, labelled; the
 /// Gaps queue lists records with no text and fills one by hand. The
 /// texts are invented.

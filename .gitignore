@@ -2,3 +2,5 @@
 *.swp
 /target-*
 /tests/e2e/out/
+# pdfium (tools/fetch-pdfium): fetched, never committed.
+/resources/pdfium/
