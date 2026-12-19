@@ -4126,7 +4126,24 @@ fn books_index_in_the_palette_and_its_view() {
         h.click_text("RG 1");
         h.frames(3);
         assert!(h.find_text("House notes").is_none(), "{:?}", h.on_screen());
+        // A hit opens its PDF: this one is not there.
+        h.click_where("the RG hit", |t| t.starts_with("RG p. 1"));
+        h.frames(2);
+        assert!(h.app.status.as_ref().is_some_and(|(m, err)| *err && m.contains("not there any more")), "{:?}", h.app.status);
         h.app.books_view.open = false;
+        // Settings › Sourcebooks: the search-only PDFs.
+        h.app.pdfs.search_only = vec!["/invented/House notes.pdf".into()];
+        h.key(Key::K, Modifiers::COMMAND);
+        h.frame(Vec::new());
+        h.type_text("Sourcebooks");
+        h.frames(3);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(4);
+        assert!(h.find_text("House notes.pdf").is_some() && h.find_text("Add PDFs to search…").is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-books-search-only"));
+        }
+        h.app.pdfs.search_only.clear();
         // The chip while it indexes.
         let label = crate::books_ui::indexing_label(&h.app.lang, 12, 35);
         let id = format!("books-index-shot-{tag}");

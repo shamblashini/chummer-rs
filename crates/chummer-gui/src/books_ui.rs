@@ -68,6 +68,9 @@ pub fn tick(ctx: &egui::Context, lib: &SourcebookLibrary, lang: &Language) {
         return;
     }
     let Some(path) = books::default_path() else { return };
+    if !can_read() {
+        return;
+    }
     let pdfs = books::pdfs(lib);
     let now = ctx.input(|i| i.time);
     let due = STATE.with(|s| match &s.borrow().last {
@@ -85,22 +88,34 @@ pub fn tick(ctx: &egui::Context, lib: &SourcebookLibrary, lang: &Language) {
     let label = lang.tr("Indexing the books {0}/{1}");
     // (Quiet until it has PDFs to read: the check of 35 unchanged books
     // is a moment.)
-    crate::bg::spawn(ctx, JOB, "", move || -> Result<books::Updated, String> {
-        let mut ix = BooksIndex::open(&path).map_err(|e| e.to_string())?;
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        ix.update(
-            &pdfs,
-            |done, total| {
-                if total > 0 && done < total {
-                    crate::bg::set_label(JOB, fill(&label, done, total));
-                } else {
-                    crate::bg::set_label(JOB, "");
-                }
-            },
-            &stop,
-        )
-        .map_err(|e| e.to_string())
-    });
+    crate::bg::spawn(ctx, JOB, "", move || update(&path, &pdfs, &label));
+}
+
+/// Whether Poppler's `pdftotext` is there to read the PDFs (looked up
+/// once).
+pub fn can_read() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| chummer_core::sources::which("pdftotext").is_some())
+}
+
+/// The job: bring the index at `path` up to `pdfs`; the progress in the
+/// job's chip (`label`: "… {0}/{1}").
+fn update(path: &std::path::Path, pdfs: &[Pdf], label: &str) -> Result<books::Updated, String> {
+    let mut ix = BooksIndex::open(path).map_err(|e| e.to_string())?;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    ix.update(
+        pdfs,
+        |done, total| {
+            // (Quiet when nothing is to read.)
+            if total > 0 && done < total {
+                crate::bg::set_label(JOB, fill(label, done, total));
+            } else {
+                crate::bg::set_label(JOB, "");
+            }
+        },
+        &stop,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Run `f` with the reader, opened on first use (none: no index yet).
@@ -126,6 +141,15 @@ pub fn search(text: &str, books: &[String], limit: usize) -> Vec<BookHit> {
     with_reader(|ix| ix.search(text, books, limit)).unwrap_or_default()
 }
 
+/// The text with each word the books do not have as the nearest one
+/// they do (none: nothing to change).
+pub fn respelled(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let fixed: Vec<String> = with_reader(|ix| words.iter().map(|w| ix.nearest_word(w).unwrap_or_else(|| (*w).to_owned())).collect())?;
+    let fixed = fixed.join(" ");
+    (fixed.to_lowercase() != text.trim().to_lowercase()).then_some(fixed)
+}
+
 /// The books in the index with their page counts.
 pub fn indexed() -> Vec<(String, usize)> {
     with_reader(BooksIndex::books).unwrap_or_default()
@@ -135,6 +159,8 @@ pub fn indexed() -> Vec<(String, usize)> {
 pub fn place(h: &BookHit) -> String {
     match h.book.strip_prefix('~') {
         Some(name) => format!("{name} p. {}", h.pdf_page),
+        // (Before the first numbered page: the page in the file.)
+        None if h.printed < 1 => format!("{} PDF p. {}", h.book, h.pdf_page),
         None => format!("{} p. {}", h.book, h.printed),
     }
 }
@@ -193,10 +219,15 @@ pub struct BooksView {
     names: BTreeMap<String, String>,
     focus: bool,
     cache: Option<(CacheKey, Vec<BookHit>)>,
+    /// When the text last changed (the search waits for a pause).
+    typed_at: f64,
 }
 
 /// Text, books, index generation.
 type CacheKey = (String, Vec<String>, u64);
+
+/// The pause in typing before the view searches (seconds).
+const PAUSE: f64 = 0.15;
 
 /// Hits shown per book before "Show all".
 const PER_BOOK: usize = 6;
@@ -211,6 +242,7 @@ impl BooksView {
             names: chummer_core::sources::book_list(store).into_iter().map(|b| (b.code, b.name)).collect(),
             focus: false,
             cache: None,
+            typed_at: 0.0,
         }
     }
 
@@ -228,14 +260,20 @@ impl BooksView {
         }
     }
 
-    fn hits(&mut self) -> Vec<BookHit> {
+    fn hits(&mut self, ctx: &egui::Context) -> Vec<BookHit> {
         let key = (self.query.trim().to_owned(), self.only.clone(), generation());
         if let Some((k, r)) = &self.cache {
             if *k == key {
                 return r.clone();
             }
+            // While typing: the last results, until a pause.
+            let wait = PAUSE - (ctx.input(|i| i.time) - self.typed_at);
+            if wait > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                return r.clone();
+            }
         }
-        let r = search(&self.query, &self.only, 400);
+        let r = search(&self.query, &self.only, 200);
         self.cache = Some((key, r.clone()));
         r
     }
@@ -262,14 +300,21 @@ impl BooksView {
                 r.request_focus();
                 self.focus = false;
             }
+            if r.changed() {
+                self.typed_at = ui.input(|i| i.time);
+            }
             let pages: usize = indexed.iter().map(|b| b.1).sum();
             ui.label(RichText::new(lang.tr_fmt("{0} pages in {1} PDFs", &[&pages, &indexed.len()])).size(11.5).color(ws.muted));
         });
+        if indexed.is_empty() && !can_read() {
+            widgets::empty_state(ui, icons::BOOKS, &lang.tr("The books cannot be read"), &lang.tr("Install Poppler (pdftotext) to index your PDFs for search."));
+            return None;
+        }
         if indexed.is_empty() {
             widgets::empty_state(ui, icons::BOOKS, &lang.tr("No books indexed yet"), &lang.tr("Link your PDFs in Settings › Sourcebooks; they are indexed in the background."));
             return None;
         }
-        let hits = self.hits();
+        let hits = self.hits(ui.ctx());
         // Book filters: the books with hits (and those picked).
         let mut counts: Vec<(String, usize)> = Vec::new();
         for h in &hits {
@@ -360,4 +405,22 @@ fn hit_row(ui: &mut egui::Ui, h: &BookHit, ws: &theme::WsPalette) -> egui::Respo
         ui.painter().set(wash, egui::Shape::rect_filled(r.response.rect, egui::CornerRadius::same(6), ws.selection));
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The job against a fresh index: a PDF that is not there fails, the
+    /// rest stays; the reader then opens.
+    #[test]
+    fn the_job_runs() {
+        let dir = std::env::temp_dir().join(format!("chummer-books-job-{}", std::process::id()));
+        let path = dir.join("books.sqlite");
+        let pdfs = vec![Pdf { book: "XB".into(), path: dir.join("missing.pdf"), offset: 0 }];
+        let r = update(&path, &pdfs, "{0}/{1}").unwrap();
+        assert_eq!((r.read, r.failed), (0, 1));
+        assert!(BooksIndex::open(&path).unwrap().books().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

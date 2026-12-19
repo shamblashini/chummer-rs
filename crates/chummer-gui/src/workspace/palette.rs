@@ -485,6 +485,17 @@ impl Palette {
             let knowledge = crate::knowledge_ui::palette_entries(&self.query, lang);
             let records: &[Entry] = self.records.as_deref().map_or(&[], Vec::as_slice);
             let mut r = search_in(&[entries, records, &knowledge], &self.query, SHOWN);
+            // Few: maybe a typo ("predater"); the words as the books
+            // spell them.
+            if r.len() < 3 {
+                if let Some(fixed) = crate::books_ui::respelled(&self.query) {
+                    for e in search_in(&[entries, records, &knowledge], &fixed, SHOWN) {
+                        if !r.iter().any(|o| o.title == e.title && o.detail == e.detail) {
+                            r.push(e);
+                        }
+                    }
+                }
+            }
             r.extend(book_entries(&self.query, lang));
             r
         } else {
@@ -679,6 +690,10 @@ fn book_entries(query: &str, lang: &Language) -> Vec<Entry> {
         return Vec::new();
     }
     let hits = crate::books_ui::search(query, &[], 5);
+    // (Nothing in the books: no row for them, "No matches" stays.)
+    if hits.is_empty() {
+        return Vec::new();
+    }
     let mut out: Vec<Entry> = hits
         .iter()
         .map(|h| Entry {

@@ -741,6 +741,13 @@ mod tests {
     }
 
     #[test]
+    fn search_only_pdfs_are_kept() {
+        let lib = SourcebookLibrary { search_only: vec!["/invented/notes.pdf".into()], ..Default::default() };
+        let back = SourcebookLibrary::from_xml(&lib.to_xml());
+        assert_eq!(back.search_only, lib.search_only);
+    }
+
+    #[test]
     fn command_substitution_and_offset() {
         let dir = std::env::temp_dir().join(format!("chummer-src-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

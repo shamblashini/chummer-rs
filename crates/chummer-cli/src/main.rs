@@ -869,9 +869,10 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
                 }
             }
             let t = std::time::Instant::now();
-            let hits = ix.search(&words.join(" "), &[], 20);
+            let limit = opt("--limit").and_then(|v| v.parse().ok()).unwrap_or(20);
+            let hits = ix.search(&words.join(" "), &[], limit);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
-            for h in &hits {
+            for h in hits.iter().take(20) {
                 println!("{} p. {} (PDF {})  {}", h.book, h.printed, h.pdf_page, h.section);
             }
             println!("{} hits in {ms:.1} ms", hits.len());
