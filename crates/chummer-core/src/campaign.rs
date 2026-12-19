@@ -45,6 +45,7 @@ pub mod boosts;
 pub mod damage;
 pub mod initiative;
 pub mod scene;
+pub mod notes;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -189,6 +190,10 @@ id16!(
 id16!(
     /// A combatant in an encounter.
     CombatantId
+);
+id16!(
+    /// A page of the campaign's notes vault ([`notes`]).
+    PageId
 );
 
 // ---------------------------------------------------------------------------
