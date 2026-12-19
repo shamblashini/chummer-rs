@@ -149,21 +149,12 @@ pub(crate) enum Card {
     None,
 }
 
-/// The campaign's Save As dialog job (`bg`).
-pub const SAVE_DIALOG: &str = "dialog:campaign-save";
-
-/// Linked members a campaign save wrote: (member, file, `Doc::revision`
-/// when the copy was taken).
-pub type SavedLinked = Vec<(MemberId, PathBuf, u64)>;
-
-/// The file writing of a campaign save ([`GmScreen::save_job`]).
-pub type SaveJob = Box<dyn FnOnce() -> Result<SavedLinked, String> + Send>;
-
 pub struct GmScreen {
     pub campaign: Campaign,
     pub path: Option<PathBuf>,
     /// Campaign-level changes (roster, encounters, notes) not yet saved.
-    pub(crate) dirty: bool,
+    /// The campaign changed here: its document goes to the server.
+    pub(crate) changed: bool,
     live: BTreeMap<MemberId, Live>,
     /// Members whose character could not be loaded.
     errors: BTreeMap<MemberId, String>,
@@ -224,8 +215,6 @@ pub struct GmScreen {
     /// Defense" prompt above the chat.
     pub(crate) counter: Option<(String, String, i32)>,
     pub(crate) chat_focus: bool,
-    /// Save the campaign file at the next frame (it now names a server).
-    pub(crate) save_now: bool,
     /// The encounter's typed-in initiative adjustment.
     adjust_form: crate::init_adjust::AdjustForm,
     /// The boards' tabs (the open one's canvas, the others' kept).
@@ -323,7 +312,7 @@ impl GmScreen {
         GmScreen {
             campaign,
             path,
-            dirty: false,
+            changed: false,
             live: BTreeMap::new(),
             errors: BTreeMap::new(),
             selected: None,
@@ -358,7 +347,6 @@ impl GmScreen {
             chat_cache: (u64::MAX, Vec::new(), 0),
             counter: None,
             chat_focus: false,
-            save_now: false,
             adjust_form: Default::default(),
             boards: Default::default(),
             battle: Default::default(),
@@ -376,42 +364,46 @@ impl GmScreen {
         let mut c = Campaign::new(name);
         c.encounters.push(Encounter::new("Encounter 1"));
         let mut s = GmScreen::with(c, None);
-        s.dirty = true;
+        s.changed = true;
         s
     }
 
-    /// File → Open Campaign. Members whose character does not load are
-    /// listed with the reason. A campaign on a server connects to it; its
-    /// members' documents are backed by the server once their characters
-    /// arrive.
+    /// File → Open Campaign. A campaign runs on a server: the server in
+    /// this app (a local one) or the one it was put online on (noted in
+    /// the state root, or named in an older file). Opened the first time,
+    /// the file is imported (its characters loaded to go up; one that does
+    /// not load is listed with the reason); after that the server has
+    /// everything and the file is not read for it again (nor written).
     pub fn open(path: &Path, engine: &Arc<Engine>, net: &mut crate::online::Online) -> Result<GmScreen, String> {
-        let mut s = GmScreen::open_local(path, engine)?;
+        let c = Campaign::load(path).map_err(|e| e.to_string())?;
+        let record = campaign_doc::record(&c.id.to_string());
+        let mut s = GmScreen::open_local(c, path, engine, record.is_none())?;
+        match record.map(|r| r.server) {
+            Some(Some(link)) => s.campaign.server = Some(link),
+            Some(None) => s.campaign.server = None,
+            None => {}
+        }
         // A local campaign runs on the server in this app.
-        if s.campaign.server.is_none() && net.hosts() {
+        if s.campaign.server.is_none() {
             let (id, name) = (s.campaign.id, s.campaign.name.clone());
             let link = net.host(engine).and_then(|h| {
                 let cid: chummer_net::invite::CampaignId = id.to_string().parse().map_err(|e| format!("{e}"))?;
                 h.ensure(cid, &name)?;
                 Ok(chummer_core::campaign::ServerLink { url: h.url().to_string(), public_url: String::new(), campaign: id.to_string() })
-            });
-            match link {
-                Ok(l) => s.hosted = Some(l),
-                Err(e) => s.online_error = Some(e),
-            }
+            })?;
+            s.hosted = Some(link);
         }
-        if let Err(e) = s.go_online(net, engine, &mut []) {
-            // Still open the file: the GM can look at it.
-            s.online_error = Some(e);
-        }
+        s.go_online(net, engine, &mut [])?;
         Ok(s)
     }
 
-    fn open_local(path: &Path, engine: &Arc<Engine>) -> Result<GmScreen, String> {
-        let c = Campaign::load(path).map_err(|e| e.to_string())?;
+    /// The campaign in `c` (from the file at `path`); its members'
+    /// characters loaded from it when `sheets` (to be imported).
+    fn open_local(c: Campaign, path: &Path, engine: &Arc<Engine>, sheets: bool) -> Result<GmScreen, String> {
         let mut s = GmScreen::with(c, Some(path.to_owned()));
         s.rolls = s.campaign.rolls.iter().map(GmRoll::from_logged).collect();
         let base = path.parent().map(Path::to_owned);
-        for m in s.campaign.members.clone() {
+        for m in s.campaign.members.clone().into_iter().filter(|_| sheets) {
             match m.load_character(base.as_deref()) {
                 Ok(ch) => s.insert(m.id, ch, engine),
                 Err(e) => {
@@ -432,22 +424,16 @@ impl GmScreen {
         let id = self.campaign.add(m);
         self.insert(id, ch, engine);
         self.select_member(id);
-        self.dirty = true;
+        self.changed = true;
         id
     }
 
-    pub fn title(&self, views: &[CharacterView]) -> String {
-        let name = if self.campaign.name.trim().is_empty() { "GM Screen".to_owned() } else { self.campaign.name.clone() };
-        if self.is_dirty(views) {
-            format!("{name} •")
+    pub fn title(&self, _views: &[CharacterView]) -> String {
+        if self.campaign.name.trim().is_empty() {
+            "GM Screen".to_owned()
         } else {
-            name
+            self.campaign.name.clone()
         }
-    }
-
-    pub fn is_dirty(&self, views: &[CharacterView]) -> bool {
-        // (On a server: its document is sent as it changes.)
-        (self.dirty && !self.doc_mode()) || self.campaign.members.iter().any(|m| doc_ref(&self.live, views, m.id).is_some_and(|d| d.dirty))
     }
 
     /// Hand a member's document to a character tab.
@@ -460,81 +446,6 @@ impl GmScreen {
         if let Some(l) = self.live.get_mut(&id) {
             l.doc = Some(doc);
         }
-    }
-
-    /// Save to `path`: embedded members store their character, linked
-    /// members are saved to their own files. What is quick (taking the
-    /// characters into the campaign) happens now; the returned job writes
-    /// the files (seconds: the campaign file is compressed) and runs on
-    /// another thread. Hand its answer to [`GmScreen::saved`].
-    pub fn save_job(&mut self, path: &Path, views: &mut [CharacterView]) -> SaveJob {
-        let file = path.to_owned();
-        self.campaign.rolls = self.rolls.iter().take(rolls::KEPT).map(GmRoll::to_logged).collect();
-        let base = path.parent().map(Path::to_owned);
-        let mut linked = Vec::new();
-        for m in &mut self.campaign.members {
-            let Some(doc) = doc_mut(&mut self.live, views, m.id) else { continue };
-            match m.linked_path(base.as_deref()) {
-                Some(p) => {
-                    if doc.dirty {
-                        linked.push((m.id, p.clone(), doc.revision(), doc.save_job(p)));
-                    }
-                    m.name = doc.display_name();
-                }
-                None => {
-                    m.store_character(doc.ch());
-                    doc.mark_saved();
-                }
-            }
-        }
-        let campaign = self.campaign.clone();
-        self.path = Some(path.to_owned());
-        self.dirty = false;
-        Box::new(move || {
-            let mut saved = Vec::new();
-            for (id, p, revision, job) in linked {
-                job().map_err(|e| format!("Could not save {}: {e}", crate::app_io::shown_name(&p)))?;
-                saved.push((id, p, revision));
-            }
-            campaign.save(&file).map_err(|e| e.to_string())?;
-            Ok(saved)
-        })
-    }
-
-    /// A [`GmScreen::save_job`] finished: linked members it saved are no
-    /// longer modified; on an error the campaign stays modified.
-    pub fn saved(&mut self, views: &mut [CharacterView], r: Result<SavedLinked, String>) -> Result<(), String> {
-        match r {
-            Ok(saved) => {
-                for (id, p, revision) in saved {
-                    if let Some(d) = doc_mut(&mut self.live, views, id) {
-                        d.saved(&p, revision);
-                    }
-                }
-                Ok(())
-            }
-            Err(e) => {
-                self.dirty = true;
-                Err(e)
-            }
-        }
-    }
-
-    /// Where Save writes: the campaign's file, or `None` when a file must
-    /// be asked for (the first time, or with `save_as`; see
-    /// [`GmScreen::ask_file`]).
-    pub fn save_target(&self, save_as: bool) -> Result<Option<PathBuf>, String> {
-        Ok(match (&self.path, save_as) {
-            (Some(p), false) => Some(p.clone()),
-            _ => None,
-        })
-    }
-
-    /// The Save As dialog, on its own thread: the answer is
-    /// `bg::take::<Option<PathBuf>>(SAVE_DIALOG)`.
-    pub fn ask_file(&self, ctx: &egui::Context) {
-        let name = format!("{}.{}", self.campaign.name, campaign::EXTENSION);
-        crate::bg::dialog(ctx, SAVE_DIALOG, move || rfd::FileDialog::new().add_filter("chummer-rs campaign", &[campaign::EXTENSION]).set_file_name(name).save_file());
     }
 
     /// Recompute every member's sheet at the next frame.
@@ -676,7 +587,7 @@ impl GmScreen {
         self.live.insert(id, Live { doc: None, sheet, seen: None, cursor: FeedCursor::default(), boosts: Vec::new() });
         v.campaign_member = Some(id);
         self.select_member(id);
-        self.dirty = true;
+        self.changed = true;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -732,7 +643,7 @@ impl GmScreen {
         if let Some(e) = self.errors.get(&id) {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
-        self.dirty |= changed;
+        self.changed |= changed;
         let loaded = self.live.contains_key(&id);
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled_ui(loaded, |ui| widgets::button(ui, None, &lang.tr("Open"), Look::Secondary, BUTTON_H)).inner.clicked() {
@@ -781,7 +692,7 @@ impl GmScreen {
             }
         }
         self.number_bare(&template.name, views, status);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Rename member `id` (its character's name, through a command, so
@@ -799,7 +710,7 @@ impl GmScreen {
         }
         let shown = d.display_name();
         self.campaign.set_member_name(id, &shown);
-        self.dirty = true;
+        self.changed = true;
         true
     }
 
@@ -846,7 +757,7 @@ impl GmScreen {
             }
             None if !name.trim().is_empty() => {
                 c.name = name.trim().to_owned();
-                self.dirty = true;
+                self.changed = true;
             }
             None => {}
         }
@@ -898,7 +809,7 @@ impl GmScreen {
         }
         self.selected = None;
         self.confirm_remove = false;
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Add a member to the current encounter; `select` shows its card.
@@ -916,7 +827,7 @@ impl GmScreen {
             self.combatant = Some(cid);
             self.selected = Some(id);
         }
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// The encounter board (`body`) as the target of a roster member
@@ -1037,7 +948,7 @@ impl GmScreen {
         let stats: BTreeMap<MemberId, InitStats> = self.live.keys().filter_map(|id| Some((*id, self.initiative_stats(views, *id)?))).collect();
         let Some(e) = self.campaign.encounters.get_mut(self.encounter) else { return };
         e.new_round(&mut self.rng, |c| c.member.and_then(|m| stats.get(&m).copied()));
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Add the combatant without a character typed in `adhoc`.
@@ -1051,7 +962,7 @@ impl GmScreen {
             e.reroll(i, &mut self.rng, None);
         }
         self.adhoc.0.clear();
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Spend a member's Edge (Seize the Initiative, Blitz).
@@ -1069,7 +980,7 @@ impl GmScreen {
         e.combatants[i].seized = true;
         let m = e.combatants[i].member;
         self.spend_edge(m, views);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Blitz for combatant `i`: 5d6 (spends 1 Edge).
@@ -1078,7 +989,7 @@ impl GmScreen {
         e.blitz(i, &mut self.rng);
         let m = e.combatants[i].member;
         self.spend_edge(m, views);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// The conditional initiative bonuses of combatant `i`'s character.
@@ -1092,13 +1003,13 @@ impl GmScreen {
     pub(crate) fn adjust(&mut self, i: usize, a: InitAdjust) {
         let Some(e) = self.campaign.encounters.get_mut(self.encounter) else { return };
         e.adjust(i, a, &mut self.rng);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Take combatant `i`'s adjustment `k` away.
     pub(crate) fn unadjust(&mut self, i: usize, k: usize) {
         if self.campaign.encounters.get_mut(self.encounter).and_then(|e| e.unadjust(i, k)).is_some() {
-            self.dirty = true;
+            self.changed = true;
         }
     }
 
@@ -1116,7 +1027,7 @@ impl GmScreen {
             self.combatant = None;
         }
         e.combatants.remove(i);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Damage to combatant `i` without a character: no soak.
@@ -1129,7 +1040,7 @@ impl GmScreen {
         t.stun_filled = r.stun_filled;
         let line = format!("{} {}", c.name, r.text);
         self.campaign.note(None, AUTHOR, line);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Damage to member `id`, soaked as its sheet says, in the feed.
@@ -1204,7 +1115,7 @@ impl GmScreen {
                                 self.select_member(*first);
                             }
                             self.number_bare(&req.name, views, status);
-                            self.dirty = true;
+                            self.changed = true;
                         } else {
                             self.add_numbered(MemberKind::Npc, ch, engine, views, status);
                         }
@@ -1370,25 +1281,20 @@ mod tests {
         assert!(gm.boosts_of(1).is_empty(), "no character, no suggestions");
         let boost = gm.boosts_of(0).iter().find(|s| s.adjust.label.starts_with("Adrenaline Boost")).cloned().unwrap();
         let before = gm.campaign.encounters[0].combatants[0].score;
-        gm.dirty = false;
+        gm.changed = false;
         gm.adjust(0, boost.adjust.clone());
-        assert!(gm.dirty);
+        assert!(gm.changed);
         assert_eq!(gm.campaign.encounters[0].combatants[0].score, before + boost.adjust.score);
-        let dir = std::env::temp_dir().join(format!("chummer-rs-gm-adjust-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("t.chummercampaign");
-        let mut views = views;
-        let written = gm.save_job(&path, &mut views)();
-        gm.saved(&mut views, written).unwrap();
-        let back = Campaign::load(&path).unwrap();
+        // The campaign's document keeps it.
+        let mut back = Campaign::default();
+        campaign_doc::apply(&mut back, &gm.doc_now()).unwrap();
         assert_eq!(back.encounters[0].combatants[0].adjust, gm.campaign.encounters[0].combatants[0].adjust);
         gm.unadjust(0, 0);
         assert_eq!(gm.campaign.encounters[0].combatants[0].score, before);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn members_lent_to_tabs_save_with_the_campaign() {
+    fn members_lent_to_tabs_keep_their_changes() {
         let Ok(engine) = Engine::load() else { return };
         let engine = Arc::new(engine);
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Munin_Career.chum5");
@@ -1404,24 +1310,13 @@ mod tests {
         doc_mut(&mut gm.live, &mut views, id).unwrap().apply(Command::SetStunDamage { filled: 4 }).unwrap();
         gm.sync(&engine, &views);
         assert!(gm.campaign.log.iter().any(|l| l.description == "Set stun damage to 4"));
-        assert!(gm.is_dirty(&views));
-        let dir = std::env::temp_dir().join(format!("chummer-rs-gm-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("t.chummercampaign");
-        // The files are written by the job (another thread in the app).
+        // The roll log goes with the campaign's document.
         gm.roll_for(Some(id), "Munin", "Defense", 6, &mut views);
-        let written = gm.save_job(&path, &mut views)();
-        gm.saved(&mut views, written).unwrap();
-        assert!(!gm.is_dirty(&views));
-        // The roll log is saved with the campaign and comes back.
-        let reopened = GmScreen::open_local(&path, &engine).unwrap();
-        assert_eq!(reopened.rolls(), gm.rolls());
-        let hash = views[0].doc().session().unwrap().state_hash();
+        let mut back = Campaign::default();
+        campaign_doc::apply(&mut back, &gm.doc_now()).unwrap();
+        assert_eq!(back.rolls.len(), gm.rolls().len());
         gm.give_back(id, views.pop().unwrap().into_doc());
-        let back = Campaign::load(&path).unwrap();
-        let ch = back.member(id).unwrap().load_character(None).unwrap();
+        let ch = doc_mut(&mut gm.live, &mut views, id).unwrap().ch().clone();
         assert_eq!((ch.physical_cm_filled, ch.stun_cm_filled), (2, 4));
-        assert_eq!(chummer_core::command::state_hash(&ch), hash);
-        assert!(gm.lend(id).is_some(), "the document came back from the tab");
     }
 }

@@ -245,8 +245,7 @@ impl Harness {
         // Its own device key: parallel tests do not race for one key file.
         app.online.set_secret(chummer_net::SecretKey::generate());
         // Local campaigns run on a server in the app, as the app ships
-        // (a folder of its own: `Harness::host`; `Harness::offline` for
-        // the offline branch while it exists).
+        // (a folder of its own: `Harness::host`).
         let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
         h.host();
         h.frame(Vec::new());
@@ -367,11 +366,6 @@ impl Harness {
 
     /// Draws frames until `n` characters are open (loads finish on other
     /// threads) or a minute passed.
-    /// Local campaigns stay offline (the offline GM branch, until P6).
-    fn offline(&mut self) {
-        self.app.online.set_host_dir(None);
-    }
-
     /// Local campaigns run on a server in this app (a folder of its own).
     fn host(&mut self) {
         static HOSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -748,6 +742,21 @@ fn test_server(h: &mut Harness) -> (chummer_net::invite::ServerUrl, chummer_sync
     (url, server)
 }
 
+/// Member `m`'s document once the campaign's server backs it (frames
+/// until then, or a minute).
+fn member_online(h: &mut Harness, m: chummer_core::campaign::MemberId) -> &mut crate::doc::Doc {
+    for _ in 0..1500 {
+        h.frames(1);
+        let App { gm, views, .. } = &mut h.app;
+        if gm.as_mut().unwrap().member_doc_mut(views, m).is_some_and(|d| d.is_online()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let App { gm, views, .. } = &mut h.app;
+    gm.as_mut().unwrap().member_doc_mut(views, m).filter(|d| d.is_online()).expect("the member backed by the server")
+}
+
 /// Frames until `cond` holds (or a minute passed).
 fn frames_until(h: &mut Harness, what: &str, cond: impl Fn(&Harness) -> bool) {
     for _ in 0..1500 {
@@ -778,7 +787,8 @@ fn online_campaign(h: &mut Harness) -> (std::path::PathBuf, chummer_sync::server
 }
 
 fn gm_session(h: &Harness) -> chummer_sync::PlayerSession {
-    let key = h.app.gm.as_ref().unwrap().campaign.server.as_ref().unwrap().campaign.clone();
+    let g = h.app.gm.as_ref().unwrap();
+    let key = g.campaign.server.as_ref().or(g.hosted.as_ref()).unwrap().campaign.clone();
     h.app.online.joined.iter().find(|c| c.gm && c.key == key).expect("the GM's session").session.clone()
 }
 
@@ -949,18 +959,11 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     assert!(h.app.close_campaign(true));
 }
 
-/// An offline campaign's chat: /r rolls dice with the usual notation,
-/// /sr a Shadowrun pool, /help lists the commands.
+/// The GM's chat on a campaign of this computer: /r rolls dice with the
+/// usual notation, /sr a Shadowrun pool, /help lists the commands.
 #[test]
-fn gm_chat_offline_rolls() {
-    // (The offline branch, while it exists.)
-    let mut h = Harness::new(ThemeKind::Dark);
-    h.offline();
-    h.size = WIDE;
-    h.app.open_campaign(&campaign_file());
-    assert!(!h.app.gm.as_ref().unwrap().is_online());
-    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Encounter;
-    h.frames(3);
+fn gm_chat_local_rolls() {
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
     h.click_text("Message, /r 2d6, /rr name roll…");
     h.type_text("/r 2d6 + 3");
     h.key(Key::Enter, Modifiers::NONE);
@@ -5003,7 +5006,7 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     assert_eq!(doc(&h).unwrap().3.as_deref(), Some(standard.as_str()), "the rules");
     assert_eq!(h.app.gm.as_ref().unwrap().left_out(), ["Lost Ganger"], "the member left out is named");
     assert!(h.app.gm.as_ref().unwrap().doc_mode());
-    let imported = std::fs::read_to_string(chummer_core::paths::state_root().unwrap().join("imported-campaigns.json")).unwrap();
+    let imported = std::fs::read_to_string(chummer_core::paths::state_root().unwrap().join("campaigns.json")).unwrap();
     assert!(imported.contains(&c.id.to_string()), "{imported}");
 
     // Another device of the GM's renames the campaign; this one changes
@@ -5018,7 +5021,7 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     }
     let gm = h.app.gm.as_mut().unwrap();
     gm.campaign.gm_notes = "The Johnson lies. Twice.".into();
-    gm.dirty = true;
+    gm.changed = true;
     frames_until(&mut h, "the change made again", |h| doc(h).is_some_and(|(v2, d, ..)| {
         let mut c = Campaign::default();
         v2 > v + 1 && crate::gm_screen::campaign_doc::apply(&mut c, &d).is_ok() && c.gm_notes.ends_with("Twice.") && c.name == "Renamed elsewhere"
@@ -5036,26 +5039,112 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
-/// A campaign on the server in this app put online on another server:
-/// the members' documents follow to it, and the campaign document is
-/// imported there (its notes), editing goes on there.
+/// Put online moves a campaign from the server in this app to another
+/// one: refused there (it has it already), nothing changes here; taken,
+/// everything is there (its document, its characters with their
+/// history), the copy here goes, and editing goes on there.
 #[test]
-fn a_local_campaign_put_online_takes_its_document_along() {
+fn a_local_campaign_put_online_moves_everything() {
     use chummer_core::command::Command;
     let mut h = Harness::new(ThemeKind::Dark);
-    let (_file, server) = online_campaign(&mut h);
+    let (url, server) = test_server(&mut h);
+    let file = campaign_file();
+    h.app.open_campaign(&file);
+    frames_until(&mut h, "on the server in the app", |h| h.app.gm.as_ref().unwrap().doc_mode());
     let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
-    let remote_doc = |s: &chummer_sync::server::Server| s.campaign(&id).map(|hub| hub.authority().campaign_doc().0).unwrap_or(0);
-    frames_until(&mut h, "the document on the new server", |_| remote_doc(&server) >= 1);
-    assert!(h.app.gm.as_ref().unwrap().doc_mode());
-    // A member edited now reaches the new server.
+    let here = |h: &Harness| h.app.online.running_host().unwrap().server().campaign(&id).is_some();
+    frames_until(&mut h, "its characters here", |h| h.app.online.running_host().unwrap().server().campaign(&id).is_some_and(|c| c.authority().characters().count() == 3));
+    // A member's change here first (it has a history to move).
     let m = h.app.gm.as_ref().unwrap().campaign.members[0].id;
-    let App { gm, views, .. } = &mut h.app;
-    let d = gm.as_mut().unwrap().member_doc_mut(views, m).unwrap();
-    assert!(d.is_online());
-    d.apply(Command::SetField { key: "alias".into(), value: "Moved".into() }).unwrap();
     let cid = crate::gm_screen::online::character_id(m);
+    member_online(&mut h, m).apply(Command::SetField { key: "alias".into(), value: "Before".into() }).unwrap();
+    frames_until(&mut h, "the change here", |h| h.app.online.running_host().unwrap().server().campaign(&id).and_then(|c| c.authority().character(&cid).map(|c| c.field("alias"))).as_deref() == Some("Before"));
+    // Refused there: nothing changes here.
+    server.create_campaign(id, "In the way").unwrap();
+    {
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().put_online(online, engine, views, url.clone()).unwrap();
+    }
+    frames_until(&mut h, "the refusal", |h| h.app.status.as_ref().is_some_and(|(s, e)| *e && s.contains("has this campaign already")));
+    assert!(here(&h) && h.app.gm.as_ref().unwrap().hosted.is_some(), "still here");
+    server.delete_campaign(&id).unwrap();
+    // Taken.
+    {
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
+    }
+    frames_until(&mut h, "moved", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
+    assert!(!here(&h), "the copy here went");
+    {
+        let hub = server.campaign(&id).expect("there");
+        let a = hub.authority();
+        assert_eq!(a.characters().count(), 3);
+        assert!(a.campaign_doc().0 >= 1, "the document");
+        assert_eq!(a.character(&cid).map(|c| c.field("alias")).as_deref(), Some("Before"));
+        drop(a);
+        assert!(!hub.history().entries(&cid).is_empty(), "its history");
+    }
+    let record = crate::gm_screen::campaign_doc::record(&id.to_string()).expect("noted");
+    assert!(record.server.is_some(), "where it runs now");
+    // Editing goes on there.
+    frames_until(&mut h, "backed by the new server", |h| {
+        let key = h.app.gm.as_ref().unwrap().campaign.server.as_ref().unwrap().campaign.clone();
+        h.app.online.joined.iter().any(|c| c.gm && c.key == key && c.session.try_replica().is_some_and(|r| r.character(&cid).is_some()))
+    });
+    member_online(&mut h, m).apply(Command::SetField { key: "alias".into(), value: "Moved".into() }).unwrap();
     frames_until(&mut h, "the edit on the new server", |_| server.campaign(&id).and_then(|hub| hub.authority().character(&cid).map(|c| c.field("alias"))).as_deref() == Some("Moved"));
+    // Opened again: there.
+    assert!(h.app.close_campaign(false));
+    h.app.open_campaign(&file);
+    frames_until(&mut h, "opened there", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_some() && g.doc_mode()));
+}
+
+/// Export the campaign and open the backup on another computer (a new
+/// server in the app): everything comes back, as it was.
+#[test]
+fn a_campaign_backup_round_trip() {
+    use chummer_core::campaign::{scene, Campaign, LoggedRoll};
+    let mut h = Harness::new(ThemeKind::Dark);
+    let path = scratch().join(format!("backup-{}.chummercampaign", std::process::id()));
+    std::fs::copy(campaign_file(), &path).unwrap();
+    let mut c = Campaign::load(&path).unwrap();
+    c.scenes.push(scene::Scene::new("Safehouse", scene::SceneKind::Board));
+    c.rolls.push(LoggedRoll { who: "GM".into(), roll: chummer_core::dice::RollRecord { label: "Perception".into(), dice: vec![5, 6], pool: 2, ..Default::default() }, ..Default::default() });
+    c.gm_notes = "Kept in the backup.".into();
+    c.save(&path).unwrap();
+    h.app.open_campaign(&path);
+    let id: chummer_net::invite::CampaignId = c.id.to_string().parse().unwrap();
+    let hub_of = |h: &Harness| h.app.online.running_host().and_then(|x| x.server().campaign(&id));
+    frames_until(&mut h, "everything on the server", |h| hub_of(h).is_some_and(|hub| hub.authority().campaign_doc().0 >= 1 && hub.authority().characters().count() == 3 && hub.scenes().scenes().count() == 1));
+    let gm = gm_session(&h);
+    gm.post(None, false, chummer_sync::msg::ChatBody::Text("in the backup".into()));
+    frames_until(&mut h, "the line on the server", |h| hub_of(h).is_some_and(|hub| {
+        let a = hub.authority();
+        a.chat_for(&a.gm()).iter().any(|l| l.body == chummer_sync::msg::ChatBody::Text("in the backup".into()))
+    }));
+    // What it is now.
+    let look = |hub: &chummer_sync::hub::CampaignHub| {
+        let a = hub.authority();
+        let chars: Vec<(String, chummer_sync::msg::Hash, usize)> = a.characters().map(|cid| (cid.to_string(), chummer_core::command::state_hash(a.character(cid).unwrap()), hub.history().entries(cid).len())).collect();
+        let chat: Vec<String> = a.chat_for(&a.gm()).iter().map(|l| format!("{:?}", l.body)).collect();
+        let rules: Vec<String> = a.rulesets().map(|r| r.key.clone()).collect();
+        let scenes: Vec<String> = hub.scenes().scenes().map(|s| s.id.to_string()).collect();
+        (a.campaign_doc().1.to_vec(), chars, chat, rules, scenes)
+    };
+    let before = look(&hub_of(&h).unwrap());
+    let files = h.app.online.running_host().unwrap().server().export_campaign(&id).unwrap();
+    let backup = scratch().join(format!("backup-{}.{}", std::process::id(), crate::app_io::BACKUP_EXTENSION));
+    let b = chummer_sync::archive::Backup { campaign: id.to_string(), name: c.name.clone(), made: 0, files };
+    std::fs::write(&backup, b.to_bytes()).unwrap();
+    assert!(h.app.close_campaign(false));
+    // Another computer: a new server in the app.
+    let mut h2 = Harness::new(ThemeKind::Dark);
+    h2.app.open_campaign(&backup);
+    frames_until(&mut h2, "the campaign back", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode() && g.campaign.gm_notes == "Kept in the backup."));
+    let after = look(&h2.app.online.running_host().unwrap().server().campaign(&id).unwrap());
+    assert_eq!(after, before, "everything as it was");
+    let g = h2.app.gm.as_ref().unwrap();
+    assert_eq!((g.campaign.members.len(), g.rolls().len()), (3, 1));
 }
 
 /// A local character moved into the GM's campaign (its ⋯ menu, then the
@@ -5146,7 +5235,7 @@ fn the_server_in_the_app_after_a_restart() {
     let n = h.app.gm.as_ref().unwrap().campaign.members.len();
     let gm = h.app.gm.as_mut().unwrap();
     gm.campaign.gm_notes = "Before the restart.".into();
-    gm.dirty = true;
+    gm.changed = true;
     h.frames(30);
     assert!(h.app.close_campaign(false));
     // The app starts again: the same folder, a new port.
@@ -5188,8 +5277,9 @@ fn a_campaign_whose_server_is_gone_waits_here() {
         gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
     }
     frames_until(&mut h, "online with its document", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
-    // Put online writes the file once (it names the server); then never.
-    frames_until(&mut h, "the file naming the server", |_| chummer_core::campaign::Campaign::load(&file).is_ok_and(|c| c.server.is_some()));
+    // Where it runs is noted here (the file is never written).
+    assert!(crate::gm_screen::campaign_doc::record(&h.app.gm.as_ref().unwrap().campaign.id.to_string()).is_some_and(|r| r.server.is_some()));
+    assert!(chummer_core::campaign::Campaign::load(&file).unwrap().server.is_none());
     h.frames(20);
     assert!(h.app.close_campaign(false));
     let before = std::fs::read(&file).unwrap();
@@ -5203,7 +5293,7 @@ fn a_campaign_whose_server_is_gone_waits_here() {
     assert!(h.app.gm.as_ref().unwrap().doc_mode(), "kept on its server: {:?}", h.app.status);
     let gm = h.app.gm.as_mut().unwrap();
     gm.campaign.gm_notes = "Written while the server was gone.".into();
-    gm.dirty = true;
+    gm.changed = true;
     h.frames(5);
     assert!(h.app.close_campaign(false), "nothing to ask: it waits here");
     assert_eq!(std::fs::read(&file).unwrap(), before, "the file is not written");

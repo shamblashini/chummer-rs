@@ -2,14 +2,15 @@
 //! server, per-player invites and members ("Players & invites"), the
 //! campaign's activity feed with Revert, and the table's rolls.
 //!
-//! A campaign goes online once ("Put online…"): it is made on one of the
-//! GM's servers (or the server in this app) and every member's character
-//! is uploaded. From then on the campaign file names the server
-//! ([`chummer_core::campaign::ServerLink`]), and opening it connects the
-//! GM's session: every member's document is backed by it, every change
-//! goes to the server, which keeps the full history. The campaign file
-//! stays the GM's (roster, encounters, notes, a local copy of the
-//! characters).
+//! Every campaign runs on a server: a local one on the server in this
+//! app, which "Put online…" moves to one of the GM's servers (everything
+//! it keeps, in parts; the copy here goes once the server has it all).
+//! Where it runs is noted in the state root
+//! ([`super::campaign_doc::Record`]); opening its file connects the GM's
+//! session: every member's document is backed by it, every change goes to
+//! the server, which keeps the full history, and the GM's own data
+//! (roster, encounters, notes) is its document there. The file is only
+//! read once, to import it.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use chummer_core::engine::Engine;
 use chummer_core::lang::Language;
 use chummer_net::invite::{CampaignId, InviteId, InviteLink, MemberSecret, Role, ServerUrl};
 use chummer_net::EndpointId;
-use chummer_sync::msg::{self, AdminReply, AdminRequest, ClientMessage, ServerMessage, SharedPreset};
+use chummer_sync::msg::{self, AdminReply, AdminRequest, SharedPreset};
 use chummer_sync::{CharacterId, Event, PlayerSession};
 use eframe::egui::{self, Color32, RichText};
 
@@ -237,6 +238,12 @@ impl GmScreen {
         self.online.as_ref().is_some_and(|o| o.doc.imported)
     }
 
+    /// A change to the campaign's document its server has not taken, and
+    /// cannot now (it is kept here).
+    pub fn doc_unsent(&self) -> bool {
+        self.online.as_ref().is_some_and(|o| !o.session.is_online() && (self.changed || o.doc.pending()))
+    }
+
     /// Why the campaign's document could not be written (the chip).
     pub fn doc_error(&self) -> Option<&str> {
         self.online.as_ref().and_then(|o| o.doc.error.as_deref())
@@ -256,6 +263,14 @@ impl GmScreen {
         }
     }
 
+    /// Before an export: what is on its way to the server goes now.
+    pub(crate) fn flush_for_export(&self, rt: &tokio::runtime::Handle) {
+        if let Some(o) = &self.online {
+            let s = o.session.clone();
+            let _ = rt.block_on(async move { tokio::time::timeout(std::time::Duration::from_secs(10), s.sync()).await });
+        }
+    }
+
     /// Where the campaign's document is kept here (per server).
     fn kept_key(&self) -> String {
         super::campaign_doc::kept_key(&self.campaign.id.to_string(), self.campaign.server.as_ref().map(|s| s.url.as_str()))
@@ -272,8 +287,8 @@ impl GmScreen {
     /// server, the server's (another device of the GM's) come here; the
     /// file is imported when the server has none.
     fn doc_tick(&mut self, views: &mut [CharacterView], status: &mut crate::pdf_ui::Status) -> bool {
-        if self.dirty && self.doc_mode() {
-            self.dirty = false;
+        if self.changed && self.doc_mode() {
+            self.changed = false;
             self.online.as_mut().expect("online").doc.touch();
         }
         let snapshot = std::cell::OnceCell::new();
@@ -376,9 +391,7 @@ impl GmScreen {
             }
             self.boards.uploaded = true;
         }
-        if let Some(p) = &self.path {
-            super::campaign_doc::note_imported(p, &self.campaign.id.to_string());
-        }
+        super::campaign_doc::note_runs(&self.campaign.id.to_string(), self.path.as_deref(), self.campaign.server.clone());
         if !failed.is_empty() {
             *status = Some((format!("Not on the campaign's server (their files could not be loaded): {}", failed.join(", ")), true));
         }
@@ -421,75 +434,60 @@ impl GmScreen {
         Ok(())
     }
 
-    /// Puts the campaign on the server at `url` (on another thread: it
-    /// uploads every character). [`GmScreen::take_put_online`] takes the
-    /// answer. A campaign without a file gets one in the Campaigns folder,
-    /// which keeps where it runs.
-    pub(crate) fn put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &[CharacterView], url: ServerUrl) -> Result<(), String> {
-        if self.campaign.server.is_some() {
+    /// Puts the campaign on the server at `url`: a move from the server
+    /// in this app, everything it keeps (characters with their history,
+    /// boards and pictures, chat, rolls, rulesets, knowledge base, the
+    /// GM's document), sent in parts (`ServerRequest::ImportCampaign`) on
+    /// another thread. [`GmScreen::take_put_online`] takes the answer; the
+    /// copy here goes only once the server has it all.
+    pub(crate) fn put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, _views: &[CharacterView], url: ServerUrl) -> Result<(), String> {
+        if self.hosted.is_none() {
             return Err("The campaign is online already.".into());
         }
-        if self.path.is_none() {
-            self.path = Some(super::campaign_file_for(&self.campaign.name)?);
-            self.save_now = true;
-        }
-        let public = url.clone();
-        let connect = net.connect_job(url.clone())?;
-        let rt = net.handle();
         let id: CampaignId = self.campaign.id.to_string().parse().map_err(|e| format!("{e}"))?;
-        let name = self.campaign.name.clone();
-        let gm_name = net.display_name();
-        let roll_settings = self.campaign.roll_settings;
-        let chars: Vec<(MemberId, Character)> = self.campaign.members.iter().filter_map(|m| super::doc_ref(&self.live, views, m.id).map(|d| (m.id, d.ch().clone()))).collect();
-        let presets = presets_for(engine, chars.iter().map(|(_, c)| c));
-        // The campaign's rules go along (their preset first).
-        let rules = (!self.campaign.default_settings.is_empty()).then(|| msg::CampaignRules { preset: self.campaign.default_settings.clone(), required: self.campaign.settings_required });
-        let rules_doc = rules.as_ref().and_then(|r| preset_doc(engine, &r.preset));
+        // What is still on its way here goes first.
+        let rt = net.handle();
+        if self.changed {
+            self.changed = false;
+            if let Some(o) = self.online.as_mut() {
+                o.doc.touch();
+            }
+        }
+        let mine = self.doc_now();
+        if let Some(o) = self.online.as_mut() {
+            let s = o.session.clone();
+            rt.block_on(async move { tokio::time::timeout(std::time::Duration::from_secs(10), s.sync()).await }).map_err(|_| "the campaign's server here did not answer".to_owned())?;
+            if o.doc.pending() {
+                super::campaign_doc::flush(&mut o.doc, &o.session, &rt, mine)?;
+            }
+        }
+        let host = net.host(engine)?.server().clone();
+        let connect = net.connect_job(url.clone())?;
         crate::bg::run(put_online_job(&self.campaign.id), "Putting the campaign online…", move || -> PutOnline {
+            let files = host.export_campaign(&id)?;
             rt.block_on(async move {
                 let c = connect.await?;
                 if !c.is_admin() {
                     return Err(format!("This device is not an admin of {}: add the server in Online Settings with its setup key.", url.host()));
                 }
-                // Made on an earlier try that broke off: go on with it.
-                match c.server_request(chummer_net::wire::ServerRequest::CreateCampaign { id, name: name.clone() }).await {
-                    Ok(_) => {}
-                    Err(chummer_net::NetError::Remote(e)) if e == chummer_sync::server::ALREADY_ON_SERVER => {}
-                    Err(e) => return Err(e.to_string()),
-                }
-                // Join as GM, then upload the characters and the presets.
-                let ask = |m: ClientMessage| {
-                    let c = &c;
-                    async move {
-                        let bytes = c.campaign(id, msg::encode(&m)).await.map_err(|e| e.to_string())?;
-                        match msg::decode::<ServerMessage>(&bytes).map_err(|e| e.to_string())? {
-                            ServerMessage::Error(e) => Err(e),
-                            ServerMessage::Denied(d) => Err(d.to_string()),
-                            other => Ok(other),
-                        }
-                    }
-                };
-                ask(ClientMessage::Join { name: if gm_name.is_empty() { AUTHOR.into() } else { gm_name }, have: Vec::new(), invite: None, builtins: Vec::new() }).await?;
-                if !presets.is_empty() {
-                    ask(ClientMessage::Admin(AdminRequest::SetPresets(presets))).await?;
-                }
-                ask(ClientMessage::Admin(AdminRequest::SetRollSettings(roll_settings))).await?;
-                if let Some(d) = rules_doc {
-                    ask(ClientMessage::Admin(AdminRequest::SetPresets(vec![d]))).await?;
-                }
-                for (m, ch) in chars {
-                    let snapshot = tokio::task::spawn_blocking(move || chummer_core::command::snapshot(&ch)).await.map_err(|e| e.to_string())?;
-                    match ask(ClientMessage::Admin(AdminRequest::AddCharacter { id: character_id(m), owner: None, snapshot })).await {
-                        Err(e) if e.starts_with(chummer_sync::hub::ALREADY) => {}
-                        other => {
-                            other?;
-                        }
+                let parts = chummer_sync::archive::parts(files);
+                let n = parts.len();
+                for (i, files) in parts.into_iter().enumerate() {
+                    let req = chummer_net::wire::ServerRequest::ImportCampaign { id, part: i as u32, files, done: i + 1 == n };
+                    match c.server_request(req).await {
+                        Ok(_) => {}
+                        Err(chummer_net::NetError::Remote(e)) if e == chummer_sync::server::ALREADY_ON_SERVER => return Err(format!("{} has this campaign already.", url.host())),
+                        Err(chummer_net::NetError::Remote(e)) => return Err(e),
+                        // An older server reads no such request: it hangs up.
+                        Err(e) => return Err(format!("{} did not take the campaign ({e}); it may be an older version: update it, then try again.", url.host())),
                     }
                 }
-                if rules.is_some() {
-                    ask(ClientMessage::Admin(AdminRequest::SetRules(rules))).await?;
+                // Checked there before the copy here goes.
+                match c.server_request(chummer_net::wire::ServerRequest::Campaigns).await.map_err(|e| e.to_string())? {
+                    chummer_net::wire::ServerReply::Campaigns(list) if list.iter().any(|x| x.id == id) => {}
+                    _ => return Err(format!("{} does not list the campaign after taking it.", url.host())),
                 }
-                Ok(ServerLink { url: url.to_string(), public_url: if public == url { String::new() } else { public.to_string() }, campaign: id.to_string() })
+                Ok(ServerLink { url: url.to_string(), public_url: String::new(), campaign: id.to_string() })
             })
         });
         Ok(())
@@ -500,9 +498,15 @@ impl GmScreen {
     pub(crate) fn take_put_online(&mut self, net: &mut Online, engine: &Arc<Engine>, views: &mut [CharacterView]) -> Option<Result<(), String>> {
         let r = crate::bg::take::<PutOnline>(&put_online_job(&self.campaign.id))?;
         Some(r.and_then(|link| {
-            // From the server in this app to the one picked.
+            // From the server in this app to the one picked: its copy here
+            // goes (kept in its deleted/ folder).
             if self.hosted.take().is_some() {
                 self.close_online(net);
+                if let Ok(id) = self.campaign.id.to_string().parse::<CampaignId>() {
+                    if let Err(e) = net.host(engine).and_then(|h| h.server().delete_campaign(&id)) {
+                        eprintln!("chummer-rs: the campaign's copy here stays: {e}");
+                    }
+                }
                 // The members' documents leave its session (as they are
                 // now): the new server's back them once it has them.
                 for l in self.live.values_mut() {
@@ -515,9 +519,8 @@ impl GmScreen {
                     *v.doc_mut() = Doc::with_author(ch, engine.clone(), AUTHOR);
                 }
             }
+            super::campaign_doc::note_runs(&self.campaign.id.to_string(), self.path.as_deref(), Some(link.clone()));
             self.campaign.server = Some(link);
-            self.dirty = true;
-            self.save_now = true;
             self.go_online(net, engine, views)
         }))
     }
@@ -609,7 +612,7 @@ impl GmScreen {
         // from another GM device): into the campaign file, unless a change
         // made here is still on its way (that one wins).
         {
-            let GmScreen { online, campaign, dirty, notice, .. } = &mut *self;
+            let GmScreen { online, campaign, changed: dirty, notice, .. } = &mut *self;
             let o = online.as_mut().expect("online");
             if let Some(r) = o.session.try_replica() {
                 if let Some(ms) = r.membership() {
@@ -663,7 +666,7 @@ impl GmScreen {
         // (Not before a local campaign's file is imported: its rules go up
         // with it.)
         if self.hosted.is_none() || self.doc_mode() {
-            let GmScreen { online, campaign, dirty, .. } = &mut *self;
+            let GmScreen { online, campaign, changed: dirty, .. } = &mut *self;
             let o = online.as_mut().expect("online");
             let has = o.session.try_replica().and_then(|r| r.membership().map(|m| m.rules.clone()));
             if let Some(has) = has {
@@ -753,7 +756,7 @@ impl GmScreen {
         }
         self.campaign.default_settings = preset.clone();
         self.campaign.settings_required = required;
-        self.dirty = true;
+        self.changed = true;
         let scope = self.rules_scope();
         let Some(o) = self.online.as_mut() else { return };
         let rules = (!preset.is_empty()).then(|| msg::CampaignRules { preset: preset.clone(), required });
@@ -781,8 +784,8 @@ impl GmScreen {
     /// not sent yet first goes, or is kept here for the next time).
     pub fn close_online(&mut self, net: &mut Online) {
         if self.online.as_ref().is_some_and(|o| o.doc.imported) {
-            if self.dirty {
-                self.dirty = false;
+            if self.changed {
+                self.changed = false;
                 self.online.as_mut().expect("online").doc.touch();
             }
             let mine = self.doc_now();
@@ -796,6 +799,12 @@ impl GmScreen {
                 let key = self.kept_key();
                 super::campaign_doc::keep(&key, &super::campaign_doc::Kept { version, base, mine });
             }
+        } else if self.online.is_some() && self.changed {
+            // Changed before its server answered at all (not reachable):
+            // kept here, to go up when it is.
+            let mine = self.doc_now();
+            let key = self.kept_key();
+            super::campaign_doc::keep(&key, &super::campaign_doc::Kept { version: 0, base: Vec::new(), mine });
         }
         if let Some(o) = self.online.take() {
             net.close_gm_session(&o.link.campaign);
@@ -1231,7 +1240,7 @@ impl GmScreen {
             if let (true, Some(m), Some(score)) = (r.player.is_some() && r.rec.at >= since, r.member, r.rec.score()) {
                 if let Some(e) = self.campaign.encounters.get_mut(self.encounter) {
                     if e.take_player_roll(m, score, r.rec.dice.clone()) {
-                        self.dirty = true;
+                        self.changed = true;
                     }
                 }
             }

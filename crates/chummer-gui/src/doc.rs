@@ -362,14 +362,6 @@ impl Doc {
         }
     }
 
-    /// Saved inside a campaign file: no longer modified.
-    pub fn mark_saved(&mut self) {
-        match &mut self.kind {
-            Kind::Local(s) => s.mark_saved(),
-            Kind::Online(o) => o.ch.dirty = false,
-        }
-    }
-
     /// A save to `path` (an online character: a copy of it) as a job for
     /// another thread: a copy of the character is taken now and written
     /// by the returned closure.

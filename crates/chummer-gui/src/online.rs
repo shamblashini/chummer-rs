@@ -106,7 +106,7 @@ impl Online {
     }
 
     /// The server in this app's folder (tests: one of their own; `None`:
-    /// no server in this app, local campaigns stay offline).
+    /// none, a local campaign does not open).
     #[cfg(test)]
     pub(crate) fn set_host_dir(&mut self, dir: Option<PathBuf>) {
         self.host = None;
@@ -124,11 +124,6 @@ impl Online {
     #[cfg(test)]
     pub(crate) fn host_dir(&self) -> Option<PathBuf> {
         self.host_dir.clone()
-    }
-
-    /// Whether local campaigns run on the server in this app.
-    pub fn hosts(&self) -> bool {
-        self.host_dir.is_some()
     }
 
     /// The server in this app (started on first use), for the GM's local

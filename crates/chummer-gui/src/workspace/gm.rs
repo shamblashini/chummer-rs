@@ -175,7 +175,7 @@ impl GmScreen {
                     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.label(lang.tr("Campaign"));
                         if widgets::text_field(ui, &mut self.campaign.name, &lang.tr("Campaign name"), 220.0).changed() {
-                            self.dirty = true;
+                            self.changed = true;
                         }
                         if let Some(p) = &self.path {
                             ui.label(RichText::new(p.display().to_string()).size(11.0).color(ws.muted));
@@ -569,7 +569,7 @@ impl GmScreen {
             Some((id, RosterDo::Archive(on))) => {
                 if let Some(m) = self.campaign.member_mut(id) {
                     m.archived = on;
-                    self.dirty = true;
+                    self.changed = true;
                 }
                 if on && self.selected == Some(id) {
                     self.selected = None;
@@ -618,7 +618,7 @@ impl GmScreen {
                 Some(false) => {
                     if let Some(m) = self.campaign.member_mut(id) {
                         m.archived = true;
-                        self.dirty = true;
+                        self.changed = true;
                     }
                     self.delete_asked = None;
                 }
@@ -676,7 +676,7 @@ impl GmScreen {
                 ui.add_space(14.0);
                 ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
                 let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 20, &lang.tr("Notes for this campaign"));
-                self.dirty |= r.changed();
+                self.changed |= r.changed();
             }
         }
     }
@@ -1032,7 +1032,7 @@ impl GmScreen {
             Panel::Award => self.ws_award(ui, env),
             Panel::Notes => {
                 let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 10, &env.lang.tr("Notes for this campaign"));
-                self.dirty |= r.changed();
+                self.changed |= r.changed();
             }
             Panel::Chat => {
                 let h = ui.available_height();
@@ -1080,7 +1080,7 @@ impl GmScreen {
                     let e = &mut self.campaign.encounters[self.encounter];
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(widgets::overline(&lang.tr("Name"), &ws));
-                    self.dirty |= widgets::text_field(ui, &mut e.name, &lang.tr("Encounter name"), 200.0).changed();
+                    self.changed |= widgets::text_field(ui, &mut e.name, &lang.tr("Encounter name"), 200.0).changed();
                     ui.add_space(2.0);
                     new = widgets::wide_button(ui, Some(icons::PLUS), &lang.tr("New encounter"), Look::Ghost, 26.0).clicked();
                     let round = self.campaign.encounters[self.encounter].round > 0;
@@ -1109,16 +1109,16 @@ impl GmScreen {
                 let n = self.campaign.encounters.len() + 1;
                 self.campaign.encounters.push(chummer_core::campaign::Encounter::new(format!("Encounter {n}")));
                 self.encounter = n - 1;
-                self.dirty = true;
+                self.changed = true;
             }
             if delete {
                 self.campaign.encounters.remove(self.encounter);
                 self.encounter = 0;
-                self.dirty = true;
+                self.changed = true;
             }
             if reset {
                 self.campaign.encounters[self.encounter].reset();
-                self.dirty = true;
+                self.changed = true;
             }
         });
     }
@@ -1166,15 +1166,15 @@ impl GmScreen {
                 }
                 RowDo::Acted(on) => {
                     e.combatants[i].acted = on;
-                    self.dirty = true;
+                    self.changed = true;
                 }
                 RowDo::Delayed(on) => {
                     e.combatants[i].delayed = on;
-                    self.dirty = true;
+                    self.changed = true;
                 }
                 RowDo::Score(s) => {
                     e.combatants[i].score = s;
-                    self.dirty = true;
+                    self.changed = true;
                 }
                 RowDo::Adjust(a) => self.adjust(i, a),
                 RowDo::Unadjust(k) => self.unadjust(i, k),
@@ -1201,11 +1201,11 @@ impl GmScreen {
         });
         if next {
             self.campaign.encounters[self.encounter].advance();
-            self.dirty = true;
+            self.changed = true;
         }
         if pass {
             self.campaign.encounters[self.encounter].next_pass();
-            self.dirty = true;
+            self.changed = true;
         }
         // Adding combatants.
         let mut add = None;
@@ -1389,7 +1389,7 @@ impl GmScreen {
         ui.label(widgets::title(&lang.tr("Notes"), &ws));
         let c = &mut self.campaign.encounters[self.encounter].combatants[i];
         dirty |= super::dialog::notes_area(ui, ("ws_gm_cnotes", &c.id), &mut c.notes, 3, &lang.tr("Wounds, plans, what they know")).changed();
-        self.dirty |= dirty;
+        self.changed |= dirty;
     }
 
     fn ws_member(&mut self, ui: &mut egui::Ui, id: MemberId, env: &mut Env, header: bool) -> Option<Action> {

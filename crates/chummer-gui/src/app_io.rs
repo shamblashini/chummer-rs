@@ -65,9 +65,6 @@ pub struct Io {
     pub start_tab: Option<Tab>,
     /// Quitting once the saves for it are done.
     quitting: bool,
-    /// After the campaign's Save As dialog and save: close the campaign
-    /// (`CloseTab`) or go on quitting (`Quit`).
-    pub campaign_then: Then,
     /// Scan the roster again when the running scan is done.
     rescan: bool,
     /// The files from the command line are loading.
@@ -79,7 +76,6 @@ pub struct Io {
 }
 
 const ROSTER_SCAN: &str = "roster-scan";
-pub(crate) const CAMPAIGN_SAVE: &str = "save:campaign";
 
 
 impl Io {
@@ -107,6 +103,9 @@ fn load_id(path: &Path) -> String {
 
 /// The Open Campaign dialog's job.
 pub const OPEN_CAMPAIGN: &str = "dialog:open-campaign";
+/// A campaign's backup ("Export the campaign…").
+pub const BACKUP_EXTENSION: &str = "chummerbackup";
+const EXPORT_CAMPAIGN: &str = "status:export-campaign";
 
 /// Jobs whose result is a status line, `Option<(message, is an error)>`
 /// (`None`: nothing to say, e.g. a cancelled dialog).
@@ -156,13 +155,12 @@ impl App {
     /// Save character `idx`, then do `then` once it is written. Returns
     /// whether a save (or its Save As dialog) started.
     pub(crate) fn save_then(&mut self, idx: usize, save_as: bool, then: Then) -> bool {
-        if self.views.get(idx).is_some_and(|v| v.campaign_member.is_some()) {
-            // A campaign member is saved with its campaign.
-            let ok = self.save_campaign(false);
-            if ok && then == Then::CloseTab {
+        if self.views.get(idx).is_some_and(|v| v.campaign_member.is_some() || v.doc().is_online()) {
+            // A campaign's character is the server's.
+            if then == Then::CloseTab {
                 self.close_tab(idx, true);
             }
-            return ok;
+            return true;
         }
         let Some(v) = self.views.get(idx) else { return false };
         let view = v.ws_id();
@@ -572,19 +570,6 @@ impl App {
     /// The unsaved-changes dialog's Save on quitting: saves every
     /// modified character (and the campaign), then closes the window.
     pub(crate) fn save_all_and_quit(&mut self) {
-        if bg::busy(CAMPAIGN_SAVE) || bg::busy(crate::gm_screen::SAVE_DIALOG) {
-            // Goes on once the campaign is saved.
-            self.io.campaign_then = Then::Quit;
-            return;
-        }
-        if self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views)) {
-            // The campaign first; the characters once it is written.
-            self.io.campaign_then = Then::Quit;
-            if !self.save_campaign(false) {
-                self.io.campaign_then = Then::Nothing;
-            }
-            return;
-        }
         let dirty: Vec<usize> = (0..self.views.len()).filter(|&i| self.views[i].ch().dirty && self.views[i].campaign_member.is_none()).collect();
         let mut started = 0;
         for i in dirty {
@@ -601,7 +586,7 @@ impl App {
         }
     }
 
-    fn quit_now(&mut self) {
+    pub(crate) fn quit_now(&mut self) {
         self.allow_close = true;
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -616,16 +601,6 @@ impl App {
         }
         if let Some(Some(p)) = bg::take::<Option<PathBuf>>(OPEN_CAMPAIGN) {
             self.open_campaign(&p);
-        }
-        if let Some(p) = bg::take::<Option<PathBuf>>(crate::gm_screen::SAVE_DIALOG) {
-            if !p.is_some_and(|p| self.save_campaign_to(&p)) {
-                // Cancelled: nothing follows.
-                self.io.campaign_then = Then::Nothing;
-                self.io.quitting = false;
-            }
-        }
-        if let Some(r) = bg::take::<Result<(PathBuf, crate::gm_screen::SavedLinked), String>>(CAMPAIGN_SAVE) {
-            self.campaign_saved(r);
         }
         if let Some(Some(d)) = bg::take::<Option<PathBuf>>("dialog:roster-folder") {
             self.roster_folders.push(d);
@@ -699,16 +674,12 @@ impl App {
         if self.io.quitting && self.io.saving.iter().all(|s| s.then != Then::Quit) && self.io.asking.iter().all(|(_, t)| *t != Then::Quit) {
             self.io.quitting = false;
             // Edited while saving: ask again rather than lose the edit.
-            let dirty = self.views.iter().any(|v| v.ch().dirty && v.campaign_member.is_none()) || self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views));
+            let dirty = self.views.iter().any(|v| v.ch().dirty && v.campaign_member.is_none() && !v.doc().is_online());
             if dirty {
                 self.pending = Some(crate::Pending::Quit);
             } else {
                 self.quit_now();
             }
-        }
-        if self.io.campaign_then != Then::Nothing && !bg::busy(CAMPAIGN_SAVE) && !bg::busy(crate::gm_screen::SAVE_DIALOG) {
-            // The save or its dialog went away without an answer.
-            self.io.campaign_then = Then::Nothing;
         }
         bg::keep_painting(&self.ctx);
     }
@@ -813,57 +784,6 @@ impl App {
         }
         let folders = self.roster_folders.clone();
         bg::spawn(&self.ctx, ROSTER_SCAN, self.lang.tr("Scanning the character roster…"), move || chummer_core::roster::scan(&folders));
-    }
-
-    /// Save the campaign to `p`: the files are written on another thread.
-    /// Returns whether the save started.
-    pub(crate) fn save_campaign_to(&mut self, p: &Path) -> bool {
-        if bg::busy(CAMPAIGN_SAVE) {
-            self.status = Some((self.lang.tr("Still saving; try again in a moment."), true));
-            return false;
-        }
-        let Some(gm) = self.gm.as_mut() else { return false };
-        let job = gm.save_job(p, &mut self.views);
-        let path = p.to_owned();
-        let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        bg::spawn(&self.ctx, CAMPAIGN_SAVE, self.lang.tr_fmt("Saving {0}…", &[&name]), move || {
-            let _s = crate::trace::span("save campaign");
-            job().map(|saved| (path, saved))
-        })
-    }
-
-    fn campaign_saved(&mut self, r: Result<(PathBuf, crate::gm_screen::SavedLinked), String>) {
-        let then = std::mem::take(&mut self.io.campaign_then);
-        let Some(gm) = self.gm.as_mut() else { return };
-        let (path, r) = match r {
-            Ok((p, saved)) => (Some(p), Ok(saved)),
-            Err(e) => (None, Err(e)),
-        };
-        if path.as_ref().is_some_and(|p| gm.path.as_ref() != Some(p)) {
-            // Another campaign is open now; that one was written.
-            if let Some(p) = path {
-                self.status = Some((format!("Saved {}", crate::app_io::shown_name(&p)), false));
-            }
-            return;
-        }
-        match (gm.saved(&mut self.views, r), path) {
-            (Ok(()), Some(p)) => {
-                self.status = Some((format!("Saved {}", crate::app_io::shown_name(&p)), false));
-                self.remember(&p);
-                match then {
-                    Then::CloseTab => {
-                        self.close_campaign(true);
-                    }
-                    Then::Quit => self.save_all_and_quit(),
-                    Then::Nothing => {}
-                }
-            }
-            (Err(e), _) => {
-                self.status = Some((e, true));
-                self.io.quitting = false;
-            }
-            (Ok(()), None) => {}
-        }
     }
 
     /// Wait for saves still writing (at exit).
@@ -999,5 +919,121 @@ impl App {
             }
             Err(e) => self.status = Some((self.lang.tr_fmt("Could not make a local copy: {0}", &[&e]), true)),
         }
+    }
+}
+
+// ----- a campaign's backup -----
+
+impl App {
+    /// Export the campaign…: everything its server keeps, in one file
+    /// (picked on another thread). Open Campaign brings it back.
+    pub(crate) fn export_campaign(&mut self) {
+        let Some(gm) = self.gm.as_ref() else { return };
+        let Ok(id) = gm.campaign.id.to_string().parse::<chummer_net::invite::CampaignId>() else { return };
+        let name = gm.campaign.name.clone();
+        // What is still on its way goes first.
+        gm.flush_for_export(&self.online.handle());
+        let host = if gm.hosted.is_some() { self.online.host(&self.engine).ok().map(|h| h.server().clone()) } else { None };
+        let remote = match (host.is_none(), gm.campaign.server.as_ref()) {
+            (true, Some(s)) => match s.url.parse().map_err(|e| format!("{e}")).and_then(|u| self.online.connect_job(u)) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    self.status = Some((e, true));
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let rt = self.online.handle();
+        let stem: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+        bg::spawn(&self.ctx, EXPORT_CAMPAIGN, self.lang.tr("Exporting the campaign…"), move || -> Option<(String, bool)> {
+            let files: Result<Vec<(String, Vec<u8>)>, String> = match (host, remote) {
+                (Some(h), _) => h.export_campaign(&id),
+                (None, Some(connect)) => rt.block_on(async move {
+                    let c = connect.await?;
+                    let mut files = Vec::new();
+                    for part in 0.. {
+                        match c.server_request(chummer_net::wire::ServerRequest::ExportCampaign { id, part }).await {
+                            Ok(chummer_net::wire::ServerReply::CampaignFiles { files: f, more }) => {
+                                files.extend(f);
+                                if !more {
+                                    break;
+                                }
+                            }
+                            Ok(_) => return Err("the server answered something else".to_owned()),
+                            Err(chummer_net::NetError::Remote(e)) => return Err(e),
+                            Err(e) => return Err(format!("the server did not give the campaign ({e}); it may be an older version: update it")),
+                        }
+                    }
+                    Ok(files)
+                }),
+                _ => Err("the campaign is on no server".into()),
+            };
+            let files = match files {
+                Ok(f) => f,
+                Err(e) => return Some((format!("Could not export the campaign: {e}"), true)),
+            };
+            let out = rfd::FileDialog::new().add_filter("Campaign backup", &[BACKUP_EXTENSION]).set_file_name(format!("{stem}.{BACKUP_EXTENSION}")).save_file()?;
+            let out = with_extension(out, BACKUP_EXTENSION);
+            let b = chummer_sync::archive::Backup { campaign: id.to_string(), name, made: chummer_core::campaign::now_ms(), files };
+            Some(match chummer_core::container::atomic_write(&out, &b.to_bytes()) {
+                Ok(()) => (format!("Exported to {}", shown_name(&out)), false),
+                Err(e) => (format!("Could not write {}: {e}", shown_name(&out)), true),
+            })
+        });
+    }
+
+    /// The export's answer (each frame).
+    pub(crate) fn export_campaign_done(&mut self) {
+        if let Some(Some(s)) = bg::take::<Option<(String, bool)>>(EXPORT_CAMPAIGN) {
+            self.status = Some(s);
+        }
+    }
+
+    /// A campaign's backup opened: it comes back on the server in this app
+    /// (opened as it was when exported). One the server here has already
+    /// just opens.
+    pub(crate) fn restore_campaign(&mut self, path: &Path) -> Result<PathBuf, String> {
+        let b = chummer_sync::archive::Backup::from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+        let id: chummer_net::invite::CampaignId = b.campaign.parse().map_err(|e| format!("{e}"))?;
+        let host = self.online.host(&self.engine)?;
+        match host.server().import_campaign(&id, &b.files) {
+            Ok(()) => {}
+            Err(e) if e == chummer_sync::server::ALREADY_ON_SERVER => {}
+            Err(e) => return Err(format!("Could not bring the campaign back: {e}")),
+        }
+        // Where it is opened from: the file it came from, else a new one
+        // naming it (its content is the server's).
+        if let Some(f) = crate::gm_screen::campaign_doc::record(&b.campaign).map(|r| PathBuf::from(r.file)).filter(|f| f.is_file()) {
+            return Ok(f);
+        }
+        let file = crate::gm_screen::campaign_file_for(&b.name)?;
+        let mut c = chummer_core::campaign::Campaign::new(&b.name);
+        c.id = b.campaign.parse().map_err(|_| "the backup's campaign id is not valid".to_owned())?;
+        c.save(&file).map_err(|e| e.to_string())?;
+        crate::gm_screen::campaign_doc::note_runs(&b.campaign, Some(&file), None);
+        Ok(file)
+    }
+}
+
+impl App {
+    /// Changes no server has taken yet, where it cannot be reached now
+    /// (kept here: they go the next time it connects).
+    pub(crate) fn unsent(&self) -> usize {
+        let mut n = 0;
+        for c in &self.online.joined {
+            if c.session.is_online() {
+                continue;
+            }
+            if let Some(r) = c.session.try_replica() {
+                n += r.characters().map(|id| r.outbox(id).len()).sum::<usize>();
+            }
+        }
+        if let Some(g) = &self.gm {
+            if g.doc_unsent() {
+                n += 1;
+            }
+        }
+        n
     }
 }

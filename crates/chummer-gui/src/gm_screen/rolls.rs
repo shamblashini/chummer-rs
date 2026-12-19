@@ -284,7 +284,7 @@ impl GmScreen {
         }
         self.campaign.roll_settings = s;
         self.next_open = None;
-        self.dirty = true;
+        self.changed = true;
         self.send_roll_settings();
     }
 

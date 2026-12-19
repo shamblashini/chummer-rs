@@ -71,12 +71,6 @@ impl App {
                 let _s = crate::trace::span("gm screen begin_frame");
                 gm.begin_frame(&engine, &mut self.views, &mut self.online, doc == DocKey::Campaign);
             }
-            // Put online: the file keeps where the campaign now runs.
-            // (After a save still running: a second save now would be
-            // refused, and the server's address must reach the file.)
-            if !crate::bg::busy(crate::app_io::CAMPAIGN_SAVE) && self.gm.as_ref().is_some_and(|g| g.save_now) {
-                self.save_campaign(false);
-            }
         }
         crate::trace::time("top bar", || self.ws_top_bar(ctx, doc));
         crate::trace::time("toasts", || self.ws_toasts(ctx));
@@ -474,14 +468,11 @@ impl App {
                 out = Some(SpaceDo::Run(c));
             }
         }
-        // The GM campaign's file: save, save as, close.
+        // The GM campaign: a backup of it, close.
         if self.gm.is_some() {
             let row = |ui: &mut egui::Ui, glyph: &str, text: String, short: &str| ui.add(egui::Button::new(format!("{glyph}  {text}")).shortcut_text(short).frame(false).min_size(egui::vec2(ui.available_width(), 24.0)));
-            if row(ui, icons::FLOPPY_DISK, self.lang.tr("Save the campaign"), "").clicked() {
-                out = Some(SpaceDo::SaveCampaign(false));
-            }
-            if row(ui, icons::FLOPPY_DISK, self.lang.tr("Save the campaign as…"), "").clicked() {
-                out = Some(SpaceDo::SaveCampaign(true));
+            if row(ui, icons::EXPORT, self.lang.tr("Export the campaign…"), "").on_hover_text(self.lang.tr("A backup of everything: characters with their history, boards, chat, rolls, rules; Open Campaign brings it back")).clicked() {
+                out = Some(SpaceDo::ExportCampaign);
             }
             if row(ui, icons::X, self.lang.tr("Close the GM campaign"), "").clicked() {
                 out = Some(SpaceDo::CloseCampaign);
@@ -911,9 +902,7 @@ impl App {
             Some(SpaceDo::CloseCampaign) => {
                 self.close_campaign(false);
             }
-            Some(SpaceDo::SaveCampaign(as_new)) => {
-                self.save_campaign(as_new);
-            }
+            Some(SpaceDo::ExportCampaign) => self.export_campaign(),
             Some(SpaceDo::Bring(i)) => self.ws.bring = Some(super::home::BringForm { campaign: i, search: String::new() }),
             Some(SpaceDo::Leave(i)) => {
                 self.ws.leave_sure = None;
@@ -2197,7 +2186,7 @@ impl App {
                 self.status = Some(if self.autosave_flush(None) { (self.lang.tr("Everything is saved"), false) } else { (self.lang.tr("Could not save everything: see the character's header"), true) });
             }
             Cmd::Save if self.home == Some(Home::Campaign) => {
-                self.save_campaign(false);
+                self.save_campaign();
             }
             Cmd::SaveAs if has => self.save_copy(self.active),
             Cmd::MoveToCampaign if has => self.ws.move_form = Some(self.views[self.active].ws_id()),
@@ -2289,7 +2278,7 @@ enum SpaceDo {
     Run(Cmd),
     CloseCampaign,
     /// Save the GM campaign (true: under another name).
-    SaveCampaign(bool),
+    ExportCampaign,
 }
 
 /// The space switcher's button: the space's icon and name, and a caret.

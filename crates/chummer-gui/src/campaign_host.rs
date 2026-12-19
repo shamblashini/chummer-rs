@@ -64,7 +64,6 @@ impl CampaignHost {
         &self.url
     }
 
-    #[cfg(test)]
     pub fn server(&self) -> &Server {
         &self.server
     }

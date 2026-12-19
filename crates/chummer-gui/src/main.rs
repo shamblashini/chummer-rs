@@ -103,8 +103,9 @@ enum Mdi {
 
 pub(crate) enum Pending {
     CloseTab(usize),
-    CloseCampaign,
     Quit,
+    /// Quitting with changes the servers have not taken yet (how many).
+    Unsent(usize),
 }
 
 struct App {
@@ -381,28 +382,17 @@ impl App {
             return;
         }
         let name = if name.trim().is_empty() { self.lang.tr("New Campaign") } else { name.trim().to_owned() };
-        let mut gm = gm_screen::GmScreen::new_campaign(&name);
-        match gm_screen::campaign_file_for(&name) {
-            Ok(p) => gm.path = Some(p),
-            Err(e) => self.status = Some((e, true)),
-        }
-        // A local one runs on the server in this app: its (new) file is
-        // written now and opened as any campaign file.
-        if server.is_none() && self.online.hosts() {
-            if let Some(p) = gm.path.clone() {
-                match gm.campaign.save(&p) {
-                    Ok(()) => {
-                        self.open_campaign(&p);
-                        return;
-                    }
-                    Err(e) => self.status = Some((e.to_string(), true)),
-                }
+        // It runs on the server in this app (a file in the Campaigns
+        // folder names it: Open Campaign and the recent list open it);
+        // on `server`, it moves there at once.
+        let gm = gm_screen::GmScreen::new_campaign(&name);
+        let file = gm_screen::campaign_file_for(&name).and_then(|p| gm.campaign.save(&p).map(|()| p).map_err(|e| e.to_string()));
+        match file {
+            Ok(p) => self.open_campaign(&p),
+            Err(e) => {
+                self.status = Some((e, true));
+                return;
             }
-        }
-        self.gm = Some(gm);
-        self.home = Some(Home::Campaign);
-        if self.gm.as_ref().is_some_and(|g| g.path.is_some()) {
-            self.save_campaign(false);
         }
         if let Some(url) = server {
             let App { gm, online, engine, views, status, .. } = self;
@@ -470,10 +460,32 @@ impl App {
 
     fn open_campaign_dialog(&mut self) {
         // Picked on its own thread; `poll_io` opens it.
-        bg::dialog(&self.ctx, app_io::OPEN_CAMPAIGN, || rfd::FileDialog::new().add_filter("chummer-rs campaign", &[chummer_core::campaign::EXTENSION]).add_filter("All files", &["*"]).pick_file());
+        bg::dialog(&self.ctx, app_io::OPEN_CAMPAIGN, || rfd::FileDialog::new().add_filter("chummer-rs campaign", &[chummer_core::campaign::EXTENSION, crate::app_io::BACKUP_EXTENSION]).add_filter("All files", &["*"]).pick_file());
     }
 
     fn open_campaign(&mut self, path: &Path) {
+        // A backup comes back on the server in this app first.
+        let restored;
+        let head = {
+            use std::io::Read;
+            let mut b = [0u8; 64];
+            let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut b)).unwrap_or(0);
+            b[..n].to_vec()
+        };
+        let path = if chummer_sync::archive::Backup::is_backup(&head) {
+            match self.restore_campaign(path) {
+                Ok(f) => {
+                    restored = f;
+                    restored.as_path()
+                }
+                Err(e) => {
+                    self.status = Some((e, true));
+                    return;
+                }
+            }
+        } else {
+            path
+        };
         if self.gm.as_ref().and_then(|g| g.path.as_deref()) == Some(path) {
             self.home = Some(Home::Campaign);
             return;
@@ -493,64 +505,19 @@ impl App {
         }
     }
 
-    /// Save the campaign (on another thread, after asking for a file
-    /// when it has none or with `save_as`). Returns whether the save or
-    /// its dialog started; `io.campaign_then` says what follows a save.
-    fn save_campaign(&mut self, save_as: bool) -> bool {
-        let Some(gm) = self.gm.as_mut() else { return false };
-        // Put online: the file names the server (written once, whatever
-        // keeps the campaign now).
-        // (Kept until the write starts: another may still be running.)
-        if gm.save_now {
-            let started = self.save_campaign_file(false);
-            if started {
-                if let Some(g) = self.gm.as_mut() {
-                    g.save_now = false;
-                }
-            }
-            return started;
-        }
-        // Kept on its server: its changes go there as they are made (the
-        // file stays as it was).
-        if !save_as && gm.doc_mode() {
-            gm.doc_send_now();
-            self.status = Some((self.lang.tr("The campaign is kept on its server: changes go there as you make them"), false));
-            match std::mem::take(&mut self.io.campaign_then) {
-                app_io::Then::CloseTab => {
-                    self.close_campaign(true);
-                }
-                app_io::Then::Quit => self.save_all_and_quit(),
-                app_io::Then::Nothing => {}
-            }
+    /// Save on the campaign: it is kept on its server as it changes; what
+    /// is on its way goes now.
+    fn save_campaign(&mut self) {
+        let Some(gm) = self.gm.as_mut() else { return };
+        gm.doc_send_now();
+        self.status = Some((self.lang.tr("The campaign is kept on its server: changes go there as you make them"), false));
+    }
+
+    /// Close the campaign and its members' tabs (what is on its way to
+    /// the server goes first, or is kept here for the next time).
+    fn close_campaign(&mut self, _force: bool) -> bool {
+        if self.gm.is_none() {
             return true;
-        }
-        self.save_campaign_file(save_as)
-    }
-
-    /// The campaign's file written (on another thread, after asking for a
-    /// file when it has none or with `save_as`).
-    fn save_campaign_file(&mut self, save_as: bool) -> bool {
-        let Some(gm) = self.gm.as_mut() else { return false };
-        match gm.save_target(save_as) {
-            Ok(Some(p)) => self.save_campaign_to(&p),
-            Ok(None) => {
-                gm.ask_file(&self.ctx);
-                true
-            }
-            Err(e) => {
-                self.status = Some((e, true));
-                false
-            }
-        }
-    }
-
-    /// Close the campaign and its members' tabs. With unsaved changes
-    /// and no `force`, asks first and returns false.
-    fn close_campaign(&mut self, force: bool) -> bool {
-        let Some(gm) = &self.gm else { return true };
-        if !force && gm.is_dirty(&self.views) {
-            self.pending = Some(Pending::CloseCampaign);
-            return false;
         }
         // Keep the character in front when it stays; else the nearest
         // one before it.
@@ -639,7 +606,7 @@ impl App {
         if save && self.current().is_some() {
             self.save(self.active, false);
         } else if save && self.home == Some(Home::Campaign) {
-            self.save_campaign(false);
+            self.save_campaign();
         }
         if close && self.current().is_some() {
             self.close_tab(self.active, false);
@@ -760,7 +727,7 @@ impl App {
         let (idx, what) = match p {
             Pending::CloseTab(i) => (Some(*i), self.views.get(*i).map(|v| v.ch().display_name()).unwrap_or_default()),
             Pending::Quit => {
-                let chars = self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views)) || self.views.iter().any(|v| v.ch().dirty);
+                let chars = self.views.iter().any(|v| v.ch().dirty && !v.doc().is_online());
                 let what = match (chars, self.settings_editor.dirty) {
                     (true, true) => "your characters and house rules",
                     (false, true) => "your house rules",
@@ -768,9 +735,33 @@ impl App {
                 };
                 (None, what.to_owned())
             }
-            Pending::CloseCampaign => (None, self.gm.as_ref().map(|g| g.campaign.name.clone()).unwrap_or_default()),
+            Pending::Unsent(n) => {
+                let n = *n;
+                let mut choice = None;
+                workspace::dialog::modal(ctx, "unsent", 420.0, |ui| {
+                    workspace::dialog::heading(ui, &self.lang.tr("Not on the server yet"));
+                    ui.add_space(4.0);
+                    ui.label(self.lang.tr_fmt("{0} changes could not reach the campaign's server. They are kept here and go the next time it connects.", &[&n]));
+                    workspace::dialog::buttons(ui, |ui| {
+                        if workspace::dialog::button(ui, &self.lang.tr("Quit"), true).clicked() {
+                            choice = Some(true);
+                        }
+                        if workspace::dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                });
+                match choice {
+                    Some(true) => {
+                        self.pending = None;
+                        self.quit_now();
+                    }
+                    Some(false) => self.pending = None,
+                    None => {}
+                }
+                return;
+            }
         };
-        let campaign = matches!(p, Pending::CloseCampaign);
         let mut choice = None;
         workspace::dialog::modal(ctx, "unsaved", 400.0, |ui| {
             workspace::dialog::heading(ui, &self.lang.tr("Unsaved Changes"));
@@ -789,18 +780,6 @@ impl App {
             });
         });
         match (choice, idx) {
-            (Some(0), None) if campaign => {
-                // Closes once the campaign is written.
-                self.io.campaign_then = app_io::Then::CloseTab;
-                if !self.save_campaign(false) {
-                    self.io.campaign_then = app_io::Then::Nothing;
-                }
-                self.pending = None;
-            }
-            (Some(1), None) if campaign => {
-                self.close_campaign(true);
-                self.pending = None;
-            }
             (Some(0), Some(i)) => {
                 // The tab closes once the save is written.
                 self.save_then(i, false, app_io::Then::CloseTab);
@@ -902,15 +881,20 @@ impl App {
             }
         }
         ruleset_ui::set_required_rules(ctx, required);
-        let gm_dirty = self.gm.as_ref().is_some_and(|g| g.is_dirty(&self.views));
         // Quitting: the local characters' changes are written now; asked
-        // only about what is not written as it changes (the campaign, the
-        // house rules) or a write that failed.
+        // only about the house rules or a write that failed; told about
+        // changes no server has taken yet (they are kept here).
         let quitting = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
         let flushed = !quitting || self.autosave_flush(None);
-        if quitting && (gm_dirty || self.settings_editor.dirty || !flushed || self.views.iter().any(|v| v.ch().dirty && v.campaign_member.is_some())) {
+        if quitting && (self.settings_editor.dirty || !flushed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Quit);
+        } else if quitting && self.pending.is_none() {
+            let n = self.unsent();
+            if n > 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending = Some(Pending::Unsent(n));
+            }
         }
         {
             let _s = trace::span("workspace layout");
@@ -919,7 +903,7 @@ impl App {
         let _s = trace::span("windows");
         self.windows(ctx);
         self.ux_frame(ctx);
-        if self.updater.ui(ctx, &self.lang, gm_dirty || self.settings_editor.dirty || self.views.iter().any(|v| v.ch().dirty)) {
+        if self.updater.ui(ctx, &self.lang, self.settings_editor.dirty || self.views.iter().any(|v| v.ch().dirty && !v.doc().is_online())) {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -971,6 +955,7 @@ impl App {
         self.show_export = open;
         self.export_question(ctx);
         self.move_dialog(ctx);
+        self.export_campaign_done();
         let mut open = self.show_print;
         if open {
             workspace::dialog::window(ctx, "character_sheet", &self.lang.tr("Character Sheet"), &mut open, egui::vec2(560.0, 240.0), true, |ui| self.print_ui(ui));

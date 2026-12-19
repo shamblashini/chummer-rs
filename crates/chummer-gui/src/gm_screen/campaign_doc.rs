@@ -375,15 +375,44 @@ pub fn kept(id: &str) -> Option<Kept> {
     serde_json::from_slice(&std::fs::read(kept_path(id)?).ok()?).ok()
 }
 
-/// Notes that the campaign file at `file` was imported to its server.
-pub fn note_imported(file: &Path, campaign: &str) {
-    let Some(p) = chummer_core::paths::state_root().map(|r| r.join("imported-campaigns.json")) else { return };
-    let mut list: Vec<Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let file = std::path::absolute(file).unwrap_or_else(|_| file.to_owned()).to_string_lossy().into_owned();
-    list.retain(|e| e["file"] != file.as_str());
-    list.push(serde_json::json!({ "file": file, "campaign": campaign, "at": chummer_core::campaign::now_ms() }));
+/// Where a campaign runs, kept in the state root (`campaigns.json`): the
+/// server in this app (`server: None`) or another; and the file it came
+/// from (imported once, never written).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Record {
+    pub campaign: String,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub server: Option<chummer_core::campaign::ServerLink>,
+    #[serde(default)]
+    pub at: i64,
+}
+
+fn records_path() -> Option<PathBuf> {
+    chummer_core::paths::state_root().map(|r| r.join("campaigns.json"))
+}
+
+pub fn records() -> Vec<Record> {
+    records_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Where campaign `id` runs, when known.
+pub fn record(id: &str) -> Option<Record> {
+    records().into_iter().find(|r| r.campaign == id)
+}
+
+/// Notes where campaign `id` runs (and the file it came from).
+pub fn note_runs(id: &str, file: Option<&Path>, server: Option<chummer_core::campaign::ServerLink>) {
+    let Some(p) = records_path() else { return };
+    let mut list = records();
+    let old = list.iter().position(|r| r.campaign == id).map(|i| list.remove(i));
+    let file = file.map(|f| std::path::absolute(f).unwrap_or_else(|_| f.to_owned()).to_string_lossy().into_owned()).or(old.map(|o| o.file)).unwrap_or_default();
+    list.push(Record { campaign: id.to_owned(), file, server, at: chummer_core::campaign::now_ms() });
     let _ = std::fs::create_dir_all(p.parent().expect("a folder"));
-    let _ = chummer_core::container::atomic_write(&p, &serde_json::to_vec_pretty(&list).expect("serialises"));
+    if let Err(e) = chummer_core::container::atomic_write(&p, &serde_json::to_vec_pretty(&list).expect("serialises")) {
+        eprintln!("chummer-rs: could not note where the campaign runs: {e}");
+    }
 }
 
 #[cfg(test)]

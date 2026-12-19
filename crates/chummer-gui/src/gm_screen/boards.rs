@@ -211,7 +211,7 @@ impl GmScreen {
                 }
             }
         }
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Scene `old` becomes `new` (tests: an edit made directly).
@@ -224,7 +224,7 @@ impl GmScreen {
             }
         }
         self.mirror_one(new);
-        self.dirty = true;
+        self.changed = true;
     }
 
     fn mirror_one(&mut self, s: Scene) {
@@ -239,7 +239,7 @@ impl GmScreen {
             o.session.edit_scenes(|c| c.put(s.clone()));
         }
         self.campaign.scenes.push(s);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// A copy of board `id`, the GM's until shared; its id.
@@ -265,7 +265,7 @@ impl GmScreen {
             o.session.edit_scenes(|c| c.delete(id));
         }
         self.campaign.scenes.retain(|s| s.id != id);
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// Online: send the file's boards the server lacks, keep the file's
@@ -297,7 +297,7 @@ impl GmScreen {
             self.boards.mirrored = rev;
             if shown != self.campaign.scenes && !shown.is_empty() {
                 self.campaign.scenes = shown.clone();
-                self.dirty = true;
+                self.changed = true;
             }
         }
         let want: Vec<_> = shown.iter().flat_map(|s| s.blobs().into_iter().map(|b| b.id.clone())).collect();
@@ -399,7 +399,7 @@ impl GmScreen {
                 None => {
                     let eid = self.campaign.encounters[self.encounter.min(self.campaign.encounters.len() - 1)].id;
                     self.campaign.battle_encounters.insert(open, eid);
-                    self.dirty = true;
+                    self.changed = true;
                 }
             }
         }
@@ -422,7 +422,7 @@ impl GmScreen {
             if let Some(e) = self.campaign.encounters.get(self.encounter) {
                 if self.campaign.battle_encounters.get(&open) != Some(&e.id) {
                     self.campaign.battle_encounters.insert(open, e.id);
-                    self.dirty = true;
+                    self.changed = true;
                 }
             }
         }
@@ -492,7 +492,7 @@ impl GmScreen {
                 for id in std::mem::take(&mut out.library_drop) {
                     self.campaign.library.retain(|x| x.id != id);
                 }
-                self.dirty = true;
+                self.changed = true;
             }
             // Combat: the wheel, targeting and the tray, over the map.
             if kind == SceneKind::Battle {
@@ -587,14 +587,14 @@ impl GmScreen {
                 // The first of it: it is the prototype.
                 None => {
                     self.campaign.library.push(now);
-                    self.dirty = true;
+                    self.changed = true;
                 }
                 Some(i) if self.campaign.library[i].same_as(&now) => {}
                 // Changed here: the prototype follows.
                 Some(i) if edited.contains(&o.id) => {
                     now.name = self.campaign.library[i].name.clone();
                     self.campaign.library[i] = now;
-                    self.dirty = true;
+                    self.changed = true;
                 }
                 // Anywhere else: it follows the prototype.
                 Some(i) => {
@@ -675,7 +675,7 @@ impl GmScreen {
             let i = e.combatants.len() - 1;
             e.reroll(i, &mut self.rng, None);
         }
-        self.dirty = true;
+        self.changed = true;
     }
 
     /// A battle map's side panel: the map's controls and how the tools
@@ -973,7 +973,7 @@ impl GmScreen {
                 if let Some(enc) = self.campaign.encounters.get_mut(self.encounter) {
                     if let Some(c) = enc.combatants.iter_mut().find(|c| (member.is_some() && c.member == member) || c.token == Some(e.target.token.0)) {
                         c.score -= cost;
-                        self.dirty = true;
+                        self.changed = true;
                     }
                 }
             }
@@ -994,7 +994,7 @@ impl GmScreen {
                     if let Some(enc) = self.campaign.encounters.get_mut(self.encounter) {
                         if let Some(c) = enc.combatants.iter_mut().find(|c| c.token == Some(party.token.0) || (member.is_some() && c.member == member && party.vehicle.is_none())) {
                             c.score -= cost;
-                            self.dirty = true;
+                            self.changed = true;
                         }
                     }
                 }
