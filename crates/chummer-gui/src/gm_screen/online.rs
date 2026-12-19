@@ -875,6 +875,35 @@ impl GmScreen {
 
     /// Players & invites: one invite (link) per player, with its state and
     /// actions.
+    /// The GM's suggestion for each player's "Learning the rules" switch
+    /// (hints, game terms, rule chips): the player's default until they
+    /// flip it themselves.
+    pub(crate) fn learning_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        let Some(o) = &self.online else { return };
+        let members: Vec<(chummer_net::EndpointId, String, Option<bool>)> = o
+            .session
+            .try_replica()
+            .and_then(|r| r.membership().map(|m| m.members.iter().filter(|x| x.role != chummer_net::invite::Role::Gm).map(|x| (x.id, x.name.clone(), x.learning)).collect()))
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        let ws = crate::theme::ws(ui);
+        ui.label(crate::workspace::widgets::overline(&lang.tr("Learning the rules"), &ws));
+        ui.label(RichText::new(lang.tr("Suggest the learning aids (hints, game terms, rule chips) to a player. It is their default; their own switch wins.")).size(11.5).color(ws.muted));
+        for (id, name, on) in members {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(name).size(12.5).color(ws.text)).truncate());
+                for (label, v) in [(lang.tr("Player decides"), None), (lang.tr("On"), Some(true)), (lang.tr("Off"), Some(false))] {
+                    if crate::workspace::widgets::toggle_pill(ui, on == v, &label).clicked() && on != v {
+                        o.session.admin_now(AdminRequest::SetLearning { member: id, on: v });
+                    }
+                }
+            });
+        }
+    }
+
     pub(crate) fn invites_ui(&mut self, ui: &mut egui::Ui, net: &mut Online, lang: &Language, status: &mut crate::pdf_ui::Status) {
         let Some(o) = &self.online else { return };
         // The server in this app: no player reaches it (never a link to

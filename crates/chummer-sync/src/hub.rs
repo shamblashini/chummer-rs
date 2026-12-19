@@ -813,6 +813,14 @@ impl CampaignHub {
                     (AdminReply::Done, everyone())
                 }
                 AdminRequest::State => (AdminReply::Done, Vec::new()),
+                AdminRequest::SetLearning { member, on } => {
+                    if !a.set_learning(&member, on) {
+                        return Err("no such member".into());
+                    }
+                    drop(a);
+                    self.save_soon.store(true, Ordering::Release);
+                    (AdminReply::Done, everyone())
+                }
                 AdminRequest::CampaignDoc => {
                     let (version, doc) = a.campaign_doc();
                     (AdminReply::CampaignDoc { version, doc: Some(doc.to_vec()) }, Vec::new())

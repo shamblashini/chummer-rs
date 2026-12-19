@@ -960,6 +960,7 @@ impl App {
         }
         self.show_knowledge = open;
         books_ui::tick(ctx, &self.pdfs, &self.lang);
+        rules_help::suggest_from(&self.online.joined);
         if let Some(p) = self.books_view.ui(ctx, &self.lang) {
             books_ui::open(&self.pdfs, &p.path, &p.book, p.pdf_page, &p.label, &p.query, &mut self.status);
         }

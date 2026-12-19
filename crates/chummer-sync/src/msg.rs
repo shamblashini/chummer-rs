@@ -313,6 +313,10 @@ pub struct MemberInfo {
     pub id: EndpointId,
     pub role: Role,
     pub name: String,
+    /// The GM's suggestion for the member's "Learning the rules" switch
+    /// (`None`: none); the member's own choice wins.
+    #[serde(default)]
+    pub learning: Option<bool>,
 }
 
 /// A settings preset (house rules) one of the member's characters uses, as
@@ -559,6 +563,9 @@ pub enum AdminRequest {
     PutCampaignDoc { base: u64, doc: Vec<u8> },
     /// Asks for the campaign document ([`AdminReply::CampaignDoc`]).
     CampaignDoc,
+    /// The GM suggests the member's "Learning the rules" switch (`None`:
+    /// no suggestion). It reaches them with the membership.
+    SetLearning { member: EndpointId, on: Option<bool> },
 }
 
 /// The most a campaign document may hold.

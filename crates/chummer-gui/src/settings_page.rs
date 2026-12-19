@@ -298,6 +298,9 @@ impl App {
                     self.settings_saved(&ctx);
                 }
                 help(ui, &self.lang.tr("\"?\" beside actions and modifiers shows their rule, game terms in rule texts are underlined, and the rules of the newest roll open by themselves. The rules come from your knowledge base."));
+                if !crate::rules_help::learning_chosen() && crate::rules_help::suggestion().is_some() {
+                    help(ui, &self.lang.tr(if learning { "On as your GM suggests, until you switch it yourself." } else { "Off as your GM suggests, until you switch it yourself." }));
+                }
             }
             Part::Files => {
                 let mut changed = false;

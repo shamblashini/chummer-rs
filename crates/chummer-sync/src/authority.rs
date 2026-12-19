@@ -330,6 +330,8 @@ pub struct Authority {
     seeds: Rng,
     clock: fn() -> i64,
     members: BTreeMap<EndpointId, Member>,
+    /// The GM's "Learning the rules" suggestions, by member.
+    learning: BTreeMap<EndpointId, bool>,
     invites: BTreeMap<InviteId, Invite>,
     /// Nodes that were members and were revoked, removed or replaced by a
     /// re-issued link: refused, and not made members again from the
@@ -409,6 +411,7 @@ impl Authority {
             seeds: Rng::from_time(),
             clock: now_ms,
             members,
+            learning: BTreeMap::new(),
             invites: BTreeMap::new(),
             retired: BTreeSet::new(),
             owner_changes: BTreeSet::new(),
@@ -509,6 +512,7 @@ impl Authority {
             return false;
         }
         let gone = self.members.remove(peer);
+        self.learning.remove(peer);
         if let Some(id) = gone.as_ref().and_then(|m| m.invite) {
             if let Some(i) = self.invites.get_mut(&id) {
                 if i.claimed.as_ref().is_some_and(|c| c.node == *peer) && i.revoked.is_none() {
@@ -714,7 +718,22 @@ impl Authority {
     }
 
     pub(crate) fn member_infos(&self) -> Vec<MemberInfo> {
-        self.members.iter().map(|(id, m)| MemberInfo { id: *id, role: m.role, name: if m.name.is_empty() { feed::short_name(id) } else { m.name.clone() } }).collect()
+        self.members.iter().map(|(id, m)| MemberInfo { id: *id, role: m.role, name: if m.name.is_empty() { feed::short_name(id) } else { m.name.clone() }, learning: self.learning.get(id).copied() }).collect()
+    }
+
+    /// The GM's suggestion for a member's "Learning the rules" switch.
+    pub fn set_learning(&mut self, member: &EndpointId, on: Option<bool>) -> bool {
+        if !self.members.contains_key(member) {
+            return false;
+        }
+        let old = match on {
+            Some(v) => self.learning.insert(*member, v),
+            None => self.learning.remove(member),
+        };
+        if old != on {
+            self.membership_rev += 1;
+        }
+        true
     }
 
     /// What `peer` is told about the campaign.
@@ -1932,6 +1951,7 @@ impl Authority {
             chat_seen: self.chat_seen.iter().copied().collect(),
             chat_cursor: self.chat_cursor.iter().map(|(k, v)| (*k, *v)).collect(),
             campaign_doc: self.doc.as_ref().map(|(v, d)| CampaignDocFile { version: *v, doc: d.clone() }),
+            learning: self.learning.iter().map(|(k, v)| (*k, *v)).collect(),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -1974,6 +1994,7 @@ impl Authority {
             seeds: Rng::from_time(),
             clock: now_ms,
             members: f.members.into_iter().collect(),
+            learning: f.learning.into_iter().collect(),
             invites: f.invites.into_iter().map(|i| (i.id, i)).collect(),
             retired: f.retired.into_iter().collect(),
             owner_changes: f.owner_changes.into_iter().collect(),
@@ -2075,6 +2096,9 @@ struct AuthorityFile {
     /// The GM's campaign document (older files have none).
     #[serde(default)]
     campaign_doc: Option<CampaignDocFile>,
+    /// The GM's "Learning the rules" suggestions (older files have none).
+    #[serde(default)]
+    learning: Vec<(EndpointId, bool)>,
 }
 
 /// The GM's campaign document as the authority file keeps it.

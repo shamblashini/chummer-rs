@@ -1823,6 +1823,8 @@ impl GmScreen {
         ui.separator();
         self.invites_ui(ui, env.net, lang, env.status);
         ui.add_space(6.0);
+        self.learning_ui(ui, lang);
+        ui.add_space(6.0);
         ui.separator();
         ui.label(widgets::overline(&lang.tr("Who sees rolls"), &ws));
         self.roll_settings_ui(ui, lang);

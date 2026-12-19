@@ -281,3 +281,22 @@ fn concurrent_changes_reach_the_history_in_order() {
     assert_eq!(hub.history().entries(&c).iter().map(|e| e.version).collect::<Vec<_>>(), (1..=v).collect::<Vec<_>>());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The GM's "Learning the rules" suggestion reaches the player with the
+/// membership, survives a save, and goes with the member.
+#[test]
+fn learning_suggestion_reaches_the_player() {
+    let p = id(2);
+    let mut auth = Authority::new(CampaignId([1; 16]), id(1), "GM");
+    auth.add_member(p, Role::Player, "Alice");
+    let mine = |a: &Authority| a.membership(&p).and_then(|m| m.members.iter().find(|x| x.id == p).and_then(|x| x.learning));
+    assert_eq!(mine(&auth), None);
+    assert!(auth.set_learning(&p, Some(true)));
+    assert_eq!(mine(&auth), Some(true));
+    let mut back = Authority::from_bytes(&auth.to_bytes()).unwrap();
+    assert_eq!(mine(&back), Some(true), "kept in the file");
+    assert!(!back.set_learning(&id(9), Some(false)), "not a member");
+    back.remove_member(&p);
+    back.add_member(p, Role::Player, "Alice");
+    assert_eq!(mine(&back), None, "a removed member's suggestion goes");
+}

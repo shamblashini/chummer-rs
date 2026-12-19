@@ -19,14 +19,19 @@ use crate::workspace::{icons, widgets};
 
 const LEARNING_KEY: &str = "learning";
 
-/// The Learning switch: 0 not read yet, 1 off, 2 on.
+/// The Learning switch: 0 not read yet, 1 off, 2 on, 3 never set (the
+/// GM's suggestion, else off).
 #[cfg(not(test))]
 static LEARNING: AtomicU8 = AtomicU8::new(0);
+/// The GM's suggestion (a campaign's member setting): 0 none, 1 off, 2 on.
+#[cfg(not(test))]
+static SUGGESTED: AtomicU8 = AtomicU8::new(0);
 
 // (Tests run side by side, each on a thread: each its own switch.)
 #[cfg(test)]
 thread_local! {
     static LEARNING: AtomicU8 = const { AtomicU8::new(0) };
+    static SUGGESTED: AtomicU8 = const { AtomicU8::new(0) };
 }
 
 #[cfg(not(test))]
@@ -39,16 +44,67 @@ fn switch<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
     LEARNING.with(f)
 }
 
+#[cfg(not(test))]
+fn suggested<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    f(&SUGGESTED)
+}
+
+#[cfg(test)]
+fn suggested<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    SUGGESTED.with(f)
+}
+
+/// The GM's suggestion, from the campaigns this app plays in (the first
+/// that has one): the default until the user flips the switch.
+pub fn suggest_from(joined: &[crate::online::JoinedCampaign]) {
+    let s = joined
+        .iter()
+        .filter(|j| !j.gm)
+        .find_map(|j| j.session.try_replica().and_then(|r| r.membership().and_then(|m| m.members.iter().find(|x| x.id == m.you).and_then(|x| x.learning))));
+    suggested(|l| l.store(match s { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::Relaxed));
+}
+
+/// Set the GM's suggestion directly (tests).
+#[cfg(test)]
+pub fn suggest(on: Option<bool>) {
+    suggested(|l| l.store(match on { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::Relaxed));
+}
+
+/// The GM's suggestion, if any.
+pub fn suggestion() -> Option<bool> {
+    match suggested(|l| l.load(Ordering::Relaxed)) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether the user set the switch themselves.
+pub fn learning_chosen() -> bool {
+    learning();
+    switch(|l| l.load(Ordering::Relaxed)) != 3
+}
+
 /// Whether the user wants the learning aids: the "?" hints, the game
 /// terms underlined, and rule chips open on the newest roll. Their own
-/// choice (gui.ini), else off.
+/// choice (gui.ini), else the GM's suggestion, else off.
 pub fn learning() -> bool {
-    match switch(|l| l.load(Ordering::Relaxed)) {
+    let v = match switch(|l| l.load(Ordering::Relaxed)) {
         0 => {
-            let on = crate::theme::load_value(LEARNING_KEY).is_some_and(|v| v == "on");
-            switch(|l| l.store(if on { 2 } else { 1 }, Ordering::Relaxed));
-            on
+            // (Tests start unset: gui.ini is shared.)
+            let saved = if cfg!(test) { None } else { crate::theme::load_value(LEARNING_KEY) };
+            let v = match saved.as_deref() {
+                Some("on") => 2,
+                Some("off") => 1,
+                _ => 3,
+            };
+            switch(|l| l.store(v, Ordering::Relaxed));
+            v
         }
+        v => v,
+    };
+    match v {
+        3 => suggested(|l| l.load(Ordering::Relaxed)) == 2,
         v => v == 2,
     }
 }
@@ -279,5 +335,20 @@ mod tests {
         assert_eq!(terms, [("limit", "limits"), ("critical glitch", "glitches")], "not inside a longer word");
         assert_eq!(parts.iter().map(|(p, _)| *p).collect::<String>(), "Roll against the limit; a critical glitch ends it. Limitless edges.");
         assert!(glossary_parts("The limit of the Limit.", "Tests and Limits").iter().all(|(_, c)| c.is_none()), "not the entry's own term");
+    }
+}
+
+#[cfg(test)]
+mod learning_tests {
+    use super::*;
+
+    #[test]
+    fn the_gms_suggestion_until_the_player_chooses() {
+        assert!(!learning(), "off by default");
+        suggest(Some(true));
+        assert!(learning() && !learning_chosen(), "the GM's suggestion");
+        set_learning(false);
+        assert!(!learning() && learning_chosen(), "the player's own choice wins");
+        suggest(None);
     }
 }
