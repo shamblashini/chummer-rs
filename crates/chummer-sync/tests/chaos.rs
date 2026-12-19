@@ -459,6 +459,7 @@ fn kind(m: &ServerMessage) -> String {
         ServerMessage::BlobToken { .. } => "a picture token".into(),
         ServerMessage::Ping(_) => "a ping".into(),
         ServerMessage::Knowledge(k) => format!("knowledge base rev {}", k.rev),
+        ServerMessage::CampaignDoc { version, .. } => format!("campaign document {version}"),
     }
 }
 

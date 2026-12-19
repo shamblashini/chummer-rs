@@ -68,7 +68,9 @@ use serde::{Deserialize, Serialize};
 /// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`); chat
 /// whispers and emotes (`ChatBody::Whisper`, `ChatBody::Emote`); Edge
 /// spent after a roll (`RollRecord::follow`); cards pinned to boards
-/// (`scene::Kind::Card`).
+/// (`scene::Kind::Card`); the GM's campaign document
+/// ([`AdminRequest::PutCampaignDoc`], [`AdminRequest::CampaignDoc`],
+/// [`ServerMessage::CampaignDoc`]).
 pub const SYNC_VERSION: u8 = 16;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
@@ -547,7 +549,20 @@ pub enum AdminRequest {
     /// on an old copy never overwrites a newer one. Every member gets the
     /// new rules at once.
     PutRuleset { key: String, xml: String, base: Option<Hash> },
+    /// The GM's campaign document (roster, encounters, notes, the GM's
+    /// roll log: the campaign without its characters, which are the
+    /// server's), opaque to the server. `base`: the version this one was
+    /// made from (0: the campaign has none yet). A write whose base is no
+    /// longer the campaign's is answered with [`AdminReply::CampaignDocStale`]
+    /// and the current one, for the GM's app to make its change again on
+    /// it. Taken: [`AdminReply::CampaignDoc`] with the new version.
+    PutCampaignDoc { base: u64, doc: Vec<u8> },
+    /// Asks for the campaign document ([`AdminReply::CampaignDoc`]).
+    CampaignDoc,
 }
+
+/// The most a campaign document may hold.
+pub const CAMPAIGN_DOC_MAX: usize = 16 << 20;
 
 /// The answer to an [`AdminRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -560,6 +575,12 @@ pub enum AdminReply {
     /// Rules set; the characters required rules could not switch (with
     /// why).
     Rules { unswitched: Vec<String> },
+    /// The campaign document's version and (when asked for) the document
+    /// (`None`: the one just sent, taken). Version 0: none yet.
+    CampaignDoc { version: u64, doc: Option<Vec<u8>> },
+    /// A [`AdminRequest::PutCampaignDoc`] made from an older version: not
+    /// taken. The current one, to make the change again on.
+    CampaignDocStale { version: u64, doc: Vec<u8> },
 }
 
 /// An invite as the GM's app lists it.
@@ -657,6 +678,9 @@ pub enum ServerMessage {
     Ping(crate::scenes::Ping),
     /// The campaign's knowledge base: its pack and the GM's changes since.
     Knowledge(crate::knowledge::KnowledgeState),
+    /// The GM's campaign document (to GM devices only, when it changed;
+    /// see [`AdminRequest::PutCampaignDoc`]).
+    CampaignDoc { version: u64, doc: Vec<u8> },
 }
 
 #[derive(Debug, thiserror::Error)]

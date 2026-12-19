@@ -117,6 +117,8 @@ pub enum Event {
     Chat,
     /// The GM's view changed ([`Replica::gm_state`]).
     GmState,
+    /// The GM's campaign document changed ([`Replica::campaign_doc`]).
+    CampaignDoc,
     /// The answer to an admin request.
     Admin(AdminReply),
     /// A page of a character's history.
@@ -177,6 +179,8 @@ pub struct Replica {
     chat_rev: u64,
     /// What the GM sees (GM devices only; not saved).
     gm_state: Option<GmState>,
+    /// The GM's campaign document as the server last sent it (GM devices).
+    campaign_doc: Option<(u64, Vec<u8>)>,
     /// The server history pages asked for, per character (not saved).
     history: BTreeMap<CharacterId, HistoryPage>,
     /// The boards and battle scenes we see, and our changes to them.
@@ -223,6 +227,7 @@ impl Replica {
             chat_outbox: Vec::new(),
             chat_rev: 0,
             gm_state: None,
+            campaign_doc: None,
             history: BTreeMap::new(),
             scenes: Default::default(),
             pings: VecDeque::new(),
@@ -443,6 +448,12 @@ impl Replica {
     }
 
     /// What the GM sees (GM devices, once the server sent it).
+    /// The GM's campaign document as the server last sent it, with its
+    /// version (GM devices only).
+    pub fn campaign_doc(&self) -> Option<(u64, &[u8])> {
+        self.campaign_doc.as_ref().map(|(v, d)| (*v, d.as_slice()))
+    }
+
     pub fn gm_state(&self) -> Option<&GmState> {
         self.gm_state.as_ref()
     }
@@ -721,6 +732,10 @@ impl Replica {
             ServerMessage::GmState(g) => {
                 self.gm_state = Some(g);
                 vec![Event::GmState]
+            }
+            ServerMessage::CampaignDoc { version, doc } => {
+                self.campaign_doc = Some((version, doc));
+                vec![Event::CampaignDoc]
             }
             ServerMessage::Admin(a) => vec![Event::Admin(a)],
             ServerMessage::Scenes(r) => {
@@ -1002,6 +1017,7 @@ impl Replica {
             chat_outbox: f.chat_outbox,
             chat_rev: 0,
             gm_state: None,
+            campaign_doc: None,
             history: BTreeMap::new(),
             scenes: f.scenes,
             pings: VecDeque::new(),

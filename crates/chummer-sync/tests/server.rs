@@ -2,7 +2,8 @@
 //! claiming the server, making a campaign, adding characters, invites,
 //! live edits both ways, the chat (private lines, roll requests), the
 //! history and going back to an older version, revoking, refusing another
-//! protocol version, and coming back after a restart.
+//! protocol version, and coming back after a restart; the GM's campaign
+//! document (only GM devices get it; a stale write is refused).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -279,5 +280,72 @@ async fn an_unreadable_local_copy_is_set_aside() -> Result<()> {
     assert!(s.try_replica().is_some_and(|r| r.membership().is_none()), "a fresh copy");
     assert!(dir.join("Anna.replica.unreadable").exists(), "the old one kept, renamed");
     std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// The GM's campaign document: only GM devices are sent it (never a
+/// player, by push or by asking); a write made from an older version is
+/// refused with the current one, made again on it and taken; it is kept
+/// across a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_campaign_document_is_the_gms_only() -> Result<()> {
+    let dir = tmp("doc");
+    let srv_dir = dir.join("server");
+    let run = start(&srv_dir).await?;
+    let tls = chummer_net::config::tls_config(&[]).map_err(anyhow::Error::msg)?;
+    let gm_key = SecretKey::generate();
+    let (c, _) = Connection::connect(&run.url, &gm_key, tls).await?;
+    c.server_request(ServerRequest::Claim { setup_key: "let-me-in".into(), name: "GM".into() }).await?;
+    let campaign = CampaignId::random();
+    c.server_request(ServerRequest::CreateCampaign { id: campaign, name: "Doc".into() }).await?;
+    drop(c);
+    let gm = session(&gm_key, &dir, "GM", InviteLink { server: run.url.clone(), campaign, member: None })?;
+    assert_eq!(gm.sync().await, SyncMode::Online);
+    assert_eq!(admin(&gm, AdminRequest::CampaignDoc).await?, AdminReply::CampaignDoc { version: 0, doc: Some(Vec::new()) }, "none yet");
+    let (pc, npc) = (CharacterId::new("pc"), CharacterId::new("npc"));
+    for id in [&pc, &npc] {
+        admin(&gm, AdminRequest::AddCharacter { id: id.clone(), owner: None, snapshot: command::snapshot(&munin()) }).await?;
+    }
+    let first = b"roster, encounters, notes".to_vec();
+    assert_eq!(admin(&gm, AdminRequest::PutCampaignDoc { base: 0, doc: first.clone() }).await?, AdminReply::CampaignDoc { version: 1, doc: None });
+
+    // A player: never sent it, cannot ask for it or write it.
+    let AdminReply::Invite { member, .. } = admin(&gm, AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(pc.clone()), expires: None }).await? else { bail!("an invite") };
+    let anna = session(&SecretKey::generate(), &dir, "Anna", InviteLink { server: run.url.clone(), campaign, member: Some(member) })?;
+    assert_eq!(anna.sync().await, SyncMode::Online);
+    until("Anna's character", || anna.replica().character(&pc).is_some()).await?;
+    assert!(anna.replica().campaign_doc().is_none(), "not in the join");
+    assert!(anna.replica().character(&npc).is_none(), "nor the GM's NPC");
+    assert!(anna.admin(AdminRequest::CampaignDoc).await.is_err(), "a player may not ask for it");
+    assert!(anna.admin(AdminRequest::PutCampaignDoc { base: 1, doc: b"mine".to_vec() }).await.is_err(), "nor write it");
+
+    // A stale write: refused with the current one; made again on it.
+    let AdminReply::CampaignDocStale { version, doc } = admin(&gm, AdminRequest::PutCampaignDoc { base: 0, doc: b"old".to_vec() }).await? else { bail!("refused") };
+    assert_eq!((version, doc.as_slice()), (1, first.as_slice()));
+    let second = [doc, b" + the change".to_vec()].concat();
+    assert_eq!(admin(&gm, AdminRequest::PutCampaignDoc { base: version, doc: second.clone() }).await?, AdminReply::CampaignDoc { version: 2, doc: None });
+    // Later pushes to the player (a change to her character) carry none.
+    gm.edit_now(&pc, gain(1.0, "doc test"))?;
+    let k = karma(&gm, &pc);
+    until("Anna's karma", || karma(&anna, &pc) == k).await?;
+    anna.sync().await;
+    assert!(anna.replica().campaign_doc().is_none(), "never pushed to a player");
+
+    // Another session of the GM's (a new copy) is sent it; so after a restart.
+    gm.close();
+    let gm2 = session(&gm_key, &dir.join("again"), "GM", InviteLink { server: run.url.clone(), campaign, member: None })?;
+    assert_eq!(gm2.sync().await, SyncMode::Online);
+    until("the GM's document", || gm2.replica().campaign_doc().is_some()).await?;
+    assert_eq!(gm2.replica().campaign_doc(), Some((2, second.as_slice())));
+    for s in [&gm2, &anna] {
+        s.close();
+    }
+    let _ = run.stop.send(());
+    run.task.await??;
+    drop(run.server);
+    let run = start(&srv_dir).await?;
+    assert_eq!(run.server.campaign(&campaign).unwrap().authority().campaign_doc(), (2, second.as_slice()), "kept");
+    let _ = run.stop.send(());
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

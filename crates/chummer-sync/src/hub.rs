@@ -385,6 +385,7 @@ impl CampaignHub {
             if a.gm_state_stale(&peer) {
                 msgs.push(ServerMessage::GmState(a.gm_state(&online)));
             }
+            msgs.extend(a.campaign_doc_for(&peer));
             for m in &msgs {
                 a.mark_sent(peer, m);
                 if matches!(m, ServerMessage::GmState(_)) {
@@ -812,6 +813,29 @@ impl CampaignHub {
                     (AdminReply::Done, everyone())
                 }
                 AdminRequest::State => (AdminReply::Done, Vec::new()),
+                AdminRequest::CampaignDoc => {
+                    let (version, doc) = a.campaign_doc();
+                    (AdminReply::CampaignDoc { version, doc: Some(doc.to_vec()) }, Vec::new())
+                }
+                AdminRequest::PutCampaignDoc { base, doc } => {
+                    if doc.len() > msg::CAMPAIGN_DOC_MAX {
+                        return Err(format!("the campaign is too large to keep ({} MB)", doc.len() >> 20));
+                    }
+                    match a.put_campaign_doc(base, doc) {
+                        Ok(version) => {
+                            // (Not sent back to the device that wrote it.)
+                            a.mark_campaign_doc_sent(peer, version);
+                            drop(a);
+                            self.save_soon.store(true, Ordering::Release);
+                            // The GM's other devices are sent it.
+                            (AdminReply::CampaignDoc { version, doc: None }, self.gm_devices())
+                        }
+                        Err(_) => {
+                            let (version, doc) = a.campaign_doc();
+                            (AdminReply::CampaignDocStale { version, doc: doc.to_vec() }, Vec::new())
+                        }
+                    }
+                }
                 AdminRequest::SetRules(rules) => {
                     if let Some(r) = rules.as_ref().filter(|r| !r.preset.trim().is_empty() && !a.knows_preset(&r.preset)) {
                         return Err(format!("the campaign has no settings {}: send them first", r.preset));

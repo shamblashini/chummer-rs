@@ -383,6 +383,10 @@ pub struct Authority {
     /// device has been sent. Not saved: a restart sends it again.
     gm_rev: u64,
     gm_sent: BTreeMap<EndpointId, (u64, u64)>,
+    /// The GM's campaign document and its version (0: none), and the
+    /// version each GM device was sent (not saved).
+    doc: Option<(u64, Vec<u8>)>,
+    doc_sent: BTreeMap<EndpointId, u64>,
 }
 
 impl std::fmt::Debug for Authority {
@@ -433,6 +437,8 @@ impl Authority {
             chat_cursor: BTreeMap::new(),
             gm_rev: 0,
             gm_sent: BTreeMap::new(),
+            doc: None,
+            doc_sent: BTreeMap::new(),
         }
     }
 
@@ -526,6 +532,7 @@ impl Authority {
         self.roll_cursor.remove(peer);
         self.chat_cursor.remove(peer);
         self.gm_sent.remove(peer);
+        self.doc_sent.remove(peer);
         self.membership_rev += 1;
     }
 
@@ -1596,6 +1603,35 @@ impl Authority {
         self.gm_sent.insert(peer, (self.gm_rev, self.membership_rev));
     }
 
+    /// The campaign document's version (0: none) and the document.
+    pub fn campaign_doc(&self) -> (u64, &[u8]) {
+        self.doc.as_ref().map_or((0, &[][..]), |(v, d)| (*v, d.as_slice()))
+    }
+
+    /// The GM writes the campaign document (see
+    /// [`crate::msg::AdminRequest::PutCampaignDoc`]): `Ok(new version)`,
+    /// or `Err` with the current version when `base` is not it.
+    pub fn put_campaign_doc(&mut self, base: u64, doc: Vec<u8>) -> Result<u64, u64> {
+        let now = self.doc.as_ref().map_or(0, |(v, _)| *v);
+        if base != now {
+            return Err(now);
+        }
+        self.doc = Some((now + 1, doc));
+        Ok(now + 1)
+    }
+
+    /// Marks campaign document `version` as had by `peer`.
+    pub fn mark_campaign_doc_sent(&mut self, peer: EndpointId, version: u64) {
+        self.doc_sent.insert(peer, version);
+    }
+
+    /// The campaign document for `peer` when it is a GM device that was
+    /// not sent the current one.
+    pub fn campaign_doc_for(&self, peer: &EndpointId) -> Option<ServerMessage> {
+        let (version, doc) = self.doc.as_ref()?;
+        (*peer != self.me && self.role(peer) == Some(Role::Gm) && self.doc_sent.get(peer) != Some(version)).then(|| ServerMessage::CampaignDoc { version: *version, doc: doc.clone() })
+    }
+
     /// The GM's view of the campaign; `online` are the connected devices.
     pub fn gm_state(&self, online: &[EndpointId]) -> GmState {
         let invites = self
@@ -1629,6 +1665,8 @@ impl Authority {
         }
         let membership = self.membership(&peer).ok_or("not a member of this campaign")?;
         self.mark_membership_sent(peer);
+        // A (new) copy of the GM's: sent the campaign document again.
+        self.doc_sent.remove(&peer);
         let mut pushes = Vec::new();
         for id in self.visible(&peer) {
             let c = self.chars.get_mut(&id).expect("visible");
@@ -1757,6 +1795,9 @@ impl Authority {
             }
             ServerMessage::GmState(_) => {
                 self.gm_sent.insert(peer, (self.gm_rev, self.membership_rev));
+            }
+            ServerMessage::CampaignDoc { version, .. } => {
+                self.doc_sent.insert(peer, *version);
             }
             ServerMessage::Error(_) | ServerMessage::Denied(_) | ServerMessage::RollsTaken(_) | ServerMessage::Admin(_) | ServerMessage::History(_) | ServerMessage::Scenes(_) | ServerMessage::BlobToken { .. } | ServerMessage::Ping(_) | ServerMessage::Knowledge(_) => {}
         }
@@ -1890,6 +1931,7 @@ impl Authority {
             chat_seq: self.chat_seq,
             chat_seen: self.chat_seen.iter().copied().collect(),
             chat_cursor: self.chat_cursor.iter().map(|(k, v)| (*k, *v)).collect(),
+            campaign_doc: self.doc.as_ref().map(|(v, d)| CampaignDocFile { version: *v, doc: d.clone() }),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -1960,6 +2002,8 @@ impl Authority {
             chat_cursor: f.chat_cursor.into_iter().collect(),
             gm_rev: 0,
             gm_sent: BTreeMap::new(),
+            doc: f.campaign_doc.map(|d| (d.version, d.doc)),
+            doc_sent: BTreeMap::new(),
         })
     }
 
@@ -2028,6 +2072,16 @@ struct AuthorityFile {
     /// them from its settings folder, [`Authority::seed_rulesets`]).
     #[serde(default)]
     rulesets: Vec<Ruleset>,
+    /// The GM's campaign document (older files have none).
+    #[serde(default)]
+    campaign_doc: Option<CampaignDocFile>,
+}
+
+/// The GM's campaign document as the authority file keeps it.
+#[derive(Serialize, Deserialize)]
+struct CampaignDocFile {
+    version: u64,
+    doc: Vec<u8>,
 }
 
 /// One of the campaign's rulesets (a settings preset): what its
