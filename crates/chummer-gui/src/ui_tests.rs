@@ -5201,3 +5201,100 @@ fn a_players_chip_offline_with_changes_waiting() {
         hp.app.online.joined.pop().unwrap().session.close();
     }
 }
+
+/// A player's change the server refuses (the GM requires the campaign's
+/// rules; she switches her character to other settings): the chip says
+/// Refused and its popover the change and why; Dismiss clears it.
+#[test]
+fn a_players_refused_change_shows_why() {
+    use chummer_core::command::Command;
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let engine = h.app.engine.clone();
+    let builtins: Vec<String> = engine.settings().presets.iter().filter(|p| p.is_builtin()).map(|p| p.key()).collect();
+    let standard = engine.settings().find(chummer_core::settings::STANDARD_ID).unwrap().key();
+    let other = builtins.iter().find(|k| **k != standard).cloned().expect("another built-in");
+    h.app.gm.as_mut().unwrap().set_rules(&engine, standard.clone(), true);
+    frames_until(&mut h, "the required rules on the server", |h| gm_session(h).try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.rules.as_ref().is_some_and(|r| r.required && r.preset == standard))));
+    let pc = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+    let c = crate::gm_screen::online::character_id(pc);
+    let rt = h.app.online.handle();
+    let gm = gm_session(&h);
+    let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+    let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+    let mut hp = Harness::new(ThemeKind::Dark);
+    hp.size = WIDE;
+    let prt = hp.app.online.handle();
+    let anna = {
+        let _g = prt.enter();
+        chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), hp.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+    };
+    assert_eq!(prt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+    prt.spawn(anna.clone().keep_synced(std::time::Duration::from_secs(30)));
+    frames_until(&mut hp, "her character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
+    hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+    hp.app.open_player(0, c.clone());
+    hp.app.home = None;
+    frames_until(&mut hp, "Synced", |h| h.find_where(|t| t.starts_with("Synced")).is_some());
+    let i = hp.app.active;
+    let _ = hp.app.views[i].doc_mut().apply(Command::SwitchSettings { key: other });
+    anna.sync_soon();
+    frames_until(&mut hp, "the Refused chip", |h| h.find_where(|t| t.ends_with("Refused")).is_some());
+    hp.click_where("the chip", |t| t.ends_with("Refused"));
+    hp.frames(2);
+    assert!(hp.find_where(|t| t.contains("this campaign's characters use the GM's settings")).is_some(), "the reason: {:?}", hp.on_screen());
+    if shots {
+        hp.shot("dark-player-refused");
+    }
+    hp.click_where("Dismiss", |t| t.ends_with("Dismiss"));
+    frames_until(&mut hp, "Synced again", |h| h.find_where(|t| t.ends_with("Refused")).is_none());
+    hp.app.online.joined.pop().unwrap().session.close();
+}
+
+/// A player moves a local character into a campaign she joined: it goes
+/// to the server; its file is archived (and its tab closed) only once it
+/// arrived there, and its campaign tab opens.
+#[test]
+fn a_player_moves_a_character_into_a_joined_campaign() {
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let rt = h.app.online.handle();
+    let gm = gm_session(&h);
+    let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+    let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+    let mut hp = Harness::new(ThemeKind::Dark);
+    hp.size = WIDE;
+    let prt = hp.app.online.handle();
+    let key = hp.app.online.secret().unwrap();
+    let anna = {
+        let _g = prt.enter();
+        chummer_sync::PlayerSession::new(key, hp.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+    };
+    assert_eq!(prt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+    prt.spawn(anna.clone().keep_synced(std::time::Duration::from_secs(30)));
+    hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+    frames_until(&mut hp, "the campaign's name", |_| anna.try_replica().is_some_and(|r| r.membership().is_some()));
+    let i = hp.open(&fixture("Soma (Career).chum5"));
+    hp.app.active = i;
+    hp.app.home = None;
+    hp.frames(3);
+    let path = hp.app.views[i].path().unwrap();
+    let name = hp.app.views[i].ch().display_name();
+    hp.app.ws.move_form = Some(hp.app.views[i].ws_id());
+    hp.frames(2);
+    let campaign = hp.app.online.joined[0].name();
+    hp.click_where("the joined campaign", |t| t.ends_with(campaign.as_str()) && t.len() > campaign.len());
+    hp.frames(1);
+    assert!(path.exists() && hp.app.views.iter().any(|v| v.path().as_deref() == Some(path.as_path())), "kept until it arrives");
+    frames_until(&mut hp, "the move done", |_| !path.exists());
+    let archived = path.parent().unwrap().join("archive").join(path.file_name().unwrap());
+    assert!(archived.is_file(), "{}", archived.display());
+    assert!(hp.app.views.iter().all(|v| v.path().as_deref() != Some(path.as_path())), "its local tab closed");
+    frames_until(&mut hp, "its campaign tab", |h| h.app.views.iter().any(|v| v.doc().is_online() && v.ch().display_name() == name));
+    hp.app.online.joined.pop().unwrap().session.close();
+}
