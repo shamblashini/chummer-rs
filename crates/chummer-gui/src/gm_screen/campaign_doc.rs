@@ -108,7 +108,7 @@ fn merge3(base: &Value, mine: &Value, theirs: &Value) -> Value {
             }
             Value::Object(out)
         }
-        (Value::Array(b), Value::Array(m), Value::Array(t)) if [b, m, t].iter().all(|a| a.iter().all(|x| id_of(x).is_some())) => {
+        (Value::Array(b), Value::Array(m), Value::Array(t)) if [b, m, t].iter().all(|a| unique_ids(a)) => {
             let find = |a: &Vec<Value>, id: &Value| a.iter().find(|x| id_of(x) == Some(id)).cloned();
             let mut out = Vec::new();
             for tv in t {
@@ -145,7 +145,13 @@ fn merge3(base: &Value, mine: &Value, theirs: &Value) -> Value {
 }
 
 fn id_of(v: &Value) -> Option<&Value> {
-    v.as_object()?.get("id")
+    v.as_object()?.get("id").filter(|id| !matches!(id, Value::Null) && id.as_str() != Some(""))
+}
+
+/// Every entry has an id of its own (a roll made offline has none).
+fn unique_ids(a: &[Value]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    a.iter().all(|x| id_of(x).is_some_and(|id| seen.insert(id.to_string())))
 }
 
 /// An answer still on its way.
@@ -169,6 +175,10 @@ pub struct DocSync {
     pub error: Option<String>,
     /// The file was imported (or the server had a document already).
     pub imported: bool,
+    /// Members the import left out (their files did not load).
+    pub left_out: Vec<String>,
+    /// The version and document the changes kept here were made on.
+    pub kept: Option<(u64, Vec<u8>)>,
 }
 
 impl DocSync {
@@ -221,8 +231,21 @@ pub fn tick(d: &mut DocSync, session: &chummer_sync::PlayerSession, mine: &mut d
                 }
                 d.imported = true;
                 d.base = Some((version, doc.clone()));
-                // Changes made here meanwhile (offline): made on it.
-                return if d.changed.is_some() { Step::Nothing } else { Step::Take(doc) };
+                if d.changed.is_none() {
+                    return Step::Take(doc);
+                }
+                // Changes made here while the server could not be reached
+                // (kept from before): made on what it has now.
+                return match d.kept.take() {
+                    Some((v, kept_base)) if v < version && !kept_base.is_empty() => match merge(&kept_base, &mine(), &doc) {
+                        Ok(m) => Step::Take(m),
+                        Err(e) => {
+                            d.error = Some(e);
+                            Step::Nothing
+                        }
+                    },
+                    _ => Step::Nothing,
+                };
             }
             Ok(AdminReply::CampaignDoc { version, doc: None }) => {
                 d.base = Some((version, sent.unwrap_or_default()));
@@ -232,11 +255,10 @@ pub fn tick(d: &mut DocSync, session: &chummer_sync::PlayerSession, mine: &mut d
             Ok(AdminReply::CampaignDocStale { version, doc }) => {
                 d.tries += 1;
                 let base = d.base.take().map(|(_, b)| b).unwrap_or_default();
-                let merged = match (sent, base.is_empty()) {
-                    (Some(s), false) => merge(&base, &s, &doc),
-                    (Some(s), true) => Ok(s),
-                    (None, _) => Ok(doc.clone()),
-                };
+                // The campaign now: what was sent and what changed since.
+                let now = mine();
+                let merged = if base.is_empty() || doc.is_empty() { Ok(now) } else { merge(&base, &now, &doc) };
+                let _ = sent;
                 d.base = Some((version, doc));
                 match merged {
                     Ok(m) if d.tries < TRIES => {
@@ -329,8 +351,16 @@ pub struct Kept {
     pub mine: Vec<u8>,
 }
 
-fn kept_path(id: &str) -> Option<PathBuf> {
-    chummer_core::paths::state_root().map(|r| r.join("campaign-docs").join(format!("{id}.json")))
+/// The key of campaign `id` on `server` (the server in this app: "local").
+pub fn kept_key(id: &str, server: Option<&str>) -> String {
+    match server {
+        None => format!("{id}-local"),
+        Some(url) => format!("{id}-{:016x}", url.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))),
+    }
+}
+
+fn kept_path(key: &str) -> Option<PathBuf> {
+    chummer_core::paths::state_root().map(|r| r.join("campaign-docs").join(format!("{key}.json")))
 }
 
 pub fn keep(id: &str, k: &Kept) {
@@ -408,5 +438,21 @@ mod tests {
         let merged = merge(&base, &encode(&mine2), &encode(&theirs)).unwrap();
         apply(&mut out, &merged).unwrap();
         assert_eq!(out.name, "Mine");
+    }
+
+    #[test]
+    fn rolls_without_ids_are_not_mixed_up() {
+        use chummer_core::campaign::LoggedRoll;
+        let roll = |who: &str| LoggedRoll { who: who.into(), ..Default::default() };
+        let mut c = campaign();
+        c.rolls = vec![roll("A"), roll("B")];
+        let base = encode(&c);
+        let mut mine = c.clone();
+        mine.rolls.push(roll("Mine"));
+        let mut theirs = c.clone();
+        theirs.rolls.push(roll("Theirs"));
+        let mut out = c.clone();
+        apply(&mut out, &merge(&base, &encode(&mine), &encode(&theirs)).unwrap()).unwrap();
+        assert_eq!(out.rolls.iter().map(|r| r.who.as_str()).collect::<Vec<_>>(), ["A", "B", "Theirs", "Mine"]);
     }
 }

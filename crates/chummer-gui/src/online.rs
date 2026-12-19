@@ -269,6 +269,8 @@ impl Online {
             let _ = c.session.save();
             c.session.close();
         }
+        // The server in this app saves its campaigns and stops.
+        self.host = None;
     }
 
     // ----- servers -----

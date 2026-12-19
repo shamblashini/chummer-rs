@@ -247,7 +247,11 @@ impl Harness {
         // Local campaigns offline (the offline branch), unless a test
         // gives the app a campaign server of its own (`Harness::host`).
         app.online.set_host_dir(None);
+        // (CHUMMER_TEST_HOST: every test as the app ships, with one.)
         let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
+        if std::env::var_os("CHUMMER_TEST_HOST").is_some() {
+            h.host();
+        }
         h.frame(Vec::new());
         h
     }
@@ -4514,7 +4518,10 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     use chummer_core::campaign::{scene, Campaign, LoggedRoll, Member, MemberCharacter, MemberKind};
     let mut h = Harness::new(ThemeKind::Dark);
     h.host();
-    let path = campaign_file();
+    // (A file of its own: another test's save on this thread may still
+    // be writing the usual one.)
+    let path = scratch().join(format!("import-{}.chummercampaign", std::process::id()));
+    std::fs::copy(campaign_file(), &path).unwrap();
     let mut c = Campaign::load(&path).unwrap();
     c.add(Member { name: "Lost Ganger".into(), kind: MemberKind::Npc, character: MemberCharacter::Linked { path: scratch().join("nowhere.chum5") }, ..Default::default() });
     let board = scene::Scene::new("Safehouse", scene::SceneKind::Board);
@@ -4541,7 +4548,7 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     assert_eq!(on_server.rolls.len(), 1, "the roll log");
     assert_eq!(on_server.members.len(), 4);
     assert_eq!(doc(&h).unwrap().3.as_deref(), Some(standard.as_str()), "the rules");
-    assert!(h.app.status.as_ref().is_some_and(|(s, e)| *e && s.contains("Lost Ganger")), "the member left out is named: {:?}", h.app.status);
+    assert_eq!(h.app.gm.as_ref().unwrap().left_out(), ["Lost Ganger"], "the member left out is named");
     assert!(h.app.gm.as_ref().unwrap().doc_mode());
     let imported = std::fs::read_to_string(chummer_core::paths::state_root().unwrap().join("imported-campaigns.json")).unwrap();
     assert!(imported.contains(&c.id.to_string()), "{imported}");
@@ -4574,4 +4581,27 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     assert_eq!(h.app.gm.as_ref().unwrap().campaign.name, "Renamed elsewhere");
     assert_eq!(doc(&h).unwrap().2, 3, "nothing uploaded twice");
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// A campaign on the server in this app put online on another server:
+/// the members' documents follow to it, and the campaign document is
+/// imported there (its notes), editing goes on there.
+#[test]
+fn a_local_campaign_put_online_takes_its_document_along() {
+    use chummer_core::command::Command;
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.host();
+    let (_file, server) = online_campaign(&mut h);
+    let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
+    let remote_doc = |s: &chummer_sync::server::Server| s.campaign(&id).map(|hub| hub.authority().campaign_doc().0).unwrap_or(0);
+    frames_until(&mut h, "the document on the new server", |_| remote_doc(&server) >= 1);
+    assert!(h.app.gm.as_ref().unwrap().doc_mode());
+    // A member edited now reaches the new server.
+    let m = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+    let App { gm, views, .. } = &mut h.app;
+    let d = gm.as_mut().unwrap().member_doc_mut(views, m).unwrap();
+    assert!(d.is_online());
+    d.apply(Command::SetField { key: "alias".into(), value: "Moved".into() }).unwrap();
+    let cid = crate::gm_screen::online::character_id(m);
+    frames_until(&mut h, "the edit on the new server", |_| server.campaign(&id).and_then(|hub| hub.authority().character(&cid).map(|c| c.field("alias"))).as_deref() == Some("Moved"));
 }

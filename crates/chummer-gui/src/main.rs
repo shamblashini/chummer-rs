@@ -377,6 +377,19 @@ impl App {
             Ok(p) => gm.path = Some(p),
             Err(e) => self.status = Some((e, true)),
         }
+        // A local one runs on the server in this app: its (new) file is
+        // written now and opened as any campaign file.
+        if server.is_none() && self.online.hosts() {
+            if let Some(p) = gm.path.clone() {
+                match gm.campaign.save(&p) {
+                    Ok(()) => {
+                        self.open_campaign(&p);
+                        return;
+                    }
+                    Err(e) => self.status = Some((e.to_string(), true)),
+                }
+            }
+        }
         self.gm = Some(gm);
         self.home = Some(Home::Campaign);
         if self.gm.as_ref().is_some_and(|g| g.path.is_some()) {

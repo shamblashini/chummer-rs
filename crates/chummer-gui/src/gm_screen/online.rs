@@ -240,12 +240,23 @@ impl GmScreen {
         self.online.as_ref().and_then(|o| o.doc.error.as_deref())
     }
 
+    /// Members the import left out (tests).
+    #[cfg(test)]
+    pub fn left_out(&self) -> Vec<String> {
+        self.online.as_ref().map(|o| o.doc.left_out.clone()).unwrap_or_default()
+    }
+
     /// Send the campaign's document now (Retry, Save).
     pub fn doc_send_now(&mut self) {
         if let Some(o) = self.online.as_mut() {
             o.doc.error = None;
             o.doc.touch();
         }
+    }
+
+    /// Where the campaign's document is kept here (per server).
+    fn kept_key(&self) -> String {
+        super::campaign_doc::kept_key(&self.campaign.id.to_string(), self.campaign.server.as_ref().map(|s| s.url.as_str()))
     }
 
     /// The campaign's document as it is now.
@@ -367,6 +378,7 @@ impl GmScreen {
         if !failed.is_empty() {
             *status = Some((format!("Not on the campaign's server (their files could not be loaded): {}", failed.join(", ")), true));
         }
+        o.doc.left_out = failed;
     }
 
     /// Connects the GM's session of a campaign that is on a server (the
@@ -384,14 +396,15 @@ impl GmScreen {
         self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, scope: Default::default(), doc: Default::default() });
         // The document as last known here (the server may not be
         // reachable now), with changes not sent yet.
-        if let Some(k) = super::campaign_doc::kept(&self.campaign.id.to_string()) {
+        if let Some(k) = super::campaign_doc::kept(&self.kept_key()) {
             if super::campaign_doc::apply(&mut self.campaign, &k.mine).is_ok() {
                 self.rolls = self.campaign.rolls.iter().map(super::rolls::GmRoll::from_logged).collect();
                 let o = self.online.as_mut().expect("online");
                 o.signature = self.campaign.members.iter().map(|m| (m.id, m.owner.clone())).collect();
                 o.name = self.campaign.name.clone();
-                o.doc.imported = true;
-                o.doc.base = Some((k.version, k.base.clone()));
+                // (The server's document is asked for all the same: the
+                // changes kept here are made on it.)
+                o.doc.kept = Some((k.version, k.base.clone()));
                 if k.mine != k.base {
                     o.doc.touch();
                 }
@@ -483,6 +496,17 @@ impl GmScreen {
             // From the server in this app to the one picked.
             if self.hosted.take().is_some() {
                 self.close_online(net);
+                // The members' documents leave its session (as they are
+                // now): the new server's back them once it has them.
+                for l in self.live.values_mut() {
+                    if let Some(d) = l.doc.as_mut().filter(|d| d.is_online()) {
+                        *d = Doc::with_author(d.ch().clone(), engine.clone(), AUTHOR);
+                    }
+                }
+                for v in views.iter_mut().filter(|v| v.campaign_member.is_some() && v.doc().is_online()) {
+                    let ch = v.ch().clone();
+                    *v.doc_mut() = Doc::with_author(ch, engine.clone(), AUTHOR);
+                }
             }
             self.campaign.server = Some(link);
             self.dirty = true;
@@ -758,7 +782,8 @@ impl GmScreen {
                 }
             }
             if let Some((version, base)) = o.doc.base.clone() {
-                super::campaign_doc::keep(&self.campaign.id.to_string(), &super::campaign_doc::Kept { version, base, mine });
+                let key = self.kept_key();
+                super::campaign_doc::keep(&key, &super::campaign_doc::Kept { version, base, mine });
             }
         }
         if let Some(o) = self.online.take() {
