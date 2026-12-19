@@ -698,7 +698,7 @@ impl CombatUi {
                 let sheet = cx.sheets.sheet(member).map(|(_, s)| s);
                 if let Some(sh) = sheet {
                     let running = sh.skills.iter().find(|s| s.name == "Running").map_or(-1, |s| if s.rating > 0 { s.rating } else { -1 });
-                    let pool = (running + sh.attr("STR") + sh.wound_modifier.min(0)).max(0) as u32;
+                    let pool = (running + sh.attr("STR") + sh.dice_modifier()).max(0) as u32;
                     let r = chummer_core::dice::roll(&mut self.rng, pool, false, Some(sh.limit_physical.max(0) as u32));
                     let meta = ch.doc.get("metatype").to_lowercase();
                     let per = if meta.contains("dwarf") || meta.contains("troll") { 1 } else { 2 };

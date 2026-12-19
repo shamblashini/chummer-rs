@@ -90,6 +90,12 @@ pub struct DiceRoller {
     pub limit: u32,
     pub use_limit: bool,
     pub rule_of_six: bool,
+    /// The pool was typed (not a quick roll's, which holds the
+    /// character's modifiers already).
+    pub manual: bool,
+    /// Apply the character's modifiers (wounds, sustained spells) to a
+    /// typed pool.
+    pub with_modifiers: bool,
     rng: Rng,
     history: Vec<Entry>,
     /// Rolls made since [`DiceRoller::take_new`].
@@ -98,7 +104,7 @@ pub struct DiceRoller {
 
 impl Default for DiceRoller {
     fn default() -> Self {
-        Self { pool: 6, limit: 6, use_limit: false, rule_of_six: false, rng: Rng::from_time(), history: Vec::new(), new: Vec::new() }
+        Self { pool: 6, limit: 6, use_limit: false, rule_of_six: false, manual: false, with_modifiers: true, rng: Rng::from_time(), history: Vec::new(), new: Vec::new() }
     }
 }
 
@@ -145,12 +151,23 @@ impl DiceRoller {
     /// pool and limit for rolling again.
     pub fn roll_as(&mut self, label: &str, pool: u32, limit: Option<u32>) {
         self.pool = pool;
+        self.manual = false;
         self.use_limit = limit.is_some();
         if let Some(l) = limit {
             self.limit = l;
         }
         let r = dice::roll(&mut self.rng, pool, self.rule_of_six, limit);
         self.push(Entry { label: label.to_owned(), pool, limit, rule_of_six: self.rule_of_six, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
+    }
+
+    /// Roll the typed pool with `modifier` dice more (wounds, sustained
+    /// spells: negative), keeping the typed pool for the next roll.
+    pub fn roll_modified(&mut self, modifier: i32) {
+        let typed = self.pool;
+        let pool = (typed as i32 + modifier).max(0) as u32;
+        self.roll_as("", pool, self.use_limit.then_some(self.limit));
+        self.pool = typed;
+        self.manual = true;
     }
 
     /// Roll initiative (`base` + `dice`d6) for the log; returns the score

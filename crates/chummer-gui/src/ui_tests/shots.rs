@@ -1159,3 +1159,43 @@ fn shots_item_panels() {
         }
     }
 }
+
+/// At the table: the Sustaining card (Sustain adds the picked spell, ×
+/// releases it), the modifier beside the wound modifier and in the
+/// pools; both themes.
+#[test]
+fn play_sustaining_card() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1100.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        super::go_special(&mut h, Section::Play);
+        h.frames(6);
+        let pool = |h: &Harness| h.app.views[i].sheet.skills.iter().find(|s| s.name == "Pistols").unwrap().pool;
+        let before = pool(&h);
+        assert!(h.find_text("Sustaining").is_some(), "the card: {:?}", h.on_screen());
+        h.click_text("Sustain");
+        h.frames(3);
+        assert_eq!(h.app.views[i].sheet.sustained.len(), 1, "sustained: {:?}", h.on_screen());
+        assert_eq!(pool(&h), before - 2, "the pools lose 2 dice");
+        assert!(h.find_where(|t| t.starts_with("Sustaining -2") || t.starts_with("Sustaining −2")).is_some(), "the tag: {:?}", h.on_screen());
+        h.click_text("Sustain");
+        h.frames(3);
+        h.shot(&format!("{tag}-play-sustaining"));
+        // × releases one.
+        let card = h.find_text("Sustaining").expect("the card's title");
+        let x = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::X).map(|(_, r)| *r).filter(|r| r.top() > card.bottom() && r.left() < h.size.x * 0.6).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("a release button: {:?}", h.on_screen()));
+        h.click_at(x.center());
+        h.frames(3);
+        assert_eq!(h.app.views[i].sheet.sustained.len(), 1);
+        assert_eq!(pool(&h), before - 2);
+        // A typed pool in the roller: the modifier is offered, on.
+        h.app.views[i].ws_roller_typed();
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("Sustained spells -2") || t.contains("Sustained spells −2")).is_some(), "the roller's modifier: {:?}", h.on_screen());
+        assert!(h.find_text("Roll 4 dice").is_some(), "6 typed, 2 off: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-play-sustaining-roller"));
+    }
+}

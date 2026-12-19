@@ -50,6 +50,8 @@ pub enum Panel {
     Weapons,
     /// Consumables.
     AtHand,
+    /// The spells the character sustains.
+    Sustaining,
     Matrix,
     Vehicles,
     Notes,
@@ -70,6 +72,7 @@ impl Panel {
             Panel::Rolls => "Quick rolls",
             Panel::Weapons => "Weapons",
             Panel::AtHand => "At hand",
+            Panel::Sustaining => "Sustaining",
             Panel::Matrix => "Matrix",
             Panel::Vehicles => "Drones & Vehicles",
             Panel::Notes => "Session notes",
@@ -256,7 +259,7 @@ impl CharacterView {
             for p in [Panel::Condition, Panel::Initiative, Panel::Rolls] {
                 changed |= self.play_block(&mut l, p, lang, status, pops);
             }
-            let side: Vec<Panel> = [Panel::AtHand, Panel::Matrix].into_iter().filter(|p| self.play_has(*p, lang)).collect();
+            let side: Vec<Panel> = [Panel::Sustaining, Panel::AtHand, Panel::Matrix].into_iter().filter(|p| self.play_has(*p, lang)).collect();
             if !side.is_empty() {
                 let w = ((left - 12.0 * (side.len() as f32 - 1.0)) / side.len() as f32).floor();
                 let row_top = l.cursor().min;
@@ -286,6 +289,12 @@ impl CharacterView {
 
     /// The session of the character's online campaign, for a player.
     /// The label of the newest roll in the Play screen's roller.
+    /// Set the roller's pool as if typed.
+    #[cfg(test)]
+    pub(crate) fn ws_roller_typed(&mut self) {
+        self.play.roller.manual = true;
+    }
+
     #[cfg(test)]
     pub(crate) fn ws_last_roll_label(&self) -> Option<String> {
         self.play.roller.last().map(|e| e.label.clone())
@@ -323,6 +332,7 @@ impl CharacterView {
     fn play_has(&self, p: Panel, lang: &Language) -> bool {
         match p {
             Panel::AtHand => !self.at_hand(lang).is_empty(),
+            Panel::Sustaining => !self.sheet.sustained.is_empty() || !chummer_core::play::sustain::sustainable(&self.doc).is_empty(),
             Panel::Matrix => self.play_device().is_some(),
             Panel::Vehicles => !self.doc.items("vehicles", "vehicle").is_empty(),
             Panel::Table => self.player_session().is_some(),
@@ -345,7 +355,13 @@ impl CharacterView {
         let note = match p {
             Panel::Condition => Some(lang.tr("Click a box to mark it; click again to clear.")),
             Panel::Initiative => (self.play.init.round > 0).then(|| lang.tr_fmt("Pass {0}", &[&self.play.init.pass])),
-            Panel::Rolls => Some(if s.wound_modifier != 0 { format!("{} · {} {}", lang.tr("click to roll"), lang.tr("CM Penalty:"), s.wound_modifier) } else { lang.tr("click to roll") }),
+            Panel::Rolls => Some(match (s.wound_modifier, s.sustain_modifier) {
+                (0, 0) => lang.tr("click to roll"),
+                (w, 0) => format!("{} · {} {}", lang.tr("click to roll"), lang.tr("CM Penalty:"), w),
+                (0, sus) => format!("{} · {}", lang.tr("click to roll"), lang.tr_fmt("Sustaining {0}", &[&sus])),
+                (w, sus) => format!("{} · {} {} · {}", lang.tr("click to roll"), lang.tr("CM Penalty:"), w, lang.tr_fmt("Sustaining {0}", &[&sus])),
+            }),
+            Panel::Sustaining => (s.sustain_modifier != 0).then(|| lang.tr_fmt("{0} dice on all tests", &[&s.sustain_modifier])),
             _ => None,
         };
         let mono = (p == Panel::Initiative).then(|| format!("{} + {}d6", s.initiative, s.initiative_dice));
@@ -416,6 +432,7 @@ impl CharacterView {
             }
             Panel::Weapons => self.play_weapons(ui, lang, status),
             Panel::AtHand => self.play_at_hand(ui, lang),
+            Panel::Sustaining => self.play_sustaining(ui, lang),
             Panel::Matrix => self.play_matrix(ui, lang),
             Panel::Vehicles => self.play_vehicles(ui, lang, status),
             Panel::Notes => self.play_notes(ui, lang),
@@ -490,6 +507,7 @@ impl CharacterView {
                     } else {
                         ui.label(RichText::new(penalty).size(11.5).color(ws.muted));
                     }
+                    sustain_tag(ui, &s, lang);
                     ui.label(RichText::new(format!("{} {}", lang.tr("Armor"), s.armor)).size(11.5).color(ws.muted));
                 });
                 changed |= self.play_damage(ui, lang);
@@ -1007,6 +1025,83 @@ impl CharacterView {
         });
     }
 
+    // ----- sustaining -----
+
+    /// The spells the character sustains, each with its Force (and the
+    /// focus that holds it) and a one-click release; under them, a spell
+    /// to sustain, its Force and Sustain.
+    fn play_sustaining(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
+        use chummer_core::play::sustain;
+        let ws = theme::ws(ui);
+        let mut cmd = None;
+        for (i, s) in self.sheet.sustained.clone().into_iter().enumerate() {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+            let mut row = ui.new_child(egui::UiBuilder::new().id_salt(("ws_sustained", i)).max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if i > 0 {
+                row.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0_f32, ws.divider));
+            }
+            row.spacing_mut().item_spacing.x = 6.0;
+            if widgets::icon_button(&mut row, icons::X, 22.0).on_hover_text(lang.tr_fmt("Release {0}", &[&s.name])).clicked() {
+                cmd = Some(Command::ReleaseSpell { entry: s.guid.clone() });
+            }
+            match &s.focus {
+                Some((_, f)) => {
+                    widgets::small_chip(&mut row, &lang.tr("on a focus"), ws.accent).on_hover_text(format!("{f}\n{}", lang.tr_fmt("A sustaining focus holds it: no dice lost ({0}).", &[&sustain::FOCUS_CITE])));
+                }
+                None => {
+                    widgets::small_chip(&mut row, &format!("\u{2212}{}", sustain::PENALTY), ws.warning).on_hover_text(lang.tr_fmt("{0} dice on all tests while you sustain it ({1}).", &[&-sustain::PENALTY, &sustain::CITE]));
+                }
+            }
+            widgets::small_chip(&mut row, &lang.tr_fmt("Force {0}", &[&s.force]), ws.text);
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(lang.data_name("spells.xml", "", &s.name)).size(12.5).color(ws.text)).truncate());
+            });
+        }
+        // A spell to sustain: the known Sustained spells, its Force (Magic
+        // to start), a focus that can hold it, and Sustain.
+        let spells: Vec<(String, String)> = sustain::sustainable(&self.doc).into_iter().map(|e| (e.get("guid"), lang.data_name("spells.xml", "", &e.get("name")))).collect();
+        if !spells.is_empty() {
+            if !self.sheet.sustained.is_empty() {
+                ui.add_space(4.0);
+            }
+            let id = egui::Id::new(("ws_sustain_pick", self.ws_id()));
+            let magic = self.sheet.attr("MAG").max(1);
+            let (mut spell, mut force, mut on_focus): (String, i32, bool) = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| (spells[0].0.clone(), magic, false));
+            if !spells.iter().any(|(g, _)| *g == spell) {
+                spell = spells[0].0.clone();
+            }
+            let el = self.doc.items("spells", "spell").into_iter().find(|e| e.get("guid") == spell).cloned();
+            let foci = el.as_ref().map(|e| sustain::foci_for(&self.doc, e, force)).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                let shown = spells.iter().find(|(g, _)| *g == spell).map(|(_, n)| n.clone()).unwrap_or_default();
+                crate::combo::Combo::from_id_salt(("ws_sustain_spell", self.ws_id())).selected_text(shown).width((ui.available_width() - 150.0).clamp(120.0, 220.0)).show_ui(ui, |ui| {
+                    for (g, n) in &spells {
+                        if crate::combo::selectable_label(ui, *g == spell, n).clicked() {
+                            spell = g.clone();
+                        }
+                    }
+                });
+                widgets::num_stepper(ui, "ws_sustain_force", &mut force, 1, magic * 2, &lang.tr("Lower Force"), &lang.tr("Raise Force"));
+                if let Some((_, fname, _)) = foci.first() {
+                    if widgets::toggle_pill(ui, on_focus, &lang.tr("On a focus")).on_hover_text(fname.clone()).clicked() {
+                        on_focus = !on_focus;
+                    }
+                }
+                let tip = if on_focus && !foci.is_empty() { lang.tr("A sustaining focus holds it: no dice lost") } else { lang.tr_fmt("{0} dice on all tests while you sustain it ({1}).", &[&-sustain::PENALTY, &sustain::CITE]) };
+                if widgets::button(ui, Some(icons::PLUS), &lang.tr("Sustain"), Look::Secondary, 24.0).on_hover_text(tip).clicked() {
+                    let focus = foci.first().filter(|_| on_focus).map(|(g, _, _)| g.clone());
+                    cmd = Some(Command::SustainSpell { spell: spell.clone(), force, focus });
+                    on_focus = false;
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, (spell, force, on_focus)));
+        } else if self.sheet.sustained.is_empty() {
+            ui.label(RichText::new(lang.tr("No spell with a Sustained duration.")).size(11.5).color(ws.muted));
+        }
+        cmd.is_some_and(|c| self.doc.set(c))
+    }
+
     // ----- at hand -----
 
     /// Consumables (name, quantity, where they are listed, guid): gear in
@@ -1384,6 +1479,7 @@ impl CharacterView {
     fn play_roller(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         ui.spacing_mut().item_spacing.y = 8.0;
+        let (modifier, wound, sustain) = (self.sheet.dice_modifier(), self.sheet.wound_modifier.min(0), self.sheet.sustain_modifier);
         let roller = &mut self.play.roller;
         if let Some(e) = roller.last().cloned() {
             ui.vertical(|ui| {
@@ -1445,7 +1541,9 @@ impl CharacterView {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(RichText::new(lang.tr("Dice")).size(11.5).color(ws.muted));
             let mut pool = roller.pool as i32;
-            widgets::num_stepper(ui, "play_roller_pool", &mut pool, 1, 100, &lang.tr("Fewer dice"), &lang.tr("More dice"));
+            if widgets::num_stepper(ui, "play_roller_pool", &mut pool, 1, 100, &lang.tr("Fewer dice"), &lang.tr("More dice")).changed() {
+                roller.manual = true;
+            }
             roller.pool = pool.max(1) as u32;
             widgets::check(ui, &mut roller.use_limit, &lang.tr("Limit"));
             let mut limit = roller.limit as i32;
@@ -1453,9 +1551,31 @@ impl CharacterView {
             roller.limit = limit.max(0) as u32;
         });
         widgets::check(ui, &mut roller.rule_of_six, &lang.tr("Rule of Six (Edge)"));
-        let label = lang.tr_fmt("Roll {0} dice", &[&roller.pool]);
+        // A typed pool: the character's wounds and sustained spells, on
+        // unless switched off (a quick roll's pool holds them already).
+        let applied = if modifier != 0 && roller.manual {
+            let mut parts = Vec::new();
+            if wound != 0 {
+                parts.push(format!("{} {wound}", lang.tr("Wounds")));
+            }
+            if sustain != 0 {
+                parts.push(format!("{} {sustain}", lang.tr("Sustained spells")));
+            }
+            let text = parts.join(", ");
+            if widgets::toggle_pill(ui, roller.with_modifiers, &text).on_hover_text(lang.tr("Take the character's modifiers off the typed pool (SR5 p. 169, p. 281). Quick rolls include them already.")).clicked() {
+                roller.with_modifiers = !roller.with_modifiers;
+            }
+            if roller.with_modifiers { modifier } else { 0 }
+        } else {
+            0
+        };
+        let label = lang.tr_fmt("Roll {0} dice", &[&(roller.pool as i32 + applied).max(0)]);
         if widgets::wide_button(ui, Some(icons::DICE_FIVE), &label, Look::Primary, 28.0).clicked() {
-            roller.roll();
+            if roller.manual {
+                roller.roll_modified(applied);
+            } else {
+                roller.roll();
+            }
             // Edge is spent on one roll.
             roller.rule_of_six = false;
         }
@@ -1578,6 +1698,21 @@ impl CharacterView {
     }
 }
 
+/// The sustained spells' modifier beside the wound modifier: a tag with
+/// the spells on hover (nothing when there are none).
+pub(crate) fn sustain_tag(ui: &mut egui::Ui, s: &chummer_core::calc::Sheet, lang: &Language) {
+    if s.sustain_modifier == 0 {
+        return;
+    }
+    let ws = theme::ws(ui);
+    let list: Vec<String> = s.sustained.iter().map(|x| match &x.focus {
+        Some(_) => format!("{} ({}) · {}", lang.data_name("spells.xml", "", &x.name), lang.tr_fmt("Force {0}", &[&x.force]), lang.tr("on a focus")),
+        None => format!("{} ({}) {}", lang.data_name("spells.xml", "", &x.name), lang.tr_fmt("Force {0}", &[&x.force]), -chummer_core::play::sustain::PENALTY),
+    }).collect();
+    let tip = format!("{}\n{}\n{}", lang.tr("Sustained spells, on all tests:"), list.join("\n"), chummer_core::play::sustain::CITE);
+    widgets::tag(ui, &lang.tr_fmt("Sustaining {0}", &[&s.sustain_modifier]), ws.warning, ws.warning).on_hover_text(tip);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1622,3 +1757,4 @@ mod tests {
         assert_eq!(clock(0), "00:00");
     }
 }
+

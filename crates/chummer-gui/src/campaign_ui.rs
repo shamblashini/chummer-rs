@@ -330,9 +330,12 @@ pub struct Pool {
 /// included), Damage Resistance (Body + armor), Composure, Judge
 /// Intentions, then the `skills` active skills with the biggest pools.
 pub fn quick_pools(ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet, lang: &Language, skills: usize) -> Vec<Pool> {
-    let rea_int = sheet.attr("REA") + sheet.attr("INT") + sheet.wound_modifier;
+    // Wounds and sustained spells on every test but the damage
+    // resistance (SR5 p. 169, p. 281).
+    let m = sheet.dice_modifier();
+    let rea_int = sheet.attr("REA") + sheet.attr("INT") + m;
     let soak = chummer_core::calc::soak_body(ch, sheet) + sheet.armor;
-    let fixed = [("Defense", rea_int), ("Damage Resistance", soak), ("Composure", sheet.composure), ("Judge Intentions", sheet.judge_intentions)];
+    let fixed = [("Defense", rea_int), ("Damage Resistance", soak), ("Composure", (sheet.composure + m).max(0)), ("Judge Intentions", (sheet.judge_intentions + m).max(0))];
     let mut out: Vec<Pool> = fixed.into_iter().map(|(l, p)| Pool { label: lang.tr(l), pool: p, spec: None }).collect();
     let mut best: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
     best.sort_by(|a, b| b.pool.cmp(&a.pool).then(a.name.cmp(&b.name)));
@@ -356,9 +359,9 @@ mod tests {
         let sheet = engine.sheet(&ch);
         let lang = Language::default();
         let pools = quick_pools(&ch, &sheet, &lang, 6);
-        assert_eq!(pools[0], Pool { label: "Defense".into(), pool: sheet.attr("REA") + sheet.attr("INT") + sheet.wound_modifier, spec: None });
+        assert_eq!(pools[0], Pool { label: "Defense".into(), pool: sheet.attr("REA") + sheet.attr("INT") + sheet.dice_modifier(), spec: None });
         assert_eq!(pools[1].pool, sheet.attr("BOD") + sheet.armor);
-        assert_eq!((pools[2].pool, pools[3].pool), (sheet.composure, sheet.judge_intentions));
+        assert_eq!((pools[2].pool, pools[3].pool), (sheet.composure + sheet.dice_modifier(), sheet.judge_intentions + sheet.dice_modifier()));
         let skills = &pools[4..];
         assert!(skills.len() <= 6 && !skills.is_empty());
         assert!(skills.windows(2).all(|w| w[0].pool >= w[1].pool), "the biggest pools first");

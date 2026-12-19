@@ -94,7 +94,7 @@ struct Pools {
 fn pools(ch: &Character, s: &Sheet) -> Pools {
     let init = |base: i32, dice: i32| format!("{base} + {dice}d6");
     let fixed = vec![
-        ("Defense", (s.attr("REA") + s.attr("INT") + s.wound_modifier).to_string()),
+        ("Defense", (s.attr("REA") + s.attr("INT") + s.dice_modifier()).to_string()),
         ("Damage Resistance", (calc::soak_body(ch, s) + s.armor).to_string()),
         ("Composure", s.composure.to_string()),
         ("Judge Intentions", s.judge_intentions.to_string()),

@@ -1466,6 +1466,7 @@ impl GmScreen {
                         } else {
                             ui.label(RichText::new(penalty).size(11.5).color(ws.muted));
                         }
+                        crate::view::play::sustain_tag(ui, &sheet, lang);
                         ui.label(RichText::new(format!("{} {}", lang.tr("Armor"), sheet.armor)).size(11.5).color(ws.muted));
                     });
                     if created {
@@ -1543,6 +1544,7 @@ impl GmScreen {
                 if sheet.wound_modifier != 0 {
                     ui.label(RichText::new(format!("{} {}", lang.tr("CM Penalty:"), sheet.wound_modifier)).size(11.5).color(ws.muted));
                 }
+                crate::view::play::sustain_tag(ui, &sheet, lang);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut on = pushing;
                     let tip = lang.tr_fmt("The next roll adds Edge ({0}) with the Rule of Six, and spends 1 Edge", &[&edge_total]);
