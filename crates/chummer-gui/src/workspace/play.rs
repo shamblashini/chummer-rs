@@ -358,13 +358,8 @@ impl CharacterView {
             pops,
             lang,
             |ui| {
-                match p {
-                    Panel::Rolls => {
-                        if widgets::button(ui, Some(icons::LIGHTNING), &lang.tr("Skills"), Look::Ghost, 22.0).clicked() {
-                            asked = Some(Ask::Skills);
-                        }
-                    }
-                    _ => {}
+                if p == Panel::Rolls && widgets::button(ui, Some(icons::LIGHTNING), &lang.tr("Skills"), Look::Ghost, 22.0).clicked() {
+                    asked = Some(Ask::Skills);
                 }
                 if let Some(n) = &note {
                     ui.label(RichText::new(n).size(11.5).color(ws.muted));
