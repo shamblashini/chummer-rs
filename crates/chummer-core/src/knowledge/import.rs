@@ -12,7 +12,7 @@ use crate::sources::{self, SourceRef, SourcebookLibrary};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    #[error("importing needs Poppler's pdftohtml, which was not found (it comes with pdftotext: the poppler or poppler-utils package). You can still write entries by hand.")]
+    #[error("importing needs pdfium (it comes with the app; a build from source gets it with tools/fetch-pdfium) or Poppler's pdftohtml, and neither was found. You can still write entries by hand.")]
     NoPoppler,
     #[error("no sourcebook PDFs are linked (Settings → Sourcebooks)")]
     NoBooks,
@@ -20,6 +20,9 @@ pub enum ImportError {
 
 /// Whether the tool the import needs is installed.
 pub fn available() -> Result<(), ImportError> {
+    if super::pdfium::available() {
+        return Ok(());
+    }
     sources::which(TOOL).or_else(|| sources::which(&format!("{TOOL}.exe"))).map(drop).ok_or(ImportError::NoPoppler)
 }
 
@@ -113,8 +116,25 @@ pub enum Got {
     NoBook,
 }
 
+/// Which reads the PDFs: Poppler's `pdftohtml` when it is installed,
+/// else pdfium (it comes with the app). pdfium gives the same texts on
+/// every hand-checked record; over all records a few differ either way
+/// (see the A6 report), so Poppler stays first where it is.
+/// `CHUMMER_PDF_READER=poppler` or `=pdfium` picks one.
+fn pdfium_reader() -> bool {
+    static POPPLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match std::env::var("CHUMMER_PDF_READER").as_deref() {
+        Ok("poppler") => false,
+        Ok("pdfium") => true,
+        _ => !*POPPLER.get_or_init(|| sources::which(TOOL).or_else(|| sources::which(&format!("{TOOL}.exe"))).is_some()) && super::pdfium::available(),
+    }
+}
+
 /// Run poppler on PDF pages `first..=last`.
 pub fn read_pages(pdf: &Path, first: u32, last: u32) -> Option<Vec<Page>> {
+    if pdfium_reader() {
+        return super::pdfium::read_pages(pdf, first, last);
+    }
     let mut cmd = Command::new(TOOL);
     cmd.args(["-xml", "-i", "-q", "-nodrm", "-f", &first.to_string(), "-l", &last.to_string(), "-stdout"]).arg(pdf);
     #[cfg(windows)]
@@ -132,6 +152,9 @@ pub fn read_pages(pdf: &Path, first: u32, last: u32) -> Option<Vec<Page>> {
 
 /// The bookmarks of a PDF (see [`pdf::parse_outline`]).
 pub fn read_outline(pdf: &Path) -> Vec<(u32, String)> {
+    if pdfium_reader() {
+        return super::pdfium::read_outline(pdf);
+    }
     let mut cmd = Command::new(TOOL);
     cmd.args(["-xml", "-i", "-q", "-nodrm", "-f", "1", "-l", "1", "-stdout"]).arg(pdf);
     #[cfg(windows)]

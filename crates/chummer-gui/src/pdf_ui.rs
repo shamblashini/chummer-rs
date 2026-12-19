@@ -252,10 +252,10 @@ impl SourcesWindow {
             if ui.add_enabled_ui(!scanning, |ui| widgets::button(ui, Some(icons::FOLDER_OPEN), &label, Look::Secondary, 26.0)).inner.clicked() {
                 crate::bg::dialog(ui.ctx(), PICK_FOLDER, || rfd::FileDialog::new().pick_folder());
             }
-            let can_detect = sources::which("pdftotext").is_some();
+            let can_detect = sources::can_read_pdfs();
             let busy = self.detect.is_some();
             let r = ui.add_enabled_ui(can_detect && !busy, |ui| widgets::button(ui, None, &if busy { lang.tr("Detecting offsets…") } else { lang.tr("Detect page offsets") }, Look::Secondary, 26.0)).inner;
-            let r = if can_detect { r.on_hover_text(lang.tr("Reads each PDF with pdftotext to find where printed page numbers start")) } else { r.on_disabled_hover_text(lang.tr("Install poppler (pdftotext) to detect offsets")) };
+            let r = if can_detect { r.on_hover_text(lang.tr("Reads each PDF to find where printed page numbers start")) } else { r.on_disabled_hover_text(lang.tr("Reading PDFs needs pdfium (tools/fetch-pdfium) or Poppler (pdftotext)")) };
             if r.clicked() {
                 self.start_detect(lib);
             }

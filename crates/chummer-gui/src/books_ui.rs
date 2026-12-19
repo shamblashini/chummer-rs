@@ -91,11 +91,11 @@ pub fn tick(ctx: &egui::Context, lib: &SourcebookLibrary, lang: &Language) {
     crate::bg::spawn(ctx, JOB, "", move || update(&path, &pdfs, &label));
 }
 
-/// Whether Poppler's `pdftotext` is there to read the PDFs (looked up
-/// once).
+/// Whether the PDFs can be read: pdfium, else Poppler's `pdftotext`
+/// (looked up once).
 pub fn can_read() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| chummer_core::sources::which("pdftotext").is_some())
+    *FOUND.get_or_init(chummer_core::sources::can_read_pdfs)
 }
 
 /// The job: bring the index at `path` up to `pdfs`; the progress in the
@@ -322,7 +322,7 @@ impl BooksView {
             ui.label(RichText::new(lang.tr_fmt("{0} pages in {1} PDFs", &[&pages, &indexed.len()])).size(11.5).color(ws.muted));
         });
         if indexed.is_empty() && !can_read() {
-            widgets::empty_state(ui, icons::BOOKS, &lang.tr("The books cannot be read"), &lang.tr("Install Poppler (pdftotext) to index your PDFs for search."));
+            widgets::empty_state(ui, icons::BOOKS, &lang.tr("The books cannot be read"), &lang.tr("Reading PDFs needs pdfium (it comes with the app; tools/fetch-pdfium for a build from source) or Poppler (pdftotext)."));
             return None;
         }
         if indexed.is_empty() {

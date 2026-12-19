@@ -666,9 +666,36 @@ fn find_text(pages: &[String], page: i32, needle: &str) -> Option<i32> {
     })
 }
 
-/// Text of a PDF's first `n` pages, one string per page, via `pdftotext`.
-/// `None` when `pdftotext` is missing or fails.
+/// Whether PDFs can be read (pdfium, else Poppler's `pdftotext`).
+pub fn can_read_pdfs() -> bool {
+    #[cfg(feature = "knowledge")]
+    if crate::knowledge::pdfium::available() {
+        return true;
+    }
+    which("pdftotext").is_some()
+}
+
+/// Text of PDF pages `first..=last` with pdfium; none without it.
+#[cfg(feature = "knowledge")]
+fn pdfium_pages(pdf: &Path, first: usize, last: usize) -> Option<Vec<String>> {
+    if !crate::knowledge::pdfium::available() {
+        return None;
+    }
+    let doc = crate::knowledge::pdfium::Doc::open(pdf).ok()?;
+    Some((first.max(1)..=last.min(doc.pages() as usize)).map(|p| doc.text(p as u32)).collect())
+}
+
+#[cfg(not(feature = "knowledge"))]
+fn pdfium_pages(_: &Path, _: usize, _: usize) -> Option<Vec<String>> {
+    None
+}
+
+/// Text of a PDF's first `n` pages, one string per page (pdfium, else
+/// `pdftotext`). `None` when neither can read it.
 pub fn pdf_pages(pdf: &Path, n: usize) -> Option<Vec<String>> {
+    if let Some(p) = pdfium_pages(pdf, 1, n) {
+        return Some(p);
+    }
     which("pdftotext")?;
     let out = Command::new("pdftotext").args(["-q", "-f", "1", "-l", &n.to_string()]).arg(pdf).arg("-").output().ok()?;
     if !out.status.success() {
@@ -695,7 +722,9 @@ fn collect_pdfs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 /// `pdftotext` is missing or the text is not found.
 pub fn detect_offset(pdf: &Path, book: &BookInfo) -> Option<i32> {
     let (page, text) = book.match_text.as_ref()?;
-    which("pdftotext")?;
+    if !can_read_pdfs() {
+        return None;
+    }
     let needle = normalize(text);
     if needle.len() < 8 {
         return None;
@@ -708,13 +737,14 @@ pub fn detect_offset(pdf: &Path, book: &BookInfo) -> Option<i32> {
         if p < 1 {
             continue;
         }
-        let out = Command::new("pdftotext")
-            .args(["-q", "-f", &p.to_string(), "-l", &p.to_string()])
-            .arg(pdf)
-            .arg("-")
-            .output()
-            .ok()?;
-        if normalize(&String::from_utf8_lossy(&out.stdout)).contains(&needle) {
+        let text = match pdfium_pages(pdf, p as usize, p as usize) {
+            Some(t) => t.concat(),
+            None => {
+                let out = Command::new("pdftotext").args(["-q", "-f", &p.to_string(), "-l", &p.to_string()]).arg(pdf).arg("-").output().ok()?;
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            }
+        };
+        if normalize(&text).contains(&needle) {
             return Some(off);
         }
     }

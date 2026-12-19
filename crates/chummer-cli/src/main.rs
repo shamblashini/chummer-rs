@@ -856,6 +856,31 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let size: u64 = ["", "-wal"].iter().filter_map(|x| std::fs::metadata(format!("{}{x}", path.display())).ok()).map(|m| m.len()).sum();
             println!("{} read, {} kept, {} dropped, {} failed; {} pages read; {} pages in all; {:.1} s; {:.1} MB", n.read, n.kept, n.dropped, n.failed, n.pages, ix.pages(), t.elapsed().as_secs_f64(), size as f64 / 1e6);
         }
+        Some("pdfium-fonts") => {
+            // The fonts of a page as pdfium reads them: name, weight, italic.
+            let (book, page) = (rest.get(1).context("book")?, rest.get(2).and_then(|p| p.parse::<u32>().ok()).context("PDF page")?);
+            let path = lib.books.get(book.as_str()).and_then(|b| b.path.clone()).context("not linked")?;
+            let doc = knowledge::pdfium::Doc::open(&path).map_err(anyhow::Error::msg)?;
+            if let Some(needle) = rest.get(3) {
+                // The characters around a text: box, size, font.
+                let gs = doc.glyphs(page);
+                let text: String = gs.iter().map(|g| g.ch).collect();
+                if let Some(i) = text.find(needle.as_str()).map(|b| text[..b].chars().count()) {
+                    for g in &gs[i.saturating_sub(8)..(i + needle.chars().count() + 4).min(gs.len())] {
+                        println!("{:?} l={:.1} t={:.1} r={:.1} b={:.1} size={:.2} {} gen={}", g.ch, g.left, g.top, g.right, g.bottom, g.size, g.font, g.generated);
+                    }
+                }
+                return Ok(());
+            }
+            let mut seen: Vec<(String, bool, bool, String)> = Vec::new();
+            for g in doc.glyphs(page) {
+                let k = (g.font.clone(), g.bold, g.italic, format!("{:.1}", g.size));
+                if !seen.contains(&k) {
+                    println!("{} bold={} italic={} size={} first={:?}", k.0, k.1, k.2, k.3, g.ch);
+                    seen.push(k);
+                }
+            }
+        }
         Some("pdfium-bench") => {
             // Render timings: every linked book, a few pages each.
             let width: u32 = opt("--width").and_then(|v| v.parse().ok()).unwrap_or(1200);

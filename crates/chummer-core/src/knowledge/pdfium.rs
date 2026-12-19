@@ -132,6 +132,8 @@ impl Doc {
         let mut out = Vec::new();
         for c in text.chars().iter() {
             let Some(ch) = c.unicode_char() else { continue };
+            // (pdfium gives a hyphen at a line end as U+0002.)
+            let ch = if ch == '\u{2}' { '-' } else { ch };
             // Spaces and line ends pdfium adds have no box: an empty one
             // after the character before.
             let Ok(b) = c.loose_bounds() else {
@@ -175,5 +177,106 @@ impl Doc {
         }
         walk(self.doc.bookmarks().root(), 0, &mut out);
         out
+    }
+}
+
+/// Pages `first..=last` as the knowledge import reads them (what
+/// Poppler's `pdftohtml -xml` gives: lines of one font with their bold
+/// and italic runs, at its zoom of 1.5).
+pub fn read_pages(path: &Path, first: u32, last: u32) -> Option<Vec<super::pdf::Page>> {
+    let doc = Doc::open(path).ok()?;
+    let n = doc.pages();
+    Some((first.max(1)..=last.min(n)).map(|p| page_of(&doc, p)).collect())
+}
+
+/// The bookmarks, flat: (page, title).
+pub fn read_outline(path: &Path) -> Vec<(u32, String)> {
+    Doc::open(path).map(|d| d.outline().into_iter().map(|(p, _, t)| (p, t)).collect()).unwrap_or_default()
+}
+
+const ZOOM: f32 = 1.5;
+
+/// A font's family without its style ("Frutiger-Bold" → "Frutiger").
+fn family(name: &str) -> String {
+    let styles = ["bold", "italic", "oblique", "black", "heavy", "semibold", "demi", "light", "medium", "regular", "roman", "it", "bd", "bdit", "boldit", "bolditalic"];
+    match name.rsplit_once(['-', ',']) {
+        Some((base, style)) if styles.iter().any(|s| style.to_ascii_lowercase().starts_with(s)) => base.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+fn page_of(doc: &Doc, n: u32) -> super::pdf::Page {
+    use super::pdf::{Font, Line, Page, Span};
+    use std::sync::Arc;
+    let (w, h) = doc.size(n).unwrap_or((612.0, 792.0));
+    let mut page = Page { number: n, width: (w * ZOOM).round(), height: (h * ZOOM).round(), lines: Vec::new() };
+    let glyphs = doc.glyphs(n);
+    let mut fonts: Vec<Arc<Font>> = Vec::new();
+    let mut font_of = |g: &Glyph| -> Arc<Font> {
+        let f = Font { size: (g.size * ZOOM).round(), family: family(&g.font), color: g.color.clone() };
+        if let Some(x) = fonts.iter().find(|x| ***x == f) {
+            return x.clone();
+        }
+        let a = Arc::new(f);
+        fonts.push(a.clone());
+        a
+    };
+    // A line: glyphs on one baseline, of one size and colour, with no
+    // wide gap.
+    let mut cur: Vec<&Glyph> = Vec::new();
+    let mut flush = |cur: &mut Vec<&Glyph>, page: &mut Page| {
+        let drawn: Vec<&&Glyph> = cur.iter().filter(|g| !g.generated).collect();
+        if let (Some(first), false) = (drawn.first(), drawn.iter().all(|g| g.ch.is_whitespace())) {
+            let font = font_of(first);
+            let (l, t) = (drawn.iter().map(|g| g.left).fold(f32::MAX, f32::min), drawn.iter().map(|g| g.top).fold(f32::MAX, f32::min));
+            let (r, b) = (drawn.iter().map(|g| g.right).fold(f32::MIN, f32::max), drawn.iter().map(|g| g.bottom).fold(f32::MIN, f32::max));
+            let mut spans: Vec<Span> = Vec::new();
+            for g in cur.iter() {
+                let ch = if g.generated && (g.ch == '\r' || g.ch == '\n') { continue } else { g.ch };
+                // (A space takes the run it is in.)
+                let (bold, italic) = if ch.is_whitespace() { spans.last().map_or((false, false), |s| (s.bold, s.italic)) } else { (g.bold, g.italic) };
+                match spans.last_mut() {
+                    Some(s) if s.bold == bold && s.italic == italic => s.text.push(ch),
+                    _ => spans.push(Span { text: ch.to_string(), bold, italic }),
+                }
+            }
+            page.lines.push(Line { top: (t * ZOOM).round(), left: (l * ZOOM).round(), width: ((r - l) * ZOOM).round(), height: ((b - t) * ZOOM).round(), font, spans });
+        }
+        cur.clear();
+    };
+    for g in &glyphs {
+        if g.generated && (g.ch == '\r' || g.ch == '\n') {
+            flush(&mut cur, &mut page);
+            continue;
+        }
+        if let Some(prev) = cur.iter().rev().find(|p| !p.generated && !p.ch.is_whitespace()) {
+            if !g.generated && !g.ch.is_whitespace() {
+                let same_line = (prev.bottom - g.bottom).abs() < prev.size.max(g.size) * 0.4;
+                let gap = g.left - prev.right;
+                // (As Poppler: a new line at another size or colour; bold
+                // and italic stay in the line.)
+                let new_font = (prev.size * ZOOM).round() != (g.size * ZOOM).round() || prev.color != g.color;
+                if !same_line || gap > prev.size.max(g.size) * 1.2 || gap < -prev.size * 2.0 || new_font {
+                    flush(&mut cur, &mut page);
+                }
+            }
+        }
+        cur.push(g);
+    }
+    flush(&mut cur, &mut page);
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn families_as_poppler_names_them() {
+        assert_eq!(family("FrizQuadrataStd-Bold"), "FrizQuadrataStd");
+        assert_eq!(family("FrizQuadrataStd-Regular"), "FrizQuadrataStd");
+        assert_eq!(family("UniversLTStd-BoldCn"), "UniversLTStd");
+        assert_eq!(family("UniversLTStd-Cn"), "UniversLTStd-Cn");
+        assert_eq!(family("ArmaduraSolid"), "ArmaduraSolid");
     }
 }
