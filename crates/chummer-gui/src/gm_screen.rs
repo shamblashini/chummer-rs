@@ -198,6 +198,8 @@ pub struct GmScreen {
     /// Where a local campaign runs: the server in this app (never saved
     /// in the file: its port changes each start).
     pub(crate) hosted: Option<chummer_core::campaign::ServerLink>,
+    /// The notes vault (the drawer's Notes page).
+    pub(crate) notes: crate::notes_ui::NotesView,
     /// What the online side has to say (shown in the status bar).
     pub(crate) notice: Option<(String, bool)>,
     /// The Put online dialog, while open: the server picked.
@@ -341,6 +343,7 @@ impl GmScreen {
             online: None,
             online_error: None,
             hosted: None,
+            notes: Default::default(),
             notice: None,
             put_form: None,
             putting: false,

@@ -18,6 +18,9 @@ pub(crate) struct PlayerBoards {
     canvas: Canvas,
     /// Showing the boards (else the campaign's page).
     pub(crate) on: bool,
+    /// Showing the notes vault (over the rest).
+    pub(crate) notes_on: bool,
+    pub(crate) notes: crate::notes_ui::NotesView,
     open: Option<SceneId>,
     pictures: BlobSync,
     /// Pictures this player added (theirs to upload).
@@ -42,23 +45,40 @@ impl App {
         let session = self.online.joined[i].session.clone();
         let scenes: Vec<Scene> = match session.try_replica() {
             Some(r) => r.scenes().shown().values().filter(|s| s.visibility == Visibility::Players).cloned().collect(),
-            None => return self.ws.boards.on,
+            None => return self.ws.boards.on || self.ws.boards.notes_on,
         };
         if scenes.is_empty() {
             self.ws.boards.on = false;
-            return false;
         }
         let lang = self.lang.clone();
+        // Campaign · Boards (when the GM shares some) · Notes.
         egui::TopBottomPanel::top("ws_joined_switch").frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin::symmetric(16, 6))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let n = scenes.len().to_string();
-                let items = [(lang.tr("Campaign"), String::new()), (lang.tr_fmt("Boards ({0})", &[&n]), lang.tr("What the GM shares with the players"))];
+                let mut items = vec![(lang.tr("Campaign"), String::new())];
+                if !scenes.is_empty() {
+                    items.push((lang.tr_fmt("Boards ({0})", &[&n]), lang.tr("What the GM shares with the players")));
+                }
+                items.push((lang.tr("Notes"), lang.tr("Your pages, and those shared with you")));
                 let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-                if let Some(k) = widgets::segmented(ui, &refs, usize::from(self.ws.boards.on), 26.0) {
-                    self.ws.boards.on = k == 1;
+                let notes_at = items.len() - 1;
+                let sel = if self.ws.boards.notes_on { notes_at } else { usize::from(self.ws.boards.on) };
+                if let Some(k) = widgets::segmented(ui, &refs, sel, 26.0) {
+                    if self.ws.boards.notes_on && k != notes_at {
+                        self.ws.boards.notes.flush(&session);
+                    }
+                    self.ws.boards.notes_on = k == notes_at;
+                    self.ws.boards.on = k == 1 && !scenes.is_empty();
                 }
             });
         });
+        if self.ws.boards.notes_on {
+            let s = session.clone();
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 6 })).show(ctx, |ui| {
+                let _ = self.ws.boards.notes.ui(ui, Some(&s), &lang);
+            });
+            return true;
+        }
         // An attack waiting for this player's roll: say so, once.
         let me = session.try_replica().and_then(|r| r.me()).map_or(chummer_core::campaign::scene::PlayerKey::NONE, |k| chummer_core::campaign::scene::PlayerKey(*k.as_bytes()));
         for s in &scenes {

@@ -2062,3 +2062,82 @@ fn book_pane_beside_every_screen() {
         h.shot(&format!("{tag}-pane-battle"));
     }
 }
+
+/// The notes vault: the GM writes a page with a secret block (the GM
+/// secret button), shares it; the player's Notes tab shows it without the
+/// secret, and the player writes a page of their own that the GM reads.
+/// Shots in both themes; the text is invented.
+#[test]
+fn notes_vault_gm_and_player() {
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let (_file, _server) = online_campaign(&mut h);
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+        let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+        let anna = {
+            let _g = rt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+        };
+        assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        frames_until(&mut h, "Anna in the membership", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna"))));
+        // The GM's Notes page: a new page, its title, its text.
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
+        h.frames(3);
+        h.click_text("New page");
+        h.frames(3);
+        h.type_text("Mama Z");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(2);
+        h.type_text("# Mama Z\nA fixer by the docks. Sells guns to [[Runs/Run 3|our crew]] and #fixers.\nSee [[npc:Ghost]] and [[rule:Full Defense]].\n");
+        h.frames(2);
+        // The GM secret button: a block of its own.
+        h.click_text("GM secret");
+        h.frames(2);
+        h.type_text("She works for Lone Star.");
+        h.frames(30);
+        frames_until(&mut h, "the page on the server", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().shown().values().any(|p| p.body.contains("::: gm\nShe works for Lone Star."))));
+        h.shot(&format!("{tag}-notes-gm-edit"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(3);
+        // Shared with everyone: the one control.
+        h.click_text("Everyone");
+        frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Mama Z")));
+        h.frames(5);
+        h.shot(&format!("{tag}-notes-gm-read"));
+        assert!(h.find_where(|t| t.ends_with("GM only")).is_some(), "the secret framed for the GM: {:?}", h.on_screen());
+        let seen = anna.replica().notes().shown().values().find(|p| p.title == "Mama Z").unwrap().body.clone();
+        assert!(!seen.contains("Lone Star"), "never to a player: {seen:?}");
+        // Anna's Notes tab: the page, and one of her own.
+        let mut hp = Harness::new(kind);
+        hp.size = WIDE;
+        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+        let k = crate::workspace::space_key(&gm.link().campaign.to_string());
+        hp.app.home = Some(crate::Home::Joined(k));
+        frames_until(&mut hp, "the Notes switch", |hp| hp.find_text("Notes").is_some());
+        hp.click_text("Notes");
+        frames_until(&mut hp, "the page", |hp| hp.find_text("Mama Z").is_some());
+        hp.click_text("Mama Z");
+        hp.frames(5);
+        assert!(hp.find_where(|t| t.contains("Lone Star")).is_none(), "{:?}", hp.on_screen());
+        hp.shot(&format!("{tag}-notes-player"));
+        hp.click_text("New page");
+        hp.frames(3);
+        hp.type_text("Anna's diary");
+        hp.key(Key::Enter, Modifiers::NONE);
+        hp.type_text("Mama Z looked nervous.");
+        hp.frames(40);
+        frames_until(&mut h, "the GM reads Anna's page", |_| gm.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Anna's diary" && p.body.contains("nervous"))));
+        h.frames(3);
+        assert!(h.find_text("Anna's diary").is_some(), "{:?}", h.on_screen());
+        h.click_text("Anna's diary");
+        h.frames(3);
+        assert!(h.find_text("Edit").is_none(), "the GM reads, does not write");
+        h.shot(&format!("{tag}-notes-gm-reads-player"));
+        assert!(h.app.close_campaign(true));
+        h.frames(1);
+    }
+}

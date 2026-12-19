@@ -36,6 +36,7 @@ mod lang_notice;
 mod online;
 mod pdf_ui;
 mod knowledge_ui;
+mod notes_ui;
 mod knowledge_sync;
 mod prefs;
 mod relationships_ui;

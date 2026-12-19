@@ -643,6 +643,15 @@ impl GmScreen {
     fn ws_page(&mut self, ctx: &egui::Context, env: &mut Env) {
         let ws = theme::current(ctx).ws;
         let lang = env.lang;
+        // The notes take the whole page (their own columns scroll).
+        if self.page == super::drawer::GmPage::Notes {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 16, right: 8, top: 12, bottom: 4 })).show(ctx, |ui| {
+                ui.label(RichText::new(lang.tr(self.page.label())).font(widgets::bold(17.0)).color(ws.text));
+                ui.add_space(6.0);
+                self.page_body(ui, self.page, env);
+            });
+            return;
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
             egui::ScrollArea::vertical().id_salt(("ws_gm_page", self.page)).auto_shrink(false).show(ui, |ui| {
                 let w = ui.available_width().min(760.0);
@@ -671,12 +680,10 @@ impl GmScreen {
             }
             GmPage::Activity => self.ws_activity(ui, env),
             GmPage::Notes => {
-                ui.label(widgets::overline(&lang.tr("GM award"), &ws));
-                self.ws_award(ui, env);
-                ui.add_space(14.0);
-                ui.label(widgets::overline(&lang.tr("GM Notes"), &ws));
-                let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 20, &lang.tr("Notes for this campaign"));
-                self.changed |= r.changed();
+                // The award folds away above the vault.
+                egui::CollapsingHeader::new(widgets::overline(&lang.tr("GM award"), &ws)).id_salt("ws_gm_award").default_open(false).show(ui, |ui| self.ws_award(ui, env));
+                ui.add_space(6.0);
+                self.ws_notes(ui, env);
             }
         }
     }
@@ -1030,10 +1037,7 @@ impl GmScreen {
             }
             Panel::Players => self.ws_players(ui, env),
             Panel::Award => self.ws_award(ui, env),
-            Panel::Notes => {
-                let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 10, &env.lang.tr("Notes for this campaign"));
-                self.changed |= r.changed();
-            }
+            Panel::Notes => self.ws_notes(ui, env),
             Panel::Chat => {
                 let h = ui.available_height();
                 if let Some(a) = self.ws_sidebar(ui, env, h, None) {
@@ -1048,6 +1052,7 @@ impl GmScreen {
             Panel::Page(super::drawer::GmPage::Encounter) => {
                 egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| self.encounter_view(ui, env, action));
             }
+            Panel::Page(super::drawer::GmPage::Notes) => self.page_body(ui, super::drawer::GmPage::Notes, env),
             Panel::Page(p) => {
                 egui::ScrollArea::vertical().id_salt(("ws_gm_page_window", p)).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| self.page_body(ui, p, env));
@@ -1838,6 +1843,28 @@ impl GmScreen {
         ui.separator();
         ui.label(widgets::overline(&lang.tr("Who sees rolls"), &ws));
         self.roll_settings_ui(ui, lang);
+    }
+
+    /// The notes vault, on the campaign's server. The old one-box notes
+    /// become its first page, "Campaign notes".
+    fn ws_notes(&mut self, ui: &mut egui::Ui, env: &mut Env) {
+        let session = self.online.as_ref().map(|o| o.session.clone());
+        if let Some(s) = &session {
+            let ready = s.try_replica().is_some_and(|r| r.membership().is_some());
+            if ready && !self.campaign.gm_notes.trim().is_empty() {
+                let mut p = chummer_core::campaign::notes::NotePage::new(env.lang.tr("Campaign notes"), None);
+                p.body = std::mem::take(&mut self.campaign.gm_notes);
+                s.edit_notes(|n| n.put(p));
+                self.changed = true;
+            }
+        }
+        if let Some(a) = self.notes.ui(ui, session.as_ref(), env.lang) {
+            self.notes_action(ui.ctx(), a, env);
+        }
+    }
+
+    fn notes_action(&mut self, ctx: &egui::Context, a: crate::notes_ui::NotesAction, env: &mut Env) {
+        let _ = (ctx, a, env);
     }
 
     fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {
