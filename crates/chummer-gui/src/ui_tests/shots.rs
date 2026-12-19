@@ -509,6 +509,9 @@ fn shots_settings_page() {
                     h.click_text("Options");
                     h.frames(4);
                     h.shot(&format!("{tag}-settings-readonly-options"));
+                    h.click_text("Books");
+                    h.frames(4);
+                    h.shot(&format!("{tag}-settings-readonly-books"));
                     h.click_text("General");
                     h.frames(2);
                 }
@@ -1103,5 +1106,24 @@ fn shots_audit_print_export() {
         super::go_special(&mut h, Section::History);
         h.frames(6);
         h.shot(&format!("{tag}-audit-history"));
+    }
+}
+
+/// A contact a quality added (Made Man): read-only, its values as text.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_readonly_contact() {
+    use chummer_core::command::{Command, RecordRef};
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1500.0, 800.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        let p = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
+        h.app.views[i].doc_mut().apply(Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: "Made Man".into() }, purchase: p }).unwrap();
+        h.app.views[i].ws_go(Section::Page(Tab::Relationships));
+        h.frames(6);
+        h.shot(&format!("{tag}-contact-readonly"));
     }
 }

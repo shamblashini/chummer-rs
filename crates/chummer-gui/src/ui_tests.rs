@@ -3116,9 +3116,10 @@ fn settings_window_fits_and_presets_apply_at_once() {
     let screen = Rect::from_min_size(Pos2::ZERO, h.size);
     h.app.open_settings(crate::settings_page::Part::HouseRules);
     h.frames(12);
-    let save = h.find_text("Save house rules").expect("Save house rules is drawn");
-    assert!(inside(save, screen), "{kind:?}: Save {save:?} is visible");
-    // Built-in presets are read-only, with a way to make a copy.
+    let export = h.find_text("Export…").expect("the footer is drawn");
+    assert!(inside(export, screen), "{kind:?}: the footer {export:?} is visible");
+    // Built-in presets are read-only: no Save, one way to make a copy.
+    assert!(h.find_text("Save house rules").is_none(), "{kind:?}: {:?}", h.on_screen());
     assert!(h.find_text("Duplicate to edit…").is_some(), "{kind:?}: {:?}", h.on_screen());
 
     // Duplicate: the copy is shown at once and is usable everywhere.

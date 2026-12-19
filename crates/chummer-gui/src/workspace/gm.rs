@@ -2027,7 +2027,7 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
         if r.physical.is_some() {
             for (k, (f, c)) in [(fraction(r.physical), ws.physical), (fraction(r.stun), ws.stun)].into_iter().enumerate() {
                 let bar = egui::Rect::from_min_size(egui::pos2(bars_x, rect.center().y - 4.0 + k as f32 * 5.0), egui::vec2(40.0, 3.0));
-                painter.rect_filled(bar, egui::CornerRadius::same(2), ws.divider);
+                painter.rect_filled(bar, egui::CornerRadius::same(2), ws.control);
                 if f > 0.0 {
                     let mut fill = bar;
                     fill.set_width(40.0 * f.clamp(0.0, 1.0));

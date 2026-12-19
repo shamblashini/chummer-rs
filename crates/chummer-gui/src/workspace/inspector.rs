@@ -286,8 +286,10 @@ impl WsItemEditor {
             if let Some((min, max)) = edit::rating_range(ch, store, guid).filter(|_| !row("rating")) {
                 caption(ui, &e.child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).filter(|l| !l.starts_with("String_") && !l.starts_with("Label_")).unwrap_or_else(|| lang.tr("Rating")));
                 let mut r = e.get_i32("rating").unwrap_or(min);
-                let resp = ui.add_enabled_ui(!career && !included, |ui| widgets::rating_stepper(ui, &mut r, min, max, &rating_tip(false), &rating_tip(true))).inner;
-                if resp.changed() {
+                // Fixed (career, or part of its parent): the value as text.
+                if career || included {
+                    ui.label(RichText::new(r.to_string()).font(widgets::bold(13.0)).color(ws.text));
+                } else if widgets::rating_stepper(ui, &mut r, min, max, &rating_tip(false), &rating_tip(true)).changed() {
                     res.changed |= ch.run(Command::SetItemRating { guid: guid.to_owned(), rating: r }, &mut res.status).is_some();
                 }
                 ui.end_row();
@@ -298,8 +300,9 @@ impl WsItemEditor {
                 let step = e.get_f64("costfor").filter(|c| *c > 0.0).unwrap_or(1.0);
                 // Whole units, except money (the command refuses the rest).
                 let decimals = if e.get("category") == "Currency" { 2 } else { 0 };
-                let resp = ui.add_enabled_ui(!career && !included, |ui| widgets::qty_stepper(ui, ("ws_item_qty", guid), &mut q, 1.0, 100_000.0, step, decimals, &lang.tr("Lower"), &lang.tr("Raise"))).inner;
-                if resp.changed() {
+                if career || included {
+                    ui.label(RichText::new(chummer_core::improvement::fmt_num(q)).font(widgets::bold(13.0)).color(ws.text));
+                } else if widgets::qty_stepper(ui, ("ws_item_qty", guid), &mut q, 1.0, 100_000.0, step, decimals, &lang.tr("Lower"), &lang.tr("Raise")).changed() {
                     let q = if decimals == 0 { q.round().max(1.0) } else { q };
                     res.changed |= ch.run(Command::SetItemQuantity { guid: guid.to_owned(), qty: q }, &mut res.status).is_some_and(|r| r.changed);
                 }

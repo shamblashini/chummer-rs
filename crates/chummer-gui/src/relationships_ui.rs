@@ -314,7 +314,7 @@ impl RelationshipsPanel {
     fn contact_row(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status) -> bool {
         let guid = c.get("guid");
         let linked = self.linked_of(&guid).cloned();
-        let read_only = c.child("readonly").is_some();
+        let read_only = c.child("readonly").is_some_and(|r| !r.text().trim().eq_ignore_ascii_case("false"));
         let lists = self.lists.clone().expect("lists loaded");
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -689,6 +689,12 @@ fn text_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &st
 #[allow(clippy::too_many_arguments)]
 fn int_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, range: std::ops::RangeInclusive<i32>, enabled: bool, lang: &Language) -> bool {
     let mut v = c.get_i32(key).unwrap_or(1);
+    if !enabled {
+        // Read-only (set by what added it): the number as text.
+        let ws = crate::theme::ws(ui);
+        ui.label(RichText::new(v.to_string()).font(widgets::bold(13.0)).color(ws.text));
+        return false;
+    }
     let changed = {
         let what = if key == "loyalty" { lang.tr("Loyalty") } else { lang.tr("Connection") };
         let (lo, hi) = (*range.start(), *range.end());
@@ -699,6 +705,17 @@ fn int_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str
 
 fn flag_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, label: &str, enabled: bool) -> bool {
     let mut v = c.get_bool(key).unwrap_or(false);
+    if !enabled {
+        // Read-only: a mark and the word, nothing to click.
+        let ws = crate::theme::ws(ui);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (glyph, col) = if v { (icons::CHECK, ws.accent) } else { (icons::MINUS, ws.divider) };
+            ui.label(icons::icon(glyph, 13.0, col));
+            ui.label(RichText::new(label).size(12.5).color(if v { ws.text } else { ws.muted }));
+        });
+        return false;
+    }
     let changed = ui.add_enabled_ui(enabled, |ui| widgets::check(ui, &mut v, label)).inner.changed();
     changed && set_field(ch, guid, key, if v { "True" } else { "False" }.to_owned())
 }

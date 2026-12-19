@@ -253,7 +253,7 @@ impl CharacterView {
             Some(t) if t.elements().next().is_some() => t,
             _ => &self.doc.doc,
         };
-        let mut out: Vec<(String, String)> = [("Combat", "spiritcombat"), ("Detection", "spiritdetection"), ("Health", "spirithealth"), ("Illusion", "spiritillusion"), ("Manipulation", "spiritmanipulation")]
+        let mut out: Vec<(String, String)> = chummer_core::items::magic::summary::SPIRIT_SLOTS
             .iter()
             .map(|(label, k)| ((*label).to_owned(), holder.get(k)))
             .filter(|(_, v)| !v.is_empty())

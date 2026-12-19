@@ -79,8 +79,7 @@ impl ChoicePicker {
                     });
                     ui.vertical(|ui| {
                         ui.add_space(24.0);
-                        let names = [(0, "Metatype"), (2, "Attributes"), (1, "Magic"), (3, "Skills"), (4, "Resources")];
-                        let rows: Vec<(String, char)> = names.iter().map(|(i, l)| (lang.tr(l), self.priorities[*i])).collect();
+                        let rows: Vec<(String, char)> = RADAR_ROWS.iter().map(|(i, l)| (lang.tr(l), self.priorities[*i])).collect();
                         let _ = crate::workspace::radar::show(ui, "wizard_priorities", &crate::workspace::radar::priority_axes(&rows), size, true);
                     });
                 });
@@ -289,9 +288,12 @@ impl ChangeDialog {
     }
 }
 
+/// The priority radar's axes: (`chargen::CATEGORIES` index, label).
+pub(crate) const RADAR_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attributes"), (1, "Magic"), (3, "Skills"), (4, "Resources")];
+
 /// The rows of the priority grid, in the order people read them:
 /// (`chargen::CATEGORIES` index, label).
-const GRID_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attributes"), (1, "Magic or Resonance"), (3, "Skills"), (4, "Resources")];
+pub(crate) const GRID_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attributes"), (1, "Magic or Resonance"), (3, "Skills"), (4, "Resources")];
 
 /// A list for a grid cell: up to three whole, else the first two and
 /// "+N more" (the whole list is the cell's hover).

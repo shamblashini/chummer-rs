@@ -133,13 +133,17 @@ pub fn magic_summary_with(ch: &Character, sheet: &Sheet, store: Option<&DataStor
     m
 }
 
+/// A tradition's five spirits: (the spell category, as shown in English;
+/// the tradition's field).
+pub const SPIRIT_SLOTS: [(&str, &str); 5] = [("Combat", "spiritcombat"), ("Detection", "spiritdetection"), ("Health", "spirithealth"), ("Illusion", "spiritillusion"), ("Manipulation", "spiritmanipulation")];
+
 /// The tradition's spirit for each type of spell.
 fn spirits(ch: &Character) -> Vec<(String, String)> {
     let holder = match ch.doc.child("tradition") {
         Some(t) if t.elements().next().is_some() => t,
         _ => &ch.doc,
     };
-    [("Combat", "spiritcombat"), ("Detection", "spiritdetection"), ("Health", "spirithealth"), ("Illusion", "spiritillusion"), ("Manipulation", "spiritmanipulation")]
+    SPIRIT_SLOTS
         .iter()
         .map(|(label, k)| ((*label).to_owned(), holder.get(k)))
         .filter(|(_, v)| !v.is_empty())
