@@ -539,6 +539,11 @@ pub fn soak(sheet: &Sheet, ap: i32, mods: &[SceneMod]) -> (Formula, i32) {
     // Armor never goes below 0; a positive AP only adds to armor worn.
     let ap_term = if ap < 0 { ap.max(-sheet.armor) } else if sheet.armor > 0 { ap } else { 0 };
     f.push(Term::rule("AP", ap_term, "SR5 p. 173"));
+    // Sustained spells cost dice on all tests, this one too (SR5 p. 281;
+    // wounds do not).
+    if sheet.sustain_modifier != 0 {
+        f.push(Term::rule("Sustained spells", sheet.sustain_modifier, crate::play::sustain::CITE));
+    }
     scene_terms(&mut f, mods, &[Applies::DamageResistance]);
     (f, armor)
 }

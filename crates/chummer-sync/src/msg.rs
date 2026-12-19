@@ -65,7 +65,7 @@ use serde::{Deserialize, Serialize};
 /// its rulesets ([`AdminRequest::PutRuleset`], [`AdminReply::Rules`]).
 /// 14: commands changed (`RemoveInitiationGrade`, `SetIgnoreRules`). 15:
 /// `AddItem` of a spirit reads its answer ("Unbound"). 16: commands
-/// changed (`SustainSpell`, `ReleaseSpell`).
+/// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`).
 pub const SYNC_VERSION: u8 = 16;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).

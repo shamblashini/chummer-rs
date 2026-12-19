@@ -348,3 +348,41 @@ fn sustained_spells_cost_dice_once() {
     let back = reload(s.ch());
     assert_eq!(sustain::list(&back).len(), 2);
 }
+
+/// Focused Concentration (SR5 p. 74): one sustained spell with a Force
+/// up to the quality's rating is free, the highest such; soak loses the
+/// sustained spells' dice too (not wounds); a note says on whom.
+#[test]
+fn focused_concentration_frees_one_spell() {
+    use chummer_core::command::{Command, RecordRef, Session};
+    use chummer_core::play::sustain;
+    let engine = chummer_core::engine::Engine::load().unwrap();
+    let mut s = Session::new(fixture("Munin_Career.chum5"));
+    let spell = |s: &Session, n: &str| s.ch().items("spells", "spell").into_iter().find(|x| x.get("name") == n).unwrap().get("guid");
+    let soak = |sh: &calc::Sheet| chummer_core::roll_targets::resolve(sh, "test:soak").unwrap().pool;
+    let soak0 = soak(&engine.sheet(s.ch()));
+    let (inv, shape) = (spell(&s, "Invisibility"), spell(&s, "Shapechange"));
+    s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 5, focus: None }).unwrap();
+    s.apply(&engine, Command::SustainSpell { spell: shape.clone(), force: 2, focus: None }).unwrap();
+    let sh = engine.sheet(s.ch());
+    assert_eq!(sh.sustain_modifier, -4);
+    assert_eq!(soak(&sh), soak0 - 4, "soak loses them too");
+    // Rating 3.
+    let p = Purchase { qty: 1.0, rating: 3, cost_multiplier: 1.0, free: true, ..Default::default() };
+    s.apply(&engine, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: sustain::CONCENTRATION.into() }, purchase: p }).unwrap();
+    assert_eq!(sustain::concentration(s.ch()), 3);
+    let l = sustain::list(s.ch());
+    let free: Vec<&str> = l.iter().filter(|x| x.concentration).map(|x| x.name.as_str()).collect();
+    assert_eq!(free, ["Shapechange"], "Force 5 is above the rating");
+    assert_eq!(engine.sheet(s.ch()).sustain_modifier, -2);
+    // A Force 3 one: the highest that qualifies is free now.
+    s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 3, focus: None }).unwrap();
+    let l = sustain::list(s.ch());
+    assert_eq!(l.iter().filter(|x| x.concentration).map(|x| x.force).collect::<Vec<_>>(), [3]);
+    assert_eq!(engine.sheet(s.ch()).sustain_modifier, -4);
+    // On whom: saved with the entry, one undo step while typing.
+    let e = l[0].guid.clone();
+    s.apply(&engine, Command::SetSustainedNote { entry: e.clone(), note: "Sam".into() }).unwrap();
+    s.apply(&engine, Command::SetSustainedNote { entry: e.clone(), note: "Samantha".into() }).unwrap();
+    assert_eq!(sustain::list(&reload(s.ch()))[0].note, "Samantha");
+}

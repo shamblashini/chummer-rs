@@ -431,6 +431,7 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             }
             changed()
         }
+        SetSustainedNote { entry, note } => flag(crate::play::sustain::set_note(ch, entry, note)),
         SetIgnoreRules { on } => {
             ch.set_field("ignorerules", if *on { "True" } else { "False" });
             said(if *on { "The rules are ignored for this character".to_owned() } else { "The rules apply again".to_owned() })

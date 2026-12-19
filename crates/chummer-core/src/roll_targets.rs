@@ -76,7 +76,8 @@ pub fn targets(sheet: &Sheet) -> Vec<RollTarget> {
             "" => 0,
             b => sheet.attr(b),
         };
-        let pool = sheet.attr(a) + extra + if key == "soak" { 0 } else { wound };
+        // Damage resistance: sustained spells only (no wounds; SR5 p. 281).
+        let pool = sheet.attr(a) + extra + if key == "soak" { sheet.sustain_modifier } else { wound };
         out.push(RollTarget { key: format!("test:{key}"), label: name.to_owned(), group: "Tests", pool: pool.max(0), limit: None });
     }
     for s in sheet.skills.iter().chain(&sheet.knowledge_skills).filter(|s| !s.disabled && (s.rating > 0 || s.default)) {

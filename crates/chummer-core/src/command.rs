@@ -257,6 +257,8 @@ pub enum Command {
     SustainSpell { spell: String, force: i32, focus: Option<String> },
     /// Stop sustaining the sustained spell `entry`.
     ReleaseSpell { entry: String },
+    /// A sustained spell's note: on whom it is.
+    SetSustainedNote { entry: String, note: String },
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -303,6 +305,7 @@ impl Command {
             SetImprovementNotes { at, .. } => format!("imp-notes:{}", at.source),
             SetContactField { contact, key, .. } => format!("contact:{contact}:{key}"),
             SetWeekNotes { week, .. } => format!("week:{week}"),
+            SetSustainedNote { entry, .. } => format!("sustained-note:{entry}"),
             _ => return None,
         })
     }
@@ -319,6 +322,7 @@ impl Command {
             SetContactField { .. } | SetContactNotes { .. } | SortContacts { .. } | SetWeekNotes { .. } | SetImprovementNotes { .. } | Revert { .. } => false,
             // The choke changes no sheet value, only the notes on a roll.
             SetChoke { .. } => false,
+            SetSustainedNote { .. } => false,
             _ => true,
         }
     }
@@ -369,6 +373,7 @@ impl Command {
             SetIgnoreRules { on: true },
             SustainSpell { spell: g.clone(), force: 4, focus: None },
             ReleaseSpell { entry: g.clone() },
+            SetSustainedNote { entry: g.clone(), note: s("the street samurai") },
             UndoExpense { entry: g.clone() },
             ManualExpense { karma: true, gain: true, expense: crate::career::ManualExpense { amount: 5.0, reason: s("Run"), date: None, refund: false, force_career_visible: false, exchange: false } },
             SpendEdge,

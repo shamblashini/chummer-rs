@@ -1,12 +1,14 @@
 //! Sustained spells. Each spell the character sustains costs −2 dice on
 //! all tests, cumulative (SR5 p. 281); a spell a bonded sustaining focus
 //! holds costs nothing, when the focus's category is the spell's and its
-//! Force is at least the spell's (SR5 p. 320).
+//! Force is at least the spell's (SR5 p. 320). With Focused
+//! Concentration one more is free: the highest-Force spell the character
+//! sustains itself with a Force at most the quality's rating (SR5 p. 74).
 //!
 //! Saved in `<sustainedobjects>` as Chummer5a's `SustainedObject`s:
 //! `guid`, `linkedobject` (the spell's guid), `type` "Spell", `force`,
-//! `nethits`, `self` (False when a focus holds it) and `focus` (the
-//! focus gear's guid; ours).
+//! `nethits`, `self` (False when a focus holds it), and ours: `focus`
+//! (the focus gear's guid) and `note` (on whom).
 
 use crate::character::Character;
 use crate::xml::Element;
@@ -17,6 +19,10 @@ pub const PENALTY: i32 = 2;
 pub const CITE: &str = "SR5 p. 281";
 /// Where a sustaining focus is.
 pub const FOCUS_CITE: &str = "SR5 p. 320";
+/// Where Focused Concentration is.
+pub const CONCENTRATION_CITE: &str = "SR5 p. 74";
+/// The quality that makes one spell free.
+pub const CONCENTRATION: &str = "Focused Concentration";
 
 const LIST: &str = "sustainedobjects";
 const ITEM: &str = "sustainedobject";
@@ -32,27 +38,48 @@ pub struct Sustained {
     pub force: i32,
     /// The sustaining focus that holds it: (gear guid, name).
     pub focus: Option<(String, String)>,
+    /// Focused Concentration makes it free.
+    pub concentration: bool,
+    /// On whom (the player's note).
+    pub note: String,
 }
 
 impl Sustained {
-    /// Whether it costs the character dice (not held by a focus).
+    /// Whether it costs the character dice (not held by a focus, not the
+    /// one Focused Concentration makes free).
     pub fn costs(&self) -> bool {
-        self.focus.is_none()
+        self.focus.is_none() && !self.concentration
     }
+}
+
+/// The character's Focused Concentration rating (its levels; 0 without).
+pub fn concentration(ch: &Character) -> i32 {
+    ch.items("qualities", "quality").into_iter().filter(|q| q.get("name") == CONCENTRATION).count() as i32
 }
 
 /// The character's sustained spells (those whose spell it still knows).
 pub fn list(ch: &Character) -> Vec<Sustained> {
     let Some(l) = ch.doc.child(LIST) else { return Vec::new() };
-    l.children_named(ITEM)
+    let mut out: Vec<Sustained> = l
+        .children_named(ITEM)
         .filter(|s| s.get("type").is_empty() || s.get("type").eq_ignore_ascii_case("Spell"))
         .filter_map(|s| {
             let spell = s.get("linkedobject");
             let el = spell_by_guid(ch, &spell)?;
             let focus = Some(s.get("focus")).filter(|f| !f.is_empty()).and_then(|f| gear_by_guid(ch, &f).map(|g| (f, g.get("name"))));
-            Some(Sustained { guid: s.get("guid"), spell, name: el.get("name"), force: s.get_i32("force").unwrap_or(1), focus })
+            Some(Sustained { guid: s.get("guid"), spell, name: el.get("name"), force: s.get_i32("force").unwrap_or(1), focus, concentration: false, note: s.get("note") })
         })
-        .collect()
+        .collect();
+    // Focused Concentration: the highest-Force one it covers (the first
+    // of equals), not on a focus.
+    let rating = concentration(ch);
+    if rating > 0 {
+        let best = out.iter().enumerate().filter(|(_, s)| s.focus.is_none() && s.force <= rating).max_by(|(i, a), (j, b)| a.force.cmp(&b.force).then(j.cmp(i))).map(|(i, _)| i);
+        if let Some(i) = best {
+            out[i].concentration = true;
+        }
+    }
+    out
 }
 
 /// The dice modifier the sustained spells give (0 or negative).
@@ -109,6 +136,19 @@ pub fn sustain(ch: &mut Character, spell: &str, force: i32, focus: Option<&str>)
     ch.doc.child_or_insert(LIST).push(s);
     ch.dirty = true;
     Ok(guid)
+}
+
+/// Set entry `guid`'s note (on whom). False when there is none or it
+/// is the same.
+pub fn set_note(ch: &mut Character, guid: &str, note: &str) -> bool {
+    let Some(l) = ch.doc.child_mut(LIST) else { return false };
+    let Some(e) = l.elements_mut().find(|e| e.name == ITEM && e.get("guid").eq_ignore_ascii_case(guid)) else { return false };
+    if e.get("note") == note {
+        return false;
+    }
+    e.set_child_text("note", note);
+    ch.dirty = true;
+    true
 }
 
 /// Stop sustaining entry `guid`. False when there is none.
