@@ -151,6 +151,25 @@ impl S3Media {
         }
     }
 
+    /// Makes the bucket when it is not there yet (a new MinIO).
+    pub fn ensure_bucket(&self) -> Result<(), String> {
+        Self::run(async {
+            let r = self.call(reqwest::Method::HEAD, "", &[], Vec::new()).await.map_err(|e| e.to_string())?;
+            if r.status().is_success() {
+                return Ok(());
+            }
+            if r.status() != reqwest::StatusCode::NOT_FOUND {
+                return Err(format!("the bucket {} answered {}", self.bucket, r.status()));
+            }
+            let r = self.call(reqwest::Method::PUT, "", &[], Vec::new()).await.map_err(|e| e.to_string())?;
+            if !r.status().is_success() {
+                return Err(format!("the bucket {} could not be made ({})", self.bucket, r.status()));
+            }
+            tracing::info!("made the bucket {}", self.bucket);
+            Ok(())
+        })
+    }
+
     fn key(campaign: &CampaignId, id: &BlobId) -> String {
         format!("{campaign}/{id}")
     }

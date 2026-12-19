@@ -23,8 +23,27 @@ services:
       # printed on the first start, and kept in the volume).
       # CHUMMER_SETUP_KEY: "a-long-random-phrase"
       RUST_LOG: info
+      # Pictures and files go to an S3-compatible bucket: the MinIO below,
+      # or AWS S3, Garage, R2 (set these to yours). The server does not
+      # start without them. Change the keys (here and in minio) first.
+      CHUMMER_S3_ENDPOINT: http://minio:9000
+      CHUMMER_S3_BUCKET: chummer-media
+      CHUMMER_S3_ACCESS_KEY: chummer
+      CHUMMER_S3_SECRET_KEY: change-me-to-a-long-random-secret
     volumes:
       - chummer-data:/data
+    depends_on:
+      - minio
+  # The pictures' bucket (only the server reaches it: no port published).
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: chummer
+      MINIO_ROOT_PASSWORD: change-me-to-a-long-random-secret
+    volumes:
+      - chummer-media:/data
   # Updates the server when its channel has a new release (checks hourly;
   # pulls the image, restarts the server, removes the old image). Only
   # containers labelled as above. The maintained fork of Watchtower (the
@@ -42,3 +61,4 @@ services:
       WATCHTOWER_POLL_INTERVAL: "3600"
 volumes:
   chummer-data:
+  chummer-media:

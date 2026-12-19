@@ -220,6 +220,7 @@ async fn main() -> Result<()> {
                 Server::open(&dir, engine(&dir)?, setup_key)
             } else {
                 let media = s3::S3Media::new(&s3).map_err(|e| anyhow::anyhow!("{e} (the S3 bucket the pictures are kept in; --dev-disk-media keeps them in the data folder, for development only)"))?;
+                media.ensure_bucket().map_err(|e| anyhow::anyhow!("the media store: {e}"))?;
                 tracing::info!("pictures kept in {media:?}");
                 Server::open_with_media(&dir, engine(&dir)?, setup_key, Arc::new(media))
             }

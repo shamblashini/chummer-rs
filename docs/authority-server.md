@@ -67,6 +67,29 @@ Releases check that the types the apps and servers send each other
 change only with a new protocol version (`crates/chummer-sync/tests/wire_format.rs`,
 run by the release workflow).
 
+### Pictures and files: an S3 bucket
+
+The boards' pictures, maps and files a campaign keeps go to an
+S3-compatible bucket (AWS S3, MinIO, Garage, Cloudflare R2): the
+compose file runs a MinIO beside the server. Set (change the keys
+first):
+
+| Variable | |
+|---|---|
+| `CHUMMER_S3_ENDPOINT` | The service, e.g. `http://minio:9000` or `https://s3.eu-central-1.amazonaws.com`. |
+| `CHUMMER_S3_BUCKET` | The bucket (made on the first start when it is not there). |
+| `CHUMMER_S3_REGION` | Default `us-east-1` (MinIO takes any). |
+| `CHUMMER_S3_ACCESS_KEY`, `CHUMMER_S3_SECRET_KEY` | The keys (never logged). |
+| `CHUMMER_S3_PATH_STYLE` | `true` (default): `<endpoint>/<bucket>/…`; `false`: `<bucket>.<host>/…`. |
+
+The server does not start without them (it says which are missing).
+Players never reach the bucket: the server hands the pictures out
+itself, to those who may see them. A server from before keeps its
+pictures in its data folder: `chummer-authority migrate-media` copies
+them to the bucket (each is read back and checked); remove
+`campaigns/<id>/blobs/` afterwards. `--dev-disk-media` keeps them in the
+data folder, for development only.
+
 ### Put it behind TLS
 
 The server speaks plain HTTP and WebSocket on port 7470. On the internet,
@@ -128,6 +151,7 @@ Everything is in its data folder (`/data` in the container):
 | `campaigns/<id>/history/` | Every change to every character, for good, with a snapshot every 100 versions. |
 | `settings/` | The settings presets (house rules) the campaigns' characters use: the GM's, and those of characters players bring (a player only adds new ones; the same name with other rules is refused). |
 | `deleted/` | Campaigns deleted from the app; remove them yourself. |
+| (the bucket) `<campaign>/<hash>` | The campaigns' pictures and files, by their hash. |
 
 The server's operator can read everything in it: run it yourself, or
 where you trust whoever runs it.
@@ -140,7 +164,10 @@ where you trust whoever runs it.
   invites' keys: keep it private. To restore, stop the server and put
   the copy back as its data folder. In the container:
   `docker compose exec chummer-authority chummer-authority backup --data /data --out /data-backups`
-  with a volume for `/data-backups`.
+  with a volume for `/data-backups`. The pictures are in the bucket:
+  back it up with the bucket's own tools (MinIO: its volume, or `mc mirror`).
+- In the app, the GM's Export the campaign… writes everything of a
+  campaign, pictures included, as one `.chummerbackup` file.
 - `chummer-authority export --campaign "Seattle 2080" --out DIR` writes
   every character of a campaign, as it is now, as a `.chumrs` file
   (chummer-rs opens them, and converts them to Chummer5a's `.chum5`).
@@ -177,9 +204,10 @@ chummer-authority setup-key [--data DIR] [--new]
 chummer-authority status [--data DIR]
 chummer-authority backup [--data DIR] [--out DIR]
 chummer-authority export --campaign ID|NAME --out DIR [--data DIR]
+chummer-authority migrate-media [--data DIR]
 ```
 
 Environment variables: `CHUMMER_LISTEN`, `CHUMMER_DATA`,
-`CHUMMER_SETUP_KEY`, `CHUMMER_RESOURCES` (the game data; set in the
+`CHUMMER_SETUP_KEY`, the `CHUMMER_S3_*` above, `CHUMMER_RESOURCES` (the game data; set in the
 image), `RUST_LOG`. Without a container: `packaging/authority/chummer-authority.service`
 is a systemd unit.
