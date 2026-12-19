@@ -821,6 +821,19 @@ impl GmScreen {
         if let Some(n) = self.notice.take() {
             *env.status = Some(n);
         }
+        // A page asked for (a board sticky's link, Ctrl+K): the Notes page.
+        if let Some(target) = crate::notes_ui::take_open(ctx) {
+            if let Some(s) = self.online.as_ref().map(|o| o.session.clone()) {
+                if self.notes.open_target(&s, &target) {
+                    self.page = super::drawer::GmPage::Notes;
+                } else {
+                    *env.status = Some((env.lang.tr_fmt("No page \"{0}\" yet", &[&target]), true));
+                }
+            }
+        }
+        if let Some(p) = self.notes.take_problem() {
+            *env.status = Some((p, true));
+        }
         self.take_picked(env.engine, env.status);
         if self.campaign.encounters.is_empty() {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));
@@ -1863,8 +1876,34 @@ impl GmScreen {
         }
     }
 
+    /// An embed clicked in a page: the member's card, the knowledge
+    /// entry, the board.
     fn notes_action(&mut self, ctx: &egui::Context, a: crate::notes_ui::NotesAction, env: &mut Env) {
-        let _ = (ctx, a, env);
+        use chummer_core::campaign::notes::EmbedKind;
+        let crate::notes_ui::NotesAction::Embed(kind, name) = a;
+        let same = |a: &str| a.trim().eq_ignore_ascii_case(name.trim());
+        let found = match kind {
+            EmbedKind::Member => match self.campaign.members.iter().find(|m| same(&m.name)) {
+                Some(m) => {
+                    self.selected = Some(m.id);
+                    self.combatant = None;
+                    self.page = super::drawer::GmPage::Table;
+                    true
+                }
+                None => false,
+            },
+            EmbedKind::Item | EmbedKind::Rule => crate::knowledge_ui::show_named(ctx, &name, kind == EmbedKind::Rule),
+            EmbedKind::Board => match self.campaign.scenes.iter().find(|s| same(&s.name)) {
+                Some(s) => {
+                    self.page = super::drawer::GmPage::Scene(s.kind, s.id);
+                    true
+                }
+                None => false,
+            },
+        };
+        if !found {
+            *env.status = Some((env.lang.tr_fmt("Nothing called \"{0}\" in the campaign", &[&name]), true));
+        }
     }
 
     fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {

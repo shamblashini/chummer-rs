@@ -2098,6 +2098,13 @@ fn notes_vault_gm_and_player() {
         h.click_text("GM secret");
         h.frames(2);
         h.type_text("She works for Lone Star.");
+        h.frames(3);
+        // A picture (as a drop puts it): after the secret, for everyone.
+        h.key(Key::ArrowDown, Modifiers::NONE);
+        h.key(Key::End, Modifiers::NONE);
+        let mut png = Vec::new();
+        image::RgbImage::from_fn(64, 40, |x, y| image::Rgb([(x * 4) as u8, (y * 6) as u8, 120])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        h.app.gm.as_mut().unwrap().notes.add_picture(&png).unwrap();
         h.frames(30);
         frames_until(&mut h, "the page on the server", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().shown().values().any(|p| p.body.contains("::: gm\nShe works for Lone Star."))));
         h.shot(&format!("{tag}-notes-gm-edit"));
@@ -2107,6 +2114,8 @@ fn notes_vault_gm_and_player() {
         h.click_text("Everyone");
         frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Mama Z")));
         h.frames(5);
+        // The title once: the body's own "# Mama Z" is not shown again.
+        assert_eq!(h.texts.iter().filter(|(t, _)| t == "Mama Z").count(), 2, "the tree and the header: {:?}", h.on_screen());
         h.shot(&format!("{tag}-notes-gm-read"));
         assert!(h.find_where(|t| t.ends_with("GM only")).is_some(), "the secret framed for the GM: {:?}", h.on_screen());
         let seen = anna.replica().notes().shown().values().find(|p| p.title == "Mama Z").unwrap().body.clone();
@@ -2123,6 +2132,9 @@ fn notes_vault_gm_and_player() {
         hp.click_text("Mama Z");
         hp.frames(5);
         assert!(hp.find_where(|t| t.contains("Lone Star")).is_none(), "{:?}", hp.on_screen());
+        // The picture comes from the server.
+        frames_until(&mut hp, "the picture", |hp| hp.find_where(|t| t.contains("on its way")).is_none());
+        hp.frames(5);
         hp.shot(&format!("{tag}-notes-player"));
         hp.click_text("New page");
         hp.frames(3);
@@ -2137,6 +2149,21 @@ fn notes_vault_gm_and_player() {
         h.frames(3);
         assert!(h.find_text("Edit").is_none(), "the GM reads, does not write");
         h.shot(&format!("{tag}-notes-gm-reads-player"));
+        // Ctrl+K: the pages, and a new one when nothing matches.
+        h.key(Key::K, Modifiers::COMMAND);
+        h.frame(Vec::new());
+        h.type_text("Mama");
+        h.frames(3);
+        assert!(h.find_text("Mama Z").is_some(), "{:?}", h.on_screen());
+        h.key(Key::Escape, Modifiers::NONE);
+        h.key(Key::K, Modifiers::COMMAND);
+        h.frame(Vec::new());
+        h.type_text("Zebra Gang");
+        h.frames(3);
+        assert!(h.find_text("New note: Zebra Gang").is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-notes-palette-new"));
+        h.key(Key::Enter, Modifiers::NONE);
+        frames_until(&mut h, "the new page", |_| gm.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Zebra Gang")));
         assert!(h.app.close_campaign(true));
         h.frames(1);
     }

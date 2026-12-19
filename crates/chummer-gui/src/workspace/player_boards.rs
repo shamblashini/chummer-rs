@@ -72,11 +72,41 @@ impl App {
                 }
             });
         });
+        // A page asked for (a board sticky's link, Ctrl+K).
+        if let Some(target) = crate::notes_ui::take_open(ctx) {
+            if self.ws.boards.notes.open_target(&session, &target) {
+                self.ws.boards.notes_on = true;
+            } else {
+                self.status = Some((lang.tr_fmt("No page \"{0}\" yet", &[&target]), true));
+            }
+        }
         if self.ws.boards.notes_on {
             let s = session.clone();
+            let mut act = None;
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 6 })).show(ctx, |ui| {
-                let _ = self.ws.boards.notes.ui(ui, Some(&s), &lang);
+                act = self.ws.boards.notes.ui(ui, Some(&s), &lang);
             });
+            if let Some(p) = self.ws.boards.notes.take_problem() {
+                self.status = Some((p, true));
+            }
+            // An embed: the knowledge entry, or the shared board.
+            if let Some(crate::notes_ui::NotesAction::Embed(kind, name)) = act {
+                use chummer_core::campaign::notes::EmbedKind;
+                match kind {
+                    EmbedKind::Item | EmbedKind::Rule => {
+                        crate::knowledge_ui::show_named(ctx, &name, kind == EmbedKind::Rule);
+                    }
+                    EmbedKind::Board => match scenes.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())) {
+                        Some(s) => {
+                            self.ws.boards.notes_on = false;
+                            self.ws.boards.on = true;
+                            self.ws.boards.open = Some(s.id);
+                        }
+                        None => self.status = Some((lang.tr_fmt("The GM has not shared \"{0}\"", &[&name]), true)),
+                    },
+                    EmbedKind::Member => {}
+                }
+            }
             return true;
         }
         // An attack waiting for this player's roll: say so, once.

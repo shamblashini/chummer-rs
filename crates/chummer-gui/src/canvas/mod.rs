@@ -2087,6 +2087,19 @@ impl Canvas {
                     let inked = objs.iter().all(|o| matches!(o.kind, Kind::Text { .. } | Kind::Shape { .. } | Kind::Line { .. }));
                     // A pinned card: back to where it came from.
                     if let [o] = objs.as_slice() {
+                        // A sticky's [[page]] links: open the page in the
+                        // campaign's notes.
+                        if let Kind::Note { text, .. } = &o.kind {
+                            let pages: Vec<String> = chummer_core::campaign::notes::links(text).into_iter().filter_map(|l| if let chummer_core::campaign::notes::NoteLink::Page { target, .. } = l { Some(target) } else { None }).collect();
+                            for t in pages.iter().take(3) {
+                                if widgets::button(ui, Some(icons::NOTEBOOK), t, widgets::Look::Ghost, 26.0).on_hover_text(lang.tr("Open the page in the notes")).clicked() {
+                                    crate::notes_ui::request_open(ui.ctx(), t);
+                                }
+                            }
+                            if !pages.is_empty() {
+                                widgets::divider(ui, Some(20.0));
+                            }
+                        }
                         if let Kind::Card { link, .. } = &o.kind {
                             if let Some(key) = link.strip_prefix("kb:") {
                                 if widgets::button(ui, Some(icons::BOOKS), &lang.tr("Open the source"), widgets::Look::Ghost, 26.0).on_hover_text(lang.tr("The entry in the knowledge base")).clicked() {

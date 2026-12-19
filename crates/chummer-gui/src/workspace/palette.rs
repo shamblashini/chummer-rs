@@ -223,6 +223,9 @@ pub enum Target {
     BookPage { path: std::path::PathBuf, book: String, pdf_page: i32, label: String, query: String },
     /// The books search view, for this text.
     SearchBooks(String),
+    /// A page of the campaign's notes (its path), and a new one.
+    NotePage(String),
+    NewNote(String),
     /// A page of the campaign: a board, a battle map, Activity...
     Page(crate::gm_screen::drawer::GmPage),
     /// A campaign member's character, as a tab of its own.
@@ -261,6 +264,8 @@ pub enum Kind {
     Knowledge,
     /// A page of the user's PDFs (the books index), after the rest.
     Book,
+    /// A page of the campaign's notes.
+    Note,
 }
 
 /// One line of the palette.
@@ -393,6 +398,9 @@ pub struct Palette {
     pub last_hint: String,
     /// A character is in front: records it can buy open in its catalog.
     pub character: bool,
+    /// A campaign with notes is in front ("New note: …" when nothing
+    /// matches).
+    pub notes: bool,
     /// The Open dialog: what the app knows to open, and files (no
     /// commands, game data or definitions).
     pub opening: bool,
@@ -501,6 +509,12 @@ impl Palette {
         } else {
             search(entries, &self.query, SHOWN)
         };
+        // Nothing found, a campaign in front: a new page of that name.
+        let mut r = r;
+        if r.is_empty() && self.notes && !self.opening && self.query.trim().chars().count() >= 2 {
+            let q = self.query.trim().to_owned();
+            r.push(Entry { kind: Kind::Note, icon: icons::NOTE_PENCIL, title: lang.tr_fmt("New note: {0}", &[&q]), detail: lang.tr("A page in the campaign's notes"), hint: String::new(), keywords: q.clone(), enabled: true, target: Target::NewNote(q) });
+        }
         self.cache = Some((key, r.clone()));
         r
     }
@@ -678,6 +692,8 @@ fn preview(e: &Entry, character: bool, lang: &Language) -> String {
         Target::Knowledge(_) => lang.tr("Read the definition"),
         Target::BookPage { .. } => lang.tr("Open in the PDF viewer"),
         Target::SearchBooks(_) => lang.tr("Search the books"),
+        Target::NotePage(_) => lang.tr("Open the page"),
+        Target::NewNote(_) => lang.tr("New page in the notes"),
         Target::Raise { preview, .. } => preview.clone(),
         Target::Page(_) | Target::Member(_) | Target::File(_) => lang.tr("Open"),
     }

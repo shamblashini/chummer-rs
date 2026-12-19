@@ -957,6 +957,11 @@ impl GmScreen {
 
     // ----- encounter board -----
 
+    /// The campaign's session, for its notes (none: no server yet).
+    pub(crate) fn notes_session(&self) -> Option<chummer_sync::PlayerSession> {
+        self.online.as_ref().map(|o| o.session.clone())
+    }
+
     /// What the card shows: the selected combatant, or the selected member.
     pub(crate) fn card(&self) -> Card {
         let enc = self.campaign.encounters.get(self.encounter);

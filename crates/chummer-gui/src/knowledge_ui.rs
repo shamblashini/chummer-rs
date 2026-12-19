@@ -601,6 +601,21 @@ fn source_line(lang: &Language, v: &View, own: bool) -> String {
 // Palette
 // ---------------------------------------------------------------------------
 
+/// Show the entry titled `name` (a rule, or an item): the one of that
+/// title, else the best hit. False: none.
+pub fn show_named(ctx: &egui::Context, name: &str, rule: bool) -> bool {
+    let hits = search(name, 12);
+    let want = if rule { Kind::Rule } else { Kind::Item };
+    let pick = hits.iter().find(|(h, _)| h.title.eq_ignore_ascii_case(name.trim()) && h.kind == want).or_else(|| hits.iter().find(|(h, _)| h.title.eq_ignore_ascii_case(name.trim()))).or_else(|| hits.first());
+    match pick {
+        Some((h, _)) => {
+            request(ctx, Request::Show(h.key.clone()));
+            true
+        }
+        None => false,
+    }
+}
+
 /// Palette entries for `query`: matching entries, and for the own ones
 /// "Edit definition".
 pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::palette::Entry> {

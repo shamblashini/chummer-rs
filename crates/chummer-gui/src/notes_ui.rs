@@ -35,6 +35,9 @@ struct Draft {
     dirty: Option<f64>,
 }
 
+/// The file dialog of the editor's picture button (`bg`).
+const PICK_PICTURE: &str = "dialog:notes-picture";
+
 /// Save this long after the last key.
 const SAVE_AFTER: f64 = 0.8;
 
@@ -54,6 +57,35 @@ pub struct NotesView {
     confirm_delete: bool,
     /// The text wants the keyboard next frame, the cursor there (bytes).
     focus_body: Option<usize>,
+    /// Pictures: fetched from the campaign's server, and this user's own
+    /// sent to it.
+    pictures: crate::canvas::remote::BlobSync,
+    mine: Vec<chummer_core::blob::BlobId>,
+    /// A picture being picked from a file (`bg` dialog).
+    picking: bool,
+    /// Something to tell the user (a picture that could not be added).
+    problem: Option<String>,
+    /// Where a picture goes in the text (bytes).
+    insert_at: Option<usize>,
+}
+
+/// A page asked for from elsewhere (a board sticky's link, Ctrl+K): by
+/// title or path, or "new:<title>" for a new page.
+const OPEN: &str = "notes_open_request";
+
+/// Ask the campaign's notes to open `target` (a page's title or path).
+pub fn request_open(ctx: &egui::Context, target: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(OPEN), target.to_owned()));
+}
+
+/// Ask for a new page titled `title`.
+pub fn request_new(ctx: &egui::Context, title: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(OPEN), format!("new:{title}")));
+}
+
+/// What [`request_open`] asked for since the last call.
+pub fn take_open(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(OPEN)))
 }
 
 /// Who is looking, from the campaign's membership.
@@ -84,6 +116,45 @@ fn me(session: &PlayerSession) -> Option<Me> {
 }
 
 impl NotesView {
+    /// Open the page `target` names (a title or path), or make a new one
+    /// ("new:<title>"). False: there is no such page.
+    pub fn open_target(&mut self, session: &PlayerSession, target: &str) -> bool {
+        if let Some(title) = target.strip_prefix("new:") {
+            let Some(me) = me(session) else { return false };
+            self.flush(session);
+            let p = NotePage::new(title.trim(), if me.gm { None } else { Some(me.key.clone()) });
+            session.edit_notes(|n| n.put(p.clone()));
+            self.open = Some(p.id);
+            self.draft = Some(Draft { page: p, dirty: None });
+            self.focus_body = Some(0);
+            return true;
+        }
+        let pages = pages(session);
+        match notes::resolve(&pages, target, "") {
+            Some(p) => {
+                let id = p.id;
+                self.flush(session);
+                self.show(id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A picture put in the page being written, as a drop does (tests).
+    #[cfg(test)]
+    pub fn add_picture(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let r = crate::canvas::images::import_file(bytes)?;
+        self.insert_picture(&r.id, "map", 0.0);
+        Ok(())
+    }
+
+    /// What went wrong since the last call (for the app's toast), also
+    /// the pictures' transfers.
+    pub fn take_problem(&mut self) -> Option<String> {
+        self.problem.take().or_else(|| self.pictures.problem())
+    }
+
     fn show(&mut self, id: PageId) {
         self.open = Some(id);
         self.draft = None;
@@ -113,6 +184,20 @@ impl NotesView {
         };
         let pages = pages(session);
         let now = ui.input(|i| i.time);
+        // The pictures of the page shown: fetched; this user's: sent.
+        let want: Vec<chummer_core::blob::BlobId> = self
+            .open
+            .and_then(|id| self.draft.as_ref().filter(|d| d.page.id == id).map(|d| d.page.body.clone()).or_else(|| pages.iter().find(|p| p.id == id).map(|p| p.body.clone())))
+            .map(|b| notes::links(&b).into_iter().filter_map(|l| if let NoteLink::Picture { hash, .. } = l { Some(chummer_core::blob::BlobId(hash)) } else { None }).collect())
+            .unwrap_or_default();
+        self.pictures.tick(ui.ctx(), session, &want, &self.mine);
+        if let Some(Some(path)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_PICTURE) {
+            self.picking = false;
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
+                Ok(r) => self.insert_picture(&r.id, &path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), now),
+                Err(e) => self.problem = Some(e),
+            }
+        }
         // Autosave a moment after the last key.
         if self.draft.as_ref().and_then(|d| d.dirty).is_some_and(|t| now - t > SAVE_AFTER) {
             self.flush(session);
@@ -290,7 +375,7 @@ impl NotesView {
                     self.focus_body = Some(0);
                 }
             } else {
-                ui.label(RichText::new(&page.title).font(widgets::bold(18.0)).color(ws.text));
+                ui.add(egui::Label::new(RichText::new(&page.title).font(widgets::bold(18.0)).color(ws.text)).selectable(false));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -323,6 +408,7 @@ impl NotesView {
             if editing {
                 let d = self.draft.as_mut().expect("editing");
                 ui.label(RichText::new(lang.tr("Folder")).size(11.5).color(ws.muted));
+                ui.add_space(6.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut d.page.folder).hint_text(lang.tr("e.g. NPCs/Fixers")).desired_width(200.0));
                 if r.changed() {
                     d.dirty = Some(now);
@@ -386,6 +472,7 @@ impl NotesView {
         });
         let mut wrap: Option<(&str, &str)> = None;
         let mut secret = false;
+        let mut picture: Option<bool> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if widgets::icon_button(ui, icons::TEXT_B, 26.0).on_hover_text(lang.tr("Bold")).clicked() {
@@ -397,6 +484,17 @@ impl NotesView {
             if widgets::icon_button(ui, icons::LINK, 26.0).on_hover_text(lang.tr("Link a page: [[Page]] (also [[npc:…]], [[item:…]], [[rule:…]], [[board:…]])")).clicked() {
                 wrap = Some(("[[", "]]"));
             }
+            let pic = widgets::icon_button(ui, icons::IMAGE, 26.0).on_hover_text(lang.tr("A picture (or drop one here)"));
+            egui::Popup::menu(&pic).show(|ui| {
+                if ui.button(lang.tr("From a file…")).clicked() {
+                    picture = Some(true);
+                    ui.close();
+                }
+                if ui.button(lang.tr("Paste from the clipboard")).clicked() {
+                    picture = Some(false);
+                    ui.close();
+                }
+            });
             if me.gm && d.page.owner.is_none() {
                 ui.add_space(6.0);
                 if widgets::button(ui, Some(icons::EYE_SLASH), &lang.tr("GM secret"), Look::Secondary, 26.0).on_hover_text(lang.tr("Only you see it; players get the page without it")).clicked() {
@@ -417,6 +515,33 @@ impl NotesView {
             d.dirty = Some(now);
             self.focus_body = Some(at);
         }
+        // A picture: from a file (a dialog on its thread), the clipboard,
+        // or dropped on the window while writing.
+        if picture.is_some() {
+            self.insert_at = Some(end);
+        }
+        match picture {
+            Some(true) => {
+                self.picking = crate::bg::dialog(ui.ctx(), PICK_PICTURE, || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_file());
+            }
+            Some(false) => match crate::canvas::images::paste_from_clipboard() {
+                Some(Ok(r)) => self.insert_picture(&r.id, "", now),
+                Some(Err(e)) => self.problem = Some(e),
+                None => self.problem = Some(lang.tr("The clipboard holds no picture")),
+            },
+            None => {}
+        }
+        let dropped: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).filter(|p| crate::canvas::images::is_picture(p)).collect());
+        if !dropped.is_empty() {
+            self.insert_at = Some(end);
+        }
+        for path in dropped {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
+                Ok(r) => self.insert_picture(&r.id, &path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), now),
+                Err(e) => self.problem = Some(e),
+            }
+        }
+        let d = self.draft.as_mut().expect("editing");
         // (A click on the toolbar took the keyboard this frame: it goes
         // back to the text on the next.)
         if let Some(at) = self.focus_body.take() {
@@ -432,6 +557,26 @@ impl NotesView {
                 d.dirty = Some(now);
             }
         });
+    }
+
+    /// Put `![alt](blob:hash)` at the cursor, on a line of its own; the
+    /// picture is this user's to send.
+    fn insert_picture(&mut self, id: &chummer_core::blob::BlobId, alt: &str, now: f64) {
+        let Some(d) = self.draft.as_mut() else { return };
+        let at = self.insert_at.take().unwrap_or(d.page.body.len()).min(d.page.body.len());
+        // (On a character boundary.)
+        let at = (0..=at).rev().find(|i| d.page.body.is_char_boundary(*i)).unwrap_or(0);
+        let mut s = String::new();
+        if at > 0 && !d.page.body[..at].ends_with('\n') {
+            s.push('\n');
+        }
+        s.push_str(&format!("![{}](blob:{})\n", alt.replace([']', '['], ""), id.0));
+        d.page.body.insert_str(at, &s);
+        d.dirty = Some(now);
+        self.focus_body = Some(at + s.len());
+        if !self.mine.contains(id) {
+            self.mine.push(id.clone());
+        }
     }
 
     fn side(&mut self, ui: &mut egui::Ui, session: &PlayerSession, me: &Me, pages: &[NotePage], lang: &Language, ws: &WsPalette) {
@@ -599,6 +744,13 @@ fn render(ui: &mut egui::Ui, page: &NotePage, pages: &[NotePage], gm: bool, ws: 
         (s, l)
     }).collect();
     let mut i = 0;
+    // The body's first heading, when it is the title: shown once, above.
+    if let Some(first) = lines.iter().position(|(_, l)| !l.trim().is_empty()) {
+        let l = lines[first].1.trim();
+        if l.strip_prefix("# ").is_some_and(|t| t.trim().eq_ignore_ascii_case(page.title.trim())) {
+            i = first + 1;
+        }
+    }
     while i < lines.len() {
         let (start, _) = lines[i];
         if let Some(r) = secret.iter().find(|r| r.start == start) {
@@ -642,6 +794,13 @@ fn line(ui: &mut egui::Ui, raw: &str, pages: &[NotePage], folder: &str, ws: &WsP
         ui.add_space(6.0);
         return None;
     }
+    // A picture on a line of its own: shown, as wide as fits.
+    if let [NoteLink::Picture { hash, alt, at }] = notes::links(l.trim()).as_slice() {
+        if at.start == 0 && at.end == l.trim().len() {
+            picture(ui, hash, alt, ws);
+            return None;
+        }
+    }
     let (size, text, bold, prefix): (f32, &str, bool, Option<&str>) = if let Some(t) = l.strip_prefix("### ") {
         (14.0, t, true, None)
     } else if let Some(t) = l.strip_prefix("## ") {
@@ -676,7 +835,10 @@ fn line(ui: &mut egui::Ui, raw: &str, pages: &[NotePage], folder: &str, ws: &WsP
                     let found = notes::resolve(pages, &target, folder);
                     let shown = label.unwrap_or_else(|| target.clone());
                     let color = if found.is_some() { ws.accent } else { ws.muted };
-                    let resp = ui.add(egui::Label::new(RichText::new(&shown).size(size).color(color).underline()).sense(egui::Sense::click()));
+                    // (Laid out as the text around it: on its baseline.)
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(&shown, 0.0, egui::TextFormat { font_id: if bold { widgets::bold(size) } else { egui::FontId::proportional(size) }, color, underline: Stroke::new(1.0_f32, color.gamma_multiply(0.6)), ..Default::default() });
+                    let resp = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
                     match found {
                         Some(p) => {
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(p.path()).clicked() {
@@ -714,6 +876,48 @@ fn line(ui: &mut egui::Ui, raw: &str, pages: &[NotePage], folder: &str, ws: &WsP
     action
 }
 
+/// A page's picture, as wide as the page (at most its own size, 520
+/// points); a frame while it comes.
+fn picture(ui: &mut egui::Ui, hash: &str, alt: &str, ws: &WsPalette) {
+    let id = chummer_core::blob::BlobId(hash.to_owned());
+    let images = crate::canvas::images::Images::of(ui.ctx());
+    let shown = match images.lock() {
+        Ok(mut i) => {
+            i.poll(ui.ctx());
+            Ok(i.get(ui.ctx(), &chummer_core::blob::BlobRef { id, width: 0, height: 0 }))
+        }
+        Err(_) => Err(()),
+    };
+    let max = ui.available_width().min(520.0);
+    match shown {
+        Ok(crate::canvas::images::Shown::Ready(tiles)) => {
+            // The whole picture's size, from a tile and the part it covers.
+            let full = tiles.0.first().map(|(t, uv)| egui::vec2(t.size()[0] as f32 / uv.width().max(1e-3), t.size()[1] as f32 / uv.height().max(1e-3))).unwrap_or(egui::vec2(1.0, 1.0));
+            let w = full.x.min(max);
+            let size = egui::vec2(w, w * full.y / full.x.max(1.0));
+            let (r, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+            for (t, uv) in &tiles.0 {
+                let part = egui::Rect::from_min_max(r.min + uv.min.to_vec2() * r.size(), r.min + uv.max.to_vec2() * r.size());
+                ui.painter().image(t.id(), part, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            if !alt.is_empty() {
+                resp.on_hover_text(alt);
+            }
+        }
+        other => {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(max.min(320.0), 120.0), egui::Sense::hover());
+            ui.painter().rect(r, CornerRadius::same(6), ws.well, Stroke::new(1.0_f32, ws.control), egui::StrokeKind::Inside);
+            let text = match other {
+                Ok(crate::canvas::images::Shown::Failed) => "Not a picture this app reads",
+                _ => "The picture is on its way",
+            };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, format!("{} {}", icons::IMAGE, if alt.is_empty() { text } else { alt }), egui::FontId::proportional(12.0), ws.muted);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+    ui.add_space(4.0);
+}
+
 /// Plain text with **bold**, *italic*, `code` and #tags.
 fn inline(ui: &mut egui::Ui, s: &str, size: f32, bold: bool, ws: &WsPalette, tag: &mut Option<String>) {
     if s.is_empty() {
@@ -739,7 +943,9 @@ fn inline(ui: &mut egui::Ui, s: &str, size: f32, bold: bool, ws: &WsPalette, tag
         styled(ui, &rest[..i - offset], size, bold, ws);
         let len = name.len() + 1;
         let t = &rest[i - offset..i - offset + len];
-        if ui.add(egui::Label::new(RichText::new(t).size(size).color(ws.accent)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(t, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(size), color: ws.accent, ..Default::default() });
+        if ui.add(egui::Label::new(job).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *tag = Some(name);
         }
         rest = &rest[i - offset + len..];

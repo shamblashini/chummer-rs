@@ -1978,6 +1978,7 @@ impl App {
         let entries = crate::trace::time("palette entries", || if self.ws.palette.opening { self.ws_open_entries() } else { self.ws_entries() });
         self.ws.palette.books = self.ws_palette_books();
         self.ws.palette.character = self.current().is_some();
+        self.ws.palette.notes = self.ws_notes_session().is_some();
         let picked = self.ws.palette.ui(ctx, &entries, &self.lang);
         if self.ws.palette.wants_records() {
             ctx.request_repaint();
@@ -2114,7 +2115,25 @@ impl App {
             }
             out.extend(self.views[i].ws_raise_entries(&self.engine, lang));
         }
+        // The campaign's notes pages.
+        if let Some(s) = self.ws_notes_session() {
+            for p in crate::notes_ui::pages(&s) {
+                let detail = if p.folder.is_empty() { lang.tr("Note") } else { format!("{} · {}", lang.tr("Note"), p.folder) };
+                let keywords: String = p.body.chars().take(300).collect();
+                out.push(Entry { kind: Kind::Note, icon: icons::NOTEBOOK, title: p.title.clone(), detail, hint: String::new(), keywords, enabled: true, target: Target::NotePage(p.path()) });
+            }
+        }
         out
+    }
+
+    /// The campaign in front's session, for its notes: the GM's campaign,
+    /// or a campaign joined as a player.
+    fn ws_notes_session(&self) -> Option<chummer_sync::PlayerSession> {
+        match self.ws_doc() {
+            DocKey::Campaign => self.gm.as_ref().and_then(|g| g.notes_session()),
+            DocKey::Joined(k) => self.joined_index(k).map(|i| self.online.joined[i].session.clone()),
+            _ => None,
+        }
     }
 
     fn ws_target(&mut self, ctx: &egui::Context, t: Target) {
@@ -2138,6 +2157,20 @@ impl App {
             Target::Knowledge(key) => crate::knowledge_ui::request(ctx, crate::knowledge_ui::Request::Show(key)),
             Target::BookPage { path, book, pdf_page, label, query } => crate::books_ui::open(&self.pdfs, &path, &book, pdf_page, &label, &query, &mut self.status),
             Target::SearchBooks(q) => self.books_view.show(&q),
+            Target::NotePage(t) => {
+                let here = self.ws_doc() == DocKey::Campaign;
+                if let Some(g) = self.gm.as_mut().filter(|_| here) {
+                    g.page = crate::gm_screen::drawer::GmPage::Notes;
+                }
+                crate::notes_ui::request_open(ctx, &t);
+            }
+            Target::NewNote(t) => {
+                let here = self.ws_doc() == DocKey::Campaign;
+                if let Some(g) = self.gm.as_mut().filter(|_| here) {
+                    g.page = crate::gm_screen::drawer::GmPage::Notes;
+                }
+                crate::notes_ui::request_new(ctx, &t);
+            }
             Target::Raise { raise, .. } => {
                 if let Some(i) = self.current() {
                     self.views[i].ws_raise(raise);
