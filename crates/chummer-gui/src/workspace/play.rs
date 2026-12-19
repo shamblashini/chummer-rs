@@ -1526,7 +1526,7 @@ impl CharacterView {
 
     /// The pool builder's character parts: the dice modifier and what
     /// makes it up; Edge (rating, points left).
-    fn chat_extras(&self, lang: &Language) -> (Option<(i32, String)>, Option<(u32, u32)>) {
+    fn chat_extras(&self, lang: &Language) -> ChatExtras {
         let s = &self.sheet;
         let mut parts = Vec::new();
         if s.wound_modifier < 0 {
@@ -1615,6 +1615,10 @@ impl CharacterView {
         }
     }
 }
+
+/// The pool builder's character parts: (the dice modifier, what makes it
+/// up); (Edge rating, points left).
+type ChatExtras = (Option<(i32, String)>, Option<(u32, u32)>);
 
 /// The sustained spells' modifier beside the wound modifier: a tag with
 /// the spells on hover (nothing when there are none).
