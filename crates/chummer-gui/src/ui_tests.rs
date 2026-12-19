@@ -3784,7 +3784,7 @@ fn career_custom_spec(kind: ThemeKind) {
     let (mut h, i, guid) = skills_page_for(kind, "Munin_Career.chum5", "Pistols");
     h.app.views[i].doc_mut().apply(chummer_core::command::Command::SetKarma { value: 20 }).unwrap();
     h.frames(2);
-    let hint = h.app.lang.tr_fmt("Specialization · {0} karma", &[&7]);
+    let hint = h.app.lang.tr_fmt("Specialization ({0} karma)", &[&7]);
     type_spec(&mut h, &hint, "Ares Predator V");
     assert_eq!(skill_specs(&h, i, &guid), ["Ares Predator V"], "{:?}", h.app.status);
     assert_eq!(h.app.views[i].ch().karma, 13, "7 karma");
@@ -3821,7 +3821,7 @@ fn knowledge_spec(kind: ThemeKind, fixture_name: &str, career: bool) {
     h.click_text(&h.app.lang.tr("Filter skills"));
     h.type_text("Zoology");
     h.frames(2);
-    let hint = if career { h.app.lang.tr_fmt("Specialization · {0} karma", &[&7]) } else { h.app.lang.tr("Specialization") };
+    let hint = if career { h.app.lang.tr_fmt("Specialization ({0} karma)", &[&7]) } else { h.app.lang.tr("Specialization") };
     type_spec(&mut h, &hint, "Paracritters");
     let specs = |h: &Harness| h.app.views[i].ch().knowledge_skills.iter().find(|k| k.guid == guid).unwrap().specs.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     assert_eq!(specs(&h), ["Paracritters"], "{:?}", h.app.status);
