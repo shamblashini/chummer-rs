@@ -859,7 +859,13 @@ impl App {
         let screen = ctx.content_rect();
         let mut close = false;
         let mut hovered = false;
-        egui::Area::new(egui::Id::new("ws_toasts")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0)).interactable(true).show(ctx, |ui| {
+        // Above the battle map's exchange tray when it is up (the cards
+        // must stay readable).
+        let tray: Option<(egui::Rect, u64)> = ctx.data(|d| d.get_temp(egui::Id::new(crate::combat::TRAY_RECT)));
+        // (Right-aligned with the tray, inside the map: not over the side
+        // panel beside it.)
+        let (dx, lift) = tray.filter(|(_, pass)| *pass + 1 >= ctx.cumulative_pass_nr()).map_or((16.0, 16.0), |(r, _)| ((screen.right() - r.right()).max(16.0), (screen.bottom() - r.top() + 8.0).max(16.0)));
+        egui::Area::new(egui::Id::new("ws_toasts")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-dx, -lift)).interactable(true).show(ctx, |ui| {
             ui.set_max_width((screen.width() * 0.4).clamp(260.0, 480.0));
             ui.spacing_mut().item_spacing.y = 6.0;
             let frame = |ui: &mut egui::Ui, stroke: Color32, add: &mut dyn FnMut(&mut egui::Ui)| {

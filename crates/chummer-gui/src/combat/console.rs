@@ -1,5 +1,5 @@
-//! The rigger console: a window of its own with every vehicle and drone
-//! of a character, how each is controlled (and so who rolls what), its
+//! The rigger console: the battle map side panel's Rigger section, with
+//! every vehicle and drone of a character, how each is controlled (and so who rolls what), its
 //! condition, its weapons and ammunition, the pools it rolls now, and
 //! what can be done with it on the map: deploy it, aim one of its
 //! weapons, or send a group of drones at one target.
@@ -21,6 +21,9 @@ pub(super) struct Console {
     /// The rigger's member and token.
     pub(super) open: Option<(String, ObjectId)>,
     picked: BTreeSet<String>,
+    /// Opened from the map (the wheel): the section scrolls into view
+    /// and unfolds once.
+    reveal: bool,
 }
 
 /// The token of vehicle `guid` on the map, if it is deployed.
@@ -47,10 +50,69 @@ impl CombatUi {
     /// Opens the console of `member` (its token `token`).
     pub(super) fn open_console(&mut self, member: &str, token: ObjectId) {
         self.console.open = Some((member.to_owned(), token));
+        self.console.reveal = true;
     }
 
-    /// The console's window, while it is open.
-    pub(super) fn console(&mut self, ctx: &egui::Context, cx: &Ctx<'_>, out: &mut Out) {
+    /// The battle map side panel's Rigger section: the chosen rigger's
+    /// vehicles and drones (the only rigger on the map when there is just
+    /// one; else a pick among them). What it asks for is handed to the
+    /// next `overlay`.
+    pub fn rigger_section(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>) {
+        let ws = theme::ws(ui);
+        let lang = cx.lang;
+        // Riggers on the map: tokens of characters with vehicles (not the
+        // vehicles' own tokens), one per character.
+        let mut riggers: Vec<(String, ObjectId, String)> = Vec::new();
+        for o in &cx.scene.objects {
+            let Some(t) = tok(cx.scene, o.id) else { continue };
+            let (Some(m), None) = (t.member, t.vehicle) else { continue };
+            if riggers.iter().any(|(x, _, _)| x == m) {
+                continue;
+            }
+            if cx.sheets.sheet(m).is_some_and(|(ch, _)| !ch.items("vehicles", "vehicle").is_empty()) {
+                riggers.push((m.to_owned(), o.id, t.name()));
+            }
+        }
+        if riggers.is_empty() {
+            return;
+        }
+        if self.console.open.as_ref().is_none_or(|(m, _)| !riggers.iter().any(|(x, _, _)| x == m)) {
+            self.console.open = (riggers.len() == 1).then(|| (riggers[0].0.clone(), riggers[0].1));
+        }
+        let id = ui.make_persistent_id("battle_rigger_section");
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        let reveal = std::mem::take(&mut self.console.reveal);
+        if reveal {
+            state.set_open(true);
+        }
+        if reveal {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        let head = state.show_header(ui, |ui| ui.label(widgets::overline(&lang.tr("Rigger"), &ws)));
+        let mut out = std::mem::take(&mut self.side_out);
+        head.body(|ui| {
+            // Several riggers: whose drones.
+            if riggers.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    for (m, t, name) in &riggers {
+                        let on = self.console.open.as_ref().is_some_and(|(x, _)| x == m);
+                        if widgets::toggle_pill(ui, on, name).clicked() {
+                            self.console.open = Some((m.clone(), *t));
+                        }
+                    }
+                });
+                if self.console.open.is_none() {
+                    ui.label(RichText::new(lang.tr("Pick a rigger, or Rigger console on a token's wheel.")).size(11.5).color(ws.muted));
+                }
+            }
+            self.console_body(ui, cx, &mut out);
+        });
+        self.side_out = out;
+    }
+
+    /// The chosen rigger's vehicles and drones.
+    fn console_body(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>, out: &mut Out) {
         let Some((member, rigger)) = self.console.open.clone() else { return };
         let Some((ch, sheet)) = cx.sheets.sheet(&member) else {
             self.console.open = None;
@@ -58,9 +120,6 @@ impl CombatUi {
         };
         let lang = cx.lang;
         let who = [ch.doc.get("alias"), ch.doc.get("name"), tok(cx.scene, rigger).map(|t| t.name()).unwrap_or_default()].into_iter().find(|n| !n.trim().is_empty()).unwrap_or_else(|| lang.tr("Rigger"));
-        let title = lang.tr_fmt("Rigger console: {0}", &[&who]);
-        let builder = egui::ViewportBuilder::default().with_title(format!("{title} — {}", chummer_brand::DISPLAY)).with_inner_size([560.0, 640.0]).with_min_inner_size([360.0, 260.0]);
-        let mut close = false;
         let mut draw = |this: &mut CombatUi, ui: &mut egui::Ui| {
             let ws = theme::ws(ui);
             let rig = rigging::rig(ch, sheet.simple_drones);
@@ -83,10 +142,11 @@ impl CombatUi {
                 ui.label(RichText::new(lang.tr("No vehicles or drones.")).color(ws.muted));
                 return;
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
+            ui.vertical(|ui| {
                 for v in vehicles {
                     let guid = v.get("guid");
                     let mode = rigging::mode_of(v);
+                    let drone = chummer_core::items::vehicle::is_drone(v);
                     egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -98,9 +158,11 @@ impl CombatUi {
                                     this.console.picked.remove(&guid);
                                 }
                             }
-                            let drone = chummer_core::items::vehicle::is_drone(v);
                             ui.label(icons::icon(if drone { icons::ROBOT } else { icons::CAR }, 15.0, ws.accent));
-                            ui.label(RichText::new(v.get("name")).font(widgets::bold(13.0)).color(ws.text));
+                            ui.add(egui::Label::new(RichText::new(v.get("name")).font(widgets::bold(13.0)).color(ws.text)).wrap());
+                        });
+                        // Its kind, and what can be done with it on the map.
+                        ui.horizontal(|ui| {
                             ui.label(RichText::new(v.get("category")).size(11.0).color(ws.muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if let Some(id) = deployed(cx, &member, &guid) {
@@ -166,9 +228,13 @@ impl CombatUi {
                                 if let Some(b) = &d.blocked {
                                     tip.push(b.clone());
                                 }
-                                egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(9)).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| {
-                                    ui.label(RichText::new(text).size(11.5).color(color));
-                                }).response.on_hover_text(tip.join("\n"));
+                                // One widget of its own size, so the row wraps
+                                // between chips (not inside one).
+                                let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.5), color);
+                                let (r, resp) = ui.allocate_exact_size(g.size() + Vec2::new(14.0, 4.0), egui::Sense::hover());
+                                ui.painter().rect(r, egui::CornerRadius::same(9), ws.well, Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
+                                ui.painter().galley(r.center() - g.size() / 2.0, g, color);
+                                resp.on_hover_text(tip.join("\n"));
                             }
                         });
                         // In a chase: its range and the chase actions (SR5 p. 204).
@@ -179,9 +245,14 @@ impl CombatUi {
                         for w in weapons_of(ch, Some(&guid)) {
                             let wg = w.get("guid");
                             let atk = sheet.drones.iter().find(|d| d.vehicle == guid && d.test == Test::Attack && d.weapon.as_ref().is_some_and(|(g, _)| *g == wg));
+                            // Its name, then its numbers and actions under it
+                            // (the panel is narrow).
                             ui.horizontal(|ui| {
                                 ui.label(icons::icon(icons::CROSSHAIR, 13.0, ws.muted));
-                                ui.label(RichText::new(w.get("name")).size(12.0).color(ws.text));
+                                ui.add(egui::Label::new(RichText::new(w.get("name")).size(12.0).color(ws.text)).wrap());
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
                                 if let Some(d) = atk {
                                     let c = if d.blocked.is_some() { ws.warning } else { ws.accent };
                                     ui.label(RichText::new(format!("{} {}", lang.tr("Attack"), d.dice)).size(11.5).color(c)).on_hover_text(d.parts.iter().map(|p| format!("{} {}", p.label, p.value)).chain(d.blocked.clone()).collect::<Vec<_>>().join("\n"));
@@ -196,12 +267,13 @@ impl CombatUi {
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let token = deployed(cx, &member, &guid);
-                                    if ui.add_enabled_ui(token.is_some(), |ui| widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Aim"), widgets::Look::Secondary, 22.0)).inner.on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
+                                    // Icons (the row is narrow), what they do on hover.
+                                    if ui.add_enabled_ui(token.is_some(), |ui| widgets::icon_button(ui, icons::CROSSHAIR, 22.0)).inner.on_hover_text(lang.tr("Aim")).on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
                                         if let Some(id) = token {
                                             this.aim = Some(Aim::new(id, wg.clone(), super::AimKind::Weapon));
                                         }
                                     }
-                                    if chummer_core::play::ammo::uses_ammo(w) && widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Reload"), widgets::Look::Ghost, 22.0).clicked() {
+                                    if chummer_core::play::ammo::uses_ammo(w) && widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, 22.0).on_hover_text(lang.tr("Reload")).clicked() {
                                         out.effects.push(Effect::Reload { member: member.clone(), weapon: wg.clone() });
                                     }
                                 });
@@ -225,20 +297,7 @@ impl CombatUi {
                 }
             });
         };
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("rigger console", &member)), builder, |vctx, class| {
-            if class == egui::ViewportClass::Embedded {
-                let mut open = true;
-                egui::Window::new(&title).id(egui::Id::new(("rigger console window", &member))).open(&mut open).default_size([520.0, 560.0]).show(vctx, |ui| draw(self, ui));
-                close = !open;
-            } else {
-                let ws = theme::current(vctx).ws;
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin::same(10))).show(vctx, |ui| draw(self, ui));
-                close = vctx.input(|i| i.viewport().close_requested());
-            }
-        });
-        if close {
-            self.console.open = None;
-        }
+        draw(self, ui);
     }
 }
 

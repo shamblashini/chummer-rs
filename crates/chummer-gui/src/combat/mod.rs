@@ -8,6 +8,7 @@
 
 mod aim;
 mod card;
+pub use card::TRAY_RECT;
 mod console;
 mod follow;
 
@@ -118,6 +119,9 @@ pub struct CombatUi {
     /// Card state: edits and choices before a roll ([`card`]).
     cards: card::Cards,
     console: console::Console,
+    /// What the side panel's Rigger section asked for, for the next
+    /// `overlay` (it is drawn before the map).
+    side_out: Out,
     /// A token to select (from the console).
     focus: Option<ObjectId>,
     /// The GM's new standing modifier being typed: label, value, what
@@ -132,7 +136,7 @@ pub struct CombatUi {
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default(), ram_moved: 0.0 }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default(), ram_moved: 0.0, side_out: Out::default() }
     }
 }
 
@@ -260,7 +264,8 @@ impl CombatUi {
     /// Drawn over the canvas: the wheel around the selected token,
     /// targeting, and the numbers floating from tokens.
     pub fn overlay(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>) -> Out {
-        let mut out = Out::default();
+        // What the side panel's Rigger section asked for this frame.
+        let mut out = std::mem::take(&mut self.side_out);
         let now = ui.input(|i| i.time);
         self.note_results(cx, now);
         self.draw_follow(ui, cx);
@@ -273,7 +278,6 @@ impl CombatUi {
         } else {
             self.wheel(ui, cx, &mut out);
         }
-        self.console(ui.ctx(), cx, &mut out);
         out.focus = self.focus.take();
         self.follow(cx, &mut out);
         out
@@ -492,9 +496,6 @@ impl CombatUi {
         }
         let p = ui.painter_at(cx.view);
         p.circle_stroke(c, r, Stroke::new(1.0_f32, ws.control.gamma_multiply(0.6)));
-        // An open rigger console in the map's window: pills it would lie
-        // under are left out (they draw over windows).
-        let blocked: Option<Rect> = self.console.open.as_ref().and_then(|(m, _)| ui.ctx().memory(|mem| mem.area_rect(egui::Id::new(("rigger console window", m)))));
         let at_ring = |k: usize, n: usize, right: bool| -> Pos2 {
             let dy = (k as f32 - (n as f32 - 1.0) / 2.0) * ROW;
             let dx = (r * r - dy * dy).max(0.0).sqrt();
@@ -512,9 +513,6 @@ impl CombatUi {
             // The disc's centre sits on the ring; the pill runs outward.
             let rect = if right { Rect::from_min_size(Pos2::new(at.x - h / 2.0, at.y - h / 2.0), Vec2::new(w, h)) } else { Rect::from_min_size(Pos2::new(at.x + h / 2.0 - w, at.y - h / 2.0), Vec2::new(w, h)) };
             let mut hit = (false, false);
-            if blocked.is_some_and(|b| b.intersects(rect)) {
-                return (false, false, false);
-            }
             egui::Area::new(key).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
                 let undo_rect = if undo { Some(if right { Rect::from_min_size(Pos2::new(rect.right() - undo_w - 2.0, rect.top() + 2.0), Vec2::new(undo_w, h - 4.0)) } else { Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Vec2::new(undo_w, h - 4.0)) }) } else { None };
@@ -570,9 +568,6 @@ impl CombatUi {
                     let h = 26.0;
                     let w = h + seg_w.iter().sum::<f32>() + undo_w + 4.0;
                     let rect = if side { Rect::from_min_size(Pos2::new(at.x - h / 2.0, at.y - h / 2.0), Vec2::new(w, h)) } else { Rect::from_min_size(Pos2::new(at.x + h / 2.0 - w, at.y - h / 2.0), Vec2::new(w, h)) };
-                    if blocked.is_some_and(|bl| bl.intersects(rect)) {
-                        continue;
-                    }
                     egui::Area::new(egui::Id::new(("combat_wheel", k))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
                         let (rect, whole) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
                         let p = ui.painter();
@@ -722,13 +717,9 @@ impl CombatUi {
                     s.other_action();
                 }));
             }
-            Some(8) => {
-                if self.console.open.as_ref().is_some_and(|(m, _)| m == member) {
-                    self.console.open = None;
-                } else {
-                    self.open_console(member, *id);
-                }
-            }
+            // The side panel's Rigger section: this rigger's, scrolled to
+            // and unfolded.
+            Some(8) => self.open_console(member, *id),
             Some(9) => self.aim = Some(Aim::new(*id, String::new(), AimKind::Ram)),
             Some(10) => {
                 // Breaking free: a roll against the grip.

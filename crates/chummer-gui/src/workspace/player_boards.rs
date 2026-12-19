@@ -100,6 +100,16 @@ impl App {
                     b.open = Some(s.id);
                 }
             }
+            // On a battle map: your rigger's drones (the wheel's Rigger
+            // console opens this).
+            if let Some(scene) = b.open.and_then(|id| scenes.iter().find(|s| s.id == id)).filter(|s| s.kind == chummer_core::campaign::scene::SceneKind::Battle) {
+                let me = session.try_replica().and_then(|r| r.me()).map_or(chummer_core::campaign::scene::PlayerKey::NONE, |k| chummer_core::campaign::scene::PlayerKey(*k.as_bytes()));
+                let sheets = PlayerSheets { views: &self.views };
+                let (sel, cam, view, picking) = (b.canvas.selection.clone(), b.canvas.cam, b.canvas.view, b.canvas.picking());
+                let cx = crate::combat::Ctx { scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang, picking };
+                ui.add_space(10.0);
+                b.combat.rigger_section(ui, &cx);
+            }
         });
         b.folded = !open;
         let mut status = None;

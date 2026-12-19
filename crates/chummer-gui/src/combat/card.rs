@@ -177,6 +177,9 @@ fn dice_row(ui: &mut egui::Ui, r: &RollRecord) {
     });
 }
 
+/// Where the exchange tray was drawn last: (rect, pass), in egui memory.
+pub const TRAY_RECT: &str = "combat_tray_rect";
+
 pub(super) fn tray(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, out: &mut Out) {
     let ws = theme::ws(ui);
     let now = chummer_core::campaign::now_ms();
@@ -187,7 +190,7 @@ pub(super) fn tray(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, out: &mut 
         return;
     }
     let at = cx.view.right_bottom() - Vec2::new(12.0, 12.0);
-    egui::Area::new(egui::Id::new(("combat_tray", cx.scene.id))).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::RIGHT_BOTTOM).show(ui.ctx(), |ui| {
+    let tray = egui::Area::new(egui::Id::new(("combat_tray", cx.scene.id))).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::RIGHT_BOTTOM).show(ui.ctx(), |ui| {
         ui.set_width(360.0);
         ui.spacing_mut().item_spacing.y = 8.0;
         for e in shown {
@@ -197,6 +200,9 @@ pub(super) fn tray(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, out: &mut 
             });
         }
     });
+    // Where it is, so the app's toasts stand above it (not over it).
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(TRAY_RECT), (tray.response.rect, pass)));
 }
 
 fn card(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, out: &mut Out) {

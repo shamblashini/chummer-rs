@@ -621,6 +621,16 @@ impl GmScreen {
         ui.label(widgets::overline(&lang.tr("Combat"), &ws));
         self.battle_combat(ui, s, lang);
         ui.add_space(12.0);
+        // A rigger's drones and vehicles (the wheel's Rigger console opens
+        // this section).
+        {
+            let st = &self.battle;
+            let (sel, cam, view, picking) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view, st.canvas.picking());
+            let sheets = GmSheets { live: &self.live, views: env.views };
+            let cx = crate::combat::Ctx { scene: s, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang, picking };
+            self.combat.rigger_section(ui, &cx);
+        }
+        ui.add_space(12.0);
         ui.label(widgets::overline(&lang.tr("Chase"), &ws));
         self.battle_chase(ui, s, lang);
         ui.add_space(12.0);

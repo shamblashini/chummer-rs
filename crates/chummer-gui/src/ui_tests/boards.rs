@@ -1280,19 +1280,16 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frames(3);
     let robot = crate::workspace::icons::ROBOT;
     h.click_where("the wheel's rigger console", |t| t == robot);
-    h.frames(4);
-    assert!(h.find_where(|t| t.starts_with("Rigger console")).is_some(), "{:?}", h.on_screen());
-    let deploy = h.texts.iter().filter(|(t, _)| t == "Deploy").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("Deploy");
+    // (The side panel scrolls to the section.)
+    h.frames(40);
+    // The side panel's Rigger section (no window).
+    assert!(h.find_where(|t| t == "RIGGER").is_some() && h.ctx.memory(|m| m.area_rect(egui::Id::new(("rigger console window", members[0].0.to_string())))).is_none(), "{:?}", h.on_screen());
+    let deploy = h.texts.iter().filter(|(t, _)| t == "Deploy").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Deploy");
     h.click_at(deploy.center());
     h.frames(4);
     let drone = battle(&h).objects.iter().find(|o| matches!(&o.kind, Kind::Token { vehicle: Some(_), .. })).cloned();
     assert!(drone.is_some(), "the drone is on the map");
     h.shot("dark-battle-rigger-console");
-    // Closed with its window's × (the wheel's pills under the window are
-    // left out).
-    let win = h.ctx.memory(|m| m.area_rect(egui::Id::new(("rigger console window", members[0].0.to_string())))).expect("the console's window");
-    h.click_at(egui::pos2(win.right() - 18.0, win.top() + 20.0));
-    h.frames(3);
     // A grenade and an assault rifle.
     {
         let App { gm, views, .. } = &mut h.app;
