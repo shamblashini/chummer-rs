@@ -4150,7 +4150,9 @@ fn gm_knowledge_base_reaches_an_online_player() {
     crate::knowledge_ui::with_own(|s| s.write(rule, &Edit { title: "Glimmer Rolls".into(), tags: vec![], text: "Roll an invented glimmer die.".into() }).unwrap()).unwrap();
     let gm = gm_session(&h);
     let campaign = gm.link().campaign.to_string();
-    // Nothing goes before the GM shares the base with the campaign.
+    // Nothing goes before the GM shares the base with the campaign. (The
+    // server's knowledge state arrives first: under load, after a while.)
+    frames_until(&mut h, "the knowledge state", |_| gm.try_replica().is_some_and(|r| r.knowledge().is_some()));
     h.frames(20);
     assert!(gm.try_replica().is_some_and(|r| r.knowledge().is_some_and(|k| k.pack.is_none())), "not shared yet");
     crate::knowledge_ui::set_shared(&campaign, true);
