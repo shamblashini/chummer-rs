@@ -131,6 +131,16 @@ impl Doc {
         Doc { kind, engine, extras: Extras::default(), opened }
     }
 
+    /// Put a local character back to `version` of this session (after
+    /// its first `version` changes): one change, `what` saying which.
+    /// False when that cannot be rebuilt or nothing would change.
+    pub fn restore_version(&mut self, version: usize, what: &str) -> bool {
+        let Kind::Local(s) = &self.kind else { return false };
+        let Some(state) = s.state_at(version) else { return false };
+        let snapshot = chummer_core::command::snapshot(&state);
+        self.apply(Command::Revert { snapshot, what: what.to_owned(), from: 0, to: 0 }).is_ok_and(|r| r.changed)
+    }
+
     /// Put a local character back as it was when it opened: one change
     /// (it can be undone). False when nothing changed since.
     pub fn restore_opened(&mut self) -> bool {

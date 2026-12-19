@@ -128,7 +128,7 @@ impl Section {
             Section::Page(Tab::Common) => "Attributes & Qualities",
             Section::Page(t) => crate::view::TABS.iter().find(|(x, _)| *x == t).map_or("", |(_, l)| l),
             Section::Gear(i) => crate::view::workspace::gear_label(i),
-            Section::History => "History",
+            Section::History => "Versions",
             Section::Review => "Review & Finish",
             Section::Home => "Home",
             Section::DataBrowser => "Master Index",

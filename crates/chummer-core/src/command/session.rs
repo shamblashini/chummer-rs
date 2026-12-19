@@ -39,6 +39,13 @@ impl Delta {
         Delta { rest: target, children }
     }
 
+    /// The state, rebuilt on a copy (the step stays).
+    fn rebuilt(&self, base: &Character) -> Character {
+        let mut c = self.rest.clone();
+        c.doc.children = self.children.iter().enumerate().map(|(i, n)| n.clone().unwrap_or_else(|| base.doc.children[i].clone())).collect();
+        c
+    }
+
     fn rebuild(self, base: &Character) -> Character {
         let mut c = self.rest;
         c.doc.children = self.children.into_iter().enumerate().map(|(i, n)| n.unwrap_or_else(|| base.doc.children[i].clone())).collect();
@@ -222,6 +229,21 @@ impl Session {
     }
 
     /// Restore the state before the last command. Returns its description.
+    /// The character as it was at `version` (after the first `version`
+    /// commands of the log) this session: rebuilt from the undo steps.
+    /// `None` when that is before what undo still holds.
+    pub fn state_at(&self, version: usize) -> Option<Character> {
+        let back = self.log.len().checked_sub(version)?;
+        if back > self.undo.len() {
+            return None;
+        }
+        let mut ch = self.ch.clone();
+        for step in self.undo.iter().rev().take(back) {
+            ch = step.before.rebuilt(&ch);
+        }
+        Some(ch)
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let step = self.undo.pop()?;
         let entry = self.log.pop().expect("an undo step has a log entry");

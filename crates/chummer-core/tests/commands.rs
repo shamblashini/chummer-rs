@@ -380,3 +380,22 @@ fn free_karma_purchases_cost_nothing() {
     command::apply(&mut c, &engine, &Envelope::new(buy, 3, 0, "")).unwrap();
     assert_eq!(qualities(&c), before, "a free quality costs nothing at creation");
 }
+
+/// A version of this session rebuilt: the state after the first N
+/// commands, as undo would leave it, without undoing.
+#[test]
+fn a_version_of_this_session() {
+    let engine = Engine::load().unwrap();
+    let mut se = Session::new(load("Munin"));
+    let start = command::canonical(se.ch());
+    // (Different fields: the same one edited again merges into one change.)
+    for (k, v) in [("alias", "One"), ("age", "31"), ("height", "x")] {
+        se.apply(&engine, Command::SetField { key: s(k), value: s(v) }).unwrap();
+    }
+    assert_eq!(se.state_at(1).unwrap().field("alias"), "One");
+    assert_ne!(se.state_at(1).unwrap().field("age"), "31");
+    assert_eq!(se.state_at(2).unwrap().field("age"), "31");
+    assert_eq!(command::canonical(&se.state_at(0).unwrap()), start, "back to when it was opened");
+    assert!(se.state_at(4).is_none());
+    assert_eq!(se.ch().field("height"), "x", "nothing undone");
+}

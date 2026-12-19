@@ -61,24 +61,45 @@ fn local(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
         }
         ui.weak(lang.tr_fmt("Changes this session: {0}", &[&count]));
     });
+    ui.weak(lang.tr("Every change is saved as it is made. Back to this sets the character to how it was right after that change; it is a change of its own, so Undo takes it back."));
     let Some(session): Option<&Session> = doc.session() else { return changed };
     ui.add_space(4.0);
-    egui::Grid::new("history").num_columns(2).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+    let mut back: Option<(usize, String)> = None;
+    let n = session.log().len();
+    egui::Grid::new("history").num_columns(3).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
         // Undone entries first (the next Redo nearest the live ones).
         for e in session.redo_entries() {
             ui.weak(time_of(e));
             ui.label(RichText::new(&e.description).weak().strikethrough()).on_hover_text(lang.tr("Undone"));
+            ui.label("");
             ui.end_row();
         }
-        for e in session.log().iter().rev() {
+        for (k, e) in session.log().iter().enumerate().rev() {
             ui.weak(time_of(e));
             let r = ui.label(&e.description);
             if !e.envelope.author.is_empty() {
                 r.on_hover_text(&e.envelope.author);
             }
+            // (The newest is how it is now.)
+            if k + 1 < n && session.state_at(k + 1).is_some() {
+                if widgets::button(ui, None, &lang.tr("Back to this"), Look::Ghost, 22.0).on_hover_text(lang.tr("Set the character to how it was right after this change")).clicked() {
+                    back = Some((k + 1, lang.tr_fmt("Back to: {0}", &[&e.description])));
+                }
+            } else {
+                ui.label("");
+            }
             ui.end_row();
         }
+        ui.weak("");
+        ui.label(RichText::new(lang.tr("When it was opened")).italics());
+        if n > 0 && widgets::button(ui, Some(icons::CLOCK_COUNTER_CLOCKWISE), &lang.tr("Back to this"), Look::Ghost, 22.0).on_hover_text(lang.tr("Set the character to how it was when it was opened")).clicked() {
+            back = Some((0, lang.tr("Restored to when it was opened")));
+        }
+        ui.end_row();
     });
+    if let Some((v, what)) = back {
+        changed |= if v == 0 { doc.restore_opened() } else { doc.restore_version(v, &what) };
+    }
     earlier(ui, doc, lang);
     changed
 }
@@ -91,6 +112,7 @@ fn earlier(ui: &mut egui::Ui, doc: &Doc, lang: &Language) {
     }
     ui.separator();
     ui.strong(lang.tr("Earlier sessions"));
+    ui.weak(lang.tr("What earlier sessions changed (the file keeps the list, not the versions)."));
     egui::Grid::new("history_earlier").num_columns(2).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
         for e in items.iter().rev() {
             ui.weak(short_time(e.at));

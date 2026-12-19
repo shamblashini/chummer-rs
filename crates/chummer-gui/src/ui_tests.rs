@@ -4364,3 +4364,36 @@ fn autosave_in_place_conflicts_and_restore() {
     assert!(p.starts_with(&lib) && p.is_file(), "{} in {}", p.display(), lib.display());
     let _ = std::fs::remove_file(&p);
 }
+
+/// Versions: each change of this session has Back to this (a change of
+/// its own, Undo takes it back), and so has when it was opened; both
+/// themes.
+#[test]
+fn versions_back_to_this() {
+    use chummer_core::command::Command;
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        for (k, v) in [("alias", "One"), ("age", "31"), ("height", "190")] {
+            h.app.views[i].doc_mut().apply(Command::SetField { key: k.into(), value: v.into() }).unwrap();
+        }
+        let id = h.app.views[i].ws_id();
+        h.app.ws_go(crate::workspace::DocKey::Character(id), Section::History);
+        h.frames(3);
+        assert!(h.find_text("Versions").is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-versions"));
+        // The first change's row: back to just after it.
+        let first = h.texts.iter().filter(|(t, _)| t.contains("One")).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the first change: {:?}", h.on_screen()));
+        let button = h.texts.iter().filter(|(t, r)| t == "Back to this" && (r.center().y - first.center().y).abs() < 8.0).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("its Back to this: {:?}", h.on_screen()));
+        h.click_at(button.center());
+        h.frames(2);
+        let ch = h.app.views[i].ch();
+        assert_eq!((ch.field("alias").as_str(), ch.field("age") == "31"), ("One", false));
+        h.app.views[i].doc_mut().undo();
+        assert_eq!(h.app.views[i].ch().field("height"), "190", "Undo takes it back");
+        h.close_all();
+    }
+}

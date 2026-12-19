@@ -1593,7 +1593,7 @@ impl App {
         Panel::inspector(key(PanelId::Summary), &title).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_summary(ui, lang, roll));
         let undo = v.doc().undo_label().map(str::to_owned);
         let mut do_undo = false;
-        Panel::inspector(key(PanelId::Recent), &lang.tr("History")).show(
+        Panel::inspector(key(PanelId::Recent), &lang.tr("Versions")).show(
             ui,
             &mut self.ws.pops,
             lang,
@@ -1665,7 +1665,7 @@ impl App {
             PanelId::Issues => self.lang.tr("Issues"),
             PanelId::Item => self.lang.tr("Item"),
             PanelId::Summary => self.lang.tr("Summary"),
-            PanelId::Recent => self.lang.tr("History"),
+            PanelId::Recent => self.lang.tr("Versions"),
             PanelId::Selected => self.lang.tr("Selected"),
             PanelId::Ledger => self.lang.tr("Karma & Nuyen"),
             PanelId::Condition => self.lang.tr("Condition Monitor"),
