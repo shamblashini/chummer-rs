@@ -789,7 +789,17 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             println!("{} found ({added} new), {missing} not found, {unsure} ambiguous", entries.len());
         }
         Some("search") => {
-            let text = rest[1..].iter().filter(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>().join(" ");
+            // The words, not the options or their values.
+            let mut words = Vec::new();
+            let mut it = rest[1..].iter();
+            while let Some(a) = it.next() {
+                if a.starts_with("--") {
+                    it.next();
+                } else {
+                    words.push(a.clone());
+                }
+            }
+            let text = words.join(" ");
             for h in db()?.search(&text, 20) {
                 println!("{} ({} p. {})  {}", h.title, h.book, h.page, h.snippet);
             }

@@ -396,6 +396,15 @@ fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui
     let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
     let caps = |s: &str| s.chars().any(char::is_alphabetic) && !s.chars().any(char::is_lowercase) && s.chars().count() < 70;
     ui.spacing_mut().item_spacing.y = 6.0;
+    // How the entry's prose writes its words ("IC", "PANs"), for its
+    // headings.
+    let mut cased: HashMap<String, String> = HashMap::new();
+    for w in text.split("\n\n").filter(|p| !caps(p)).flat_map(|p| p.split(|c: char| !c.is_alphanumeric())).chain(title.split(|c: char| !c.is_alphanumeric())) {
+        if w.chars().skip(1).any(char::is_uppercase) {
+            cased.insert(w.to_lowercase(), w.to_owned());
+        }
+    }
+    let title_case = |s: &str| title_case_with(s, &cased);
     for (n, para) in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
         if n == 0 && caps(para) && words(para) == words(title) {
             continue;
@@ -413,7 +422,14 @@ fn entry_text(ui: &mut egui::Ui, text: &str, title: &str, size: f32, color: egui
 
 /// "SLOW MAN'S LEVER (SIMPLE)" as "Slow Man's Lever (Simple)"; text
 /// with small letters stays as it is.
+#[cfg(test)]
 fn title_case(s: &str) -> String {
+    title_case_with(s, &HashMap::new())
+}
+
+/// [`title_case`], words found in `cased` written that way ("IC"), and
+/// words with no vowel left in capitals ("MMG").
+fn title_case_with(s: &str, cased: &HashMap<String, String>) -> String {
     if s.chars().any(char::is_lowercase) {
         return s.to_owned();
     }
@@ -428,19 +444,40 @@ fn title_case(s: &str) -> String {
             out.push_str(&lower);
             continue;
         }
-        // The first letter after any opening bracket or quote.
-        let mut up = true;
-        for c in lower.chars() {
-            if up && c.is_alphanumeric() {
-                out.extend(c.to_uppercase());
-                up = false;
+        // Each run of letters and digits on its own ("MAG-5", "UP/DOWN").
+        let mut run = String::new();
+        let mut after: Option<char> = None;
+        let flush = |run: &mut String, after: Option<char>, out: &mut String| {
+            if run.is_empty() {
+                return;
+            }
+            let low = run.to_lowercase();
+            if let Some(k) = cased.get(&low) {
+                out.push_str(k);
+            } else if run.chars().filter(|c| c.is_alphabetic()).count() >= 2 && !low.chars().any(|c| "aeiouy".contains(c)) {
+                out.push_str(run);
+            } else if matches!(after, Some('\'' | '’')) {
+                // "MAN’S": the letters after an apostrophe.
+                out.push_str(&low);
             } else {
-                out.push(c);
-                if matches!(c, '-' | '/') {
-                    up = true;
+                let mut cs = low.chars();
+                if let Some(f) = cs.next() {
+                    out.extend(f.to_uppercase());
+                    out.push_str(cs.as_str());
                 }
             }
+            run.clear();
+        };
+        for c in w.chars() {
+            if c.is_alphanumeric() {
+                run.push(c);
+            } else {
+                flush(&mut run, after, &mut out);
+                out.push(c);
+                after = Some(c);
+            }
         }
+        flush(&mut run, after, &mut out);
     }
     out
 }
@@ -966,5 +1003,8 @@ mod tests {
         assert_eq!(super::title_case("THROW CREAM-PIE, SPONGE-CAKE OR FLAN"), "Throw Cream-Pie, Sponge-Cake or Flan");
         assert_eq!(super::title_case("LIFT UP/SET DOWN WIDGET"), "Lift Up/Set Down Widget");
         assert_eq!(super::title_case("Already Mixed"), "Already Mixed");
+        assert_eq!(super::title_case("GN WIDG-5 (MMG)"), "GN Widg-5 (MMG)", "no vowel: an abbreviation");
+        let cased = std::collections::HashMap::from([("ic".to_owned(), "IC".to_owned()), ("pans".to_owned(), "PANs".to_owned())]);
+        assert_eq!(super::title_case_with("TYPES OF IC AND PANS", &cased), "Types of IC and PANs", "as the prose writes them");
     }
 }

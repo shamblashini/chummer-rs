@@ -378,6 +378,16 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
         })
         .collect();
     keyed.sort_by_key(|(k, _)| *k);
+    // An italic word set smaller sits a few points lower than its line:
+    // it is read in its place on that line, left to right.
+    for i in 1..keyed.len() {
+        let (prev, cur) = (keyed[i - 1], keyed[i]);
+        let small_italic = cur.1.height <= prev.1.height && cur.1.spans.iter().all(|s| s.italic || s.text.trim().is_empty()) && !caps(&cur.1.text());
+        if small_italic && prev.0 .0 == cur.0 .0 && prev.0 .1 == cur.0 .1 && cur.0 .2 > prev.0 .2 && (cur.1.top - prev.1.top) < cur.1.height.min(prev.1.height) * 0.5 {
+            keyed[i].0 .2 = prev.0 .2;
+        }
+    }
+    keyed.sort_by_key(|(k, _)| *k);
     // Join lines on the same row of the same column.
     let mut out: Vec<Row> = Vec::new();
     for ((band, col, ..), l) in keyed {
@@ -389,7 +399,10 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
             // a dark box's light text and the page's: a heading beside a
             // box.)
             let apart = (l.left - r.right >= l.height.max(r.height) * 3.0 && (r.font.base() != l.font.base() || (r.font.size - l.font.size).abs() > 0.6)) || r.font.white() != l.font.white();
-            if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && !apart && r.body == is_body(l) {
+            // A word or two in another font inside a body line (an italic
+            // term set a size smaller) is part of the line.
+            let inline = r.body && !is_body(l) && !l.font.white() && (l.font.size - body.1).abs() <= 2.0 && l.left - r.right < r.height && l.width < w * 0.25 && l.spans.iter().all(|s| s.italic || s.text.trim().is_empty()) && !caps(&l.text());
+            if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && !apart && (r.body == is_body(l) || inline) {
                 let gap = l.left - r.right;
                 let ends_space = r.spans.last().is_some_and(|s| s.text.ends_with(' '));
                 if gap > 1.5 && !ends_space && !l.spans.first().is_some_and(|s| s.text.starts_with(' ')) {
@@ -397,7 +410,7 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
                 }
                 r.spans.extend(l.spans.iter().cloned());
                 r.right = l.right();
-                r.body &= is_body(l);
+                r.body &= is_body(l) || inline;
                 continue;
             }
         }
@@ -564,7 +577,8 @@ pub struct Found {
 enum Anchor {
     /// "Name: text" at the start of a paragraph.
     RunIn,
-    /// A heading line of its own; `lines` rows long.
+    /// A heading line of its own; `lines` rows long (for a rule, rows of
+    /// a box beside it may be among them: the heading is its own style's).
     Heading { lines: usize },
 }
 
@@ -728,8 +742,14 @@ pub fn explain(pages: &[Page], name: &str, body: Option<&(String, f32)>) -> Stri
 fn anchor_text(rows: &[Row], i: usize, a: Anchor) -> String {
     match a {
         Anchor::RunIn => rows[i].lead_bold(),
-        Anchor::Heading { lines } => rows[i..i + lines].iter().map(|r| r.text().trim().to_owned()).collect::<Vec<_>>().join(" "),
+        Anchor::Heading { lines } => heading_rows(rows, i, lines).map(|r| r.text().trim().to_owned()).collect::<Vec<_>>().join(" "),
     }
+}
+
+/// The rows of the heading at row `i`, `lines` long: those in its style.
+fn heading_rows(rows: &[Row], i: usize, lines: usize) -> impl Iterator<Item = &Row> {
+    let style = rows[i].style();
+    rows[i..i + lines].iter().filter(move |r| r.style() == style)
 }
 
 /// Whether the anchor at row `i` is the very name (all its words).
@@ -771,15 +791,29 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32), 
         }
         let mut text = String::new();
         let mut best: Option<((u8, usize), usize)> = None;
-        for (n, h) in rows[i..].iter().take(3).enumerate() {
-            if n > 0 && (h.style() != r.style() || h.page != r.page || h.top - r.top > r.height * 3.5) {
+        // A rule's heading may have a box's rows beside it, between its
+        // own in reading order.
+        let mut prev_top = r.top;
+        let mut own = 0;
+        for (n, h) in rows[i..].iter().take(if rule { 8 } else { 3 }).enumerate() {
+            let beside = rule && n > 0 && h.style() != r.style() && h.page == r.page && !at_column_edge(h) && h.top - prev_top < r.height * 1.8;
+            if beside {
+                continue;
+            }
+            if n > 0 && (h.style() != r.style() || h.page != r.page || h.top - r.top > r.height * 3.5) || own >= 3 {
                 break;
             }
+            prev_top = h.top;
+            own += 1;
             if !text.is_empty() {
                 text.push(' ');
             }
             text.push_str(h.text().trim());
-            if let Some(sc) = score(&text, variants, false).or_else(|| rule.then(|| score_list(&text, variants)).flatten()) {
+            // A rule is not a heading that is its name and more ("WIDGET
+            // TYPES" for "Widgets"): a section of its own.
+            // (Short names only: "LIFT UP/SET DOWN WIDGET" is "Lift Up / Set Down".)
+            let longer = |sc: &(u8, usize)| rule && sc.0 == 2 && variants.iter().all(|v| sc.1 > v.len() && v.len() <= 2);
+            if let Some(sc) = score(&text, variants, false).filter(|sc| !longer(sc)).or_else(|| rule.then(|| score_list(&text, variants)).flatten()) {
                 if best.is_none_or(|(b, _)| sc > b) {
                     best = Some((sc, n + 1));
                 }
@@ -791,16 +825,20 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32), 
         if rule {
             if let Some((_, lines)) = best {
                 let mut whole = String::new();
-                let mut n = 0;
-                for (k, h) in rows[i..].iter().take(4).enumerate() {
-                    if k > 0 && (h.style() != r.style() || h.page != r.page || h.col != r.col || h.top - rows[i + k - 1].top > h.height * 1.8) {
+                let (mut n, mut prev_top, mut own) = (0, r.top, 0);
+                for (k, h) in rows[i..].iter().take(8).enumerate() {
+                    if k > 0 && h.style() != r.style() && h.page == r.page && !at_column_edge(h) && h.top - prev_top < r.height * 1.8 {
+                        continue;
+                    }
+                    if k > 0 && (h.style() != r.style() || h.page != r.page || h.col != r.col || h.top - prev_top > h.height * 1.8) || own >= 4 {
                         break;
                     }
                     whole.push(' ');
                     whole.push_str(h.text().trim());
-                    n = k + 1;
+                    (n, prev_top, own) = (k + 1, h.top, own + 1);
                 }
-                if n > lines && score(&whole, variants, false).or_else(|| score_list(&whole, variants)).is_none() {
+                let short = |sc: &(u8, usize)| !(sc.0 == 2 && variants.iter().all(|v| sc.1 > v.len() && v.len() <= 2));
+                if n > lines && score(&whole, variants, false).filter(short).or_else(|| score_list(&whole, variants)).is_none() {
                     best = None;
                 }
             }
@@ -847,7 +885,7 @@ fn other_kind(rows: &[Row], i: usize, a: Anchor, variants: &[Vec<String>], kind:
         Anchor::Heading { lines } => lines,
         Anchor::RunIn => 1,
     };
-    let own: String = rows[i..i + lines].iter().map(Row::text).collect::<Vec<_>>().join(" ");
+    let own: String = heading_rows(rows, i, lines).map(Row::text).collect::<Vec<_>>().join(" ");
     if has_kind(&own) {
         return false;
     }
@@ -964,7 +1002,7 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
     }
     // The heading's own rows.
     if let Anchor::Heading { .. } = anchor {
-        let title: Vec<String> = rows[start..start + skip].iter().map(|r| r.text().trim().to_owned()).collect();
+        let title: Vec<String> = heading_rows(rows, start, skip).map(|r| r.text().trim().to_owned()).collect();
         out.push((title.join(" "), Brk::Para));
     }
     let item = first.font.size < body.1 * SECTION;
@@ -1596,5 +1634,20 @@ mod tests {
         let pages = parse_xml(&xml(&[&p]));
         assert_eq!(extract(&pages, 10, "Gizmo: Blue"), Outcome::NotFound, "a section of other entries");
         assert_eq!(found(extract(&pages, 10, "Acme: Model X")), "ACME\n\nAcme makes the Model X and the Model Y.", "a maker's section");
+    }
+
+    #[test]
+    fn a_small_italic_word_inside_a_line() {
+        // An italic term a size smaller sits a few points lower than its
+        // line, between two parts of it.
+        let mut p = String::new();
+        p += &t(100, 100, 150, 2, "SOUL LAMP");
+        p += "<text top=\"130\" left=\"100\" width=\"60\" height=\"15\" font=\"0\">It has a </text>\n";
+        p += "<text top=\"133\" left=\"160\" width=\"50\" height=\"12\" font=\"5\"><i>wee soul</i></text>\n";
+        p += "<text top=\"130\" left=\"210\" width=\"120\" height=\"15\" font=\"0\"> of its own.</text>\n";
+        p += &t(160, 100, 150, 2, "OTHER LAMP");
+        p += &filler(190, 100, 30);
+        let pages = parse_xml(&xml(&[&p]));
+        assert_eq!(found(extract(&pages, 10, "Soul Lamp")), "SOUL LAMP\n\nIt has a wee soul of its own.");
     }
 }
