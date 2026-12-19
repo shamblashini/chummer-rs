@@ -188,20 +188,22 @@ impl GmScreen {
                 } else {
                     (ws.muted, lang.tr("Only on this computer"))
                 };
-                widgets::dot(ui, color, 7.0);
-                if view.online {
-                    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(ws.muted)).truncate());
-                    return;
-                }
-                // Offline: the way online, in plain sight.
-                ui.label(RichText::new(text).size(11.5).color(ws.muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::bg::busy(&super::online::put_online_job(&self.campaign.id)) {
-                        ui.spinner();
-                    } else if widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 22.0).on_hover_text(lang.tr("Put the campaign on your server and invite players")).clicked() {
-                        self.put_form = Some(env.net.settings.servers.first().map(|s| s.url.clone()));
-                    }
+                // The state as a chip that opens the Players page, where
+                // the campaign is put online (one place for that).
+                let chip = egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.divider)).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        widgets::dot(ui, color, 7.0);
+                        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(ws.text)).truncate().selectable(false));
+                        if !view.online && crate::bg::busy(&super::online::put_online_job(&self.campaign.id)) {
+                            ui.spinner();
+                        }
+                    });
                 });
+                let tip = if view.online { lang.tr("Players and invites") } else { lang.tr("Put it online and invite players: the Players page") };
+                if ui.interact(chip.response.rect, ui.id().with("ws_gm_online_chip"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    self.page = crate::gm_screen::drawer::GmPage::Players;
+                }
             });
         });
         let used = ui.cursor().top() - start;

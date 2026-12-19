@@ -948,6 +948,20 @@ fn gm_with_campaign(kind: ThemeKind) -> (Harness, Vec<(chummer_core::campaign::M
     (h, members)
 }
 
+/// The GM chat's "Only on this computer" is a chip that opens the
+/// Players page (the one place with "Put online…").
+#[test]
+fn gm_online_chip_opens_players() {
+    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    h.app.home = Some(Home::Campaign);
+    h.frames(3);
+    assert!(h.find_text("Put online…").is_none(), "not in the chat header: {:?}", h.on_screen());
+    h.click_text("Only on this computer");
+    h.frames(3);
+    assert_eq!(h.app.gm.as_ref().unwrap().page, crate::gm_screen::drawer::GmPage::Players);
+    assert!(h.find_text("Put online…").is_some(), "on the Players page: {:?}", h.on_screen());
+}
+
 fn in_encounter(h: &Harness, id: chummer_core::campaign::MemberId) -> bool {
     h.app.gm.as_ref().unwrap().campaign.encounters[0].has_member(id)
 }
