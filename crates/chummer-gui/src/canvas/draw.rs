@@ -209,7 +209,7 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
                     let all = pts.iter().fold(inner, |r, p| r.union(Rect::from_min_max(*p, *p)));
                     // Its name beyond the outline, not over it.
                     if !label.is_empty() {
-                        super::tactical::label(cx.painter, Pos2::new(all.right() + 6.0, center.y), egui::Align2::LEFT_CENTER, label, (0.22 * cell).clamp(10.0, 14.0), col, true);
+                        super::tactical::name_label(cx.painter, Pos2::new(all.right() + 6.0, center.y), egui::Align2::LEFT_CENTER, label, (0.22 * cell).clamp(10.0, 14.0), col);
                     }
                     all
                 }
@@ -333,7 +333,7 @@ pub fn picture_token(cx: &mut Cx<'_>, c: Pos2, half: Vec2, rot: f32, round: bool
     ring.push(ring[0]);
     cx.painter.add(Shape::line(ring, Stroke::new((size * 0.06).clamp(1.5, 3.5), col)));
     if !label.is_empty() && size >= 10.0 {
-        super::tactical::label(cx.painter, Pos2::new(rect.right() + 6.0, c.y), egui::Align2::LEFT_CENTER, label, (0.22 * size).clamp(10.0, 14.0), col, true);
+        super::tactical::name_label(cx.painter, Pos2::new(rect.right() + 6.0, c.y), egui::Align2::LEFT_CENTER, label, (0.22 * size).clamp(10.0, 14.0), col);
     }
     rect
 }

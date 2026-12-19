@@ -27,7 +27,7 @@ impl ImportFlow {
     /// (the library must then be reloaded on `Ok`).
     fn picked(&mut self, engine: &Engine) -> Option<Result<Imported, String>> {
         let src = crate::bg::take::<Option<std::path::PathBuf>>(IMPORT_DIALOG)??;
-        let Some(dir) = settings::user_settings_dir() else { return Some(Err("no settings directory".into())) };
+        let Some(dir) = engine.settings_dir() else { return Some(Err("no settings directory".into())) };
         let plan = match engine.settings().plan_import(&src, &dir) {
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
@@ -65,7 +65,7 @@ impl ImportFlow {
         }
         let mode = mode?;
         let plan = self.pending.take()?;
-        let Some(dir) = settings::user_settings_dir() else { return Some(Err("no settings directory".into())) };
+        let Some(dir) = engine.settings_dir() else { return Some(Err("no settings directory".into())) };
         Some(install(&plan, engine, &dir, &mode))
     }
 }

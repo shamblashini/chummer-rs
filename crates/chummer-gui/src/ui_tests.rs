@@ -225,6 +225,12 @@ impl Harness {
         // the animation.
         crate::dice_anim::set_still(true);
         let engine = Engine::load().expect("game data (resources/data) must be present for the UI tests");
+        // Its own settings folder: presets other tests made (in this run)
+        // are not in its lists or its shots.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = scratch().join("settings").join(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
+        std::fs::create_dir_all(&dir).expect("a settings folder");
+        let engine = engine.with_settings_dir(Some(dir)).expect("its settings folder");
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let app = App::new(&cc, engine, Vec::new(), None, Some(kind), None);

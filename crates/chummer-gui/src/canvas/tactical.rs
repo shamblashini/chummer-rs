@@ -96,6 +96,39 @@ pub fn label(p: &Painter, at: Pos2, align: egui::Align2, text: &str, size: f32, 
     r
 }
 
+/// A token's name: bold, on a pill of the ground colour, readable over a
+/// map picture and in the light theme. A name that would cover one drawn
+/// before it this frame is left out, unless the pointer is near it (a
+/// hover still shows every name).
+pub fn name_label(p: &Painter, at: Pos2, align: egui::Align2, text: &str, size: f32, color: Color32) {
+    let ctx = p.ctx();
+    let g = MapTheme::of(ctx).ground;
+    let galley = p.layout_no_wrap(text.to_owned(), crate::workspace::widgets::bold(size), color);
+    let rect = align.anchor_size(at, galley.size());
+    let pill = rect.expand2(Vec2::new(4.0, 1.0));
+    let id = egui::Id::new("map name labels");
+    let pass = ctx.cumulative_pass_nr();
+    let near = ctx.pointer_hover_pos().is_some_and(|q| pill.expand(24.0).contains(q));
+    let free = ctx.data_mut(|d| {
+        let (at_pass, drawn) = d.get_temp_mut_or_default::<(u64, Vec<Rect>)>(id);
+        if *at_pass != pass {
+            *at_pass = pass;
+            drawn.clear();
+        }
+        let free = !drawn.iter().any(|r| r.intersects(pill));
+        if free || near {
+            drawn.push(pill);
+        }
+        free
+    });
+    if !free && !near {
+        return;
+    }
+    let a = f32::from(color.a()) / 255.0;
+    p.rect_filled(pill, egui::CornerRadius::same(4), Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), (215.0 * a) as u8));
+    p.galley(rect.min, galley, color);
+}
+
 /// A stroke `m` metres wide, at least `min` points.
 fn width(cam: &Camera, m: f64, min: f32) -> f32 {
     cam.len(m).max(min)
@@ -206,7 +239,7 @@ pub fn symbol(p: &Painter, c: Pos2, cell: f32, side: Side, domain: Domain, icon:
     }
     let r = Rect::from_min_max(at([-0.48, -0.4]), at([0.48, 0.32]));
     if !label_text.is_empty() && cell >= 10.0 {
-        label(p, at([0.58, 0.0]), egui::Align2::LEFT_CENTER, label_text, (0.22 * cell).clamp(10.0, 14.0), col, true);
+        name_label(p, at([0.58, 0.0]), egui::Align2::LEFT_CENTER, label_text, (0.22 * cell).clamp(10.0, 14.0), col);
     }
     r
 }

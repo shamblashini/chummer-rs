@@ -107,8 +107,15 @@ impl LifestyleEditor {
             ] {
                 ui.label(RichText::new(&label).size(12.0).color(muted));
                 ui.horizontal(|ui| {
-                    ui.add_enabled_ui(advanced && max > 0, |ui| count(ui, &label, v, 0, max, &label, lang)).response.on_disabled_hover_text(if advanced { lang.tr("At the base lifestyle's limit") } else { lang.tr("Only advanced lifestyles buy points") });
-                    ui.weak(lang.tr_fmt("base {0}, up to +{1}", &[&base, &max]));
+                    if advanced && max > 0 {
+                        count(ui, &label, v, 0, max, &label, lang);
+                        ui.weak(lang.tr_fmt("base {0}, up to +{1}", &[&base, &max]));
+                    } else {
+                        // Nothing to buy: what it is, as text, and why.
+                        let why = if advanced { lang.tr("At the base lifestyle's limit") } else { lang.tr("Only advanced lifestyles buy points") };
+                        ui.label(RichText::new((base + *v).to_string()).font(widgets::bold(13.0)).color(crate::theme::ws(ui).text)).on_hover_text(&why);
+                        ui.weak(why);
+                    }
                 });
                 ui.end_row();
             }
