@@ -230,6 +230,39 @@ pub fn write(path: &Path, ch: &Character, extras: &Extras) -> std::io::Result<()
     container::atomic_write(path, &to_bytes(ch, extras))
 }
 
+/// Open a character file as chummer-rs keeps it: a `.chumrs` as it is; a
+/// Chummer5a file (`.chum5`, `.chum5lz`) imported once into a `.chumrs`
+/// next to it (or, when that folder cannot be written, a free name in
+/// `library`), the original left as it is. A Chummer5a file imported
+/// before opens its `.chumrs`. The character's `file` is the `.chumrs`;
+/// the second value is true when it was imported now.
+pub fn open_or_import(path: &Path, library: Option<&Path>) -> Result<(Character, Extras, bool), String> {
+    if !crate::chum5lz::is_chummer_file(path) {
+        let (ch, extras) = load_any(path).map_err(|e| e.to_string())?;
+        return Ok((ch, extras, false));
+    }
+    let next = path.with_extension(EXTENSION);
+    if next.is_file() {
+        let (ch, extras) = load_any(&next).map_err(|e| e.to_string())?;
+        return Ok((ch, extras, false));
+    }
+    let (mut ch, extras) = load_any(path).map_err(|e| e.to_string())?;
+    let target = match write(&next, &ch, &extras) {
+        Ok(()) => next,
+        Err(e) => {
+            let Some(lib) = library else { return Err(format!("Could not import {}: {e}", path.display())) };
+            std::fs::create_dir_all(lib).map_err(|e| format!("Could not make the library folder: {e}"))?;
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| ch.display_name());
+            let p = crate::paths::free_name(lib, &stem, EXTENSION);
+            write(&p, &ch, &extras).map_err(|e| format!("Could not import {}: {e}", path.display()))?;
+            p
+        }
+    };
+    ch.file = Some(target);
+    ch.dirty = false;
+    Ok((ch, extras, true))
+}
+
 /// Load a character file of any kind (`.chumrs`, `.chum5`, `.chum5lz`,
 /// told apart by content), with the extras a `.chumrs` has (none for a
 /// Chummer file).

@@ -64,6 +64,8 @@ fn scratch() -> &'static Path {
         // Edition 2021: set_var is safe; std's env lock covers std readers.
         std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
         std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+        // The character library: never the user's own.
+        std::env::set_var("CHUMMER_LIBRARY", dir.join("library"));
         // No display and no session bus: a file dialog (rfd: the portal,
         // then zenity) or xdg-open reached by a click fails at once
         // instead of showing up on the desktop.
@@ -96,13 +98,15 @@ fn all_fixtures() -> Vec<PathBuf> {
 /// file path across the process, so two tests opening the same file at
 /// once would take each other's results.
 fn own_copy(path: &Path) -> PathBuf {
+    // A folder of its own for each opening: what a test writes (an
+    // imported .chumrs, saves) never reaches another test's copy.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let tid = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
-    let dir = scratch().join(format!("own-{tid}"));
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = scratch().join(format!("own-{tid}-{n}"));
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join(path.file_name().expect("a file"));
-    if !p.exists() {
-        std::fs::copy(path, &p).expect("copy fixture");
-    }
+    std::fs::copy(path, &p).expect("copy fixture");
     p
 }
 
@@ -384,7 +388,6 @@ impl Harness {
         a.home = None;
         a.online.show_settings = false;
         a.online.join = None;
-        a.io.ask_format = None;
         a.ws.palette.close();
         egui::Popup::close_all(&self.ctx);
         self.frame(Vec::new());
@@ -2482,33 +2485,39 @@ fn wait_saved(h: &mut Harness, i: usize) {
     assert!(!h.app.views[i].ch().dirty, "saved: {:?}", h.app.status);
 }
 
-/// A Chummer5a file's first Save asks whether to save as .chumrs or keep
-/// the .chum5; keeping it saves the .chum5 and does not ask again. A
-/// .chumrs saves with its history: the earlier sessions' changes and this
-/// one's, which the History panel lists.
+/// A Chummer5a file is imported when opened: a .chumrs next to it, the
+/// .chum5 left as it is; opening the .chum5 again opens that .chumrs. A
+/// .chumrs saves with its history: the earlier sessions' changes and
+/// this one's, which the History panel lists.
 #[test]
-fn chumrs_and_the_first_save_of_a_chum5() {
+fn chum5_is_imported_and_chumrs_keeps_history() {
     use chummer_core::chumrs::{self, Extras, HistoryItem};
     use chummer_core::command::Command;
     let mut h = Harness::new(ThemeKind::Dark);
-    let i = h.open(&fixture("Munin.chum5"));
+    let src = own_copy(&fixture("Munin.chum5"));
+    let original = std::fs::read(&src).unwrap();
+    let before = h.app.views.len();
+    h.app.open(&src);
+    h.wait_loaded(before + 1);
+    let i = h.app.views.len() - 1;
     let path = h.app.views[i].path().unwrap();
+    assert_eq!(path, src.with_extension("chumrs"), "imported next to it");
+    assert!(path.is_file());
+    assert!(h.find_where(|t| t.starts_with("Imported Munin.chum5")).is_some() || h.app.status.as_ref().is_some_and(|(s, _)| s.starts_with("Imported")), "{:?}", h.app.status);
     h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost".into() }).unwrap();
-    h.frames(1);
     h.key(Key::S, Modifiers::COMMAND);
-    h.frames(2);
-    assert!(h.app.io.ask_format.is_some(), "the first Save asks");
-    assert!(h.find_text(&h.app.lang.tr("Save as .chumrs…")).is_some());
-    h.click_text(&h.app.lang.tr("Keep saving as Chummer5a"));
     wait_saved(&mut h, i);
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with("<?xml") && text.contains("<alias>Ghost</alias>"), "saved as .chum5");
-    h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost 2".into() }).unwrap();
-    h.key(Key::S, Modifiers::COMMAND);
-    h.frames(1);
-    assert!(h.app.io.ask_format.is_none(), "asked once");
-    wait_saved(&mut h, i);
-    assert!(std::fs::read_to_string(&path).unwrap().contains("<alias>Ghost 2</alias>"));
+    assert_eq!(std::fs::read(&src).unwrap(), original, "the .chum5 stays as it is");
+    assert_eq!(chumrs::load_any(&path).unwrap().0.field("alias"), "Ghost");
+    h.close_all();
+    // Opened again: its .chumrs, no second import.
+    let before = h.app.views.len();
+    h.app.open(&src);
+    h.wait_loaded(before + 1);
+    let i = h.app.views.len() - 1;
+    assert_eq!(h.app.views[i].path().unwrap(), path);
+    assert_eq!(h.app.views[i].ch().field("alias"), "Ghost");
+    assert!(!src.with_file_name("Munin (2).chumrs").exists());
     h.close_all();
 
     // A .chumrs with history from an earlier session.
@@ -2529,7 +2538,6 @@ fn chumrs_and_the_first_save_of_a_chum5() {
     assert!(h.find_text("Raised Pistols to 5").is_some());
     h.key(Key::S, Modifiers::COMMAND);
     h.frames(1);
-    assert!(h.app.io.ask_format.is_none(), "a .chumrs saves without asking");
     wait_saved(&mut h, i);
     let (back, extras) = chumrs::load_any(&rs).unwrap();
     assert_eq!(back.field("alias"), "Ghost");
@@ -2549,8 +2557,13 @@ fn switching_and_closing_documents() {
         h.open(&fixture(f));
         h.frames(1);
     }
-    // Opening an open file brings it to the front instead.
-    h.app.open(&own_copy(&fixture("Munin.chum5")));
+    // Opening an open file brings it to the front instead: its .chumrs,
+    // or the Chummer5a file it was imported from.
+    let first = h.app.views[0].path().unwrap();
+    h.app.open(&first.with_extension("chum5"));
+    assert_eq!((h.app.views.len(), h.app.active), (4, 0));
+    h.app.active = 3;
+    h.app.open(&first);
     assert_eq!((h.app.views.len(), h.app.active), (4, 0));
     for k in [3, 1, 2, 0] {
         h.app.select(crate::Mdi::Character(k));

@@ -889,7 +889,6 @@ impl App {
             workspace::dialog::window(ctx, "export_character", &self.lang.tr("Export Character"), &mut open, egui::vec2(460.0, 220.0), true, |ui| self.export_ui(ui));
         }
         self.show_export = open;
-        self.format_question(ctx);
         self.export_question(ctx);
         let mut open = self.show_print;
         if open {

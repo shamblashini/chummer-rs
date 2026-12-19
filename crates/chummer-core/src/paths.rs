@@ -94,6 +94,27 @@ impl Roots {
     }
 }
 
+/// The character library: a folder the user sees and backs up
+/// (Documents/Chummer characters; `CHUMMER_LIBRARY` overrides it, a
+/// folder under the data root when there is no Documents folder). New
+/// characters go here, and Chummer5a files that cannot be imported next
+/// to themselves. Shared by every install of the app.
+pub fn library_dir() -> Option<PathBuf> {
+    if let Some(p) = env_path("CHUMMER_LIBRARY") {
+        return Some(p);
+    }
+    dirs::document_dir().map(|d| d.join("Chummer characters")).or_else(|| data_root().map(|d| d.join("characters")))
+}
+
+/// A file name free in `dir`: `stem.ext`, else `stem (2).ext` and on.
+pub fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).expect("a free name")
+}
+
 /// The data root: custom data, sheets, kits, the window state.
 pub fn data_root() -> Option<PathBuf> {
     Roots::current().map(|r| r.data)

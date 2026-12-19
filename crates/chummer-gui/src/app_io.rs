@@ -4,12 +4,12 @@
 //! Loading a `.chum5lz` takes a quarter of a second, saving one several
 //! seconds (LZMA), and a file dialog blocks for as long as it is open.
 //!
-//! Characters are saved as `.chumrs` (chummer-rs's own container,
-//! `chummer_core::chumrs`). A Chummer5a file (.chum5/.chum5lz) opens as
-//! before; its first Save asks whether to save it as `.chumrs` (the
-//! default, through Save As; the .chum5 stays untouched) or keep saving the
-//! Chummer5a file. Export to Chummer5a (a character's ⋯ menu) writes a copy in Chummer's
-//! format without changing which file the character is.
+//! Characters are kept as `.chumrs` (chummer-rs's own container,
+//! `chummer_core::chumrs`). A Chummer5a file (.chum5/.chum5lz) is
+//! imported when opened: a `.chumrs` next to it (or in the library), the
+//! Chummer5a file left as it is ([`chumrs::open_or_import`]). Export to
+//! Chummer5a (a character's ⋯ menu) writes a copy in Chummer's format
+//! without changing which file the character is.
 //! Each runs on its own thread ([`crate::bg`]); the app picks the result
 //! up on a later frame ([`App::poll_io`]). A save writes a copy of the
 //! character taken when it started, so editing on meanwhile is safe: the
@@ -70,9 +70,6 @@ pub struct Io {
     rescan: bool,
     /// The files from the command line are loading.
     pub startup: bool,
-    /// The first Save of a Chummer5a file: the question "save as .chumrs
-    /// or keep the .chum5" is open for this view.
-    pub ask_format: Option<(u64, Then)>,
     /// Export to Chummer5a: the notice that the programs differ is
     /// open for this view, and its "Don't show this again" box.
     pub ask_export: Option<u64>,
@@ -121,14 +118,17 @@ impl App {
             self.open_campaign(path);
             return;
         }
-        if let Some(i) = self.views.iter().position(|v| v.path().as_deref() == Some(path)) {
+        // (A Chummer5a file imported before opens its .chumrs.)
+        let imported = chummer_core::chum5lz::is_chummer_file(path).then(|| path.with_extension(chumrs::EXTENSION));
+        if let Some(i) = self.views.iter().position(|v| v.path().is_some_and(|p| p == path || Some(&p) == imported.as_ref())) {
             self.active = i;
             self.home = None;
             return;
         }
         let owned = path.to_owned();
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        if bg::spawn(&self.ctx, load_id(path), self.lang.tr_fmt("Opening {0}…", &[&name]), move || chumrs::load_any(&owned).map_err(|e| e.to_string())) {
+        let library = chummer_core::paths::library_dir();
+        if bg::spawn(&self.ctx, load_id(path), self.lang.tr_fmt("Opening {0}…", &[&name]), move || chumrs::open_or_import(&owned, library.as_deref())) {
             self.io.loading.push(path.to_owned());
         }
     }
@@ -165,23 +165,13 @@ impl App {
         let Some(v) = self.views.get(idx) else { return false };
         let view = v.ws_id();
         match (save_as, v.path()) {
-            // A Chummer5a file: the first Save asks what to do; while
-            // quitting or closing, Save As .chumrs is the default.
-            (false, Some(p)) if chummer_core::chum5lz::is_chummer_file(&p) && !v.doc().keep_chummer_format => {
-                if then == Then::Nothing {
-                    self.io.ask_format = Some((view, then));
-                    true
-                } else {
-                    self.save_as_dialog(idx, then)
-                }
-            }
-            (false, Some(p)) => self.start_save(view, p, then),
+            (false, Some(p)) if !chummer_core::chum5lz::is_chummer_file(&p) => self.start_save(view, p, then),
             _ => self.save_as_dialog(idx, then),
         }
     }
 
     /// The Save As dialog for character `idx` (on its own thread): a
-    /// .chumrs first, Chummer5a's formats offered too. Returns whether it
+    /// .chumrs (Export writes Chummer5a's formats). Returns whether it
     /// opened.
     fn save_as_dialog(&mut self, idx: usize, then: Then) -> bool {
         let Some(v) = self.views.get(idx) else { return false };
@@ -190,11 +180,7 @@ impl App {
         let dir = v.path().and_then(|p| p.parent().map(Path::to_path_buf));
         let name = format!("{stem}.{}", chumrs::EXTENSION);
         let started = bg::dialog(&self.ctx, format!("dialog:saveas:{view}"), move || {
-            let mut d = rfd::FileDialog::new()
-                .add_filter("chummer-rs character", &[chumrs::EXTENSION])
-                .add_filter("Raw Chummer5 Saves", &["chum5"])
-                .add_filter("Compressed Chummer5 Saves", &["chum5lz"])
-                .set_file_name(name);
+            let mut d = rfd::FileDialog::new().add_filter("chummer-rs character", &[chumrs::EXTENSION]).set_file_name(name);
             if let Some(dir) = dir.filter(|d| d.is_dir()) {
                 d = d.set_directory(dir);
             }
@@ -272,49 +258,6 @@ impl App {
                 Err(e) => (format!("Could not export {}: {e}", crate::app_io::shown_name(&out)), true),
             })
         });
-    }
-
-    /// The question on the first Save of a Chummer5a file. Drawn each
-    /// frame while it is open.
-    pub(crate) fn format_question(&mut self, ctx: &egui::Context) {
-        let Some((view, then)) = self.io.ask_format else { return };
-        let Some(idx) = self.views.iter().position(|v| v.ws_id() == view) else {
-            self.io.ask_format = None;
-            return;
-        };
-        let name = self.views[idx].path().and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned())).unwrap_or_default();
-        let mut choice = None;
-        dialog::modal(ctx, "save_format_question", 460.0, |ui| {
-            dialog::heading(ui, &self.lang.tr("Save"));
-            ui.label(self.lang.tr_fmt("{0} is a Chummer5a file.", &[&name]));
-            ui.label(self.lang.tr("chummer-rs saves characters as .chumrs: smaller, checked for damage, and it keeps the change history. The Chummer5a file stays as it is; the character's ⋯ menu (Export to Chummer5a) writes one again at any time."));
-            dialog::note(ui, self.lang.tr(chummer_core::chumrs::CHUMMER_EXPORT_NOTICE));
-            dialog::buttons(ui, |ui| {
-                if dialog::button(ui, &self.lang.tr("Save as .chumrs…"), true).clicked() {
-                    choice = Some(1);
-                }
-                if dialog::button(ui, &self.lang.tr("Keep saving as Chummer5a"), false).clicked() {
-                    choice = Some(2);
-                }
-                if dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    choice = Some(0);
-                }
-            });
-        });
-        let Some(choice) = choice else { return };
-        self.io.ask_format = None;
-        match choice {
-            1 => {
-                self.save_as_dialog(idx, then);
-            }
-            2 => {
-                self.views[idx].doc_mut().keep_chummer_format = true;
-                if let Some(p) = self.views[idx].path() {
-                    self.start_save(view, p, then);
-                }
-            }
-            _ => {}
-        }
     }
 
     fn start_save(&mut self, view: u64, path: PathBuf, then: Then) -> bool {
@@ -405,7 +348,7 @@ impl App {
         }
         // In the order they were opened (tabs keep that order).
         while let Some(path) = self.io.loading.first().cloned() {
-            match bg::take::<Result<(Character, Extras), String>>(&load_id(&path)) {
+            match bg::take::<Result<(Character, Extras, bool), String>>(&load_id(&path)) {
                 // The job failed outright.
                 None if !bg::busy(&load_id(&path)) => {
                     self.io.loading.remove(0);
@@ -415,7 +358,7 @@ impl App {
                 Some(r) => {
                     self.io.loading.remove(0);
                     match r {
-                        Ok((ch, extras)) => self.loaded(&path, ch, extras),
+                        Ok((ch, extras, imported)) => self.loaded(&path, ch, extras, imported),
                         Err(e) => self.status = Some((e, true)),
                     }
                 }
@@ -426,13 +369,8 @@ impl App {
             match bg::take::<Option<PathBuf>>(&id) {
                 None if bg::busy(&id) => self.io.asking.push((view, then)),
                 Some(Some(path)) => {
-                    let path = with_extension(path, chumrs::EXTENSION);
-                    if chummer_core::chum5lz::is_chummer_file(&path) {
-                        // Chose Chummer5a's format: keep it from now on.
-                        if let Some(v) = self.views.iter_mut().find(|v| v.ws_id() == view) {
-                            v.doc_mut().keep_chummer_format = true;
-                        }
-                    }
+                    // Always a .chumrs (Export writes Chummer5a's formats).
+                    let path = if chummer_core::chum5lz::is_chummer_file(&path) { path.with_extension(chumrs::EXTENSION) } else { with_extension(path, chumrs::EXTENSION) };
                     if !self.start_save(view, path, then) && then == Then::Quit {
                         self.io.quitting = false;
                     }
@@ -482,7 +420,9 @@ impl App {
         bg::keep_painting(&self.ctx);
     }
 
-    fn loaded(&mut self, path: &Path, ch: Character, extras: Extras) {
+    fn loaded(&mut self, asked: &Path, ch: Character, extras: Extras, imported: bool) {
+        // The file it is now (a Chummer5a file's .chumrs).
+        let path = &ch.file.clone().unwrap_or_else(|| asked.to_owned());
         if let Some(i) = self.views.iter().position(|v| v.path().as_deref() == Some(path)) {
             // Opened twice while loading.
             self.active = i;
@@ -507,8 +447,10 @@ impl App {
             self.home = None;
         }
         self.remember(path);
-        self.status = Some(if chummer_core::chum5lz::is_chummer_file(path) {
-            (self.lang.tr_fmt("Opened {0}. It is a Chummer5a file: saving asks whether to keep that format or use .chumrs.", &[&shown_name(path)]), false)
+        self.status = Some(if imported {
+            (self.lang.tr_fmt("Imported {0} as {1}. The Chummer5a file stays as it is; Export writes one again.", &[&shown_name(asked), &shown_name(path)]), false)
+        } else if path.as_path() != asked {
+            (self.lang.tr_fmt("Opened {0}, imported from {1} earlier", &[&shown_name(path), &shown_name(asked)]), false)
         } else {
             (format!("Opened {}", crate::app_io::shown_name(path)), false)
         });

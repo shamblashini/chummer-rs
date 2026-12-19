@@ -91,9 +91,6 @@ pub struct Doc {
     /// (the history of earlier sessions, the guide's place); saved again
     /// with it.
     extras: Extras,
-    /// Opened from a Chummer5a file (.chum5/.chum5lz) and the user chose
-    /// to keep saving in that format rather than as .chumrs.
-    pub keep_chummer_format: bool,
 }
 
 impl Deref for Doc {
@@ -124,7 +121,7 @@ pub struct LogLine {
 
 impl Doc {
     fn of(kind: Kind, engine: Arc<Engine>) -> Doc {
-        Doc { kind, engine, extras: Extras::default(), keep_chummer_format: false }
+        Doc { kind, engine, extras: Extras::default() }
     }
 
     /// Take what a `.chumrs` kept besides the character (see
