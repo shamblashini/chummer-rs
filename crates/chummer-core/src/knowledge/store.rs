@@ -233,7 +233,7 @@ impl Store {
     /// id is not at hand), else the only entry on that page.
     pub fn find(&self, file: &str, record: &str, name: &str, book: &str, page: i32) -> Option<View> {
         if !record.is_empty() {
-            if let Some(v) = self.get(&super::item_key(file, record)) {
+            if let Some(v) = self.get(&super::record_key(file, record)) {
                 return Some(v);
             }
             // A saved item's record id, its data file not known.

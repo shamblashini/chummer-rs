@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::pdf::{self, Outcome, Page};
-use super::Entry;
+use super::{Entry, Kind};
 use crate::data::{self, DataStore};
 use crate::sources::{self, SourceRef, SourcebookLibrary};
 
@@ -32,9 +32,16 @@ pub struct Target {
     pub record: String,
     pub name: String,
     pub source: SourceRef,
+    /// An item, or a rule (the core rules and the actions).
+    pub kind: Kind,
 }
 
-/// Every record of the browsable game data that names a book and page.
+/// The game data's lists of rules and actions: `(file, container, item)`.
+/// Their records name a rule and its page, and become rule entries.
+pub const RULES: &[(&str, &str, &str)] = &[("references.xml", "rules", "rule"), ("actions.xml", "actions", "action")];
+
+/// Every record of the browsable game data that names a book and page,
+/// then every rule and action.
 pub fn targets(store: &DataStore) -> Vec<Target> {
     let mut out = Vec::new();
     for (_, file, container, item) in data::BROWSABLE {
@@ -48,7 +55,17 @@ pub fn targets(store: &DataStore) -> Vec<Target> {
             if id.is_empty() {
                 continue;
             }
-            out.push(Target { file: (*file).to_owned(), record: id, name: r.name(), source });
+            out.push(Target { file: (*file).to_owned(), record: id, name: r.name(), source, kind: Kind::Item });
+        }
+    }
+    for (file, container, item) in RULES {
+        let Ok(doc) = store.doc(file) else { continue };
+        for r in data::records(&doc, container, item) {
+            let id = r.id();
+            let Some(source) = SourceRef::of(r.el()) else { continue };
+            if !id.is_empty() {
+                out.push(Target { file: (*file).to_owned(), record: id, name: r.name(), source, kind: Kind::Rule });
+            }
         }
     }
     out
@@ -82,6 +99,18 @@ pub fn read_pages(pdf: &Path, first: u32, last: u32) -> Option<Vec<Page>> {
     Some(pdf::parse_xml(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// The bookmarks of a PDF (see [`pdf::parse_outline`]).
+pub fn read_outline(pdf: &Path) -> Vec<(u32, String)> {
+    let mut cmd = Command::new(TOOL);
+    cmd.args(["-xml", "-i", "-q", "-nodrm", "-f", "1", "-l", "1", "-stdout"]).arg(pdf);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.output().map(|o| pdf::parse_outline(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
 /// The fonts of a book, from a few pages at each of `at`: its body font
 /// is a property of the whole book, and some stretches of pages are
 /// mostly sidebars or stat blocks.
@@ -111,6 +140,8 @@ struct Book<'a> {
     read_from: Vec<u32>,
     fonts: pdf::FontCount,
     vocab: pdf::Vocab,
+    /// The bookmarks, read when a rule is first looked for.
+    outline: Option<Vec<(u32, String)>>,
 }
 
 const CHUNK: u32 = 24;
@@ -150,21 +181,46 @@ pub fn run(lib: &SourcebookLibrary, targets: &[Target], mut progress: impl FnMut
             continue;
         };
         ts.sort_by_key(|t| t.source.page);
+        // How far the rule lists' pages were off for the rules found last
+        // (some chapters of a printing are a few pages away).
+        let mut drift: i64 = 0;
         let at: Vec<u32> = ts.iter().map(|t| (t.source.page + offset).max(1) as u32).collect();
         let fonts = sample_fonts(&path, &spread(&at));
-        let mut b = Book { pdf: &path, pages: HashMap::new(), read_from: Vec::new(), fonts, vocab: pdf::Vocab::default() };
+        let mut b = Book { pdf: &path, pages: HashMap::new(), read_from: Vec::new(), fonts, vocab: pdf::Vocab::default(), outline: None };
         for t in ts {
             if cancel.load(Ordering::Relaxed) {
                 return Vec::new();
             }
             let page = (t.source.page + offset).max(1) as u32;
-            let pages = b.pages(page.saturating_sub(1), page + 1 + pdf::PAGES_AFTER);
+            let rule = t.kind == Kind::Rule;
+            let (before, after) = if rule { (pdf::RULE_PAGES_BEFORE, 2 + pdf::RULE_LIST_PAGES) } else { (1, 1 + pdf::PAGES_AFTER) };
+            let pages = b.pages(page.saturating_sub(before), page + after);
+            if rule && b.outline.is_none() {
+                b.outline = Some(read_outline(&path));
+            }
             let Some(body) = b.fonts.body() else {
                 out.push((t.clone(), Got::NoBook));
                 continue;
             };
-            let r = match pdf::extract_kind(&pages, page, &t.name, pdf::kind_words(&t.file), &body) {
-                Outcome::Found(f) => Got::Found(Entry::item(&t.file, &t.record, &t.name, &t.source, f.text), f.jumps),
+            let outcome = if rule {
+                // Where the rules before it were found, then its bookmark.
+                let mut hints: Vec<u32> = u32::try_from(i64::from(page) + drift).ok().filter(|_| drift != 0).into_iter().collect();
+                hints.extend(pdf::outline_pages(b.outline.as_deref().unwrap_or_default(), page, &t.name));
+                let mut o = pdf::extract_rule(&pages, page, &t.name, &body, &hints);
+                // Far from its listed page: the only bookmark of that name.
+                if o == Outcome::NotFound {
+                    if let Some(at) = pdf::outline_only(b.outline.as_deref().unwrap_or_default(), &t.name).filter(|at| at.abs_diff(page) > 4) {
+                        let there = b.pages(at.saturating_sub(1), at + 2 + pdf::RULE_LIST_PAGES);
+                        o = pdf::extract_rule(&there, at, &t.name, &body, &[at]);
+                    }
+                }
+                if let Outcome::Found(f) = &o {
+                    drift = i64::from(f.page) - i64::from(page);
+                }
+                o
+            } else { pdf::extract_kind(&pages, page, &t.name, pdf::kind_words(&t.file), &body) };
+            let r = match outcome {
+                Outcome::Found(f) => Got::Found(Entry::of_record(t.kind, &t.file, &t.record, &t.name, &t.source, f.text), f.jumps),
                 Outcome::NotFound if pages.is_empty() => Got::NoBook,
                 Outcome::NotFound => Got::NotFound,
                 Outcome::Ambiguous => Got::Ambiguous,
@@ -174,7 +230,9 @@ pub fn run(lib: &SourcebookLibrary, targets: &[Target], mut progress: impl FnMut
                 progress(out.len(), total);
             }
             // Pages well behind are not needed again.
-            b.pages.retain(|&n, _| n + 2 >= page);
+            b.pages.retain(|&n, _| n + pdf::RULE_PAGES_BEFORE + 1 >= page);
+            // (Pages dropped are read again if a rule far back needs them.)
+            b.read_from.retain(|&s| s + CHUNK > page.saturating_sub(pdf::RULE_PAGES_BEFORE + 1));
         }
         vocabs.insert(book, b.vocab);
         progress(out.len(), total);

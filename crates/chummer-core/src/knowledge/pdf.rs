@@ -123,6 +123,46 @@ pub fn parse_xml(xml: &str) -> Vec<Page> {
     pages
 }
 
+/// The bookmarks of a PDF from `pdftohtml -xml` output (it gives them
+/// whatever pages are read): each title with its PDF page, in order.
+pub fn parse_outline(xml: &str) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<item ") {
+        rest = &rest[i + 6..];
+        let (Some(end), Some(close)) = (rest.find('>'), rest.find("</item>")) else { break };
+        if end < close {
+            if let Some(page) = attr(&rest[..end], "page").and_then(|v| v.parse().ok()) {
+                out.push((page, unescape(rest[end + 1..close].trim())));
+            }
+        }
+        rest = &rest[close..];
+    }
+    out
+}
+
+/// The pages of the bookmarks named `name` (the same words) within six
+/// pages of `page`, nearest first: where a rule is when the rule list's
+/// page is off.
+pub fn outline_pages(outline: &[(u32, String)], page: u32, name: &str) -> Vec<u32> {
+    let variants = name_variants(name);
+    let mut out: Vec<u32> = outline.iter().filter(|(p, t)| p.abs_diff(page) <= 6 && score(t, &variants, false).is_some_and(|s| s.0 == 3)).map(|(p, _)| *p).collect();
+    out.sort_by_key(|p| p.abs_diff(page));
+    out.dedup();
+    out
+}
+
+/// The page of the only bookmark in the book that is the very name, if
+/// there is one: where a rule is when its listed page is far off.
+pub fn outline_only(outline: &[(u32, String)], name: &str) -> Option<u32> {
+    let variants = name_variants(name);
+    let mut it = outline.iter().filter(|(_, t)| words(t) == variants[0]).map(|(p, _)| *p);
+    match (it.next(), it.next()) {
+        (Some(p), None) => Some(p),
+        _ => None,
+    }
+}
+
 /// An attribute's value in a tag's text.
 fn attr(tag: &str, name: &str) -> Option<String> {
     let key = format!("{name}=\"");
@@ -345,7 +385,11 @@ fn rows(page: &Page, body: &(String, f32)) -> Vec<Row> {
         let col = band * 16 + col;
         if let Some(r) = out.last_mut() {
             // (Not body text and a box beside it.)
-            if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && r.body == is_body(l) {
+            // (Not a heading and another font's text across a wide gap, nor
+            // a dark box's light text and the page's: a heading beside a
+            // box.)
+            let apart = (l.left - r.right >= l.height.max(r.height) * 3.0 && (r.font.base() != l.font.base() || (r.font.size - l.font.size).abs() > 0.6)) || r.font.white() != l.font.white();
+            if r.col == col && (r.top - l.top).abs() < l.height.min(r.height) * 0.5 && l.left >= r.right - 2.0 && !apart && r.body == is_body(l) {
                 let gap = l.left - r.right;
                 let ends_space = r.spans.last().is_some_and(|s| s.text.ends_with(' '));
                 if gap > 1.5 && !ends_space && !l.spans.first().is_some_and(|s| s.text.starts_with(' ')) {
@@ -449,6 +493,28 @@ fn score(heading: &str, variants: &[Vec<String>], run_in: bool) -> Option<(u8, u
     best
 }
 
+/// A heading that names several actions ("THROW PIE, CAKE, TART",
+/// "LIFT UP/SET DOWN WIDGET"): one of its parts is the name, the
+/// heading's first word also standing for the parts that lack it (the
+/// name "Throw Cake" is the part "CAKE" of "THROW …").
+/// Scored as a heading that is the name's start (level 2).
+fn score_list(heading: &str, variants: &[Vec<String>]) -> Option<(u8, usize)> {
+    let t = strip_brackets(heading.trim().trim_end_matches([':', '.']));
+    let lower = t.to_lowercase();
+    let parts: Vec<Vec<String>> = lower.split([',', '/']).flat_map(|p| p.split(" or ")).map(words).filter(|w| !w.is_empty()).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let lead = parts[0].first()?.clone();
+    for v in variants {
+        let rest: &[String] = if v.first() == Some(&lead) { &v[1..] } else { v };
+        if parts.iter().any(|p| same_words(p, v) || (!rest.is_empty() && rest.len() < v.len() && (same_words(p, rest) || p.first() == Some(&lead) && same_words(&p[1..], rest)))) {
+            return Some((2, v.len()));
+        }
+    }
+    None
+}
+
 /// Word lists that are the same, allowing one wrong letter in long
 /// words (a typo in the book: "Wodgetry" for "Widgetry").
 fn same_words(a: &[String], b: &[String]) -> bool {
@@ -536,6 +602,45 @@ pub fn kind_words(file: &str) -> &'static [&'static str] {
 /// in a box) and the heading found has not, the heading is another
 /// thing of that name, and nothing is returned.
 pub fn extract_kind(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(String, f32)) -> Outcome {
+    extract_in(pages, page, name, kind, body, None, 0.0)
+}
+
+/// The entry of a rule or an action of the game data (see
+/// [`super::import::RULES`]): like an item's, with three differences.
+/// - The rule lists' pages can be off by two, so pages up to two either
+///   side are tried (nearest first).
+/// - A heading may name several actions at once ("FIRE A, B OR C").
+/// - A section's entry is its own text and then its sub-sections'
+///   titles as a list, not the whole section (the sub-sections are
+///   entries of their own). It may run to [`RULE_PAGES_AFTER`] pages;
+///   one that would go on past them is not returned.
+///
+/// `hints` are pages to try first (see [`outline_pages`]).
+pub fn extract_rule(pages: &[Page], page: u32, name: &str, body: &(String, f32), hints: &[u32]) -> Outcome {
+    match extract_in(pages, page, name, &[], body, Some(hints), body.1 * SECTION) {
+        // A long section: its own text and the titles of its parts.
+        Outcome::Found(f) if f.text.chars().count() > RULE_LONG => extract_in(pages, page, name, &[], body, Some(hints), 0.0),
+        o => o,
+    }
+}
+
+/// A rule's entry longer than this (in characters, about a page) lists
+/// its parts instead of holding them.
+const RULE_LONG: usize = 6000;
+
+/// How many pages after its first a rule's entry may run on to.
+pub const RULE_PAGES_AFTER: u32 = 12;
+
+/// How many pages after its first a rule's list of sub-sections may run.
+pub const RULE_LIST_PAGES: u32 = 24;
+
+/// How many pages before its listed page a rule's entry may start.
+pub const RULE_PAGES_BEFORE: u32 = 6;
+
+/// `rule`: the pages to try first for a rule (else an item). `list`: a
+/// rule's headings of this size or more below its own are listed, not
+/// taken in.
+fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(String, f32), rule: Option<&[u32]>, list: f32) -> Outcome {
     let body = body.clone();
     let mut all: Vec<Row> = Vec::new();
     let mut ordered: Vec<&Page> = pages.iter().collect();
@@ -543,17 +648,49 @@ pub fn extract_kind(pages: &[Page], page: u32, name: &str, kind: &[&str], body: 
     for p in ordered {
         all.extend(rows(p, &body));
     }
-    let variants = name_variants(name);
+    let mut variants = name_variants(name);
+    // An action's type after its name ("Fire Full-Auto Simple").
+    if rule.is_some() {
+        for v in variants.clone() {
+            if v.len() > 2 && matches!(v.last().map(String::as_str), Some("simple" | "complex" | "free" | "interrupt")) {
+                let short = v[..v.len() - 1].to_vec();
+                if !variants.contains(&short) {
+                    variants.push(short);
+                }
+            }
+        }
+    }
     let heads = heading_family(&all, &body);
+    let kind_prefix = name.split_once(':').map(|(k, _)| words(k)).filter(|k| !k.is_empty());
     // The record's page first, then the page after and before. A
     // heading with no text after it (a stat box's title) is no entry.
-    for p in [page, page + 1, page.saturating_sub(1)] {
-        match anchor(&all, p, &variants, &body) {
+    // Rules: up to four pages off, but past two only under the very name.
+    let near: &[i64] = if rule.is_some() { &[0, 1, -1, 2, -2, 3, -3, 4, -4] } else { &[0, 1, -1] };
+    let mut tries: Vec<u32> = rule.unwrap_or_default().to_vec();
+    let hinted = tries.len();
+    for p in near.iter().filter_map(|d| u32::try_from(i64::from(page) + d).ok()) {
+        if !tries.contains(&p) {
+            tries.push(p);
+        }
+    }
+    for (n, p) in tries.into_iter().enumerate() {
+        let far = n >= hinted && p.abs_diff(page) > 2;
+        match anchor(&all, p, &variants, &body, rule.is_some()) {
+            Some(Ok((i, a))) if far && !names_exactly(&all, i, a, &variants) => {}
+            Some(Err(())) if far => {}
             Some(Ok((i, a))) => {
                 if !kind.is_empty() && other_kind(&all, i, a, &variants, kind) {
                     return Outcome::Ambiguous;
                 }
-                if let Some((text, jumps)) = collect(&all, i, a, &body, heads.as_deref()) {
+                if let Some((text, jumps)) = collect(&all, i, a, &body, heads.as_deref(), rule.map(|_| list)) {
+                    // "Ammo: Gauss" under the heading "AMMO" is that kind's
+                    // section: a maker's section names its models, but a
+                    // section of other entries (headings of their own) is
+                    // not this one's.
+                    let parts = text.split("\n\n").skip(1).filter(|p| p.chars().count() < 60 && caps(p)).count();
+                    if parts >= 2 && kind_prefix.as_ref().is_some_and(|k| words(&anchor_text(&all, i, a)) == *k) {
+                        continue;
+                    }
                     return Outcome::Found(Found { text, page: p, jumps });
                 }
             }
@@ -581,13 +718,27 @@ pub fn explain(pages: &[Page], name: &str, body: Option<&(String, f32)>) -> Stri
         out.push_str(&format!("{i:4} p{} c{:<2} {:5.0} {:5.0}/{:<4.0} {:<5} {:<24} {:?} {}\n", r.page, r.col, r.top, r.left, r.col_left, kind, format!("{} {}", r.font.base(), r.font.size), sc, r.text()));
     }
     for p in pages {
-        out.push_str(&format!("anchor on {}: {:?}\n", p.number, anchor(&all, p.number, &variants, &body)));
+        out.push_str(&format!("anchor on {}: {:?} (as a rule: {:?})\n", p.number, anchor(&all, p.number, &variants, &body, false), anchor(&all, p.number, &variants, &body, true)));
     }
     out
 }
 
+/// The text of the anchor at row `i`: its heading's rows, or a run-in's
+/// bold start.
+fn anchor_text(rows: &[Row], i: usize, a: Anchor) -> String {
+    match a {
+        Anchor::RunIn => rows[i].lead_bold(),
+        Anchor::Heading { lines } => rows[i..i + lines].iter().map(|r| r.text().trim().to_owned()).collect::<Vec<_>>().join(" "),
+    }
+}
+
+/// Whether the anchor at row `i` is the very name (all its words).
+fn names_exactly(rows: &[Row], i: usize, a: Anchor, variants: &[Vec<String>]) -> bool {
+    score(&anchor_text(rows, i, a), variants, matches!(a, Anchor::RunIn)).is_some_and(|s| s.0 == 3)
+}
+
 /// The row the entry starts at, on page `p`. `Err` when ambiguous.
-fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) -> Option<Result<(usize, Anchor), ()>> {
+fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32), rule: bool) -> Option<Result<(usize, Anchor), ()>> {
     let heads = heading_family(rows, body);
     let heads = heads.as_deref();
     // (score, run-in first, index, anchor)
@@ -628,9 +779,29 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) 
                 text.push(' ');
             }
             text.push_str(h.text().trim());
-            if let Some(sc) = score(&text, variants, false) {
+            if let Some(sc) = score(&text, variants, false).or_else(|| rule.then(|| score_list(&text, variants)).flatten()) {
                 if best.is_none_or(|(b, _)| sc > b) {
                     best = Some((sc, n + 1));
+                }
+            }
+        }
+        // A rule: the whole heading must name it too, not only its first
+        // rows ("WIDGET" of "WIDGET MAGIC THREATS" for "Widget Matrix
+        // Threats").
+        if rule {
+            if let Some((_, lines)) = best {
+                let mut whole = String::new();
+                let mut n = 0;
+                for (k, h) in rows[i..].iter().take(4).enumerate() {
+                    if k > 0 && (h.style() != r.style() || h.page != r.page || h.col != r.col || h.top - rows[i + k - 1].top > h.height * 1.8) {
+                        break;
+                    }
+                    whole.push(' ');
+                    whole.push_str(h.text().trim());
+                    n = k + 1;
+                }
+                if n > lines && score(&whole, variants, false).or_else(|| score_list(&whole, variants)).is_none() {
+                    best = None;
                 }
             }
         }
@@ -654,7 +825,14 @@ fn anchor(rows: &[Row], p: u32, variants: &[Vec<String>], body: &(String, f32)) 
         }
     }
     let top = found.iter().map(|f| (f.0, f.1)).max()?;
-    let best: Vec<_> = found.iter().filter(|f| (f.0, f.1) == top).collect();
+    let mut best: Vec<_> = found.iter().filter(|f| (f.0, f.1) == top).collect();
+    // A rule named by a section and by a smaller heading inside it is the
+    // section's.
+    if rule && best.len() > 1 {
+        let size = |f: &&((u8, usize), bool, usize, Anchor)| rows[f.2].font.size;
+        let big = best.iter().map(size).fold(0.0, f32::max);
+        best.retain(|f| size(f) > big - 0.6);
+    }
     match best.as_slice() {
         [one] => Some(Ok((one.2, one.3))),
         _ => Some(Err(())),
@@ -749,9 +927,17 @@ const TITLE: f32 = 1.4;
 const SECTION: f32 = 1.2;
 
 /// The text from the anchor to the next heading of its level or higher.
-fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), heads: Option<&str>) -> Option<(String, Vec<(String, String)>)> {
+fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), heads: Option<&str>, list: Option<f32>) -> Option<(String, Vec<(String, String)>)> {
+    let rule = list.is_some();
     let first = &rows[start];
-    let last_page = first.page + PAGES_AFTER;
+    let last_page = first.page + if rule { RULE_PAGES_AFTER } else { PAGES_AFTER };
+    // A section's list of parts may run further than text.
+    let last_listed = first.page + RULE_LIST_PAGES;
+    // Rules: the size of the sub-sections' headings once the first is
+    // passed; from then on only their titles are taken, as a list.
+    let mut listing: Option<f32> = None;
+    // The entry ended at a heading or a chapter (not at the last page).
+    let mut ended = false;
     let mut out: Vec<(String, Brk)> = Vec::new();
     let mut prev: Option<&Row> = None;
     let mut prose = false;
@@ -783,15 +969,19 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
     }
     let item = first.font.size < body.1 * SECTION;
     for (i, r) in rows.iter().enumerate().skip(start + skip) {
-        if r.page > last_page {
+        if r.page > last_page && (listing.is_none() || r.page > last_listed) {
             break;
         }
+        // A rule's sub-section: a heading of a section's size, below the
+        // entry's own level.
+        let sub = rule && matches!(anchor, Anchor::Heading { .. }) && is_heading(r, body) && caps(&r.text()) && list.is_some_and(|l| r.font.size >= l) && r.font.size < first.font.size - 0.6 && (heads.is_none_or(|h| h == r.font.base()) || r.font.base() == first.font.base());
         // A smaller heading in the entry's heading font: a part of it
         // ("ADVANTAGES", a keyword line, a cost line).
         let part = matches!(anchor, Anchor::Heading { .. }) && !r.body && !r.font.white() && r.font.base() == first.font.base() && r.font.size < first.font.size - 0.6 && at_column_edge(r) && caps(&r.text());
         // A chapter's title (huge, often light on a dark banner) ends
         // every entry.
         if i > start && r.font.size >= body.1 * 2.0 && caps(&r.text()) {
+            ended = true;
             break;
         }
         // Body text across the columns of a page that has columns is not
@@ -805,6 +995,7 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
                     // Headings in the book's heading font (a box's title in
                     // another font does not end the entry).
                     if is_run_in(r) || (is_heading(r, body) && heads.is_none_or(|h| h == r.font.base())) {
+                        ended = true;
                         break;
                     }
                 }
@@ -821,14 +1012,46 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
                     // After a box's title, an item's entry does not go on
                     // into the box's parts.
                     if same || higher || (part && prose && item && titled) {
+                        ended = true;
                         break;
                     }
                 }
             }
         }
+        if sub && listing.is_none_or(|size| (r.font.size - size).abs() <= 0.6) {
+            // A title of two rows is one item.
+            let goes_on = listing.is_some() && prev.is_some_and(|p| p.style() == r.style() && p.page == r.page && p.col == r.col && r.top > p.top && r.top - p.top < p.height * 1.8);
+            match out.last_mut() {
+                Some((t, _)) if goes_on && t.starts_with('•') => {
+                    t.push(' ');
+                    t.push_str(r.text().trim());
+                }
+                _ => out.push((format!("• {}", r.text().trim()), if listing.is_some() { Brk::Line } else { Brk::Para })),
+            }
+            listing = Some(r.font.size);
+            // (A list is the entry's text: the next heading of its own
+            // level ends it.)
+            prose = true;
+            has_body = true;
+            through = out.len();
+            prev = Some(r);
+            continue;
+        }
+        if listing.is_some() {
+            // The sub-sections' own text and parts are theirs.
+            continue;
+        }
         if !r.body {
-            if part && r.page <= first.page + 1 {
-                out.push((r.text().trim().to_owned(), Brk::Para));
+            if part && (rule || r.page <= first.page + 1) {
+                // A rule's part title of two rows is one line.
+                let goes_on = rule && prev.is_some_and(|p| !p.body && p.style() == r.style() && p.page == r.page && p.col == r.col && r.top > p.top && r.top - p.top < p.height * 1.8);
+                match out.last_mut() {
+                    Some((t, _)) if goes_on => {
+                        t.push(' ');
+                        t.push_str(r.text().trim());
+                    }
+                    _ => out.push((r.text().trim().to_owned(), Brk::Para)),
+                }
                 prev = Some(r);
             } else if r.font.size >= body.1 * TITLE && caps(&r.text()) && !r.font.white() {
                 titled = true;
@@ -865,6 +1088,10 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
         out.push((text.trim_end().to_owned(), brk));
         through = out.len();
         prev = Some(r);
+    }
+    // A rule's entry that would go on past its last page is not cut off.
+    if rule && !ended && rows.last().is_some_and(|r| r.page >= if listing.is_some() { last_listed } else { last_page }) {
+        return None;
     }
     // Body text, not just headings.
     out.truncate(through);
@@ -1275,5 +1502,99 @@ mod tests {
         assert!(keeps_hyphen("self", "contained"));
         assert!(!keeps_hyphen("qui", "et"));
         assert!(!keeps_hyphen("weap", "on"));
+    }
+
+    /// A rule chapter: a section (24), its sub-sections (18) and a part
+    /// (15), invented text.
+    fn rules_page() -> String {
+        let mut p = String::from("<fontspec id=\"7\" size=\"24\" family=\"AB+Display\" color=\"#000000\"/>\n");
+        p += &t(100, 100, 250, 7, "TUSSLING");
+        p += &t(140, 100, 330, 0, "Tussling is an invented way of fighting.");
+        p += &t(170, 100, 200, 1, "DUCKING");
+        p += &t(200, 100, 330, 0, "Ducking makes you smaller.");
+        p += &t(230, 100, 200, 2, "DUCKING LOW");
+        p += &t(260, 100, 330, 0, "Lower still.");
+        p += &t(290, 100, 200, 1, "BOUNCING");
+        p += &t(320, 100, 330, 0, "Bouncing makes you higher.");
+        p += &t(350, 100, 200, 2, "HOP, SKIP OR LEAP");
+        p += &t(380, 100, 330, 0, "Three ways to leave the ground.");
+        p += &t(420, 100, 250, 7, "RESTING");
+        p += &t(460, 100, 330, 0, "Resting is the end of tussling.");
+        p += &t(500, 100, 250, 7, "APPENDIX");
+        p += &filler(540, 100, 28);
+        p += &filler(100, 460, 40);
+        p
+    }
+
+    #[test]
+    fn rules_from_headings() {
+        let pages = parse_xml(&xml(&[&rules_page()]));
+        let body = body_font(&pages).unwrap();
+        let rule = |name: &str| found(extract_rule(&pages, 10, name, &body, &[]));
+        assert_eq!(rule("Tussling"), "TUSSLING\n\nTussling is an invented way of fighting.\n\n• DUCKING\n• BOUNCING", "a section: its text, then its sub-sections");
+        assert_eq!(rule("Ducking"), "DUCKING\n\nDucking makes you smaller.\n\nDUCKING LOW\n\nLower still.", "a sub-section holds its parts");
+        assert_eq!(rule("Skip"), "HOP, SKIP OR LEAP\n\nThree ways to leave the ground.", "a heading that names several");
+        assert_eq!(rule("Leap"), "HOP, SKIP OR LEAP\n\nThree ways to leave the ground.");
+        assert_eq!(extract_rule(&pages, 10, "Rolling", &body, &[]), Outcome::NotFound);
+        // The rule list's page two off, and a page hinted.
+        assert_eq!(found(extract_rule(&pages, 12, "Resting", &body, &[])), "RESTING\n\nResting is the end of tussling.");
+        assert_eq!(found(extract_rule(&pages, 30, "Resting", &body, &[10])), "RESTING\n\nResting is the end of tussling.");
+        // Items do not look that far.
+        assert_eq!(extract(&pages, 12, "Resting"), Outcome::NotFound);
+    }
+
+    #[test]
+    fn headings_that_list_actions() {
+        let v = name_variants("Throw Sponge-Cake");
+        assert_eq!(score_list("THROW CREAM-PIE, SPONGE-CAKE, FRUIT TART OR FLAN", &v), Some((2, 3)));
+        assert_eq!(score_list("LIFT UP/SET DOWN WIDGET", &name_variants("Lift Up")), Some((2, 2)));
+        assert_eq!(score_list("THROW CREAM-PIE, FRUIT TART", &v), None);
+        assert_eq!(score_list("SPONGE-CAKE", &v), None, "not a list");
+    }
+
+    #[test]
+    fn outline() {
+        let x = "<pdf2xml><page number=\"1\"></page><outline><item page=\"12\">Tussling</item><outline><item page=\"14\">Ducking &amp; Diving</item></outline><item page=\"40\">Ducking &amp; Diving</item></outline></pdf2xml>";
+        let o = parse_outline(x);
+        assert_eq!(o, vec![(12, "Tussling".to_owned()), (14, "Ducking & Diving".to_owned()), (40, "Ducking & Diving".to_owned())]);
+        assert_eq!(outline_pages(&o, 10, "Tussling"), vec![12]);
+        assert_eq!(outline_pages(&o, 30, "Tussling"), Vec::<u32>::new(), "too far");
+        assert_eq!(outline_only(&o, "Tussling"), Some(12));
+        assert_eq!(outline_only(&o, "Ducking & Diving"), None, "twice in the book");
+    }
+
+    #[test]
+    fn a_heading_beside_a_box() {
+        // A dark box's line at the same height as a heading in the next
+        // column does not swallow the heading.
+        let mut p = String::new();
+        p += &t(100, 100, 300, 4, "Box text in light letters");
+        p += &t(100, 420, 150, 2, "SIDE LAMP");
+        p += &t(130, 420, 330, 0, "A lamp that sits beside things.");
+        p += &t(160, 420, 150, 2, "OTHER LAMP");
+        p += &filler(190, 420, 30);
+        p += &filler(160, 60, 30);
+        let pages = parse_xml(&xml(&[&p]));
+        assert_eq!(found(extract(&pages, 10, "Side Lamp")), "SIDE LAMP\n\nA lamp that sits beside things.");
+    }
+
+    #[test]
+    fn a_kind_is_not_its_section() {
+        let mut p = String::new();
+        p += &t(100, 100, 150, 2, "GIZMOS");
+        p += &t(130, 100, 330, 0, "Gizmos come in colours.");
+        p += &t(160, 100, 150, 3, "RED GIZMO");
+        p += &t(180, 100, 330, 0, "Red ones are hot.");
+        p += &t(210, 100, 150, 3, "GREEN GIZMO");
+        p += &t(230, 100, 330, 0, "Green ones are cold.");
+        p += &t(270, 100, 150, 2, "ACME");
+        p += &t(300, 100, 330, 0, "Acme makes the Model X and the Model Y.");
+        p += &t(340, 100, 150, 2, "WIDGETS");
+        p += &t(370, 100, 330, 0, "Widgets.");
+        p += &filler(400, 100, 30);
+        p += &filler(100, 460, 40);
+        let pages = parse_xml(&xml(&[&p]));
+        assert_eq!(extract(&pages, 10, "Gizmo: Blue"), Outcome::NotFound, "a section of other entries");
+        assert_eq!(found(extract(&pages, 10, "Acme: Model X")), "ACME\n\nAcme makes the Model X and the Model Y.", "a maker's section");
     }
 }

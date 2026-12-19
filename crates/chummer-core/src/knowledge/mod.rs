@@ -87,6 +87,12 @@ impl Entry {
         }
     }
 
+    /// An imported entry of a data record: an item, or a rule from the
+    /// game data's lists of rules and actions.
+    pub fn of_record(kind: Kind, file: &str, record: &str, title: &str, source: &SourceRef, text: String) -> Entry {
+        Entry { key: record_key(file, record), kind, ..Entry::item(file, record, title, source, text) }
+    }
+
     pub fn source(&self) -> Option<SourceRef> {
         SourceRef::new(&self.book, &self.page.to_string())
     }
@@ -138,6 +144,19 @@ impl View {
 pub fn item_key(file: &str, record: &str) -> String {
     format!("item/{file}/{}", record.trim().to_lowercase())
 }
+
+/// The key of a data record's entry: a rule's for the lists of rules and
+/// actions (`references.xml`, `actions.xml`), else an item's.
+pub fn record_key(file: &str, record: &str) -> String {
+    if RULE_FILES.contains(&file) {
+        rule_key(&format!("{file}/{}", record.trim().to_lowercase()))
+    } else {
+        item_key(file, record)
+    }
+}
+
+/// The data files whose records are rules.
+pub const RULE_FILES: &[&str] = &["references.xml", "actions.xml"];
 
 /// The key of a rule entry (a fresh one per rule).
 pub fn rule_key(id: &str) -> String {
