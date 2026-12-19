@@ -5603,6 +5603,19 @@ fn an_older_file_opens_its_campaign_where_it_runs() {
     frames_until(&mut h2, "imported here", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_none() && g.hosted.is_some() && g.doc_mode()));
     h2.frames(3);
     assert!(h2.find_where(|t| t.ends_with("· this computer")).is_some(), "where it lives: {:?}", h2.on_screen());
+    // A device that is not one of the server's admins: asked; a local copy
+    // of its own when the GM says so.
+    let mut h3 = Harness::new(ThemeKind::Dark);
+    h3.size = WIDE;
+    crate::gm_screen::campaign_doc::forget_record(&id.to_string());
+    h3.app.open_campaign(&old);
+    frames_until(&mut h3, "the question", |h| h.find_text("Import a local copy").is_some());
+    assert!(h3.app.gm.is_none());
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h3.shot("dark-campaign-not-admin");
+    }
+    h3.click_text("Import a local copy");
+    frames_until(&mut h3, "a local copy", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_none() && g.doc_mode()));
 }
 
 /// Quitting waits for the local characters' writes, and tells how many

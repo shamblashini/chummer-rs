@@ -493,11 +493,31 @@ impl App {
             self.home = Some(Home::Campaign);
             return;
         }
+        // An older file naming a server, not opened here before: that
+        // server is asked first (on another thread), then it opens there
+        // or here.
+        let local = match self.ws.server_check.as_ref().filter(|c| c.path == path).and_then(|c| c.answer) {
+            Some(a) => {
+                self.ws.server_check = None;
+                a
+            }
+            None => {
+                let named = chummer_core::campaign::Campaign::load(path).ok().filter(|c| gm_screen::campaign_doc::record(&c.id.to_string()).is_none()).and_then(|c| c.server);
+                if let Some(link) = named {
+                    let host = link.url.parse::<chummer_net::invite::ServerUrl>().map(|u| u.host().to_owned()).unwrap_or_else(|_| link.url.clone());
+                    let job = format!("{}{}", workspace::SERVER_CHECK, chummer_core::campaign::now_ms());
+                    gm_screen::online::check_server(&mut self.online, &link, &self.ctx, &job, self.lang.tr_fmt("Checking {0}…", &[&host]));
+                    self.ws.server_check = Some(workspace::ServerCheckState { path: path.to_owned(), host, job, answer: None, not_admin: false });
+                    return;
+                }
+                false
+            }
+        };
         if !self.close_campaign(false) {
             self.status = Some(("Save or close the open campaign first.".into(), true));
             return;
         }
-        match trace::time("open campaign", || gm_screen::GmScreen::open(path, &self.engine, &mut self.online)) {
+        match trace::time("open campaign", || gm_screen::GmScreen::open(path, &self.engine, &mut self.online, local)) {
             Ok(gm) => {
                 self.gm = Some(gm);
                 self.home = Some(Home::Campaign);
@@ -960,6 +980,7 @@ impl App {
         self.move_dialog(ctx);
         self.export_campaign_done();
         self.restore_dialog(ctx);
+        self.server_check_dialog(ctx);
         // A copy restored beside its campaign: its own name, once its
         // document is here.
         if let (Some((id, name)), Some(g)) = (self.ws.rename_restored.clone(), self.gm.as_mut()) {

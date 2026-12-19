@@ -350,6 +350,8 @@ pub struct Workspace {
     pub leave_sure: Option<u64>,
     /// A character brought into a campaign, opened once it arrives.
     pub open_on_arrival: Option<(String, chummer_sync::CharacterId)>,
+    /// An older campaign file's server being asked about it.
+    pub server_check: Option<ServerCheckState>,
     /// A backup of a campaign that exists, asked about.
     pub restore_ask: Option<RestoreAsk>,
     /// A campaign restored as a copy takes its new name once opened.
@@ -489,4 +491,21 @@ pub struct RestoreAsk {
     pub remote: Option<chummer_core::campaign::ServerLink>,
     /// Replace was clicked once.
     pub sure: bool,
+}
+
+/// The job asking an older campaign file's server about it.
+pub const SERVER_CHECK: &str = "gm-server-check:";
+
+/// An older campaign file being opened: its server asked whether it has
+/// the campaign.
+#[derive(Clone, Debug)]
+pub struct ServerCheckState {
+    pub path: std::path::PathBuf,
+    pub host: String,
+    /// Its job (`bg`).
+    pub job: String,
+    /// Decided: `Some(true)` here, `Some(false)` there.
+    pub answer: Option<bool>,
+    /// The server said this device is not one of its admins.
+    pub not_admin: bool,
 }

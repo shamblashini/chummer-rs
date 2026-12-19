@@ -219,7 +219,11 @@ async fn main() -> Result<()> {
                 tracing::warn!("pictures are kept in the data folder (--dev-disk-media): for development only");
                 Server::open(&dir, engine(&dir)?, setup_key)
             } else {
-                let media = s3::S3Media::new(&s3).map_err(|e| anyhow::anyhow!("{e} (the S3 bucket the pictures are kept in; --dev-disk-media keeps them in the data folder, for development only)"))?;
+                let media = s3::S3Media::new(&s3).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{e}.\nPictures and files are kept in an S3-compatible bucket (AWS S3, MinIO, Garage, R2): set the variables above (the compose file of this release runs a MinIO and sets them). Upgrading from a server that kept them in its data folder: see \"Upgrading to delta.11\" in docs/authority-server.md (https://github.com/shamblashini/chummer-rs/blob/delta/docs/authority-server.md), then run `chummer-authority migrate-media`.\nFor development only, --dev-disk-media keeps them in the data folder."
+                    )
+                })?;
                 media.ensure_bucket().map_err(|e| anyhow::anyhow!("the media store: {e}"))?;
                 tracing::info!("pictures kept in {media:?}");
                 Server::open_with_media(&dir, engine(&dir)?, setup_key, Arc::new(media))

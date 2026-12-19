@@ -34,25 +34,48 @@ pub(crate) fn put_online_job(id: &chummer_core::campaign::CampaignId) -> String 
     format!("gm-put-online:{id}")
 }
 
-/// Whether the server `link` names has its campaign (`None`: not known,
-/// e.g. not reachable, or this device may not ask).
-pub(crate) fn server_has(net: &mut Online, link: &ServerLink) -> Option<bool> {
-    let url: ServerUrl = link.url.parse().ok()?;
-    let id: CampaignId = link.campaign.parse().ok()?;
-    let connect = net.connect_job(url).ok()?;
+/// What a campaign's server says of it (an older file naming it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerCheck {
+    /// It has the campaign: opened there.
+    Has,
+    /// It does not: imported here.
+    Lacks,
+    /// This device may not ask (not one of its admins).
+    NotAdmin,
+    /// Not reachable now: opened there all the same (changes wait here).
+    Unreachable,
+}
+
+/// Asks the server `link` names whether it has its campaign (on another
+/// thread: [`crate::bg`], job `job`).
+pub(crate) fn check_server(net: &mut Online, link: &ServerLink, ctx: &egui::Context, job: &str, label: String) {
+    let (Ok(url), Ok(id)) = (link.url.parse::<ServerUrl>(), link.campaign.parse::<CampaignId>()) else {
+        crate::bg::spawn(ctx, job, label, || ServerCheck::Lacks);
+        return;
+    };
+    let connect = net.connect_job(url);
     let rt = net.handle();
-    rt.block_on(async move {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
-            let c = connect.await.ok()?;
-            match c.server_request(chummer_net::wire::ServerRequest::Campaigns).await.ok()? {
-                chummer_net::wire::ServerReply::Campaigns(list) => Some(list.iter().any(|x| x.id == id)),
-                _ => None,
+    crate::bg::spawn(ctx, job, label, move || {
+        let Ok(connect) = connect else { return ServerCheck::Unreachable };
+        rt.block_on(async move {
+            let r = tokio::time::timeout(std::time::Duration::from_secs(20), async move {
+                let c = connect.await.map_err(|_| ServerCheck::Unreachable)?;
+                if !c.is_admin() {
+                    return Err(ServerCheck::NotAdmin);
+                }
+                match c.server_request(chummer_net::wire::ServerRequest::Campaigns).await {
+                    Ok(chummer_net::wire::ServerReply::Campaigns(list)) => Ok(if list.iter().any(|x| x.id == id) { ServerCheck::Has } else { ServerCheck::Lacks }),
+                    _ => Err(ServerCheck::Unreachable),
+                }
+            })
+            .await;
+            match r {
+                Ok(Ok(c)) | Ok(Err(c)) => c,
+                Err(_) => ServerCheck::Unreachable,
             }
         })
-        .await
-        .ok()
-        .flatten()
-    })
+    });
 }
 
 /// The server's character id of a member.

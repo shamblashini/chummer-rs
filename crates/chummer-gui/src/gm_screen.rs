@@ -380,7 +380,7 @@ impl GmScreen {
     /// the file is imported (its characters loaded to go up; one that does
     /// not load is listed with the reason); after that the server has
     /// everything and the file is not read for it again (nor written).
-    pub fn open(path: &Path, engine: &Arc<Engine>, net: &mut crate::online::Online) -> Result<GmScreen, String> {
+    pub fn open(path: &Path, engine: &Arc<Engine>, net: &mut crate::online::Online, local: bool) -> Result<GmScreen, String> {
         let c = Campaign::load(path).map_err(|e| e.to_string())?;
         let record = campaign_doc::record(&c.id.to_string());
         let imported = record.is_some();
@@ -389,17 +389,12 @@ impl GmScreen {
             Some(Some(link)) => s.campaign.server = Some(link),
             Some(None) => s.campaign.server = None,
             // Not opened here before: an older file names the server it
-            // was put online on. When that server has it, it is opened
-            // there (no copy here: another device's, or a state root
-            // lost); when it does not, it is imported here. Not reachable
-            // now: there all the same (changes wait here).
+            // was put online on (the app asked it first, see
+            // `App::open_campaign`): there, unless `local` (it lacks it,
+            // or the GM chose a copy here).
             None => {
-                if let Some(link) = s.campaign.server.clone() {
-                    match online::server_has(net, &link) {
-                        Some(false) => s.campaign.server = None,
-                        Some(true) => campaign_doc::note_runs(&s.campaign.id.to_string(), Some(path), Some(link)),
-                        None => {}
-                    }
+                if local {
+                    s.campaign.server = None;
                 }
             }
         }

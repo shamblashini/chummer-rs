@@ -1149,3 +1149,69 @@ impl App {
         n
     }
 }
+
+impl App {
+    /// An older campaign file's server being asked: "Checking <host>…",
+    /// with Open locally instead; this device not an admin there: Import
+    /// a local copy (a campaign of its own here). The answer opens it.
+    pub(crate) fn server_check_dialog(&mut self, ctx: &egui::Context) {
+        let Some(st) = self.ws.server_check.clone() else { return };
+        if st.answer.is_some() {
+            return;
+        }
+        if let Some(c) = bg::take::<crate::gm_screen::online::ServerCheck>(&st.job) {
+            use crate::gm_screen::online::ServerCheck;
+            let answer = match c {
+                ServerCheck::Has | ServerCheck::Unreachable => Some(false),
+                ServerCheck::Lacks => Some(true),
+                ServerCheck::NotAdmin => None,
+            };
+            if let Some(s) = self.ws.server_check.as_mut() {
+                s.not_admin = c == ServerCheck::NotAdmin;
+                s.answer = answer;
+            }
+            if answer.is_some() {
+                self.open_campaign(&st.path);
+            }
+            return;
+        }
+        let mut local = false;
+        let mut cancel = false;
+        dialog::modal(ctx, "campaign_server_check", 460.0, |ui| {
+            if st.not_admin {
+                dialog::heading(ui, &self.lang.tr_fmt("{0} does not let this device in", &[&st.host]));
+                ui.label(self.lang.tr("This campaign runs there, but this device is not one of that server's admins (add it in Online Settings with the server's setup key). You can import a local copy instead: a campaign of its own on this computer, separate from the one there."));
+                dialog::buttons(ui, |ui| {
+                    if dialog::button(ui, &self.lang.tr("Import a local copy"), false).clicked() {
+                        local = true;
+                    }
+                    if dialog::button(ui, &self.lang.tr("Cancel"), true).clicked() {
+                        cancel = true;
+                    }
+                });
+            } else {
+                dialog::heading(ui, &self.lang.tr_fmt("Checking {0}…", &[&st.host]));
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(self.lang.tr("The campaign's file names this server: it opens there when the server has it."));
+                });
+                dialog::buttons(ui, |ui| {
+                    if dialog::button(ui, &self.lang.tr("Open locally instead"), false).on_hover_text(self.lang.tr("A campaign of its own on this computer, separate from the one there")).clicked() {
+                        local = true;
+                    }
+                    if dialog::button(ui, &self.lang.tr("Cancel"), false).clicked() {
+                        cancel = true;
+                    }
+                });
+            }
+        });
+        if cancel {
+            self.ws.server_check = None;
+        } else if local {
+            if let Some(s) = self.ws.server_check.as_mut() {
+                s.answer = Some(true);
+            }
+            self.open_campaign(&st.path);
+        }
+    }
+}

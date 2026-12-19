@@ -90,6 +90,38 @@ them to the bucket (each is read back and checked); remove
 `campaigns/<id>/blobs/` afterwards. `--dev-disk-media` keeps them in the
 data folder, for development only.
 
+### Upgrading to delta.11 (pictures move to the bucket)
+
+From delta.11 the server keeps pictures and files in an S3 bucket and
+does not start without one. A server set up with an older compose file
+and its watchtower stops at the update with a message naming the
+missing `CHUMMER_S3_*` variables. Its data is untouched. To upgrade:
+
+1. Back up the data folder (the pictures are still in it):
+   `docker compose exec chummer-authority chummer-authority backup --data /data --out /data-backups`.
+2. Take this release's `docker-compose.yml` (it adds the `minio`
+   service and the `CHUMMER_S3_*` variables). Change the two keys,
+   `CHUMMER_S3_SECRET_KEY` and `MINIO_ROOT_PASSWORD`, to the same long
+   random secret. Keep your own changes (setup key, ports, labels).
+   With your own bucket (AWS S3, Garage, R2), leave `minio` out and set
+   the variables to it.
+3. `docker compose pull && docker compose up -d`. The log says
+   `pictures kept in S3Media { … }` and, the first time, `made the
+   bucket chummer-media`.
+4. Copy the pictures to the bucket:
+   `docker compose exec chummer-authority chummer-authority migrate-media --data /data`.
+   It prints how many it copied (each read back and checked) and how
+   many were there already; run it again any time, it copies only what
+   is missing.
+5. Check: open a campaign with a board picture in the app, as GM and
+   as a player; the pictures show. `chummer-authority status` lists the
+   campaigns as before.
+6. Remove the old copies when all is well:
+   `docker compose exec chummer-authority sh -c 'rm -r /data/campaigns/*/blobs'`.
+
+Until step 4, pictures uploaded before the update do not show (new
+ones do). The apps need delta.11 too (the protocol is 17).
+
 ### Put it behind TLS
 
 The server speaks plain HTTP and WebSocket on port 7470. On the internet,
