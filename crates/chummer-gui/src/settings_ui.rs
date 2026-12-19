@@ -489,6 +489,10 @@ impl SettingsEditor {
                 ui.label(RichText::new(lang.tr_fmt("the rules of campaign {0}", &[&c.campaign])).color(muted)).on_hover_text(lang.tr("You are this campaign's GM. Saving sends your changes to the campaign: its characters use them, and every player gets them at once."));
             } else if editable {
                 ui.label(RichText::new(lang.tr("your preset")).color(muted));
+                // Duplicate: here, beside what it copies (one place).
+                if crate::workspace::dialog::button(ui, &lang.tr("Duplicate…"), false).on_hover_text(lang.tr("Copy this preset as a new preset of your own")).clicked() {
+                    self.dup_name = Some(lang.tr_fmt("{0} (copy)", &[&preset.name()]));
+                }
             } else {
                 let (what, why) = match &preset.campaign {
                     Some(c) => (
@@ -579,9 +583,6 @@ impl SettingsEditor {
                 self.revert();
             }
             ui.separator();
-            if crate::workspace::dialog::button(ui, &lang.tr("Duplicate…"), false).on_hover_text(lang.tr("Copy this preset as a new preset of your own")).clicked() {
-                self.dup_name = Some(lang.tr_fmt("{0} (copy)", &[&preset.name()]));
-            }
             if crate::workspace::dialog::button(ui, &lang.tr("Export…"), false).on_hover_text(lang.tr("Save this preset as a settings file to share, e.g. with your players. Chummer5a reads it too.")).clicked() {
                 let file = if !preset.is_builtin() && preset.key().to_ascii_lowercase().ends_with(".xml") { preset.key() } else { format!("{}.xml", settings::file_stem_for(&preset.name())) };
                 // The dialog and the write on their own thread.
@@ -671,16 +672,17 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
         }
         ui.end_row();
         ui.label(lang.tr("Build method"));
-        let mut bm = el.get("buildmethod");
-        crate::combo::Combo::from_id_salt("set_bm").selected_text(build_method_label(&bm, lang)).show_ui(ui, |ui| {
-            for m in ["Priority", "SumtoTen", "Karma", "LifeModule"] {
-                if crate::combo::selectable_value(ui, &mut bm, m.to_owned(), build_method_label(m, lang)).changed() {
-                    dirty = true;
-                }
+        // Four ways to build: a switch, one click.
+        let methods = ["Priority", "SumtoTen", "Karma", "LifeModule"];
+        let bm = el.get("buildmethod");
+        let labels: Vec<String> = methods.iter().map(|m| build_method_label(m, lang)).collect();
+        let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
+        let at = methods.iter().position(|m| *m == bm).unwrap_or(0);
+        if let Some(k) = crate::workspace::widgets::segmented(ui, &items, at, 24.0) {
+            if methods[k] != bm {
+                el.set_child_text("buildmethod", methods[k]);
+                dirty = true;
             }
-        });
-        if dirty {
-            el.set_child_text("buildmethod", bm);
         }
         ui.end_row();
         ui.label(lang.tr("Priority table"));
@@ -980,10 +982,11 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
 }
 
 /// Display name of a `<buildmethod>` value.
-fn build_method_label(m: &str, lang: &Language) -> String {
+pub(crate) fn build_method_label(m: &str, lang: &Language) -> String {
     match m {
         "SumtoTen" => lang.tr("Sum-to-Ten"),
         "LifeModule" => lang.tr("Life Modules"),
+        "Karma" => lang.tr("Point Buy"),
         _ => lang.tr(m),
     }
 }

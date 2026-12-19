@@ -1008,3 +1008,68 @@ fn shots_simple_drones_chip() {
         h.shot(&format!("{tag}-simple-drones-setting"));
     }
 }
+
+/// Audit: Home, Master Index, the knowledge base, Character Info,
+/// History, At the table and the print preview, in a theme.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_audit_rest() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1500.0, 950.0);
+        h.app.recent = ["Munin.chum5", "Gentle Earthquake.chum5", "Miko.chum5"].iter().map(|f| fixture(f)).collect();
+        h.app.home = Some(Home::Roster);
+        for _ in 0..40 {
+            h.frames(2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.shot(&format!("{tag}-audit-home"));
+        h.app.home = Some(Home::MasterIndex);
+        h.frames(10);
+        h.shot(&format!("{tag}-audit-master-index"));
+        h.app.home = Some(Home::Roster);
+        h.frames(2);
+        crate::knowledge_ui::request(&h.ctx, crate::knowledge_ui::Request::Open);
+        h.frames(10);
+        h.shot(&format!("{tag}-audit-knowledge"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(2);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::CharacterInfo));
+        h.frames(6);
+        h.shot(&format!("{tag}-audit-character-info"));
+        h.app.views[i].ws_go(Section::History);
+        h.frames(6);
+        h.shot(&format!("{tag}-audit-history"));
+        super::go_special(&mut h, Section::Play);
+        h.size = Vec2::new(1500.0, 1600.0);
+        h.frames(6);
+        h.shot(&format!("{tag}-audit-play"));
+    }
+}
+
+/// Audit: the character sheet (print) and export dialogs.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_audit_print_export() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1500.0, 950.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.show_print = true;
+        h.frames(6);
+        h.shot(&format!("{tag}-audit-print"));
+        h.app.show_print = false;
+        h.app.show_export = true;
+        h.frames(6);
+        h.shot(&format!("{tag}-audit-export"));
+        h.app.show_export = false;
+        super::go_special(&mut h, Section::History);
+        h.frames(6);
+        h.shot(&format!("{tag}-audit-history"));
+    }
+}

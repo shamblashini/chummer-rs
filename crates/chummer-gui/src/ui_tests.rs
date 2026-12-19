@@ -2567,7 +2567,7 @@ fn harness_reports_panics() {
 #[test]
 fn new_character_from_each_preset() {
     let mut h = Harness::new(ThemeKind::Dark);
-    let presets: Vec<(String, String)> = chummer_core::chargen::creation_presets(&h.app.engine).iter().map(|p| (p.name(), format!("{} ({})", p.name(), p.build_method()))).collect();
+    let presets: Vec<(String, String)> = chummer_core::chargen::creation_presets(&h.app.engine).iter().map(|p| (p.name(), format!("{} ({})", p.name(), crate::settings_ui::build_method_label(&p.build_method(), &h.app.lang)))).collect();
     assert!(!presets.is_empty());
     let mut failures = Vec::new();
     for (k, (name, item)) in presets.iter().enumerate() {

@@ -162,9 +162,13 @@ impl CharacterView {
                         widgets::cell(ui, col, 30.0, |ui| {
                             widgets::cell(ui, 90.0, 30.0, |ui| ui.label(RichText::new(lang.tr(label)).size(12.0).color(ws.muted)));
                             let mut v = self.doc.field(key);
-                            let editable = !matches!(*key, "metatype" | "metavariant");
-                            let r = ui.add_enabled_ui(editable, |ui| widgets::text_field(ui, &mut v, "", col - 100.0)).inner;
-                            if r.changed() {
+                            // The metatype is chosen in creation (Change
+                            // Metatype…), not typed: plain text here, not a
+                            // greyed box that looks like one.
+                            if matches!(*key, "metatype" | "metavariant") {
+                                let shown = if v.is_empty() { "—".to_owned() } else { lang.data_name("metatypes.xml", "", &v) };
+                                ui.label(RichText::new(shown).size(13.0).color(ws.text)).on_hover_text(lang.tr("Set by the metatype chosen in creation"));
+                            } else if widgets::text_field(ui, &mut v, "", col - 100.0).changed() {
                                 changed |= self.doc.set(Command::SetField { key: (*key).to_owned(), value: v });
                             }
                         });

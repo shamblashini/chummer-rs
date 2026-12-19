@@ -86,7 +86,7 @@ impl SourcesWindow {
             });
             changed |= crate::workspace::widgets::preset_input(ui, "viewer_preset", &mut lib.viewer, &presets, &lang.tr("Choose…"), 400.0).changed();
         });
-        ui.weak(lang.tr("Empty: your system's PDF app (at the page when it is a browser, SumatraPDF, Acrobat or a viewer listed under Choose…). In a command, {page} and {path} are replaced, and {url} is the book as a link for browsers (with #page). Chummer5a's {localpath} also works."));
+        ui.weak(lang.tr("Empty: your system's PDF app (at the page when it is a browser, SumatraPDF, Acrobat or a viewer listed under Choose…). In a command, {page} and {path} are replaced, and {url} is the book as a link for browsers (with #page)."));
         ui.separator();
         self.actions_ui(ui, lib, lang);
         ui.separator();

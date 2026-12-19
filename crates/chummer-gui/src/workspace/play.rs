@@ -661,19 +661,8 @@ impl CharacterView {
     /// The tiles: the table's pools, the best skills, the weapons, as
     /// (label, pool, pool with the specialization, limit).
     fn play_pools(&self, lang: &Language) -> Vec<(String, i32, Option<i32>, Option<i32>)> {
-        let mut out: Vec<(String, i32, Option<i32>, Option<i32>)> = campaign_ui::quick_pools(&self.doc, &self.sheet, lang, 8).into_iter().map(|p| (p.label, p.pool, p.spec, None)).collect();
-        let weapons = self.doc.items("weapons", "weapon");
-        for w in weapons.iter().take(4) {
-            let st = self.weapon_stats(w, false);
-            let name = super::display_name(&sections::WEAPONS, w, lang);
-            // The weapon's pool already counts a specialization that fits it.
-            let label = match &st.spec {
-                Some(spec) => format!("{name} · {spec}"),
-                None => name,
-            };
-            out.push((label, st.dice_pool, None, Some(st.accuracy)));
-        }
-        out
+        // (A weapon's roll is its card's Roll, under Weapons: one place.)
+        campaign_ui::quick_pools(&self.doc, &self.sheet, lang, 8).into_iter().map(|p| (p.label, p.pool, p.spec, None)).collect()
     }
 
     fn play_rolls(&mut self, ui: &mut egui::Ui, lang: &Language) {

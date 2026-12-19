@@ -117,7 +117,9 @@ fn mode(lang: &Language, e: &Entry) -> String {
     } else if e.build_method.is_empty() {
         lang.tr("Creation")
     } else {
-        format!("{} · {}", lang.tr("Creation"), e.build_method)
+        // The build method as the app names it ("Sum-to-Ten", not the
+        // file's "SumtoTen").
+        format!("{} · {}", lang.tr("Creation"), crate::settings_ui::build_method_label(&e.build_method, lang))
     }
 }
 
@@ -811,11 +813,16 @@ impl App {
         // Tools.
         heading(ui, &lang.tr("Tools"), "");
         // (The Master Index and Sourcebooks are in the sidebar.)
-        let tools: [(&str, String, String, Do); 2] = [
+        // House rules: the presets are listed in Settings (one place);
+        // here the way there, with how many are yours.
+        let own = self.engine.settings().presets.iter().filter(|s| s.file.is_some()).count();
+        let rules_note = if own == 0 { lang.tr("Presets of options, karma costs and books") } else { lang.tr_fmt("{0} of your own", &[&own]) };
+        let tools: [(&str, String, String, Do); 3] = [
             (icons::DICE_FIVE, lang.tr("Dice Roller"), lang.tr("Quick pools, glitches and Edge"), Do::Run(Cmd::DiceRoller)),
             (icons::TIMER, lang.tr("Initiative tracker"), lang.tr("Combat turns and passes"), Do::Initiative),
+            (icons::SLIDERS, lang.tr("House rules"), rules_note, Do::Run(Cmd::CharacterSettings)),
         ];
-        let per_row = 2.0;
+        let per_row = 3.0;
         let w = ((ui.available_width() - (per_row - 1.0) * 8.0) / per_row).floor() - 1.0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
@@ -838,54 +845,6 @@ impl App {
         });
         ui.add_space(6.0);
 
-        // Rulesets.
-        ui.horizontal(|ui| {
-            ui.label(widgets::title(&lang.tr("Rulesets"), &ws));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, Some(icons::SLIDERS), &lang.tr("Character settings…"), Look::Ghost, 22.0).clicked() {
-                    todo.push(Do::Run(Cmd::CharacterSettings));
-                }
-            });
-        });
-        // Your own rulesets first; the many built-in ones fold away.
-        let show_builtin_id = egui::Id::new("home_show_builtin_rulesets");
-        let mut show_builtin = ui.data(|d| d.get_temp::<bool>(show_builtin_id)).unwrap_or(false);
-        let presets = &self.engine.settings().presets;
-        let (own, builtin): (Vec<_>, Vec<_>) = presets.iter().partition(|s| s.file.is_some());
-        let shown: Vec<_> = own.iter().copied().chain(builtin.iter().copied().filter(|_| show_builtin)).collect();
-        widgets::card_frame(&ws).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if own.is_empty() && !show_builtin {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(28.0);
-                    ui.label(RichText::new(lang.tr("No rulesets of your own yet. Character settings… makes one from a built-in ruleset.")).size(12.0).color(ws.muted));
-                });
-            }
-            let label = if show_builtin { lang.tr("Hide built-in rulesets") } else { lang.tr_fmt("Show {0} built-in rulesets", &[&builtin.len()]) };
-            ui.horizontal(|ui| {
-                ui.set_min_height(28.0);
-                if widgets::button(ui, Some(if show_builtin { icons::CARET_UP } else { icons::CARET_DOWN }), &label, Look::Ghost, 22.0).clicked() {
-                    show_builtin = !show_builtin;
-                }
-            });
-            for s in shown {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(28.0);
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new(s.name()).size(12.5).color(ws.text));
-                    let books = s.books();
-                    let shown: Vec<&str> = books.iter().take(6).map(String::as_str).collect();
-                    let more = if books.len() > shown.len() { format!(" +{}", books.len() - shown.len()) } else { String::new() };
-                    ui.add(egui::Label::new(RichText::new(format!("{}{more}", shown.join(" · "))).size(11.5).color(ws.muted)).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let origin = if s.file.is_some() { lang.tr("your file") } else { lang.tr("built in") };
-                        ui.label(RichText::new(format!("{} · {}", s.build_method(), origin)).size(11.5).color(ws.muted));
-                    });
-                });
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(show_builtin_id, show_builtin));
     }
 
     /// A joined campaign's card: its state, your characters (Open), Sync
