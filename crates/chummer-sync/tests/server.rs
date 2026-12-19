@@ -453,7 +453,7 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     // In its place (a backup put back): checked, then swapped.
     cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true, replace: true }).await?;
     assert!(b.server.campaign(&campaign).is_some_and(|h| h.authority().character(&pc).map(|c| c.karma) == k), "replaced");
-    let hub = b.server.campaign(&campaign).expect("there");
+    assert!(b.server.campaign(&campaign).is_some());
     // The GM goes on there.
     let gm = session(&gm_key, &dir.join("b-gm"), "GM", InviteLink { server: b.url.clone(), campaign, member: None })?;
     assert_eq!(gm.sync().await, SyncMode::Online);
