@@ -19,6 +19,15 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// What an import changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Imported {
+    /// Entries that were not there.
+    pub added: usize,
+    /// Entries whose book text was read again differently.
+    pub refreshed: usize,
+}
+
 /// A search result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -83,6 +92,11 @@ impl Store {
     fn init(db: Connection) -> Result<Store> {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         db.execute_batch(SCHEMA)?;
+        // The original an edit was made on (older bases: none).
+        let has_base = db.prepare("SELECT base FROM edit LIMIT 0").is_ok();
+        if !has_base {
+            db.execute_batch("ALTER TABLE edit ADD COLUMN base TEXT")?;
+        }
         Ok(Store { db })
     }
 
@@ -117,6 +131,54 @@ impl Store {
         }
         tx.commit()?;
         Ok(n)
+    }
+
+    /// An import: add new entries, and give entries imported before the
+    /// original read now when it differs (the reader got better). The
+    /// GM's edit on top stays as it is; [`Store::book_changed`] tells
+    /// that the book text under it changed. Entries the GM wrote are not
+    /// touched.
+    pub fn import(&mut self, es: &[Entry]) -> Result<Imported> {
+        let tx = self.db.transaction()?;
+        let mut out = Imported::default();
+        for e in es {
+            if Self::add_in(&tx, e)? {
+                out.added += 1;
+                continue;
+            }
+            let Some(text) = &e.original else { continue };
+            let old: Option<Option<String>> = tx.query_row("SELECT original FROM entry WHERE key = ?1", [&e.key], |r| r.get(0)).optional()?;
+            let Some(Some(old)) = old else { continue };
+            if old == *text {
+                continue;
+            }
+            // An edit made before bases were kept was made on the old text.
+            tx.execute("UPDATE edit SET base = ?2 WHERE key = ?1 AND base IS NULL", params![e.key, old])?;
+            tx.execute("UPDATE entry SET original = ?2, title = ?3, book = ?4, page = ?5 WHERE key = ?1", params![e.key, text, e.title, e.book, e.page])?;
+            Self::reindex(&tx, &e.key)?;
+            out.refreshed += 1;
+        }
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Whether the book text of `key` changed since the GM edited it (a
+    /// later import read it differently).
+    pub fn book_changed(&self, key: &str) -> bool {
+        self.db
+            .query_row("SELECT 1 FROM edit d JOIN entry e ON e.key = d.key WHERE d.key = ?1 AND d.base IS NOT NULL AND e.original IS NOT NULL AND d.base <> e.original", [key], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// The book text `key`'s edit was made on, when it has changed since.
+    pub fn edit_base(&self, key: &str) -> Option<String> {
+        if !self.book_changed(key) {
+            return None;
+        }
+        self.db.query_row("SELECT base FROM edit WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
     }
 
     fn add_in(tx: &Connection, e: &Entry) -> Result<bool> {
@@ -156,7 +218,8 @@ impl Store {
             return Err(StoreError::Missing(key.to_owned()));
         }
         let tx = self.db.transaction()?;
-        tx.execute("INSERT OR REPLACE INTO edit(key, title, tags, text) VALUES (?1, ?2, ?3, ?4)", params![key, edit.title, join_tags(&edit.tags), edit.text])?;
+        // Made on the book text as it is now.
+        tx.execute("INSERT OR REPLACE INTO edit(key, title, tags, text, base) VALUES (?1, ?2, ?3, ?4, (SELECT original FROM entry WHERE key = ?1))", params![key, edit.title, join_tags(&edit.tags), edit.text])?;
         Self::reindex(&tx, key)?;
         tx.commit()?;
         Ok(())
@@ -334,6 +397,35 @@ mod tests {
         assert!(!s.add(&again).unwrap(), "a second import does not replace the original");
         assert_eq!(s.get(&item_key("gear.xml", "aaa-1")).unwrap().text(), widget().original.unwrap());
         assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn an_import_refreshes_originals_under_edits() {
+        let mut s = Store::memory().unwrap();
+        let key = widget().key;
+        assert_eq!(s.import(&[widget()]).unwrap(), Imported { added: 1, refreshed: 0 });
+        assert_eq!(s.import(&[widget()]).unwrap(), Imported::default(), "the same text: nothing to do");
+        let edit = Edit { title: "Glowing Widget".into(), tags: vec![], text: "A house widget.".into() };
+        s.set_edit(&key, &edit).unwrap();
+        assert!(!s.book_changed(&key));
+        let mut better = widget();
+        better.original = Some("A widget that glows in the dark. It hums when shaken, and sings.".into());
+        assert_eq!(s.import(&[better.clone()]).unwrap(), Imported { added: 0, refreshed: 1 });
+        let v = s.get(&key).unwrap();
+        assert_eq!(v.entry.original, better.original, "the book text is the new reading");
+        assert_eq!(v.text(), "A house widget.", "the GM's edit stays on top");
+        assert!(s.book_changed(&key), "and is marked: the book text under it changed");
+        assert_eq!(s.edit_base(&key).as_deref(), widget().original.as_deref());
+        assert_eq!(s.search("sings", 5).len(), 0, "search finds what is shown (the edit)");
+        s.set_edit(&key, &edit).unwrap();
+        assert!(!s.book_changed(&key), "editing again takes the new text as its base");
+        // A written entry is the GM's own: an import leaves it alone.
+        let written = Entry { key: rule_key("w1"), kind: Kind::Rule, file: String::new(), record: String::new(), title: "Hop".into(), tags: vec![], book: String::new(), page: 0, original: None };
+        s.write(written.clone(), &Edit { title: "Hop".into(), tags: vec![], text: "Hop twice.".into() }).unwrap();
+        let mut over = written;
+        over.original = Some("Something imported.".into());
+        assert_eq!(s.import(&[over]).unwrap(), Imported::default());
+        assert_eq!(s.get(&rule_key("w1")).unwrap().text(), "Hop twice.");
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub mod import;
 #[cfg(feature = "knowledge")]
 mod store;
 #[cfg(feature = "knowledge")]
-pub use store::{Hit, Store, StoreError};
+pub use store::{Hit, Imported, Store, StoreError};
 
 use serde::{Deserialize, Serialize};
 

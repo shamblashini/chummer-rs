@@ -210,8 +210,6 @@ pub enum Target {
     Record { kind: usize, index: usize },
     /// A knowledge-base entry: show it.
     Knowledge(String),
-    /// A knowledge-base entry of the user's own: edit it.
-    EditKnowledge(String),
     /// A page of the campaign: a board, a battle map, Activity...
     Page(crate::gm_screen::drawer::GmPage),
     /// A campaign member's character, as a tab of its own.
@@ -639,7 +637,6 @@ fn preview(e: &Entry, character: bool, lang: &Language) -> String {
         Target::Record { kind, .. } if character && buy_tag(*kind).is_some() => lang.tr("Buy from the catalog"),
         Target::Record { .. } => lang.tr("Master Index"),
         Target::Knowledge(_) => lang.tr("Read the definition"),
-        Target::EditKnowledge(_) => lang.tr("Edit definition"),
         Target::Raise { preview, .. } => preview.clone(),
         Target::Page(_) | Target::Member(_) | Target::File(_) => lang.tr("Open"),
     }

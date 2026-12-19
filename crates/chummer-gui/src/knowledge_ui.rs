@@ -265,6 +265,12 @@ pub fn ops_since(from: usize) -> (Vec<knowledge::pack::Op>, usize) {
     (g.ops.get(from..).map(<[_]>::to_vec).unwrap_or_default(), g.ops.len())
 }
 
+/// Whether the book text under the user's edit of `key` changed since
+/// (a later import read it better).
+pub fn book_changed(key: &str) -> bool {
+    shared().own.as_ref().is_some_and(|s| s.book_changed(key))
+}
+
 /// Changes in bulk so far (see `Shared::bulk`).
 pub fn bulk() -> u64 {
     shared().bulk
@@ -551,9 +557,8 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut edits = Vec::new();
     let mut seen: Vec<(String, String, i32)> = Vec::new();
-    for (h, own) in search(query, 12) {
+    for (h, _) in search(query, 12) {
         // A rule and an action on the same page are one ruling.
         let same = (h.title.to_lowercase(), h.book.clone(), h.page);
         if seen.contains(&same) {
@@ -565,28 +570,15 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
             Some(s) => format!("{what} · {s}"),
             None => what,
         };
-        // (The full-text search found it: what was typed finds it here too.)
-        // (Not the title again: the text starts with the book's heading.)
+        // (Not the title again: the text starts with the book's heading.
+        // The full-text search found it: what was typed finds it here too.
+        // Editing is in the opened entry, not a second row here.)
         let snippet = match h.snippet.get(..h.title.len()) {
             Some(head) if head.eq_ignore_ascii_case(&h.title) => h.snippet[h.title.len()..].trim_start(),
             _ => h.snippet.as_str(),
         };
         out.push(PEntry { kind: PKind::Knowledge, icon: if h.kind == Kind::Rule { icons::SCALES } else { icons::BOOK_BOOKMARK }, title: h.title.clone(), detail: format!("{where_} · {snippet}"), hint: String::new(), keywords: query.to_owned(), enabled: true, target: Target::Knowledge(h.key.clone()) });
-        // "Edit definition" for the best few of the user's own, after.
-        if own && edits.len() < 3 {
-            edits.push(PEntry {
-                kind: PKind::Knowledge,
-                icon: icons::PENCIL_SIMPLE,
-                title: lang.tr_fmt("Edit definition: {0}", &[&h.title]),
-                detail: where_,
-                hint: String::new(),
-                keywords: h.title.clone(),
-                enabled: true,
-                target: Target::EditKnowledge(h.key.clone()),
-            });
-        }
     }
-    out.extend(edits);
     out
 }
 
@@ -618,6 +610,8 @@ struct Running {
 pub struct ImportReport {
     pub found: usize,
     pub added: usize,
+    /// Entries imported before whose book text is read better now.
+    pub refreshed: usize,
     pub missing: usize,
     pub error: Option<String>,
 }
@@ -786,6 +780,9 @@ impl KnowledgeWindow {
         let mut open = None;
         dialog::heading(ui, v.title());
         ui.label(RichText::new(source_line(lang, v, f.own)).size(11.5).color(ws.muted));
+        if f.own && v.changed() && book_changed(&v.entry.key) {
+            dialog::warning(ui, lang.tr("The book text changed after your edit (a new import read it better). Show changes compares your text with the new one."));
+        }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(s) = v.entry.source().filter(|s| pdfs.is_linked(&s.book)) {
@@ -843,6 +840,9 @@ impl KnowledgeWindow {
         dialog::heading(ui, &lang.tr(if d.new.is_some() { "New entry" } else { "Edit definition" }));
         if !written {
             dialog::note(ui, lang.tr("The imported text stays as it is; your version is shown instead, and you can always go back to it."));
+        }
+        if d.key.as_deref().is_some_and(book_changed) {
+            dialog::warning(ui, lang.tr("The book text changed after your edit (a new import read it better). Saving takes the new book text as the one you edited."));
         }
         egui::Grid::new("kb_editor").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             dialog::label(ui, &lang.tr("Title"));
@@ -942,10 +942,9 @@ impl KnowledgeWindow {
             let results = import::run(&pdfs, &targets, |d, _| done.store(d, Ordering::Relaxed), &cancel);
             let entries: Vec<Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e, _) = r { Some(e.clone()) } else { None }).collect();
             let missing = results.iter().filter(|(_, r)| matches!(r, import::Got::NotFound | import::Got::Ambiguous)).count();
-            let added = Store::open(&path).and_then(|mut s| s.add_all(&entries));
-            match added {
-                Ok(added) => ImportReport { found: entries.len(), added, missing, error: None },
-                Err(e) => ImportReport { found: entries.len(), added: 0, missing, error: Some(e.to_string()) },
+            match Store::open(&path).and_then(|mut s| s.import(&entries)) {
+                Ok(n) => ImportReport { found: entries.len(), added: n.added, refreshed: n.refreshed, missing, error: None },
+                Err(e) => ImportReport { found: entries.len(), added: 0, refreshed: 0, missing, error: Some(e.to_string()) },
             }
         });
         if started {
@@ -971,7 +970,7 @@ impl KnowledgeWindow {
             self.message = Some(match rep.error {
                 Some(e) => (e, true),
                 None if stopped => (lang.tr("Import stopped."), false),
-                None => (lang.tr_fmt("Imported {0} entries ({1} new). {2} items have no entry of their own in the books (they are in tables, or named differently).", &[&rep.found, &rep.added, &rep.missing]), false),
+                None => (lang.tr_fmt("Imported {0} entries ({1} new, {2} read better than before). {3} items have no entry of their own in the books (they are in tables, or named differently).", &[&rep.found, &rep.added, &rep.refreshed, &rep.missing]), false),
             });
         }
     }
