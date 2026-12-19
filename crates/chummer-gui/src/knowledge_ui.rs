@@ -469,6 +469,15 @@ fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Op
             request(ui.ctx(), Request::Show(f.view.entry.key.clone()));
             ui.close();
         }
+        // The rarer things, in its ⋯ menu.
+        let more = widgets::icon_button(ui, icons::DOTS_THREE, 24.0).on_hover_text(lang.tr("More"));
+        egui::Popup::menu(&more).show(|ui| {
+            if ui.button(format!("{}  {}", icons::PUSH_PIN, lang.tr("Pin to board…"))).clicked() {
+                let stats = source_line(lang, &f.view, f.own).split(" \u{b7} ").map(str::to_owned).collect();
+                crate::gm_screen::boards::request_pin(ui.ctx(), crate::gm_screen::boards::PinCard { title: f.view.title().to_owned(), stats, text: f.view.text().to_owned(), link: format!("kb:{}", f.view.entry.key) });
+                ui.close();
+            }
+        });
     });
     act
 }

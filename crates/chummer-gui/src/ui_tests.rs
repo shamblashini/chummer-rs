@@ -4194,3 +4194,24 @@ fn middle_click_closes_a_tab() {
     assert_eq!(h.app.views.len(), 1);
     assert_eq!(h.app.views[0].ch().display_name(), "Munin");
 }
+
+/// An item's ⋯ menu has "Pin to board…": it asks which board (here: no
+/// GM campaign is open, so it says how).
+#[test]
+fn item_menu_pins_to_a_board() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Gear(0));
+    h.frames(3);
+    let row = inventory_row(&h, "Trode Patch");
+    let tail = h.find_text(&h.app.lang.tr("purchase value")).expect("the inventory's footer");
+    h.click_at(Pos2::new(tail.right() - 11.0, row.center().y));
+    h.frames(1);
+    h.click_where("Pin to board…", |t| t.contains("Pin to board…"));
+    h.frames(3);
+    let card = crate::gm_screen::boards::pending_pin(&h.ctx).expect("a card waits for its board");
+    assert_eq!(card.title, "Trode Patch");
+    assert!(card.link.starts_with("item:"));
+    assert!(h.find_where(|t| t.contains("Open your campaign")).is_some(), "{:?}", h.on_screen());
+}

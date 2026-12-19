@@ -91,6 +91,59 @@ impl App {
         crate::trace::time("pop-outs", || self.ws_popped(ctx));
         crate::trace::time("palette", || self.ws_palette(ctx));
         self.ws_bring_dialog(ctx);
+        self.ws_pin_dialog(ctx);
+    }
+
+    /// "Pin to board…": which of the campaign's boards (or a new one).
+    fn ws_pin_dialog(&mut self, ctx: &egui::Context) {
+        use crate::gm_screen::boards::{clear_pin, pending_pin};
+        use chummer_core::campaign::scene::SceneKind;
+        let Some(card) = pending_pin(ctx) else { return };
+        let boards: Vec<(chummer_core::campaign::SceneId, String)> = self.gm.as_ref().map(|g| g.scene_names().into_iter().filter(|(k, _, _)| *k == SceneKind::Board).map(|(_, id, n)| (id, n)).collect()).unwrap_or_default();
+        let has_gm = self.gm.is_some();
+        let mut pick = None;
+        let mut new = false;
+        let mut close = false;
+        let lang = &self.lang;
+        crate::workspace::dialog::modal(ctx, "pin_to_board", 380.0, |ui| {
+            let ws = theme::ws(ui);
+            crate::workspace::dialog::heading(ui, &lang.tr("Pin to board"));
+            ui.label(RichText::new(&card.title).font(widgets::bold(13.0)).color(ws.text));
+            ui.label(RichText::new(lang.tr("A card with its title, key facts and text; who sees it is who sees the board.")).size(11.5).color(ws.muted));
+            ui.add_space(6.0);
+            if !has_gm {
+                crate::workspace::dialog::note(ui, lang.tr("Open your campaign (as its GM) to pin to its boards."));
+            } else {
+                for (id, name) in &boards {
+                    if widgets::list_row(ui, name, "", 28.0, true).clicked() {
+                        pick = Some(*id);
+                    }
+                }
+                if widgets::button(ui, Some(icons::PLUS), &lang.tr("New board"), Look::Secondary, 26.0).clicked() {
+                    new = true;
+                }
+            }
+            ui.add_space(6.0);
+            crate::workspace::dialog::buttons(ui, |ui| {
+                if crate::workspace::dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if new {
+            if let Some(g) = self.gm.as_mut() {
+                pick = Some(g.board_create(SceneKind::Board, &self.lang));
+            }
+        }
+        if let (Some(id), Some(g)) = (pick, self.gm.as_mut()) {
+            let name = g.scene_names().into_iter().find(|(_, i, _)| *i == id).map(|(_, _, n)| n).unwrap_or_default();
+            g.board_pin(id, card);
+            self.status = Some((self.lang.tr_fmt("Pinned to {0}", &[&name]), false));
+            close = true;
+        }
+        if close {
+            clear_pin(ctx);
+        }
     }
 
     // ----- documents -----
@@ -1404,6 +1457,9 @@ impl App {
     /// What a character page asks the app for: the dice roller, opening
     /// a linked character, turning the guide off.
     fn ws_after_character(&mut self, ctx: &egui::Context, i: usize, roll: Option<u32>) {
+        if let Some(card) = self.views[i].take_pin_request() {
+            crate::gm_screen::boards::request_pin(ctx, card);
+        }
         if let Some(pool) = roll {
             self.views[i].ws_roll_pool("", pool);
         }

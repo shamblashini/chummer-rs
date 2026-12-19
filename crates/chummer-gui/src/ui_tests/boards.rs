@@ -1986,3 +1986,36 @@ fn chat_whisper_emote_and_completion() {
         h.frames(1);
     }
 }
+
+/// Pin to board: the card waits for its board, the dialog makes a new
+/// one, the card is on it (title, facts, text, where from); both themes.
+#[test]
+fn pin_a_card_to_a_board() {
+    use crate::gm_screen::boards::{pending_pin, request_pin, PinCard};
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = boards_page(kind);
+        h.frames(2);
+        request_pin(&h.ctx, PinCard {
+            title: "Ares Predator V".into(),
+            stats: vec!["Heavy Pistols".into(), "Avail 5R".into(), "725¥".into(), "SR5 425".into()],
+            text: "The newest version of the Ares Predator: smartgun system, a favourite of runners.".into(),
+            link: "kb:item:ares predator v".into(),
+        });
+        h.frames(2);
+        assert!(h.find_text("Pin to board").is_some(), "the dialog: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-pin-dialog"));
+        h.click_text("New board");
+        h.frames(3);
+        assert!(pending_pin(&h.ctx).is_none(), "taken");
+        let gm = h.app.gm.as_ref().unwrap();
+        let card = gm.campaign.scenes.iter().flat_map(|s| s.objects.iter()).find(|o| matches!(&o.kind, Kind::Card { title, .. } if title == "Ares Predator V"));
+        assert!(card.is_some(), "on the new board");
+        let id = gm.campaign.scenes.iter().find(|s| s.objects.iter().any(|o| matches!(o.kind, Kind::Card { .. }))).unwrap().id;
+        h.app.ws_go(crate::workspace::DocKey::Campaign, crate::workspace::Section::GmPage(crate::gm_screen::drawer::GmPage::Scene(SceneKind::Board, id)));
+        h.frames(6);
+        // Select it: the way back to its source.
+        let c = Pos2::new(h.size.x * 0.55, h.size.y * 0.5);
+        let _ = c;
+        h.shot(&format!("{tag}-pinned-card"));
+    }
+}

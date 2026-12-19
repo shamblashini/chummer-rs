@@ -103,6 +103,40 @@ pub fn object(cx: &mut Cx<'_>, o: &Object, offset: [f64; 2], editing: bool, info
                 text_block(cx, text, NOTE_TEXT * cx.unit, fade(cx.ws.text), r.shrink(pad));
             }
         }
+        Kind::Card { title, stats, text, link } => {
+            // A card: the page's surface, an accent edge; its title, key
+            // facts, text, and where it came from at the foot.
+            let round = CornerRadius::same(cx.cam.len(8.0 * cx.unit).clamp(0.0, 10.0) as u8);
+            let bw = cx.cam.len(2.0 * cx.unit).clamp(1.0, 2.5);
+            cx.painter.rect(r, round, fade(cx.ws.raised), Stroke::new(bw, fade(cx.ws.divider)), StrokeKind::Inside);
+            let edge = Rect::from_min_size(r.min, Vec2::new(cx.cam.len(4.0 * cx.unit).clamp(2.0, 5.0), r.height()));
+            cx.painter.rect_filled(edge, round, fade(cx.ws.accent));
+            let pad = cx.cam.len(NOTE_PAD * cx.unit);
+            let inner = r.shrink(pad);
+            let mut top = inner.top();
+            let mut part = |s: &str, size: f64, color: Color32| {
+                if s.is_empty() || top >= inner.bottom() {
+                    return;
+                }
+                let block = Rect::from_min_max(Pos2::new(inner.left(), top), inner.max);
+                text_block(cx, s, size * cx.unit, color, block);
+                let h = galley(cx.painter, s, px(size * cx.unit, &cx.cam), color, inner.width()).size().y;
+                top += h + cx.cam.len(6.0 * cx.unit);
+            };
+            part(title, NOTE_TEXT * 1.25, fade(cx.ws.text));
+            part(&stats.join(" \u{b7} "), NOTE_TEXT * 0.8, fade(cx.ws.muted));
+            part(text, NOTE_TEXT, fade(cx.ws.text));
+            let from = match link.split_once(':') {
+                Some(("kb", _)) => "Knowledge base",
+                Some(("item", _)) => "Item",
+                _ => "",
+            };
+            if !from.is_empty() && px(NOTE_TEXT * 0.7 * cx.unit, &cx.cam) >= MIN_TEXT_PX {
+                let g = galley(cx.painter, &cx.lang.tr_fmt("From: {0}", &[&cx.lang.tr(from)]), px(NOTE_TEXT * 0.7 * cx.unit, &cx.cam), fade(cx.ws.muted), inner.width());
+                let at = Pos2::new(inner.left(), inner.bottom() - g.size().y);
+                cx.painter.with_clip_rect(r.intersect(cx.view)).galley(at, g, fade(cx.ws.muted));
+            }
+        }
         Kind::Text { text, size, color: c } => {
             if !editing {
                 text_block(cx, text, *size, fade(ink(*c, cx.ws)), r);

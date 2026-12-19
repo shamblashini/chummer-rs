@@ -2085,6 +2085,17 @@ impl Canvas {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let notes = objs.iter().all(|o| matches!(o.kind, Kind::Note { .. }));
                     let inked = objs.iter().all(|o| matches!(o.kind, Kind::Text { .. } | Kind::Shape { .. } | Kind::Line { .. }));
+                    // A pinned card: back to where it came from.
+                    if let [o] = objs.as_slice() {
+                        if let Kind::Card { link, .. } = &o.kind {
+                            if let Some(key) = link.strip_prefix("kb:") {
+                                if widgets::button(ui, Some(icons::BOOKS), &lang.tr("Open the source"), widgets::Look::Ghost, 26.0).on_hover_text(lang.tr("The entry in the knowledge base")).clicked() {
+                                    crate::knowledge_ui::request(ui.ctx(), crate::knowledge_ui::Request::Show(key.to_owned()));
+                                }
+                                widgets::divider(ui, Some(20.0));
+                            }
+                        }
+                    }
                     if notes {
                         // The frame's colour (automatic: the theme's).
                         for c in INKS {

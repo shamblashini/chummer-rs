@@ -608,6 +608,9 @@ impl Ctx<'_> {
                 actions.push(Action::new("remove", icons::TRASH, lang.tr("Remove…")).menu_only());
             }
         }
+        if !guid.is_empty() && tag != "lifestyle" {
+            actions.push(Action::new("pin", icons::PUSH_PIN, lang.tr("Pin to board…")).menu_only());
+        }
         let rename = edit::custom_name_field(&tag).filter(|_| !guid.is_empty()).map(|f| {
             let c = el.get(f);
             if c.is_empty() { display_name(self.sec, el, lang) } else { c }
@@ -801,6 +804,11 @@ impl CharacterView {
                         let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();
                         self.sell_ask = Some(super::SellAsk { guid: k, name, percent: 50.0 });
                     }
+                    ("pin", _) => {
+                        if let Some(e) = edit::find(&self.doc, &k) {
+                            self.pin_request = Some(pin_card(sec, e, lang));
+                        }
+                    }
                     ("more", Some(c)) if c == "delete" => {
                         let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();
                         self.confirm_remove = Some((String::new(), k, name));
@@ -831,6 +839,11 @@ impl CharacterView {
             }
         }
         out
+    }
+
+    /// The item asked to be pinned to a board, taken.
+    pub(crate) fn take_pin_request(&mut self) -> Option<crate::gm_screen::boards::PinCard> {
+        self.pin_request.take()
     }
 
     /// The item the inspector shows (tests).
@@ -1017,6 +1030,30 @@ pub fn table_id(page: Page) -> egui::Id {
     table::table_id(table_salt(page))
 }
 
+/// An item as a card to pin to a board: its name, category, rating,
+/// availability, cost and page; its notes.
+fn pin_card(sec: &Sec, e: &Element, lang: &Language) -> crate::gm_screen::boards::PinCard {
+    let mut stats = Vec::new();
+    let cat = e.get("category");
+    if !cat.is_empty() {
+        stats.push(lang.data_name(sec.data_file, "", &cat));
+    }
+    if let Some(r) = e.get_i32("rating").filter(|r| *r > 0) {
+        stats.push(lang.tr_fmt("Rating {0}", &[&r]));
+    }
+    let avail = e.get("avail");
+    if !avail.is_empty() && avail != "0" {
+        stats.push(lang.tr_fmt("Avail {0}", &[&avail]));
+    }
+    if let Some(c) = e.get_f64("cost").filter(|c| *c > 0.0) {
+        stats.push(chummer_core::format::nuyen(c));
+    }
+    if let Some(r) = chummer_core::sources::SourceRef::of(e) {
+        stats.push(r.to_string());
+    }
+    crate::gm_screen::boards::PinCard { title: display_name(sec, e, lang), stats, text: e.get("notes"), link: format!("item:{}", e.get("guid")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::drop_dest;
@@ -1034,3 +1071,4 @@ mod tests {
         assert_eq!(drop_dest("v-guid/modcat/Body", "vehicles"), None);
     }
 }
+

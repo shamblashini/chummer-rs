@@ -264,6 +264,10 @@ pub enum Kind {
     Area { points: Vec<[f64; 2]>, surface: Surface },
     /// A Matrix or PAN link between two points.
     Link { points: [[f64; 2]; 2] },
+    /// Something pinned from the app (an item, a knowledge base entry, a
+    /// rule): its title, key facts and text as they were when pinned,
+    /// and where it came from (`link`, e.g. `kb:<key>`).
+    Card { title: String, stats: Vec<String>, text: String, link: String },
 }
 
 /// What a [`Kind::Barrier`] is.
@@ -720,6 +724,7 @@ impl Kind {
             Kind::Area { surface, .. } => surface.noun(),
             Kind::Link { .. } => "Link",
             Kind::Pin { .. } => "Pin",
+            Kind::Card { .. } => "Card",
         }
     }
 
@@ -727,7 +732,7 @@ impl Kind {
     pub fn text(&self) -> Option<&str> {
         match self {
             Kind::Text { text, .. } | Kind::Note { text, .. } => Some(text),
-            Kind::Token { label, .. } | Kind::Pin { label, .. } => Some(label),
+            Kind::Token { label, .. } | Kind::Pin { label, .. } | Kind::Card { title: label, .. } => Some(label),
             _ => None,
         }
     }
@@ -767,6 +772,7 @@ impl Object {
             Kind::Note { text, .. } => text.chars().count() <= MAX_TEXT,
             Kind::Token { label, walk, moved, path, .. } => label.chars().count() <= 200 && walk.is_finite() && moved.is_finite() && path.len() <= 64 && path.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD),
             Kind::Pin { label, .. } => label.chars().count() <= 200,
+            Kind::Card { title, stats, text, link } => title.chars().count() <= 200 && stats.len() <= 16 && stats.iter().all(|s| s.chars().count() <= 200) && text.chars().count() <= MAX_TEXT && link.len() <= 500,
             Kind::Image { image } => image.id.is_valid(),
             Kind::Shape { width, .. } => width.is_finite() && *width >= 0.0,
             Kind::Line { points, width, .. } => points.len() <= MAX_POINTS && points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COORD) && width.is_finite() && *width >= 0.0,

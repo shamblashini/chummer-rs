@@ -133,6 +133,8 @@ pub struct CharacterView {
     confirm_remove: Option<(String, String, String)>,
     /// Career: the Sell dialog, while open.
     sell_ask: Option<SellAsk>,
+    /// An item asked to be pinned to a board (the app takes it).
+    pin_request: Option<crate::gm_screen::boards::PinCard>,
     /// Creation-mode budget, recomputed with the sheet.
     budget: Option<chargen::Budget>,
     /// Creation issues (`chargen::issues`), recomputed with the budget.
@@ -340,6 +342,7 @@ impl CharacterView {
             only_rated: false,
             confirm_remove: None,
             sell_ask: None,
+            pin_request: None,
             budget: None,
             issues: Vec::new(),
             avail_limit: None,

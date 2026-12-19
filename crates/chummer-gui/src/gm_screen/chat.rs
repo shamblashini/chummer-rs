@@ -476,7 +476,7 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
         ui.add_space(4.0);
         if items.is_empty() {
             ui.add_space(12.0);
-            let empty = if ctx.online { lang.tr("Nothing said yet. Type to talk; /r 12 rolls 12 dice for hits; /help lists the commands.") } else { lang.tr("No rolls yet. Rolls made on the character's pages land here; /r 12 rolls 12 dice; /help lists the commands.") };
+            let empty = if ctx.online || ctx.gm { lang.tr("Nothing said yet. Type to talk; /r 12 rolls 12 dice for hits; /help lists the commands.") } else { lang.tr("No rolls yet. Rolls made on the character's pages land here; /r 12 rolls 12 dice; /help lists the commands.") };
             ui.label(RichText::new(empty).size(11.5).color(ws.muted));
         }
         // `/clear`: the earlier lines, folded into one line at the top.

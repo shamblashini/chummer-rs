@@ -10,6 +10,37 @@ use chummer_core::campaign::SceneId;
 use eframe::egui::{self, RichText};
 
 use super::workspace::Env;
+
+/// Something to pin to a board ("Pin to board…"): an item's or a
+/// knowledge base entry's title, key facts, text and where it came from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PinCard {
+    pub title: String,
+    pub stats: Vec<String>,
+    pub text: String,
+    /// Where it came from: `kb:<key>`, `item:<guid>`.
+    pub link: String,
+}
+
+fn pin_id() -> egui::Id {
+    egui::Id::new("pin to board")
+}
+
+/// Ask to pin `card` to a board (the app asks which board).
+pub(crate) fn request_pin(ctx: &egui::Context, card: PinCard) {
+    ctx.data_mut(|d| d.insert_temp(pin_id(), Some(card)));
+}
+
+/// The card waiting for its board, if any (it stays until taken or
+/// dropped).
+pub(crate) fn pending_pin(ctx: &egui::Context) -> Option<PinCard> {
+    ctx.data(|d| d.get_temp::<Option<PinCard>>(pin_id())).flatten()
+}
+
+/// Drop the card waiting for its board.
+pub(crate) fn clear_pin(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Option<PinCard>>(pin_id()));
+}
 use super::GmScreen;
 use crate::canvas::remote::BlobSync;
 use crate::canvas::Canvas;
@@ -110,6 +141,23 @@ impl GmScreen {
             },
             None => self.campaign.scenes.clone(),
         }
+    }
+
+    /// Pin `card` to board `id`: a card object near the board's middle
+    /// (beside earlier pins), as the board is seen (by who sees it).
+    pub(crate) fn board_pin(&mut self, id: SceneId, card: PinCard) {
+        use chummer_core::campaign::scene::{Layer, Object};
+        let Some(scene) = self.board_scenes().into_iter().find(|s| s.id == id) else { return };
+        let u = crate::canvas::unit(&scene);
+        let n = scene.objects.iter().filter(|o| matches!(o.kind, Kind::Card { .. })).count() as f64;
+        let lines = card.text.lines().count().max(1) as f64 + (card.text.len() as f64 / 48.0);
+        let (w, h) = (360.0 * u, ((120.0 + lines.min(20.0) * 24.0) * u).min(720.0 * u));
+        let at = [n * 40.0 * u, n * 40.0 * u];
+        let obj = Object::new(Layer::Objects, at[0], at[1], w, h, Kind::Card { title: card.title, stats: card.stats, text: card.text, link: card.link });
+        let mut shown = scene.clone();
+        let cmd = SceneCmd::Add { object: obj, index: None };
+        let _ = shown.apply(&cmd, Author::Gm);
+        self.board_cmds(id, vec![cmd], Some(&shown));
     }
 
     /// The boards' and maps' kinds, ids and names (cheap: for the tabs).
