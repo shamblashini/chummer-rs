@@ -238,6 +238,8 @@ impl Harness {
         // The chat panel starts folded (tests that show it open it): the
         // pages keep the room the other tests expect.
         app.ws.chat_folded = Some(true);
+        // Its own device key: parallel tests do not race for one key file.
+        app.online.set_secret(chummer_net::SecretKey::generate());
         let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
         h.frame(Vec::new());
         h

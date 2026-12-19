@@ -94,6 +94,13 @@ impl Online {
         self.rt.handle().clone()
     }
 
+    /// A device key of its own (tests: each app is a device of its own,
+    /// with no shared key file to race for).
+    #[cfg(test)]
+    pub(crate) fn set_secret(&mut self, s: SecretKey) {
+        self.secret = Some(s);
+    }
+
     /// This device's key (made on first use).
     pub fn secret(&mut self) -> Result<SecretKey, String> {
         if let Some(s) = &self.secret {
