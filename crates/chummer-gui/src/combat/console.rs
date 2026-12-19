@@ -63,7 +63,7 @@ impl CombatUi {
         let mut close = false;
         let mut draw = |this: &mut CombatUi, ui: &mut egui::Ui| {
             let ws = theme::ws(ui);
-            let rig = rigging::rig(ch);
+            let rig = rigging::rig(ch, sheet.simple_drones);
             // The rigger: control rig, RCC and what it shares.
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;

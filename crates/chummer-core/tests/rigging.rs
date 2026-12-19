@@ -27,7 +27,7 @@ fn drone_pools_follow_the_control_mode() {
     if std::env::var_os("RIG_DUMP").is_some() {
         dump(&ch, &engine);
     }
-    let rig = rigging::rig(&ch);
+    let rig = rigging::rig(&ch, false);
     assert!(rig.control_rig > 0, "Mittens has a control rig");
     let drone = ch.items("vehicles", "vehicle").into_iter().find(|v| chummer_core::items::vehicle::is_drone(v)).expect("a drone").clone();
     let guid = drone.get("guid");
@@ -85,7 +85,7 @@ fn wounds_count_once_and_hot_sim_skips_initiative() {
 #[test]
 fn rcc_autosofts_are_found() {
     let ch = fixture("BLUE.chum5");
-    let rig = rigging::rig(&ch);
+    let rig = rigging::rig(&ch, false);
     let rcc = rig.rcc.expect("BLUE has an RCC");
     assert!(!rcc.autosofts.is_empty(), "the RCC's autosofts: {rcc:?}");
 }

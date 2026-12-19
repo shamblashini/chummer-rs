@@ -248,8 +248,9 @@ fn walk<'a>(e: &'a Element, f: &mut dyn FnMut(&'a Element)) {
 }
 
 /// The character's control rig, RCC and Firewall.
-pub fn rig(ch: &Character) -> Rig {
-    let mut r = Rig { simple: ch.doc.child("riggerrules").is_some_and(|e| e.text() == "simple"), ..Default::default() };
+/// `simple`: the house rule's simplified drone rules (`Rules::simple_drones`).
+pub fn rig(ch: &Character, simple: bool) -> Rig {
+    let mut r = Rig { simple, ..Default::default() };
     if let Some(cy) = ch.doc.child("cyberwares") {
         walk(cy, &mut |e| {
             // The rig itself (not a Control Rig Booster).
@@ -639,12 +640,12 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
 }
 
 /// Every vehicle's tests.
-pub fn all_pools(ch: &Character, sheet: &Sheet) -> Vec<DronePool> {
+pub fn all_pools(ch: &Character, sheet: &Sheet, simple: bool) -> Vec<DronePool> {
     let vehicles = ch.items("vehicles", "vehicle");
     if vehicles.is_empty() {
         return Vec::new();
     }
-    let rig = rig(ch);
+    let rig = rig(ch, simple);
     vehicles.into_iter().flat_map(|v| pools(ch, sheet, v, &rig)).collect()
 }
 

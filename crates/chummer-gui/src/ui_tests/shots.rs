@@ -986,3 +986,25 @@ fn shots_unlocks_shown() {
         h.shot(&format!("{tag}-sprite-fettering"));
     }
 }
+
+/// Simplified drone rules: the chip at the table, and the house rule it
+/// opens in Settings.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_simple_drones_chip() {
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1600.0, 1400.0);
+        let i = h.open(&fixture("Serpent.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        super::go_special(&mut h, Section::Play);
+        h.size = Vec2::new(1600.0, 1400.0);
+        h.app.views[i].rules.simple_drones = true;
+        h.frames(6);
+        h.shot(&format!("{tag}-simple-drones-chip"));
+        h.click_where("the chip", |t| t.contains("Simplified drone rules"));
+        h.frames(6);
+        h.shot(&format!("{tag}-simple-drones-setting"));
+    }
+}

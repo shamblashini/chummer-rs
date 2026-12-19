@@ -116,6 +116,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("mysadeptsecondmagattribute", "Mystic adepts split Magic in two", "A mystic adept has a second Magic attribute for adept powers instead of buying power points.", "Magic & resonance", Flag, Some("False")),
     opt("priorityspellsasadeptpowers", "Free spells buy power points", "A mystic adept may spend free spells from the priorities on power points.", "Magic & resonance", Flag, Some("False")),
     // Vehicles & drones
+    opt("simpledronerules", "Simplified drone rules", "An autosoft works for any model or weapon, and a drone without one rolls its Pilot −1 instead of not at all. Off: [Model] and [Weapon] autosofts work only for their model or weapon, and a drone cannot fire without a Targeting autosoft (SR5 p. 183, 269).", "Vehicles & drones", Flag, Some("False")),
     opt("dronemods", "Drone modification rules", "Drones take mods by their own mod slots (Rigger 5.0), with the maximums below.", "Vehicles & drones", Flag, Some("False")),
     sub("dronemodsmaximumpilot", "Pilot counts in the maximums", "Drone mods may raise Pilot only to twice its base too.", "Vehicles & drones", Flag, Some("False"), "dronemods"),
     opt("dronearmormultiplierenabled", "Drone armor maximum", "A drone's armor may reach (Body + Armor) times the number below.", "Vehicles & drones", Flag, Some("False")),

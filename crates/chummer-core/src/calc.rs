@@ -38,6 +38,9 @@ pub struct Rules {
     pub uncapped_armor_accessory_bonuses: bool,
     /// `NoArmorEncumbrance`: worn armor accessories never slow anyone.
     pub no_armor_encumbrance: bool,
+    /// House rule `simpledronerules`: an autosoft works for any model or
+    /// weapon, and a drone without one rolls its Pilot −1.
+    pub simple_drones: bool,
     /// `ArmorDegradation`: an armor's damage lowers its value.
     pub armor_degradation: bool,
     pub essence_decimals: u32,
@@ -93,6 +96,7 @@ impl Default for Rules {
             unclamp_attribute_minimum: false,
             uncapped_armor_accessory_bonuses: false,
             no_armor_encumbrance: false,
+            simple_drones: false,
             armor_degradation: false,
             essence_decimals: 2,
             dont_round_essence: false,
@@ -143,6 +147,7 @@ impl Rules {
             unclamp_attribute_minimum: s.flag("unclampattributeminimum"),
             uncapped_armor_accessory_bonuses: s.flag("uncappedarmoraccessorybonuses"),
             no_armor_encumbrance: s.flag("noarmorencumbrance"),
+            simple_drones: s.flag("simpledronerules"),
             // Chummer's spelling of the setting.
             armor_degradation: s.flag("armordegredation"),
             essence_decimals: s.essence_decimals(),
@@ -665,6 +670,8 @@ pub struct Sheet {
     /// Every vehicle's and drone's tests in its control mode
     /// (`play::rigging`), for the play view and roll requests.
     pub drones: Vec<crate::play::rigging::DronePool>,
+    /// The drone pools above follow the simplified drone rules.
+    pub simple_drones: bool,
     /// The vehicle house rules the sheet's vehicle values use.
     pub vehicle_rules: crate::items::vehicle::VehicleRules,
     pub attribute_karma_spent: i32,
@@ -972,7 +979,8 @@ pub fn compute(ch: &Character, rules: &Rules, store: Option<&DataStore>, catalog
         s.knowledge_skills = kno;
         // The vehicles' tests (they use the skills).
         s.vehicle_rules = crate::items::vehicle::VehicleRules { ignore_rules: ch.flag("ignorerules"), ..rules.vehicle };
-        s.drones = crate::play::rigging::all_pools(ch, &s);
+        s.simple_drones = rules.simple_drones;
+        s.drones = crate::play::rigging::all_pools(ch, &s, rules.simple_drones);
     }
     s
 }

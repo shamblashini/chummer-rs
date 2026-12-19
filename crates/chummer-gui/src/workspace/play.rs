@@ -1138,7 +1138,7 @@ impl CharacterView {
         let mut changed = false;
         let mut open = None;
         let vehicles: Vec<Element> = self.doc.items("vehicles", "vehicle").into_iter().cloned().collect();
-        let rig = rigging::rig(&self.doc);
+        let rig = rigging::rig(&self.doc, self.rules.simple_drones);
         let pools = self.sheet.drones.clone();
         // What the character rigs with, and the rules the pools follow.
         let slaved_n = vehicles.iter().filter(|v| rigging::slaved(v)).count();
@@ -1160,18 +1160,15 @@ impl CharacterView {
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let tip_simple = lang.tr("Simplified: an autosoft works for any model or weapon, and a drone without one rolls its Pilot −1 instead of not at all.");
-                let tip_book = lang.tr("By the book: [Model] and [Weapon] autosofts work only for their model or weapon; a drone cannot fire without a Targeting autosoft (SR5 p. 183, 269).");
-                ui.label(RichText::new(lang.tr("Drone rules")).size(11.5).color(ws.muted));
-                let (book, simple) = (lang.tr("By the book"), lang.tr("Simplified"));
-                let items = [(book.as_str(), tip_book.as_str()), (simple.as_str(), tip_simple.as_str())];
-                let at = usize::from(rig.simple);
-                if let Some(i) = ui.push_id("rig_rules", |ui| widgets::segmented(ui, &items, at, 22.0)).inner {
-                    changed |= self.doc.set(Command::SetField { key: rigging::RULES_FIELD.into(), value: if i == 1 { "simple".into() } else { String::new() } });
+            // The drone rules are a house rule (Settings › House rules):
+            // nothing said by the book; a chip that opens it when simplified.
+            if rig.simple {
+                let r = widgets::tag(ui, &format!("{}  {}", icons::SLIDERS_HORIZONTAL, lang.tr("Simplified drone rules")), ws.accent, ws.accent.gamma_multiply(0.6));
+                let r = ui.interact(r.rect, ui.id().with("ws_simple_drones"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.on_hover_text(lang.tr("An autosoft works for any model or weapon, and a drone without one rolls its Pilot −1. A house rule: click to see it.")).clicked() {
+                    crate::settings_ui::request_option(ui.ctx(), "simpledronerules");
                 }
-            });
+            }
         });
         // Biofeedback waiting to be resisted.
         if let Some((name, dv, physical)) = self.play.biofeedback.clone() {

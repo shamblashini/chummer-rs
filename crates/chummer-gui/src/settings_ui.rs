@@ -1072,3 +1072,14 @@ impl crate::App {
         }
     }
 }
+
+/// Ask for Settings › House rules showing option `key` (a chip elsewhere
+/// that says a house rule is on). `App::settings_requests` opens it.
+pub fn request_option(ctx: &egui::Context, key: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("settings_option_request"), key));
+}
+
+/// The option asked for with [`request_option`], once.
+pub fn take_option_request(ctx: &egui::Context) -> Option<&'static str> {
+    ctx.data_mut(|d| d.remove_temp::<&'static str>(egui::Id::new("settings_option_request")))
+}

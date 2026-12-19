@@ -116,6 +116,13 @@ impl App {
         if std::mem::take(&mut self.online.show_settings) {
             self.open_settings(Part::Online);
         }
+        // A chip asked for one house rule: its page, found by its label.
+        if let Some(key) = crate::settings_ui::take_option_request(ctx) {
+            if let Some(o) = crate::settings_defs::OPTIONS.iter().find(|o| o.key == key) {
+                self.open_settings(Part::HouseRules);
+                self.settings_editor.find_option(o.label);
+            }
+        }
         if crate::ruleset_ui::take_import_request(ctx) {
             self.open_settings(Part::HouseRules);
             self.settings_editor.start_import(ctx);

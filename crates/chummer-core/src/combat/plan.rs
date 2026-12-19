@@ -652,7 +652,7 @@ pub fn vehicle_damage(dv: i32, modified_armor: i32, soak_hits: u32) -> super::ex
 /// The biofeedback pool of a rigger jumped into a damaged vehicle:
 /// Willpower + Firewall (SR5 p. 229).
 pub fn feedback_pool(ch: &Character, sheet: &Sheet) -> Formula {
-    from_parts(&rigging::biofeedback_pool(sheet, &rigging::rig(ch)))
+    from_parts(&rigging::biofeedback_pool(sheet, &rigging::rig(ch, false)))
 }
 
 #[cfg(test)]
