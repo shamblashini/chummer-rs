@@ -5658,3 +5658,90 @@ fn quitting_waits_for_writes_and_tells_about_unsent_changes() {
     assert!(h.find_where(|t| t.contains("could not reach the campaign's server")).is_some(), "{:?}", h.on_screen());
     h.app.online.joined.pop().unwrap().session.close();
 }
+
+/// The commlink drawer of a player's campaign character: the threads
+/// (the Party, a direct one) and the GM-reads notice; a thread with a
+/// photo and a transfer card; switched off: no signal, a message queued;
+/// both themes.
+#[test]
+fn commlink_drawer_of_a_player() {
+    use chummer_sync::commlink::{Body, CommChange, Ident, PARTY};
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        let (_file, _server) = online_campaign(&mut h);
+        let members: Vec<_> = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).collect();
+        let (a, b) = (crate::gm_screen::online::character_id(members[0]), crate::gm_screen::online::character_id(members[1]));
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let invite = |c: &chummer_sync::CharacterId, label: &str| {
+            let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: label.into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+            chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() }
+        };
+        let (la, lb) = (invite(&a, "Anna"), invite(&b, "Bob"));
+        // Bob: a session of his own.
+        let bob = {
+            let _g = rt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Bob", lb)).unwrap()
+        };
+        assert_eq!(rt.block_on(bob.sync()), chummer_sync::SyncMode::Online);
+        rt.spawn(bob.clone().keep_synced(std::time::Duration::from_secs(30)));
+        // Anna's app.
+        let mut hp = Harness::new(kind);
+        hp.size = WIDE;
+        let prt = hp.app.online.handle();
+        let key = hp.app.online.secret().unwrap();
+        let anna = {
+            let _g = prt.enter();
+            chummer_sync::PlayerSession::new(key, hp.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", la)).unwrap()
+        };
+        assert_eq!(prt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        prt.spawn(anna.clone().keep_synced(std::time::Duration::from_secs(30)));
+        frames_until(&mut hp, "her character", |_| anna.try_replica().is_some_and(|r| r.character(&a).is_some()));
+        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+        hp.app.open_player(0, a.clone());
+        hp.app.home = None;
+        frames_until(&mut hp, "the commlink's devices", |_| anna.try_replica().is_some_and(|r| r.commlink().threads.contains_key(&PARTY)));
+        // Bob writes to Anna; she opens the drawer.
+        bob.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(a.clone())), from: Ident::Pc(b.clone()), body: Body::Text("Got the van?".into()), game_date: Some("2080-03-14".into()) }));
+        bob.sync_soon();
+        frames_until(&mut hp, "Bob's message", |_| anna.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("Got the van?".into()))));
+        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(PARTY), to: None, from: Ident::Pc(a.clone()), body: Body::Text("Meet at the docks at ten.".into()), game_date: None }));
+        anna.sync_soon();
+        hp.click_where("the commlink", |t| t == crate::workspace::icons::DEVICE_MOBILE);
+        frames_until(&mut hp, "the threads", |h| h.find_text("Messages").is_some() && h.find_text("Party").is_some());
+        assert!(hp.find_text("The GM can read every thread.").is_some(), "{:?}", hp.on_screen());
+        if shots {
+            hp.shot(&format!("{tag}-commlink-threads"));
+        }
+        // Bob's thread: a photo and a transfer.
+        let thread = anna.replica().commlink().messages.values().find(|m| m.body == Body::Text("Got the van?".into())).unwrap().thread;
+        let rgba: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 5) as u8, 160, 255]).collect();
+        let picture = crate::canvas::images::import_rgba(64, 48, &rgba).unwrap();
+        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Photo { picture, caption: "The van".into() }, game_date: None }));
+        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 2500, to: Ident::Pc(b.clone()), note: "Half the van".into() }, game_date: None }));
+        anna.sync_soon();
+        hp.click_where("Bob's thread", |t| t == "Got the van?");
+        frames_until(&mut hp, "the transfer card", |h| h.find_text("¥2,500").is_some());
+        frames_until(&mut hp, "the photo", |h| h.find_text("Photo on its way…").is_none());
+        if shots {
+            hp.shot(&format!("{tag}-commlink-thread"));
+        }
+        // Switched off: no signal; a message waits, queued.
+        hp.click_where("the switch", |t| t == crate::workspace::icons::POWER);
+        frames_until(&mut hp, "no signal", |h| h.find_where(|t| t.starts_with("No signal")).is_some());
+        hp.click_text("Message (sent once there is signal)");
+        hp.type_text("On my way");
+        hp.key(Key::Enter, Modifiers::NONE);
+        frames_until(&mut hp, "queued", |h| h.find_text("queued").is_some());
+        if shots {
+            hp.shot(&format!("{tag}-commlink-no-signal"));
+        }
+        assert!(!bob.replica().commlink().messages.values().any(|m| m.body == Body::Text("On my way".into())), "held");
+        hp.click_where("the switch", |t| t == crate::workspace::icons::POWER);
+        frames_until(&mut hp, "sent once back", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("On my way".into()))));
+        hp.app.online.joined.pop().unwrap().session.close();
+        bob.close();
+    }
+}

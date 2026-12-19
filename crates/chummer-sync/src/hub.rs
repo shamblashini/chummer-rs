@@ -1042,6 +1042,10 @@ impl crate::commlink::Campaign for HubCamp<'_> {
         self.a.character(c).map(|ch| ch.nuyen)
     }
 
+    fn name(&self, c: &CharacterId) -> String {
+        self.a.character(c).map(|ch| ch.display_name()).unwrap_or_else(|| c.to_string())
+    }
+
     fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, reason: &str) -> Result<(), String> {
         use chummer_core::command::{Command, Envelope};
         let entry = |gain: bool| Command::ManualExpense { karma: false, gain, expense: chummer_core::career::ManualExpense { amount: amount as f64, reason: reason.to_owned(), ..Default::default() } };

@@ -176,13 +176,16 @@ pub struct CommReply {
     /// Where this device has read to, per thread.
     pub read: Vec<(ThreadId, u64)>,
     pub devices: Vec<(CharacterId, Device)>,
+    /// The player characters' names (when they changed).
+    #[serde(default)]
+    pub names: Vec<(CharacterId, String)>,
     pub acked: Vec<u64>,
     pub refused: Vec<(u64, String)>,
 }
 
 impl CommReply {
     pub fn is_empty(&self) -> bool {
-        self.threads.is_empty() && self.messages.is_empty() && self.npcs.is_empty() && self.read.is_empty() && self.devices.is_empty() && self.acked.is_empty() && self.refused.is_empty()
+        self.threads.is_empty() && self.messages.is_empty() && self.npcs.is_empty() && self.read.is_empty() && self.devices.is_empty() && self.names.is_empty() && self.acked.is_empty() && self.refused.is_empty()
     }
 }
 
@@ -203,6 +206,8 @@ pub trait Campaign {
     fn device(&self, c: &CharacterId) -> Device;
     /// A character's nuyen.
     fn nuyen(&self, c: &CharacterId) -> Option<f64>;
+    /// A player character's name.
+    fn name(&self, c: &CharacterId) -> String;
     /// Writes a transfer in the ledgers: an expense of `from`'s (a
     /// character), a gain of `to`'s; `None` sides are NPCs.
     fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, reason: &str) -> Result<(), String>;
@@ -236,6 +241,7 @@ pub struct CommStore {
     /// and, per thread, the last message seq it was sent.
     sent_threads: BTreeMap<(EndpointId, ThreadId), Thread>,
     sent_npcs: BTreeMap<EndpointId, usize>,
+    sent_names: BTreeMap<EndpointId, Vec<(CharacterId, String)>>,
     sent_devices: BTreeMap<(EndpointId, CharacterId), Device>,
     sent_read: BTreeMap<(EndpointId, ThreadId), u64>,
     cursor: BTreeMap<(EndpointId, ThreadId), u64>,
@@ -272,6 +278,7 @@ impl CommStore {
             read: saved.read.into_iter().map(|(p, t, s)| ((p, t), s)).collect(),
             sent_threads: BTreeMap::new(),
             sent_npcs: BTreeMap::new(),
+            sent_names: BTreeMap::new(),
             sent_devices: BTreeMap::new(),
             sent_read: BTreeMap::new(),
             cursor: BTreeMap::new(),
@@ -569,6 +576,7 @@ impl CommStore {
         self.cursor.retain(|(p, _), _| p != peer);
         self.sent_held.retain(|(p, _)| p != peer);
         self.sent_npcs.remove(peer);
+        self.sent_names.remove(peer);
     }
 
     /// What `peer` (seen as `v`) was not sent yet; marks it sent. A
@@ -618,6 +626,14 @@ impl CommStore {
             out.npcs = self.npcs.values().cloned().collect();
             self.sent_npcs.insert(peer, self.npcs.len());
         }
+        let names: Vec<(CharacterId, String)> = camp.pcs().into_iter().map(|c| {
+            let n = camp.name(&c);
+            (c, n)
+        }).collect();
+        if self.sent_names.get(&peer) != Some(&names) {
+            out.names = names.clone();
+            self.sent_names.insert(peer, names);
+        }
         let who: Vec<CharacterId> = if v.gm { camp.pcs() } else { v.mine.iter().cloned().collect() };
         for c in who {
             let d = self.device(&c, camp);
@@ -659,6 +675,9 @@ pub struct CommCopies {
     pub npcs: BTreeMap<NpcId, Npc>,
     pub read: BTreeMap<ThreadId, u64>,
     pub devices: BTreeMap<CharacterId, Device>,
+    /// The player characters' names.
+    #[serde(default)]
+    pub names: BTreeMap<CharacterId, String>,
     /// Ops not answered yet, oldest first.
     pending: Vec<CommOp>,
     next_op: u64,
@@ -720,6 +739,9 @@ impl CommCopies {
         for (c, d) in &r.devices {
             self.devices.insert(c.clone(), d.clone());
         }
+        if !r.names.is_empty() {
+            self.names = r.names.iter().cloned().collect();
+        }
         let answered: HashSet<u64> = r.acked.iter().copied().chain(r.refused.iter().map(|x| x.0)).collect();
         self.pending.retain(|p| !answered.contains(&p.op));
         self.rev += 1;
@@ -743,7 +765,7 @@ impl CommCopies {
     /// An identity's name.
     pub fn name(&self, i: &Ident, character: impl Fn(&CharacterId) -> Option<String>) -> String {
         match i {
-            Ident::Pc(c) => character(c).unwrap_or_else(|| c.to_string()),
+            Ident::Pc(c) => character(c).or_else(|| self.names.get(c).cloned()).unwrap_or_else(|| c.to_string()),
             Ident::Npc(n) => self.npcs.get(n).map_or_else(|| "?".to_owned(), |n| n.name.clone()),
         }
     }

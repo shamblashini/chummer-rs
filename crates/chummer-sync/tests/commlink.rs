@@ -40,6 +40,9 @@ impl Campaign for Fake {
     fn nuyen(&self, c: &CharacterId) -> Option<f64> {
         self.nuyen.get(c).copied()
     }
+    fn name(&self, c: &CharacterId) -> String {
+        c.to_string()
+    }
     fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, _: &str) -> Result<(), String> {
         if let Some(f) = from {
             *self.nuyen.get_mut(f).unwrap() -= amount as f64;
