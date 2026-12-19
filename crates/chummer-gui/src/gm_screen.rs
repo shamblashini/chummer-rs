@@ -194,8 +194,6 @@ pub struct GmScreen {
     /// The GM's next roll is shown to players (`Some`) or not, against
     /// the campaign's setting.
     next_open: Option<bool>,
-    /// Whose roll the Dice rolls tray shows (`None`: everyone's).
-    roll_filter: Option<String>,
     /// The member whose next roll pushes the limit.
     push: Option<MemberId>,
     /// The name being edited in place (Workspace), with the text typed
@@ -325,7 +323,6 @@ impl GmScreen {
             rolls: Vec::new(),
             rolls_seq: 0,
             next_open: None,
-            roll_filter: None,
             push: None,
             renaming: None,
             online: None,

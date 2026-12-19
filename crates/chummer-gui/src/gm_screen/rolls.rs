@@ -1,7 +1,6 @@
 //! The dice rolls at the table: what a roll was (who, what for, the
 //! dice), the result card shown under the card's dice pools,
-//! the Workspace's Dice rolls tray (`Panel::Rolls`, filtered by who
-//! rolled), the last result on the member's encounter row, and the
+//! the last result on the member's encounter row, and the
 //! Play screen's Table rolls (players).
 //!
 //! The GM's own rolls come from the card's pools and weapons (with Push
@@ -25,8 +24,6 @@ use crate::workspace::widgets::{self, Status};
 /// Rolls kept (newest first), as many as the campaign file keeps.
 pub(crate) const KEPT: usize = chummer_core::campaign::ROLLS_KEPT;
 
-/// Rolls the tray lists below the newest one.
-const LISTED: usize = 12;
 
 /// One roll at the table.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,13 +98,6 @@ impl GmRoll {
         }
     }
 
-    /// The result in short: "3 hits", an initiative's score.
-    fn result(&self, lang: &Language) -> String {
-        match self.rec.score() {
-            Some(s) => lang.tr_fmt("initiative {0}", &[&s]),
-            None => widgets::count(lang, self.roll.hits as i64, "{0} hit", "{0} hits"),
-        }
-    }
 
     /// The roll log line: "Who: Label 9d6 → 3 hits  [6 5 …]".
     pub fn line(&self, lang: &Language) -> String {
@@ -366,59 +356,6 @@ impl GmScreen {
         let used = super::doc_ref(&self.live, views, m).filter(|d| d.created).and_then(|d| d.doc.get_i32("edgeused")).unwrap_or(0);
         ((rating - used).max(0), rating)
     }
-
-    /// The Workspace's Dice rolls tray: who to show, the newest roll as a
-    /// card, then a list.
-    pub(crate) fn ws_rolls(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        ui.spacing_mut().item_spacing.y = 6.0;
-        if self.online.is_some() {
-            egui::CollapsingHeader::new(RichText::new(lang.tr("Who sees rolls")).size(11.5).color(ws.muted)).id_salt("ws_gm_roll_settings").show(ui, |ui| {
-                self.roll_settings_ui(ui, lang);
-            });
-        }
-        if self.rolls.is_empty() {
-            ui.label(RichText::new(lang.tr("Click a pool or a weapon's Roll on a combatant's card: the dice show here.")).size(11.5).color(ws.muted));
-            if self.online.is_some() {
-                ui.label(RichText::new(lang.tr("Players' rolls show here too.")).size(11.5).color(ws.muted));
-            }
-            return;
-        }
-        let mut who: Vec<String> = Vec::new();
-        for r in &self.rolls {
-            let w = r.who_text();
-            if !who.contains(&w) {
-                who.push(w);
-            }
-        }
-        if self.roll_filter.as_ref().is_some_and(|f| !who.contains(f)) {
-            self.roll_filter = None;
-        }
-        let everyone = lang.tr("Everyone");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(lang.tr("Show")).size(11.5).color(ws.muted));
-            let shown = self.roll_filter.clone().unwrap_or_else(|| everyone.clone());
-            crate::combo::Combo::from_id_salt("ws_gm_roll_filter").selected_text(shown).width(ui.available_width().min(200.0)).show_ui(ui, |ui| {
-                crate::combo::selectable_value(ui, &mut self.roll_filter, None, &everyone);
-                for w in &who {
-                    crate::combo::selectable_value(ui, &mut self.roll_filter, Some(w.clone()), w);
-                }
-            });
-        });
-        let filter = self.roll_filter.clone();
-        let shown: Vec<&GmRoll> = self.rolls.iter().filter(|r| filter.as_ref().is_none_or(|f| *f == r.who_text())).collect();
-        let Some((newest, rest)) = shown.split_first() else { return };
-        roll_card(ui, lang, newest, true);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for r in rest.iter().take(LISTED) {
-            roll_row(ui, lang, r);
-        }
-        if self.rolls.iter().any(|r| r.player.is_some()) {
-            ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr(PLAYER_DICE)).size(11.0).color(ws.muted));
-        }
-    }
 }
 
 /// The rolls of a list: the newest as a card, then rows (the Play
@@ -542,47 +479,6 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
     });
 }
 
-/// A roll as one line of the tray: time, who and what, small dice, hits.
-fn roll_row(ui: &mut egui::Ui, lang: &Language, r: &GmRoll) {
-    let ws = theme::ws(ui);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, ws.divider));
-        let y = |h: f32| rect.center().y - h / 2.0;
-        let time = painter.layout_no_wrap(clock(r.at()), egui::FontId::monospace(10.5), ws.muted);
-        let hits = painter.layout_no_wrap(r.result(lang), widgets::bold(12.0), tone(r, &ws, ws.text));
-        let hx = rect.right() - hits.size().x;
-        // The dice, small, left of the hits (as many as fit).
-        let die = 9.0;
-        let room = ((rect.width() - 200.0 - hits.size().x).max(0.0) / (die + 2.0)) as usize;
-        let n = r.roll.dice.len().min(room.min(14));
-        let dx = hx - 8.0 - n as f32 * (die + 2.0);
-        for (k, d) in r.roll.dice.iter().take(n).enumerate() {
-            let b = egui::Rect::from_min_size(egui::pos2(dx + k as f32 * (die + 2.0), y(die)), egui::vec2(die, die));
-            match d {
-                5 | 6 => painter.rect_filled(b, CornerRadius::same(2), ws.primary),
-                1 => painter.rect_stroke(b, CornerRadius::same(2), Stroke::new(1.5_f32, ws.error), StrokeKind::Inside),
-                _ => painter.rect_stroke(b, CornerRadius::same(2), Stroke::new(1.0_f32, ws.control), StrokeKind::Inside),
-            };
-        }
-        painter.galley(egui::pos2(rect.left(), y(time.size().y)), time, ws.muted);
-        let mut job = egui::text::LayoutJob::default();
-        if r.player.is_some() {
-            job.append(&format!("{} ", icons::USER), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: ws.accent, ..Default::default() });
-        }
-        job.append(&r.who_text(), 0.0, egui::TextFormat { font_id: widgets::bold(12.0), color: ws.text, ..Default::default() });
-        job.append(&format!(" {} {}", r.label(lang), r.rec.dice_count()), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(12.0), color: ws.text, ..Default::default() });
-        let what = painter.layout_job(job);
-        let clip = egui::Rect::from_min_max(rect.min, egui::pos2(dx - 6.0, rect.bottom()));
-        painter.with_clip_rect(clip).galley(egui::pos2(rect.left() + 40.0, y(what.size().y)), what, ws.text);
-        painter.galley(egui::pos2(hx, y(hits.size().y)), hits, ws.text);
-        if r.glitch().is_some() {
-            icons::paint(painter, egui::Rect::from_center_size(egui::pos2(dx - 14.0, rect.center().y), egui::vec2(12.0, 12.0)), icons::WARNING, 12.0, tone(r, &ws, ws.muted));
-        }
-    }
-    resp.on_hover_text(r.line(lang));
-}
 
 /// The last roll on an encounter row: "3" with a die, in the glitch's
 /// colour when it glitched. Hover: the whole roll.

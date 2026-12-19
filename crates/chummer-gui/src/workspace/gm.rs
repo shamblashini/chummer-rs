@@ -40,8 +40,6 @@ pub enum Panel {
     Card,
     /// Online: hosting, per-player invites, the members and the mailbox.
     Players,
-    /// The GM's dice rolls.
-    Rolls,
     Award,
     Notes,
     /// The chat (the sidebar).
@@ -59,7 +57,6 @@ impl Panel {
             Panel::Encounter => "Encounter",
             Panel::Card => "Combatant",
             Panel::Players => "Players & invites",
-            Panel::Rolls => "Dice rolls",
             Panel::Award => "GM award",
             Panel::Notes => "GM Notes",
             Panel::Chat => "Chat",
@@ -1030,7 +1027,6 @@ impl GmScreen {
                 }
             }
             Panel::Players => self.ws_players(ui, env),
-            Panel::Rolls => self.ws_rolls(ui, env.lang),
             Panel::Award => self.ws_award(ui, env),
             Panel::Notes => {
                 let r = super::dialog::notes_area(ui, "ws_gm_notes", &mut self.campaign.gm_notes, 10, &env.lang.tr("Notes for this campaign"));
