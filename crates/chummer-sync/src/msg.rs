@@ -66,7 +66,8 @@ use serde::{Deserialize, Serialize};
 /// 14: commands changed (`RemoveInitiationGrade`, `SetIgnoreRules`). 15:
 /// `AddItem` of a spirit reads its answer ("Unbound"). 16: commands
 /// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`); chat
-/// whispers and emotes (`ChatBody::Whisper`, `ChatBody::Emote`).
+/// whispers and emotes (`ChatBody::Whisper`, `ChatBody::Emote`); Edge
+/// spent after a roll (`RollRecord::follow`).
 pub const SYNC_VERSION: u8 = 16;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).

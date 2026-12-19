@@ -31,7 +31,8 @@ use crate::keys::{PublicKey, Signature};
 /// 13: each campaign keeps its rulesets (`PutRuleset`). 14: commands
 /// `RemoveInitiationGrade`, `SetIgnoreRules`. 15: a spirit's `AddItem`
 /// reads its answer (unbound). 16: commands `SustainSpell`,
-/// `ReleaseSpell`, `SetSustainedNote`; chat whispers and emotes.
+/// `ReleaseSpell`, `SetSustainedNote`; chat whispers and emotes; Edge
+/// after a roll (`RollRecord::follow`).
 pub const PROTOCOL_VERSION: u32 = 16;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the

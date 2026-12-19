@@ -1491,7 +1491,7 @@ impl CharacterView {
         // This character's roll types, for /rs.
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session) };
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session), edge_ats: self.edge_ready() };
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let private = self.play.chat.private;
@@ -1531,6 +1531,7 @@ impl CharacterView {
                 session.post(Some(me_char), private, ChatBody::Emote(t));
             }
             Some(ChatDo::Init) => self.roll_initiative(lang),
+            Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
     }
@@ -1544,6 +1545,29 @@ impl CharacterView {
             self.play.roller.roll_pushed(label, pool, rating);
         } else {
             self.play.roller.roll_as(label, pool, limit);
+        }
+    }
+
+    /// The rolls (times) whose cards offer Edge after the roll: the
+    /// character's own, while it has Edge left.
+    fn edge_ready(&self) -> Vec<i64> {
+        let rating = self.sheet.attr("EDG").max(0);
+        let used = self.doc.doc.get_i32("edgeused").unwrap_or(0);
+        if rating - used <= 0 {
+            return Vec::new();
+        }
+        self.play.roller.edge_ready()
+    }
+
+    /// Edge spent after the character's roll made at `at` (SR5 p. 56):
+    /// 1 Edge through SpendEdge, then the dice it adds into the log.
+    fn edge_after(&mut self, at: i64, kind: chummer_core::dice::EdgeAfter) {
+        let rating = self.sheet.attr("EDG").max(0) as u32;
+        if rating == 0 || !self.play.roller.edge_ready().contains(&at) {
+            return;
+        }
+        if self.doc.set(Command::SpendEdge) {
+            self.play.roller.edge_after(at, kind, rating);
         }
     }
 
@@ -1606,7 +1630,8 @@ impl CharacterView {
         use crate::gm_screen::chat::{self, ChatCtx, ChatDo, LocalLine};
         use chummer_sync::msg::ChatBody;
         let who = self.doc.display_name();
-        let rolls: Vec<GmRoll> = self.play.roller.history().iter().filter_map(|e| e.record().map(|r| GmRoll::new(&who, None, r))).collect();
+        // (Nobody else at this table: no lock.)
+        let rolls: Vec<GmRoll> = self.play.roller.history().iter().filter_map(|e| e.record().map(|r| GmRoll { open: true, ..GmRoll::new(&who, None, r) })).collect();
         // Notes (damage taken) as lines, for now; then the typed ones.
         let keep = self.play.chat.local.len();
         let notes: Vec<LocalLine> = self.play.roller.history().iter().filter_map(|e| match &e.outcome {
@@ -1616,7 +1641,7 @@ impl CharacterView {
         self.play.chat.local.extend(notes);
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new() };
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new(), edge_ats: self.edge_ready() };
         self.play.chat.keyed(format!("local:{}", self.ws_id()));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));
@@ -1636,6 +1661,7 @@ impl CharacterView {
             }
             Some(ChatDo::Emote(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Emote(t) }),
             Some(ChatDo::Init) => self.roll_initiative(lang),
+            Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
             _ => {}
         }
     }

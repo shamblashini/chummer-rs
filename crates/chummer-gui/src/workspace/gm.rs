@@ -282,6 +282,7 @@ impl GmScreen {
             modifier: None,
             edge: None,
             members: self.online.as_ref().map(|o| super::chat::members(&o.session)).unwrap_or_default(),
+            edge_ats: self.edge_ready(env.views),
         };
         // An attack that wants a counter roll.
         let mut ask_defense: Option<Vec<String>> = None;
@@ -385,6 +386,7 @@ impl GmScreen {
                 None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Emote(t) }),
             },
             ChatDo::Init => self.roll_initiative(env.views),
+            ChatDo::Edge { at, kind } => self.edge_after(at, kind, env.views),
         }
     }
 

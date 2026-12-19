@@ -331,6 +331,35 @@ impl GmScreen {
         self.set_roll_settings(s);
     }
 
+    /// The rolls (their times) whose cards offer Edge after the roll: a
+    /// member's, with Edge left, not pushed or followed already.
+    pub(crate) fn edge_ready(&self, views: &[CharacterView]) -> Vec<i64> {
+        let followed: Vec<i64> = self.rolls.iter().filter_map(|r| r.rec.follow.as_ref().map(|f| f.of)).collect();
+        self.rolls.iter().filter(|r| r.rec.takes_edge_after() && !followed.contains(&r.rec.at) && r.member.is_some_and(|m| self.edge_left(m, views).0 > 0)).map(|r| r.rec.at).collect()
+    }
+
+    /// Edge spent after the roll made at `at` (SR5 p. 56): the member's
+    /// Edge goes down by 1; the dice it adds are logged (and sent, as
+    /// openly as the roll was).
+    pub(crate) fn edge_after(&mut self, at: i64, kind: chummer_core::dice::EdgeAfter, views: &mut [CharacterView]) {
+        let Some(r) = self.rolls.iter().find(|r| r.rec.at == at && r.rec.follow.is_none()).cloned() else { return };
+        let Some(m) = r.member else { return };
+        let (left, rating) = self.edge_left(m, views);
+        if left <= 0 || !r.rec.takes_edge_after() || self.rolls.iter().any(|x| x.rec.follow.as_ref().is_some_and(|f| f.of == at)) {
+            return;
+        }
+        let rec = r.rec.follow_up(&mut self.rng, kind, rating.max(0) as u32, chummer_core::campaign::now_ms().max(at + 1));
+        let mut roll = GmRoll::new(&r.who, r.member, rec);
+        roll.open = r.open;
+        roll.private = r.private;
+        if let Some(o) = &self.online {
+            let t = o.session.roll_as(Some(super::online::character_id(m)), Some(r.who.clone()), roll.rec.clone(), !r.open, None);
+            roll.id = t.id.to_string();
+        }
+        self.add_roll(roll);
+        self.spend_edge(Some(m), views);
+    }
+
     /// Edge a member has left to push the limit with: (left, rating).
     pub(crate) fn edge_left(&self, m: MemberId, views: &[CharacterView]) -> (i32, i32) {
         let rating = self.live.get(&m).map_or(0, |l| l.sheet.attr("EDG").max(0));

@@ -1269,3 +1269,32 @@ fn gm_chat_folds_to_a_rail() {
         assert!(!h.app.ws.campaign_chat_folded);
     }
 }
+
+/// Edge after a roll, on its chat card (SR5 p. 56): Second Chance and
+/// Push the Limit offered on the character's own roll; Push the Limit
+/// spends 1 Edge and the card shows the dice it added and the hits now;
+/// nothing more is offered (one Edge per test); both themes.
+#[test]
+fn chat_card_edge_after_the_roll() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.ws.chat_folded = Some(false);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        super::go_special(&mut h, Section::Play);
+        h.frames(4);
+        h.click_text("Composure");
+        h.frames(4);
+        assert!(h.find_text("Second Chance").is_some() && h.find_text("Push the Limit").is_some(), "offered: {:?}", h.on_screen());
+        let used = |h: &Harness| h.app.views[i].ch().doc.get_i32("edgeused").unwrap_or(0);
+        let before = used(&h);
+        h.click_text("Push the Limit");
+        h.frames(4);
+        assert_eq!(used(&h), before + 1, "1 Edge spent");
+        assert!(h.find_where(|t| t.starts_with("Push the Limit · 1 Edge")).is_some(), "the follow-up on the card: {:?}", h.on_screen());
+        assert!(h.find_text("Second Chance").is_none(), "one Edge per test");
+        h.shot(&format!("{tag}-chat-edge-after"));
+    }
+}

@@ -192,6 +192,28 @@ pub struct RollRecord {
     /// An initiative roll: its base (the score is base + the dice).
     pub initiative: Option<i32>,
     pub dice: Vec<u8>,
+    /// Edge spent after another roll ([`RollRecord::follow_up`]): this
+    /// record holds the dice that added.
+    pub follow: Option<Follow>,
+}
+
+/// Edge spent after a roll (SR5 p. 56): which use, on which roll.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Follow {
+    /// The roll it follows: its time ([`RollRecord::at`]) on the machine
+    /// that rolled it.
+    pub of: i64,
+    pub kind: EdgeAfter,
+}
+
+/// A use of Edge after the roll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EdgeAfter {
+    /// Re-roll every die that is not a hit: no Rule of Six, the limit
+    /// still counts, a glitch stays.
+    SecondChance,
+    /// Roll Edge dice more: they explode, the limit is ignored.
+    PushTheLimit,
 }
 
 /// Marks the threshold at the end of a roll's label ([`RollRecord::label`]
@@ -264,6 +286,44 @@ impl RollRecord {
         r
     }
 
+    /// Whether Edge can still be spent on this roll after it (SR5 p. 56:
+    /// one point per test): a pool roll, not pushed before it, not a
+    /// follow-up itself.
+    pub fn takes_edge_after(&self) -> bool {
+        self.initiative.is_none() && self.edge.is_none() && !self.rule_of_six && self.follow.is_none() && !self.dice.is_empty()
+    }
+
+    /// The dice that did not score a hit (Second Chance re-rolls them).
+    pub fn misses(&self) -> u32 {
+        self.dice.iter().filter(|&&d| d < 5).count() as u32
+    }
+
+    /// Edge spent after this roll: the follow-up's dice (`edge`: the
+    /// character's Edge, the dice Push the Limit adds).
+    pub fn follow_up(&self, rng: &mut Rng, kind: EdgeAfter, edge: u32, at: i64) -> RollRecord {
+        let (pool, extra, six) = match kind {
+            EdgeAfter::SecondChance => (self.misses(), None, false),
+            EdgeAfter::PushTheLimit => (0, Some(edge), true),
+        };
+        let r = roll(rng, pool + extra.unwrap_or(0), six, None);
+        RollRecord { at, label: self.label.clone(), pool, edge: extra, rule_of_six: six, limit: None, initiative: None, dice: r.dice, follow: Some(Follow { of: self.at, kind }) }
+    }
+
+    /// This roll with its follow-up `f`: the hits of both (Second Chance
+    /// keeps the limit, Push the Limit ignores it), the glitch of this
+    /// one (Edge cannot undo it).
+    pub fn with_follow(&self, f: &RollRecord) -> Roll {
+        let mine = evaluate(self.dice.clone(), 5);
+        let more = evaluate(f.dice.clone(), 5).hits;
+        let mut hits = mine.hits + more;
+        if f.follow.as_ref().is_some_and(|x| x.kind == EdgeAfter::SecondChance) {
+            if let Some(l) = self.limit {
+                hits = hits.min(l);
+            }
+        }
+        Roll { hits, ..mine }
+    }
+
     /// An initiative roll's score.
     pub fn score(&self) -> Option<i32> {
         self.initiative.map(|b| b.saturating_add(self.dice.iter().map(|&d| i32::from(d)).sum::<i32>()))
@@ -301,6 +361,33 @@ pub fn initiative(rng: &mut Rng, base: i32, dice: u32) -> (i32, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Edge after a roll (SR5 p. 56): Second Chance re-rolls the misses
+    /// (the limit still counts, a glitch stays); Push the Limit adds
+    /// exploding Edge dice and ignores the limit; one Edge per test.
+    #[test]
+    fn edge_after_the_roll() {
+        let rec = RollRecord { at: 7, label: "Pistols".into(), pool: 6, limit: Some(3), dice: vec![6, 5, 1, 1, 1, 2], ..Default::default() };
+        assert!(rec.takes_edge_after());
+        assert_eq!(rec.misses(), 4);
+        let mut rng = Rng::seeded(3);
+        let sc = rec.follow_up(&mut rng, EdgeAfter::SecondChance, 4, 8);
+        assert_eq!((sc.pool, sc.dice.len(), sc.rule_of_six, sc.follow.as_ref().map(|f| f.of)), (4, 4, false, Some(7)));
+        assert!(sc.check().is_ok());
+        assert!(!sc.takes_edge_after(), "one Edge per test");
+        let both = rec.with_follow(&sc);
+        assert!(both.hits <= 3, "the limit still counts");
+        assert_eq!(both.glitch, rec.outcome().glitch, "a glitch stays");
+        let push = rec.follow_up(&mut rng, EdgeAfter::PushTheLimit, 4, 9);
+        assert_eq!((push.pool, push.edge, push.rule_of_six), (0, Some(4), true));
+        assert!(push.check().is_ok());
+        let more = evaluate(push.dice.clone(), 5).hits;
+        assert_eq!(rec.with_follow(&push).hits, 2 + more, "no limit");
+        // Pushed before the roll: nothing after it.
+        let pushed = RollRecord { edge: Some(3), rule_of_six: true, ..rec.clone() };
+        assert!(!pushed.takes_edge_after());
+    }
+
     use super::*;
 
     #[test]
