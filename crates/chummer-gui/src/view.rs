@@ -942,42 +942,6 @@ fn tree_row(sec: &Section, n: &chummer_core::tree::ItemNode, lang: &Language, ma
     }
 }
 
-/// Clickable condition-monitor boxes. Clicking box N sets damage to N, or
-/// clears it if N was the last filled box, in one wrapped row.
-pub(crate) fn cm_track(ui: &mut egui::Ui, id: &str, boxes: i32, threshold: i32, filled: &mut i32, color: egui::Color32) -> bool {
-    let theme = crate::theme::current(ui.ctx());
-    let p = theme.palette;
-    let radius = theme.widget_radius.min(3);
-    let size = 18.0;
-    let mut changed = false;
-    let mut draw = |ui: &mut egui::Ui, n: i32| {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-        let on = n <= *filled;
-        let painter = ui.painter();
-        let fill = if on { color } else if resp.hovered() { p.surface_hover } else { p.field };
-        painter.rect_filled(rect, radius, fill);
-        let edge = if resp.hovered() { p.stroke_focus } else { p.stroke };
-        painter.rect_stroke(rect, radius, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
-        if threshold > 0 && n % threshold == 0 {
-            let text = if on { p.panel } else { p.weak };
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("-{}", n / threshold), egui::FontId::proportional(9.5), text);
-        }
-        if resp.clicked() {
-            *filled = if *filled == n { n - 1 } else { n };
-            changed = true;
-        }
-    };
-    ui.push_id(id, |ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-        ui.horizontal_wrapped(|ui| {
-            for n in 1..=boxes.max(0) {
-                draw(ui, n);
-            }
-        });
-    });
-    changed
-}
-
 fn describe_action(a: &CareerAction) -> String {
     match a {
         CareerAction::RaiseAttribute(n) => format!("raised {n}"),

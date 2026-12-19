@@ -15,7 +15,6 @@ use chummer_core::xml::Element;
 use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
-use crate::view::cm_track;
 use crate::workspace::icons;
 use crate::workspace::widgets::{self, Look};
 
@@ -504,13 +503,13 @@ fn missing_ammo(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element, v
 fn vehicle_track(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, v: &Element) -> bool {
     let rules = ch.vehicle_rules();
     let boxes = vehicle::condition_monitor(v, &rules);
-    let mut filled = vehicle::filled(v);
+    let filled = vehicle::filled(v);
     ui.add_space(6.0);
-    ui.label(RichText::new(lang.tr("Condition Monitor")).strong());
-    if cm_track(ui, &format!("vcm{}", v.get("guid")), boxes, 0, &mut filled, crate::theme::palette(ui).physical) {
-        return ch.set(Command::SetVehicleDamage { vehicle: v.get("guid"), filled });
+    let ws = crate::theme::ws(ui);
+    match widgets::labeled_track(ui, ("vcm", v.get("guid")), &lang.tr("Condition"), boxes, filled, ws.physical, &lang.tr("Condition Monitor")) {
+        Some(filled) => ch.set(Command::SetVehicleDamage { vehicle: v.get("guid"), filled }),
+        None => false,
     }
-    false
 }
 
 /// Matrix attributes, active commlink and matrix condition monitor of a
@@ -518,16 +517,14 @@ fn vehicle_track(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, v: &Element) 
 fn device_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, e: &Element) -> bool {
     let guid = e.get("guid");
     let mut changed = false;
+    let ws = crate::theme::ws(ui);
     ui.add_space(6.0);
-    egui::Grid::new(("matrix", &guid)).num_columns(5).spacing([10.0, 2.0]).show(ui, |ui| {
+    // The matrix attributes as chips, like a drone's tests.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         for l in ["Device Rating", "Attack", "Sleaze", "Data Processing", "Firewall"] {
-            ui.weak(lang.tr(l));
+            widgets::small_chip(ui, &format!("{} {}", lang.tr(l), matrix::total(e, l)), ws.text);
         }
-        ui.end_row();
-        for l in ["Device Rating", "Attack", "Sleaze", "Data Processing", "Firewall"] {
-            ui.strong(matrix::total(e, l).to_string());
-        }
-        ui.end_row();
     });
     if matrix::is_commlink(e) {
         let mut on = e.get_bool("active").unwrap_or(false);
@@ -544,9 +541,7 @@ fn device_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, e: &Element) -> b
             changed |= ch.set(Command::SetHomeNode { device: guid.clone(), on });
         }
     }
-    ui.label(RichText::new(lang.tr("Matrix Condition Monitor")).strong());
-    let mut filled = matrix::filled(e);
-    if cm_track(ui, &format!("mcm{guid}"), matrix::condition_monitor(e), 0, &mut filled, crate::theme::palette(ui).matrix) {
+    if let Some(filled) = widgets::labeled_track(ui, ("mcm", &guid), &lang.tr("Matrix"), matrix::condition_monitor(e), matrix::filled(e), ws.accent, &lang.tr("Matrix Condition Monitor")) {
         changed |= ch.set(Command::SetMatrixDamage { device: guid.clone(), filled });
     }
     changed

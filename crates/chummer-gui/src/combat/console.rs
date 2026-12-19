@@ -232,13 +232,7 @@ impl CombatUi {
                                 if let Some(b) = &d.blocked {
                                     tip.push(b.clone());
                                 }
-                                // One widget of its own size, so the row wraps
-                                // between chips (not inside one).
-                                let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.5), color);
-                                let (r, resp) = ui.allocate_exact_size(g.size() + Vec2::new(14.0, 4.0), egui::Sense::hover());
-                                ui.painter().rect(r, egui::CornerRadius::same(9), ws.well, Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
-                                ui.painter().galley(r.center() - g.size() / 2.0, g, color);
-                                resp.on_hover_text(tip.join("\n"));
+                                widgets::small_chip(ui, &text, color).on_hover_text(tip.join("\n"));
                             }
                         });
                         // In a chase: its range and the chase actions (SR5 p. 204).

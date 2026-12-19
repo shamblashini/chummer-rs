@@ -762,6 +762,33 @@ pub fn small_track(ui: &mut Ui, id: impl std::hash::Hash, boxes: i32, filled: i3
     out
 }
 
+/// A track with its overline and its count beside it ("CONDITION",
+/// rows of boxes, "3/12"), rows as wide as the room allows (at most
+/// ten). Returns the new count when a box was clicked.
+pub fn labeled_track(ui: &mut Ui, id: impl std::hash::Hash, overline_text: &str, boxes: i32, filled: i32, color: Color32, tip: &str) -> Option<i32> {
+    let ws = theme::ws(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(overline(overline_text, &ws));
+        let per_row = ((ui.available_width() - 50.0) / 16.0).floor().clamp(4.0, 10.0) as i32;
+        let out = small_track(ui, id, boxes, filled, per_row, 14.0, color, tip);
+        ui.label(mono(format!("{filled}/{boxes}"), 11.0, ws.muted));
+        out
+    })
+    .inner
+}
+
+/// A small rounded chip of text ("Firewall 4"), its own size, so a
+/// wrapped row breaks between chips.
+pub fn small_chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let ws = theme::ws(ui);
+    let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.5), color);
+    let (r, resp) = ui.allocate_exact_size(g.size() + Vec2::new(14.0, 4.0), Sense::hover());
+    ui.painter().rect(r, CornerRadius::same(9), ws.well, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
+    ui.painter().galley(r.center() - g.size() / 2.0, g, color);
+    resp
+}
+
 /// A quick-roll tile: the label on the left, the pool in accent
 /// monospace on the right; `height` 26 or 28.
 pub fn roll_tile(ui: &mut Ui, label: &str, value: &str, width: f32, height: f32) -> Response {
