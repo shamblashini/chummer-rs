@@ -251,6 +251,12 @@ pub enum Command {
     /// "Ignore Rules"): no creation issues, no requirement or limit
     /// checks ([`IGNORED_BY_RULES_OFF`]); costs still count.
     SetIgnoreRules { on: bool },
+    /// Sustain a spell the character knows at `force`
+    /// ([`crate::play::sustain`]): −2 dice on all tests while it lasts,
+    /// unless `focus` (a bonded sustaining focus's gear guid) holds it.
+    SustainSpell { spell: String, force: i32, focus: Option<String> },
+    /// Stop sustaining the sustained spell `entry`.
+    ReleaseSpell { entry: String },
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -361,6 +367,8 @@ impl Command {
             Initiate { options: InitiationOptions { group: true, ordeal: false, schooling: true } },
             RemoveInitiationGrade,
             SetIgnoreRules { on: true },
+            SustainSpell { spell: g.clone(), force: 4, focus: None },
+            ReleaseSpell { entry: g.clone() },
             UndoExpense { entry: g.clone() },
             ManualExpense { karma: true, gain: true, expense: crate::career::ManualExpense { amount: 5.0, reason: s("Run"), date: None, refund: false, force_career_visible: false, exchange: false } },
             SpendEdge,

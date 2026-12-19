@@ -147,7 +147,9 @@ fn skill_terms(sheet: &Sheet, skill: &str, pool: i32) -> Formula {
     f.push(Term::base(attr_name(&attr), a));
     let spec = s.map_or(0, |s| s.spec_bonus);
     let known = rating + a + if rating > 0 { 0 } else { -1 };
-    let rest = pool - known;
+    // The skill's pool holds wounds and sustained spells: their own terms
+    // say them (not counted twice).
+    let rest = pool - known - sheet.dice_modifier();
     if spec > 0 && rest >= spec {
         f.push(Term::rule("Specialization", spec, "SR5 p. 130"));
         f.push(Term::rule("Gear & bonuses", rest - spec, ""));
@@ -163,6 +165,9 @@ pub fn attr_name(code: &str) -> &'static str {
 
 fn wounds(f: &mut Formula, sheet: &Sheet) {
     f.push(Term::rule("Wounds", sheet.wound_modifier.min(0), "SR5 p. 169"));
+    if sheet.sustain_modifier != 0 {
+        f.push(Term::rule("Sustained spells", sheet.sustain_modifier, crate::play::sustain::CITE));
+    }
 }
 
 /// The attack with weapon `w` (a saved weapon of `ch`).

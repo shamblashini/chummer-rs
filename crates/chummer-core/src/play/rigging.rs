@@ -400,8 +400,9 @@ fn sum(parts: &[Part]) -> i32 {
 /// modifiers, or −1 defaulting (0 when it cannot default).
 fn skill_dice(sheet: &Sheet, skill: &str) -> (i32, String) {
     match sheet.skills.iter().find(|s| s.name.eq_ignore_ascii_case(skill) && !s.disabled) {
-        // The sheet's pool has the wound modifier in; the pools add it once.
-        Some(s) if s.rating > 0 => (s.pool - sheet.attr(&s.attribute) - sheet.wound_modifier.min(0), skill.to_owned()),
+        // The sheet's pool has wounds and sustained spells in; the pools
+        // add them once.
+        Some(s) if s.rating > 0 => (s.pool - sheet.attr(&s.attribute) - sheet.dice_modifier(), skill.to_owned()),
         Some(s) if s.default => (-1, format!("{skill} (defaulting)")),
         _ => (0, format!("{skill} (untrained)")),
     }
@@ -452,7 +453,8 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
     let slaved = slaved(v) && rig.rcc.is_some();
     let jumped = mode.jumped_in() && rig.control_rig > 0;
     let cr = if jumped { rig.control_rig } else { 0 };
-    let wound = if mode.rigger_rolls() { sheet.wound_modifier.min(0) } else { 0 };
+    // The rigger's own state: wounds and sustained spells.
+    let (wound, sustain) = if mode.rigger_rolls() { (sheet.wound_modifier.min(0), sheet.sustain_modifier) } else { (0, 0) };
     let dmg = damage_modifier(v);
     let pilot = st.pilot;
     let (skill, _) = (skill_of(v), ());
@@ -460,6 +462,9 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
     let mut push = |test: Test, weapon: Option<(String, String)>, mut parts: Vec<Part>, limit_parts: Vec<Part>, mut notes: Vec<String>, blocked: Option<String>| {
         if wound != 0 && test != Test::Soak {
             parts.push(part("Your wounds", wound));
+        }
+        if sustain != 0 && test != Test::Soak {
+            parts.push(part("Your sustained spells", sustain));
         }
         if mode == Mode::Hot && jumped && !matches!(test, Test::Soak | Test::Defense | Test::Initiative) {
             parts.push(part("Hot-sim", 1));

@@ -286,3 +286,65 @@ fn shotgun_choke_is_set_undone_and_saved() {
     assert_eq!(get(s.ch(), &sweeper), None);
     assert!(!s.ch().to_xml_string().contains("<choke>"), "cleared: no element left");
 }
+
+/// Sustained spells (`play::sustain`, SR5 p. 281): −2 dice on every pool
+/// per spell, once (wounds were counted twice in roll targets and attack
+/// plans); released, the dice come back. Only Sustained spells, and a
+/// focus only when one can hold it.
+#[test]
+fn sustained_spells_cost_dice_once() {
+    use chummer_core::command::{Command, Session};
+    use chummer_core::play::sustain;
+    let engine = chummer_core::engine::Engine::load().unwrap();
+    let mut s = Session::new(fixture("Munin_Career.chum5"));
+    let spell = |s: &Session, n: &str| s.ch().items("spells", "spell").into_iter().find(|x| x.get("name") == n).unwrap().get("guid");
+    let pistols = |sh: &calc::Sheet| sh.skills.iter().find(|x| x.name == "Pistols").unwrap().pool;
+    let target = |sh: &calc::Sheet| chummer_core::roll_targets::resolve(sh, "skill:Pistols").unwrap().pool;
+    let attr = |sh: &calc::Sheet| chummer_core::roll_targets::resolve(sh, "attr:AGI").unwrap().pool;
+    let before = engine.sheet(s.ch());
+    assert_eq!(target(&before), pistols(&before), "a skill's target is its pool");
+
+    let inv = spell(&s, "Invisibility");
+    s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 4, focus: None }).unwrap();
+    let on = engine.sheet(s.ch());
+    assert_eq!(on.sustain_modifier, -sustain::PENALTY);
+    assert_eq!(on.sustained.len(), 1);
+    assert_eq!((on.sustained[0].name.as_str(), on.sustained[0].force), ("Invisibility", 4));
+    assert_eq!(pistols(&on), pistols(&before) - 2);
+    assert_eq!(target(&on), pistols(&on), "counted once");
+    assert_eq!(attr(&on), attr(&before) - 2);
+    // A second one: cumulative.
+    let shape = spell(&s, "Shapechange");
+    s.apply(&engine, Command::SustainSpell { spell: shape, force: 2, focus: None }).unwrap();
+    assert_eq!(engine.sheet(s.ch()).sustain_modifier, -4);
+    // Wounds too, once.
+    s.apply(&engine, Command::SetStunDamage { filled: 6 }).unwrap();
+    let hurt = engine.sheet(s.ch());
+    assert_eq!(target(&hurt), pistols(&hurt));
+    assert_eq!(pistols(&hurt), pistols(&before) - 4 + hurt.wound_modifier.min(0));
+    // Not sustained: refused; no focus here: refused.
+    let bolt = spell(&s, "Lightning Bolt");
+    assert!(s.apply(&engine, Command::SustainSpell { spell: bolt, force: 3, focus: None }).is_err());
+    assert!(s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 3, focus: Some("nope".into()) }).is_err());
+    // Released: the dice come back.
+    let entry = engine.sheet(s.ch()).sustained[0].guid.clone();
+    s.apply(&engine, Command::ReleaseSpell { entry: entry.clone() }).unwrap();
+    assert_eq!(engine.sheet(s.ch()).sustain_modifier, -2);
+    assert!(s.apply(&engine, Command::ReleaseSpell { entry }).is_err());
+    // A bonded sustaining focus of the spell's category holds it: no dice.
+    let p = Purchase { qty: 1.0, rating: 4, cost_multiplier: 1.0, free: true, ..Default::default() };
+    s.apply(&engine, Command::AddItem { tag: "gear".into(), record: chummer_core::command::RecordRef { id: String::new(), name: "Sustaining Focus, Illusion".into() }, purchase: p }).unwrap();
+    let focus = s.ch().items("gears", "gear").into_iter().find(|g| g.get("name") == "Sustaining Focus, Illusion").unwrap().get("guid");
+    let karma = chummer_core::career::ManualExpense { amount: 20.0, reason: "Run".into(), date: None, refund: false, force_career_visible: false, exchange: false };
+    s.apply(&engine, Command::ManualExpense { karma: true, gain: true, expense: karma }).unwrap();
+    s.apply(&engine, Command::BindFocus { gear: focus.clone() }).unwrap();
+    let inv_el = s.ch().items("spells", "spell").into_iter().find(|x| x.get("guid") == inv).unwrap().clone();
+    assert_eq!(sustain::foci_for(s.ch(), &inv_el, 4).len(), 1);
+    assert!(sustain::foci_for(s.ch(), &inv_el, 5).is_empty(), "Force above the focus's");
+    s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 4, focus: Some(focus.clone()) }).unwrap();
+    assert_eq!(engine.sheet(s.ch()).sustain_modifier, -2, "the focus holds it");
+    assert!(sustain::foci_for(s.ch(), &inv_el, 4).is_empty(), "busy now");
+    // Saved and read back.
+    let back = reload(s.ch());
+    assert_eq!(sustain::list(&back).len(), 2);
+}

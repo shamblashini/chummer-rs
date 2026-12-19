@@ -641,6 +641,11 @@ pub struct Sheet {
     pub cyberware_essence: f64,
     pub bioware_essence: f64,
     pub wound_modifier: i32,
+    /// The sustained spells' dice modifier (0 or negative;
+    /// [`crate::play::sustain`]).
+    pub sustain_modifier: i32,
+    /// The sustained spells, for the hover that explains the modifier.
+    pub sustained: Vec<crate::play::sustain::Sustained>,
     pub initiative: i32,
     pub initiative_dice: i32,
     pub astral_initiative: i32,
@@ -681,6 +686,13 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// What every dice pool gets from the character's state: wounds
+    /// (SR5 p. 169) and sustained spells (SR5 p. 281). Skill pools hold
+    /// it already.
+    pub fn dice_modifier(&self) -> i32 {
+        self.wound_modifier.min(0) + self.sustain_modifier
+    }
+
     pub fn attr(&self, name: &str) -> i32 {
         self.attributes.iter().find(|a| a.name == name).map_or(0, |a| a.total)
     }
@@ -706,7 +718,7 @@ pub fn spell_defense(ch: &Character, s: &Sheet) -> Vec<(&'static str, i32)> {
     let v = |t: &str| standard_round(imps.val("SpellResistance", None) + imps.val(t, None));
     vec![
         // SpellDefenseIndirectDodge => Dodge.
-        ("Label_SpellDefenseIndirectDodge", at("REA") + at("INT") + imps.val_int("Dodge", None) + s.wound_modifier),
+        ("Label_SpellDefenseIndirectDodge", at("REA") + at("INT") + imps.val_int("Dodge", None) + s.dice_modifier()),
         ("Label_SpellDefenseIndirect", at("BOD") + s.armor + v("DamageResistance")),
         ("Label_SpellDefenseDirectSoakMana", at("WIL") + v("DirectManaSpellResist")),
         ("Label_SpellDefenseDirectSoakPhysical", at("BOD") + v("DirectPhysicalSpellResist")),
@@ -935,6 +947,8 @@ pub fn compute(ch: &Character, rules: &Rules, store: Option<&DataStore>, catalog
     s.cyberware_essence = cyber;
     s.bioware_essence = bio;
     s.wound_modifier = wound;
+    s.sustained = crate::play::sustain::list(ch);
+    s.sustain_modifier = crate::play::sustain::modifier(ch);
     s.initiative = initiative;
     s.initiative_dice = initiative_dice;
     s.astral_initiative = at("INT") * 2 + wound;
@@ -1218,9 +1232,9 @@ fn skill_values(ch: &Character, sheet: &Sheet, sk: &Skill, cat: &SkillCatalog, r
     let pool = if disabled || a <= 0 {
         0
     } else if rating > 0 {
-        (rating + a + bonus + sheet.wound_modifier).max(0)
+        (rating + a + bonus + sheet.dice_modifier()).max(0)
     } else if default {
-        (a + bonus + default_mod + sheet.wound_modifier).max(0)
+        (a + bonus + default_mod + sheet.dice_modifier()).max(0)
     } else {
         0
     };
@@ -1278,7 +1292,7 @@ fn knowledge_values(ch: &Character, sheet: &Sheet, k: &KnowledgeSkill, rules: &R
     let pool = if k.native_language {
         i32::MAX
     } else if total > 0 && a > 0 {
-        (total + a + bonus + sheet.wound_modifier).max(0)
+        (total + a + bonus + sheet.dice_modifier()).max(0)
     } else {
         0
     };

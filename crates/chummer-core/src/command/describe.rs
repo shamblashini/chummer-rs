@@ -150,6 +150,14 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             let grade = a.doc.get_i32(if techno { "submersiongrade" } else { "initiategrade" }).unwrap_or(0);
             if techno { format!("Submerged to grade {grade}") } else { format!("Initiated to grade {grade}") }
         }
+        SustainSpell { spell, force, focus } => {
+            let name = a.items("spells", "spell").into_iter().find(|s| s.get("guid") == *spell).map(|s| s.get("name")).unwrap_or_default();
+            if focus.is_some() { format!("Sustained {name} (Force {force}) on a focus") } else { format!("Sustained {name} (Force {force})") }
+        }
+        ReleaseSpell { entry } => {
+            let name = crate::play::sustain::list(b).into_iter().find(|s| s.guid == *entry).map(|s| s.name).unwrap_or_default();
+            format!("Released {name}")
+        }
         SetIgnoreRules { on: true } => "Ignored the rules".into(),
         SetIgnoreRules { on: false } => "Applied the rules again".into(),
         RemoveInitiationGrade => {

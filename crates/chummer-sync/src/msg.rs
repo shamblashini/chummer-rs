@@ -64,8 +64,9 @@ use serde::{Deserialize, Serialize};
 /// them so, and messages after them were misread). 13: the campaign keeps
 /// its rulesets ([`AdminRequest::PutRuleset`], [`AdminReply::Rules`]).
 /// 14: commands changed (`RemoveInitiationGrade`, `SetIgnoreRules`). 15:
-/// `AddItem` of a spirit reads its answer ("Unbound").
-pub const SYNC_VERSION: u8 = 15;
+/// `AddItem` of a spirit reads its answer ("Unbound"). 16: commands
+/// changed (`SustainSpell`, `ReleaseSpell`).
+pub const SYNC_VERSION: u8 = 16;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];

@@ -421,6 +421,16 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         LearnKnowledgeSkill { name, kind } => said(career::learn_knowledge_skill(ch, engine, name, kind).map_err(reject)?),
         Initiate { options } => said(career::add_initiation_grade(ch, engine, *options).map_err(reject)?),
         RemoveInitiationGrade => said(career::remove_creation_grade(ch).map_err(reject)?),
+        SustainSpell { spell, force, focus } => {
+            crate::play::sustain::sustain(ch, spell, *force, focus.as_deref()).map_err(reject)?;
+            changed()
+        }
+        ReleaseSpell { entry } => {
+            if !crate::play::sustain::release(ch, entry) {
+                return Err(reject("That spell is not sustained".to_owned()));
+            }
+            changed()
+        }
         SetIgnoreRules { on } => {
             ch.set_field("ignorerules", if *on { "True" } else { "False" });
             said(if *on { "The rules are ignored for this character".to_owned() } else { "The rules apply again".to_owned() })

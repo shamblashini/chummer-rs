@@ -8,6 +8,7 @@ pub mod ammo;
 pub mod choke;
 pub mod matrix;
 pub mod rigging;
+pub mod sustain;
 pub mod vehicle;
 
 use crate::character::Character;

@@ -312,7 +312,7 @@ fn attribute(ctx: &Ctx, a: &AttributeValues, category: &str) -> Element {
 fn defenses(ctx: &Ctx, out: &mut Element) {
     let s = &ctx.sheet;
     let imps = &ctx.ch.improvements;
-    let dodge = s.attr("REA") + s.attr("INT") + imps.val_int("Dodge", None) + s.wound_modifier;
+    let dodge = s.attr("REA") + s.attr("INT") + imps.val_int("Dodge", None) + s.dice_modifier();
     add(out, "dodge", dodge.to_string());
     let armor = s.armor;
     let kinds = [("armor", 0), ("firearmor", imps.val_int("FireArmor", None)), ("coldarmor", imps.val_int("ColdArmor", None)),
@@ -393,7 +393,7 @@ fn magic_flags(ctx: &Ctx, out: &mut Element) {
 fn derived(ctx: &Ctx, out: &mut Element) {
     let s = &ctx.sheet;
     let imps = &ctx.ch.improvements;
-    let surprise = s.attr("REA") + s.attr("INT") + imps.val_int("Surprise", None) + s.wound_modifier;
+    let surprise = s.attr("REA") + s.attr("INT") + imps.val_int("Surprise", None) + s.dice_modifier();
     add(out, "surprise", surprise.to_string());
     add(out, "composure", s.composure.to_string());
     add(out, "judgeintentions", s.judge_intentions.to_string());

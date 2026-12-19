@@ -60,7 +60,8 @@ fn limit_of(sheet: &Sheet, attribute: &str) -> Option<i32> {
 
 /// Every target with its pool for a character.
 pub fn targets(sheet: &Sheet) -> Vec<RollTarget> {
-    let wound = sheet.wound_modifier.min(0);
+    // Wounds and sustained spells (skill pools hold them already).
+    let wound = sheet.dice_modifier();
     let mut out = Vec::new();
     for (code, name) in ATTRIBUTES {
         let v = sheet.attr(code);
@@ -79,7 +80,7 @@ pub fn targets(sheet: &Sheet) -> Vec<RollTarget> {
         out.push(RollTarget { key: format!("test:{key}"), label: name.to_owned(), group: "Tests", pool: pool.max(0), limit: None });
     }
     for s in sheet.skills.iter().chain(&sheet.knowledge_skills).filter(|s| !s.disabled && (s.rating > 0 || s.default)) {
-        out.push(RollTarget { key: format!("skill:{}", s.name), label: s.name.clone(), group: if s.knowledge { "Knowledge" } else { "Skills" }, pool: (s.pool + wound).max(0), limit: limit_of(sheet, &s.attribute) });
+        out.push(RollTarget { key: format!("skill:{}", s.name), label: s.name.clone(), group: if s.knowledge { "Knowledge" } else { "Skills" }, pool: s.pool.max(0), limit: limit_of(sheet, &s.attribute) });
     }
     // Vehicles and drones, in their control modes (wounds already in).
     for d in sheet.drones.iter().filter(|d| d.test != crate::play::rigging::Test::Initiative) {
@@ -100,10 +101,9 @@ pub fn resolve_any(sheet: &Sheet, key: &str) -> RollTarget {
     if let Some(t) = resolve(sheet, key) {
         return t;
     }
-    let wound = sheet.wound_modifier.min(0);
     if let Some(name) = key.strip_prefix("skill:").or_else(|| key.strip_prefix("SKILL:")) {
         if let Some(s) = sheet.skills.iter().chain(&sheet.knowledge_skills).find(|s| s.name.eq_ignore_ascii_case(name)) {
-            let pool = if s.rating > 0 || s.default { (s.pool + wound).max(0) } else { 0 };
+            let pool = if s.rating > 0 || s.default { s.pool.max(0) } else { 0 };
             return RollTarget { key: key.to_owned(), label: s.name.clone(), group: if s.knowledge { "Knowledge" } else { "Skills" }, pool, limit: limit_of(sheet, &s.attribute) };
         }
     }
@@ -136,7 +136,7 @@ mod tests {
         let sheet = engine.sheet(&ch);
         let t = targets(&sheet);
         let agi = resolve(&sheet, "attr:AGI").unwrap();
-        assert_eq!(agi.pool, (sheet.attr("AGI") + sheet.wound_modifier.min(0)).max(0));
+        assert_eq!(agi.pool, (sheet.attr("AGI") + sheet.dice_modifier()).max(0));
         let def = resolve(&sheet, "TEST:defense").unwrap();
         // Anything else still rolls, with what the sheet gives.
         let none = resolve_any(&sheet, "skill:Underwater Basket Weaving");

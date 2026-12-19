@@ -76,7 +76,7 @@ fn skill(ctx: &Ctx, v: &SkillValues, suid: &str, specs: &[Specialization], karma
     add(&mut out, "page", v.page.clone());
     let attr = ctx.sheet.attr(&v.attribute);
     add(&mut out, "attributemod", attr.to_string());
-    let poolmod = if v.rating > 0 && !v.native { (pool - v.rating - attr - ctx.sheet.wound_modifier).max(0) } else { 0 };
+    let poolmod = if v.rating > 0 && !v.native { (pool - v.rating - attr - ctx.sheet.dice_modifier()).max(0) } else { 0 };
     add(&mut out, "ratingmod", poolmod.to_string());
     add(&mut out, "poolmod", poolmod.to_string());
     let language = v.knowledge && v.category == "Language";
