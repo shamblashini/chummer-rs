@@ -821,7 +821,6 @@ pub fn table_row(pages: &[Page], page: u32, name: &str, body: &(String, f32)) ->
             }
         }
         let keep = |c: &&&Line| c.left >= from && c.left <= to;
-        let cells = |r: &Vec<&Line>| r.iter().filter(keep).map(|c| c.text().trim().to_owned()).collect::<Vec<_>>().join("\t");
         let mut out = String::new();
         // The table's title: one line above the header, larger than its cells.
         let title = header.and_then(|h| lines[..h].iter().rev().take(4).find_map(|r| r.iter().find(|c| c.font.size > cell_size + 2.0 && c.left >= from - 50.0 && c.left <= to).filter(|_| r.iter().all(|c| c.font.size > cell_size + 2.0))).map(|c| c.text().trim().to_owned()));
@@ -839,11 +838,57 @@ pub fn table_row(pages: &[Page], page: u32, name: &str, body: &(String, f32)) ->
             out.push_str(&t);
             out.push_str("\n\n");
         }
+        // The header and the row column by column: a name the book set
+        // over two columns ("PROGRAMS AVAIL") is split over them, and
+        // values under one name that holds a single word are one cell.
+        let row: Vec<&&Line> = lines[at].iter().filter(keep).collect();
+        let mut values: Vec<String> = row.iter().map(|c| c.text().trim().to_owned()).collect();
         if let Some(h) = header {
-            out.push_str(&cells(&lines[h]));
+            let mut names: Vec<String> = Vec::new();
+            let mut joined: Vec<String> = Vec::new();
+            let mut taken = 0;
+            for hc in lines[h].iter().filter(keep) {
+                // The row's cells from here that start under this name.
+                let under: Vec<&&&Line> = row[taken..].iter().take_while(|c| c.left <= hc.right() + 2.0).collect();
+                // (Cells before it with no name of their own.)
+                let lead = under.iter().take_while(|c| c.right() < hc.left - 8.0).count();
+                for c in &under[..lead] {
+                    names.push(String::new());
+                    joined.push(c.text().trim().to_owned());
+                }
+                let under = &under[lead..];
+                taken += lead + under.len();
+                let text = hc.text();
+                let ws: Vec<&str> = text.split_whitespace().collect();
+                match under.len() {
+                    0 => {
+                        names.push(text.trim().to_owned());
+                        joined.push(String::new());
+                    }
+                    1 => {
+                        names.push(text.trim().to_owned());
+                        joined.push(under[0].text().trim().to_owned());
+                    }
+                    n if ws.len() >= n => {
+                        names.extend(ws[..n - 1].iter().map(|w| (*w).to_owned()));
+                        names.push(ws[n - 1..].join(" "));
+                        joined.extend(under.iter().map(|c| c.text().trim().to_owned()));
+                    }
+                    _ => {
+                        names.push(text.trim().to_owned());
+                        joined.push(under.iter().map(|c| c.text().trim().to_owned()).collect::<Vec<_>>().join(" "));
+                    }
+                }
+            }
+            for c in &row[taken..] {
+                names.push(String::new());
+                joined.push(c.text().trim().to_owned());
+            }
+            out.push_str(&names.join("\t"));
             out.push('\n');
+            values = joined;
         }
-        out.push_str(&cells(&lines[at]));
+        out.push_str(&values.join("\t"));
         return Some(out);
     }
     None
@@ -1280,7 +1325,10 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
                 Anchor::RunIn => {
                     // Headings in the book's heading font (a box's title in
                     // another font does not end the entry).
-                    if is_run_in(r) || (is_heading(r, body) && heads.is_none_or(|h| h == r.font.base())) {
+                    // (A block of three or more short "Label: value" lines
+                    // right after it is its stat lines, not new entries.)
+                    let stats = is_run_in(r) && prose && stat_block(rows, i);
+                    if (is_run_in(r) && !stats) || (is_heading(r, body) && heads.is_none_or(|h| h == r.font.base())) {
                         ended = true;
                         break;
                     }
@@ -1374,6 +1422,8 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
         }
         let brk = match prev {
             _ if is_bullet(&text.chars().take(1).collect::<String>()) => Brk::Line,
+            // A stat block's lines, one under the other.
+            Some(p) if stat_line(p) && stat_line(r) && stat_block(rows, i) => Brk::Line,
             None => Brk::Para,
             Some(p) if !p.body || new_paragraph(p, r) => Brk::Para,
             Some(_) => Brk::Cont,
@@ -1395,6 +1445,24 @@ fn collect(rows: &[Row], start: usize, anchor: Anchor, body: &(String, f32), hea
     // Body text, not just headings.
     out.truncate(through);
     has_body.then(|| (join(&out), jumps))
+}
+
+/// A short "Label: value" line (see [`stat_block`]).
+fn stat_line(r: &Row) -> bool {
+    is_run_in(r) && r.text().chars().count() <= 40 && r.lead_bold().split_whitespace().count() <= 3
+}
+
+/// Whether row `i` starts (or is in) a block of three or more short
+/// "Label: value" lines in a row: a stat block ("Vector: Injection",
+/// "Speed: 1 Combat Turn" …).
+fn stat_block(rows: &[Row], i: usize) -> bool {
+    let short = stat_line;
+    if !short(&rows[i]) {
+        return false;
+    }
+    let before = rows[..i].iter().rev().take_while(|r| short(r)).count();
+    let after = rows[i..].iter().take_while(|r| short(r)).count();
+    before + after >= 3
 }
 
 /// Whether `t` ends a sentence: a full stop (not "see p."), or one
