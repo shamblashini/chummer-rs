@@ -238,6 +238,8 @@ impl App {
         if let Some(t) = storage.and_then(|s| s.get_string(gm_screen::chat::FOLDS_KEY)) {
             gm_screen::chat::load_folds(&t);
         }
+        app.ws.chat_folded = storage.and_then(|s| s.get_string(workspace::CHAT_FOLD_KEY)).and_then(|t| t.parse::<bool>().ok());
+        app.ws.campaign_chat_folded = storage.and_then(|s| s.get_string(workspace::CAMPAIGN_CHAT_FOLD_KEY)).is_some_and(|t| t == "true");
         if let Some(t) = storage.and_then(|s| s.get_string(workspace::GM_TABS_KEY)) {
             app.ws.gm_tabs = workspace::GmTabs::from_text(&t);
         }
@@ -800,6 +802,10 @@ impl eframe::App for App {
         storage.set_string(workspace::GM_TABS_KEY, self.ws.gm_tabs.to_text());
         storage.set_string(workspace::GM_RECENT_KEY, self.ws.gm_recent.iter().map(|p| p.code()).collect::<Vec<_>>().join(","));
         storage.set_string(gm_screen::chat::FOLDS_KEY, gm_screen::chat::folds_text());
+        if let Some(f) = self.ws.chat_folded {
+            storage.set_string(workspace::CHAT_FOLD_KEY, f.to_string());
+        }
+        storage.set_string(workspace::CAMPAIGN_CHAT_FOLD_KEY, self.ws.campaign_chat_folded.to_string());
         storage.set_string(SPACE_KEY, self.ws_space_saved());
     }
 }

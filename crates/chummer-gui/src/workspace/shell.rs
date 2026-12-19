@@ -16,6 +16,10 @@ use crate::view::CharacterView;
 use crate::{App, Home, Mdi};
 
 const SIDEBAR_WIDTH: f32 = 200.0;
+/// The chat panel of a character page, open.
+const CHAT_WIDTH: f32 = 300.0;
+/// The chat panel folded: a rail.
+const RAIL_WIDTH: f32 = 40.0;
 /// The palette's game-data index job (`bg`).
 const PALETTE_INDEX: &str = "palette-index";
 /// The undo/redo/settings/theme row under the sidebar, with its line.
@@ -927,20 +931,29 @@ impl App {
         let nav = self.ws_nav(doc);
         let mut go = None;
         let mut open_member = None;
-        // The campaign chats (GM screen, a joined campaign) are wider.
-        let width = if matches!(doc, DocKey::Campaign | DocKey::Joined(_)) { 310.0 } else { SIDEBAR_WIDTH };
+        // The campaign chats (GM screen, a joined campaign) are wider; folded,
+        // a rail.
+        let chat_side = matches!(doc, DocKey::Campaign | DocKey::Joined(_));
+        let rail = chat_side && self.ws.campaign_chat_folded;
+        let width = if rail { RAIL_WIDTH } else if chat_side { 310.0 } else { SIDEBAR_WIDTH };
+        let mut fold = false;
         let mut gm_action = None;
         // Exactly its width: a chat card a few pixels too wide would
         // otherwise widen the panel past its fill (an unpainted strip).
         egui::SidePanel::left("ws_sidebar").exact_width(width).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| super::controls::contain(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
+            if rail {
+                self.ws_chat_rail(ctx, ui, doc, true);
+                return;
+            }
             if let (DocKey::Campaign, Some(gm)) = (doc, self.gm.as_mut()) {
                 let height = (ui.available_height() - CLUSTER_HEIGHT).max(40.0);
                 let engine = self.engine.clone();
                 let mut env = gm_env(&engine, &self.lang, &mut self.views, &mut self.status, &mut self.online, &mut self.ws.pops);
-                gm_action = gm.ws_sidebar(ui, &mut env, height);
+                gm_action = gm.ws_sidebar(ui, &mut env, height, Some(&mut fold));
                 rule(ui, ws.divider);
                 self.ws_cluster(ctx, ui);
+                self.ws_chat_seen(doc);
                 return;
             }
             if let DocKey::Joined(k) = doc {
@@ -949,6 +962,7 @@ impl App {
                 self.ws_joined_chat(ui, k, height);
                 rule(ui, ws.divider);
                 self.ws_cluster(ctx, ui);
+                self.ws_chat_seen(doc);
                 return;
             }
             self.ws_sidebar_header(ui, doc);
@@ -999,6 +1013,9 @@ impl App {
             rule(ui, ws.divider);
             self.ws_cluster(ctx, ui);
         }));
+        if fold {
+            self.ws.campaign_chat_folded = true;
+        }
         if let Some(s) = go {
             self.ws_go(doc, s);
         }
@@ -1006,6 +1023,140 @@ impl App {
             self.open_member(id);
         }
         self.gm_action(gm_action);
+    }
+
+    // ----- the chat panel -----
+
+    /// Whether the chat panel is a rail: as the user left it, else on
+    /// narrow windows.
+    fn ws_chat_folded(&self, ctx: &egui::Context) -> bool {
+        self.ws.chat_folded.unwrap_or(ctx.content_rect().width() < super::CHAT_AUTO_WIDTH)
+    }
+
+    /// The key of `doc`'s chat (for its unread count).
+    fn ws_chat_key(doc: DocKey) -> u64 {
+        match doc {
+            DocKey::Campaign => 1,
+            DocKey::Joined(k) => k,
+            DocKey::Character(id) => id ^ 0x5eed_c4a7,
+            DocKey::Home => 0,
+        }
+    }
+
+    /// How many lines and rolls `doc`'s chat has.
+    fn ws_chat_total(&self, doc: DocKey) -> usize {
+        match doc {
+            DocKey::Campaign => self.gm.as_ref().map_or(0, |g| g.chat_count()),
+            DocKey::Joined(k) => {
+                let local = self.ws.joined_chat.get(&k).map_or(0, |c| c.local.len());
+                let server = self.joined_index(k).and_then(|i| self.online.joined[i].session.try_replica().map(|r| r.chat().len() + r.table_rolls().len())).unwrap_or(0);
+                local + server
+            }
+            DocKey::Character(id) => self.ws_index(id).map_or(0, |i| self.views[i].ws_chat_count()),
+            DocKey::Home => 0,
+        }
+    }
+
+    /// The chat was shown: what it has now is read.
+    fn ws_chat_seen(&mut self, doc: DocKey) {
+        let n = self.ws_chat_total(doc);
+        self.ws.chat_seen.insert(Self::ws_chat_key(doc), n);
+    }
+
+    /// The folded chat: a rail with the chat's button (its unread count
+    /// on it); `cluster`: undo, redo, Settings and the theme under it
+    /// (the GM screen's and a joined campaign's sidebar).
+    fn ws_chat_rail(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, doc: DocKey, cluster: bool) {
+        let ws = theme::current(ctx).ws;
+        let total = self.ws_chat_total(doc);
+        let seen = *self.ws.chat_seen.entry(Self::ws_chat_key(doc)).or_insert(total);
+        let unread = total.saturating_sub(seen);
+        let mut run = None;
+        ui.vertical_centered(|ui| {
+            ui.add_space(10.0);
+            let r = widgets::icon_button(ui, icons::CHAT_CIRCLE_DOTS, 28.0);
+            if unread > 0 {
+                let text = if unread > 99 { "99+".to_owned() } else { unread.to_string() };
+                let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(10.0), ws.on_primary);
+                let c = r.rect.right_top() + egui::vec2(-3.0, 4.0);
+                let half = egui::vec2((g.size().x / 2.0 + 4.0).max(8.0), 8.0);
+                ui.painter().rect_filled(egui::Rect::from_center_size(c, half * 2.0), 8.0, ws.primary);
+                ui.painter().galley(c - g.size() / 2.0, g, ws.on_primary);
+            }
+            let tip = if unread > 0 { self.lang.tr_fmt("Open the chat ({0} new)", &[&unread]) } else { self.lang.tr("Open the chat") };
+            if r.on_hover_text(tip).clicked() {
+                if cluster {
+                    self.ws.campaign_chat_folded = false;
+                } else {
+                    self.ws.chat_folded = Some(false);
+                }
+            }
+            if cluster {
+                // Undo, redo, Settings and the theme, at the bottom.
+                let room = ui.available_height() - 4.0 * 30.0 - 8.0;
+                ui.add_space(room.max(8.0));
+                let d = self.current().map(|i| self.views[i].doc());
+                let (undo, redo) = (d.and_then(|d| d.undo_label()).map(str::to_owned), d.and_then(|d| d.redo_label()).map(str::to_owned));
+                if ui.add_enabled_ui(undo.is_some(), |ui| widgets::icon_button(ui, icons::ARROW_U_UP_LEFT, 26.0)).inner.on_hover_text(self.lang.tr("Undo")).clicked() {
+                    run = Some(Cmd::Undo);
+                }
+                if ui.add_enabled_ui(redo.is_some(), |ui| widgets::icon_button(ui, icons::ARROW_U_UP_RIGHT, 26.0)).inner.on_hover_text(self.lang.tr("Redo")).clicked() {
+                    run = Some(Cmd::Redo);
+                }
+                if widgets::icon_button(ui, icons::GEAR_SIX, 26.0).on_hover_text(self.lang.tr("Settings")).clicked() {
+                    run = Some(Cmd::Preferences);
+                }
+                let light = self.appearance.kind() == ThemeKind::Light;
+                let (glyph, tip, cmd) = if light { (icons::MOON, self.lang.tr("Dark"), Cmd::Dark) } else { (icons::SUN, self.lang.tr("Light"), Cmd::Light) };
+                if widgets::icon_button(ui, glyph, 26.0).on_hover_text(tip).clicked() {
+                    run = Some(cmd);
+                }
+            }
+        });
+        if let Some(c) = run {
+            self.ws_run(ctx, c);
+        }
+    }
+
+    /// A character's chat panel, left of its page: its campaign's chat,
+    /// or its roll log when it is in none; a rail when folded.
+    fn ws_character_chat(&mut self, ctx: &egui::Context, i: usize) {
+        let ws = theme::current(ctx).ws;
+        let doc = DocKey::Character(self.views[i].ws_id());
+        let folded = self.ws_chat_folded(ctx);
+        let width = if folded { RAIL_WIDTH } else { CHAT_WIDTH };
+        let mut fold = false;
+        egui::SidePanel::left("ws_chat").exact_width(width).resizable(false).frame(egui::Frame::new().fill(ws.chrome)).show(ctx, |ui| super::controls::contain(ui, |ui| {
+            if folded {
+                self.ws_chat_rail(ctx, ui, doc, false);
+                return;
+            }
+            let title = self.views[i].ws_chat_title(&self.lang);
+            egui::Frame::new().inner_margin(Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::icon_button(ui, icons::CARET_DOUBLE_LEFT, 22.0).on_hover_text(self.lang.tr("Fold the chat")).clicked() {
+                            fold = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(icons::icon(icons::CHAT_CIRCLE_DOTS, 15.0, ws.accent));
+                            ui.add(egui::Label::new(RichText::new(title).font(widgets::bold(13.5)).color(ws.text)).truncate());
+                        });
+                    });
+                });
+            });
+            let height = (ui.available_height() - 8.0).max(160.0);
+            egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
+                self.views[i].ws_chat_body(ui, &self.lang, height);
+            });
+        }));
+        if fold {
+            self.ws.chat_folded = Some(true);
+        }
+        if !folded {
+            self.ws_chat_seen(doc);
+        }
     }
 
     /// The sidebar header: who or what the document is.
@@ -1173,6 +1324,8 @@ impl App {
         let ws = theme::current(ctx).ws;
         let engine = self.engine.clone();
         self.views[i].ws_track_dialogs(ctx);
+        // The chat (its campaign's, or its roll log), left of the page.
+        self.ws_character_chat(ctx, i);
         let mut changed = crate::trace::time("begin (online refresh)", || self.views[i].ws_begin());
         let mut roll = None;
         // Inspector (folded into the catalog's details strip on narrow

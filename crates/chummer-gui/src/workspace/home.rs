@@ -377,11 +377,19 @@ impl App {
         let mut todo_chat = None;
         let title = self.online.joined[i].name();
         let ws = theme::ws(ui);
+        let mut fold = false;
         egui::Frame::new().inner_margin(Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(icons::icon(icons::CHAT_CIRCLE_DOTS, 15.0, ws.accent));
-                ui.add(egui::Label::new(RichText::new(&title).font(widgets::bold(13.5)).color(ws.text)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, icons::CARET_DOUBLE_LEFT, 22.0).on_hover_text(lang.tr("Fold the chat")).clicked() {
+                        fold = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(icons::icon(icons::CHAT_CIRCLE_DOTS, 15.0, ws.accent));
+                        ui.add(egui::Label::new(RichText::new(&title).font(widgets::bold(13.5)).color(ws.text)).truncate());
+                    });
+                });
             });
         });
         let used = 34.0;
@@ -389,6 +397,10 @@ impl App {
             let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names };
             todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
         });
+        if fold {
+            self.ws.campaign_chat_folded = true;
+        }
+        let st = self.ws.joined_chat.entry(k).or_default();
         let private = st.private;
         let mut rng = chummer_core::dice::Rng::from_time();
         let roll = |rng: &mut chummer_core::dice::Rng, label: String, pool: u32, limit: Option<u32>, edge: bool| {

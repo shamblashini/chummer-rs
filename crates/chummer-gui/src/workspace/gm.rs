@@ -144,7 +144,16 @@ impl GmScreen {
 
     /// The left column: the campaign's name and state, then the chat.
     /// `height` is what it may use.
-    pub fn ws_sidebar(&mut self, ui: &mut egui::Ui, env: &mut Env, height: f32) -> Option<Action> {
+    /// How many lines and rolls the chat has (the folded rail's unread
+    /// count).
+    pub fn chat_count(&self) -> usize {
+        let server = self.online.as_ref().and_then(|o| o.session.try_replica().map(|r| r.chat().len())).unwrap_or(0);
+        server + self.rolls.len() + self.chat.local.len()
+    }
+
+    /// The chat column; `fold` (docked, not in its own window) is set
+    /// when its fold button is clicked.
+    pub fn ws_sidebar(&mut self, ui: &mut egui::Ui, env: &mut Env, height: f32, mut fold: Option<&mut bool>) -> Option<Action> {
         let ws = theme::ws(ui);
         let lang = env.lang;
         let view = self.online_view(env.net);
@@ -155,6 +164,11 @@ impl GmScreen {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let name = self.title(env.views);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(f) = fold.as_deref_mut() {
+                        if widgets::icon_button(ui, icons::CARET_DOUBLE_LEFT, 22.0).on_hover_text(lang.tr("Fold the chat")).clicked() {
+                            *f = true;
+                        }
+                    }
                     let r = widgets::icon_button(ui, icons::DOTS_THREE, 22.0).on_hover_text(lang.tr("Campaign"));
                     let out = env.pops.is_out(key(Panel::Chat));
                     let tip = lang.tr(if out { "Back into the main window" } else { "Open the chat in its own window" });
@@ -1007,7 +1021,7 @@ impl GmScreen {
             }
             Panel::Chat => {
                 let h = ui.available_height();
-                if let Some(a) = self.ws_sidebar(ui, env, h) {
+                if let Some(a) = self.ws_sidebar(ui, env, h, None) {
                     *action = Some(a);
                 }
             }

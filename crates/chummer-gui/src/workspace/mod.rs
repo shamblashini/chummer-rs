@@ -327,6 +327,16 @@ pub struct Workspace {
     pub toast: (Option<(String, bool)>, f64),
     /// The chat composer of each joined campaign's page.
     pub joined_chat: HashMap<u64, crate::gm_screen::chat::ChatState>,
+    /// The chat panel folded to a rail (true) or open (false), as the
+    /// user left it (kept between sessions); None: folded on narrow
+    /// windows ([`CHAT_AUTO_WIDTH`]).
+    pub chat_folded: Option<bool>,
+    /// The campaign chat column (the GM screen, a joined campaign) folded
+    /// to a rail (kept between sessions; open until folded).
+    pub campaign_chat_folded: bool,
+    /// How many lines and rolls each chat had when last seen open (the
+    /// rail's unread count).
+    pub chat_seen: HashMap<u64, usize>,
     /// The Add a character dialog, while open.
     pub bring: Option<home::BringForm>,
     /// The campaign (key) a character being made goes to when done.
@@ -399,6 +409,14 @@ impl NavHistory {
     }
 }
 
+
+/// The chat panel opens by itself from this window width (narrower: a
+/// rail until opened).
+pub const CHAT_AUTO_WIDTH: f32 = 1500.0;
+/// The storage key of the chat panel's fold.
+pub const CHAT_FOLD_KEY: &str = "chat_folded";
+/// The storage key of the campaign chat column's fold.
+pub const CAMPAIGN_CHAT_FOLD_KEY: &str = "campaign_chat_folded";
 
 /// Below this window width the inspector starts hidden, so the page keeps
 /// room for its tables; the page header's button brings it back.

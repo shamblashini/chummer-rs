@@ -233,8 +233,11 @@ impl Harness {
         let engine = engine.with_settings_dir(Some(dir)).expect("its settings folder");
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let app = App::new(&cc, engine, Vec::new(), None, Some(kind), None);
+        let mut app = App::new(&cc, engine, Vec::new(), None, Some(kind), None);
         assert_eq!(app.appearance.kind(), kind);
+        // The chat panel starts folded (tests that show it open it): the
+        // pages keep the room the other tests expect.
+        app.ws.chat_folded = Some(true);
         let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
         h.frame(Vec::new());
         h

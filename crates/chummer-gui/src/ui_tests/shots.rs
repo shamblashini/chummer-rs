@@ -1213,3 +1213,55 @@ fn play_sustaining_card() {
         h.shot(&format!("{tag}-play-sustaining-concentration"));
     }
 }
+
+/// A character page's chat panel: a local character's roll log (a quick
+/// roll lands in it), folded to a rail with the unread count, opened
+/// again; both themes.
+#[test]
+fn character_chat_panel_folds() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.ws.chat_folded = Some(false);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        super::go_special(&mut h, Section::Play);
+        h.frames(6);
+        assert!(h.find_text("Rolls").is_some(), "the roll log's title: {:?}", h.on_screen());
+        h.click_text("Composure");
+        h.frames(4);
+        assert!(h.texts.iter().any(|(t, r)| t.contains("Composure") && r.left() < 520.0), "the roll in the chat: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-chat-panel-local"));
+        // Fold: a rail; a roll meanwhile shows on it.
+        h.click_text(crate::workspace::icons::CARET_DOUBLE_LEFT);
+        h.frames(3);
+        assert_eq!(h.app.ws.chat_folded, Some(true));
+        h.click_text("Composure");
+        h.frames(4);
+        assert!(h.find_text("1").is_some(), "the unread count: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-chat-panel-rail"));
+        h.click_text(crate::workspace::icons::CHAT_CIRCLE_DOTS);
+        h.frames(3);
+        assert_eq!(h.app.ws.chat_folded, Some(false));
+    }
+}
+
+/// The GM screen's chat folds to a rail that keeps undo, redo, Settings
+/// and the theme; both themes.
+#[test]
+fn gm_chat_folds_to_a_rail() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let (mut h, _) = gm_with_campaign(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.frames(4);
+        h.click_text(crate::workspace::icons::CARET_DOUBLE_LEFT);
+        h.frames(3);
+        assert!(h.app.ws.campaign_chat_folded);
+        assert!(h.find_text(crate::workspace::icons::GEAR_SIX).is_some_and(|r| r.left() < 40.0), "Settings on the rail: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-gm-chat-rail"));
+        h.click_text(crate::workspace::icons::CHAT_CIRCLE_DOTS);
+        h.frames(3);
+        assert!(!h.app.ws.campaign_chat_folded);
+    }
+}

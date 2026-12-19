@@ -1613,9 +1613,16 @@ impl CharacterView {
     /// other players'), the GM's roll requests with Roll buttons, and a
     /// composer (text, /r, /sr; the lock sends to the GM only).
     fn play_chat(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        let height = ui.available_height().clamp(260.0, 520.0);
+        self.chat_online(ui, lang, height);
+    }
+
+    /// The campaign's chat (the character online, the player's or the
+    /// GM's copy), `height` high.
+    fn chat_online(&mut self, ui: &mut egui::Ui, lang: &Language, height: f32) {
         use crate::gm_screen::chat::{self, ChatDo, ChatCtx};
         use chummer_sync::msg::ChatBody;
-        let Some((session, me_char)) = self.player_session() else { return };
+        let Some((session, me_char)) = self.chat_session() else { return };
         let mut mine = Vec::new();
         let mut names = Vec::new();
         if let Some(r) = session.try_replica() {
@@ -1649,7 +1656,6 @@ impl CharacterView {
         // This character's roll types, for /rs.
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names };
-        let height = ui.available_height().clamp(260.0, 520.0);
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let private = self.play.chat.private;
@@ -1686,6 +1692,85 @@ impl CharacterView {
                 self.play.roller.roll_as(&label, pool, limit);
             }
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
+        }
+    }
+
+    /// The character's chat session: its campaign's, on the player's or
+    /// the GM's copy.
+    fn chat_session(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId)> {
+        self.doc.backend().map(|b| (b.session().clone(), b.id().clone()))
+    }
+
+    /// The chat panel's title: the campaign's name, or "Rolls" (a local
+    /// character's roll log).
+    pub fn ws_chat_title(&self, lang: &Language) -> String {
+        match self.chat_session() {
+            Some((s, _)) => s.try_replica().and_then(|r| r.membership().map(|m| m.campaign_name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| lang.tr("Campaign chat")),
+            None => lang.tr("Rolls"),
+        }
+    }
+
+    /// How many lines and rolls the chat panel has (the rail's unread
+    /// count).
+    pub fn ws_chat_count(&self) -> usize {
+        match self.chat_session() {
+            Some((s, _)) => s.try_replica().map_or(0, |r| r.chat().len() + r.table_rolls().len() + r.roll_outbox().len()) + self.play.chat.local.len(),
+            None => self.play.roller.history().len() + self.play.chat.local.len(),
+        }
+    }
+
+    /// The chat panel's body, `height` high: the campaign's chat when the
+    /// character is in one; else its roll log, where the chat's commands
+    /// roll here.
+    pub fn ws_chat_body(&mut self, ui: &mut egui::Ui, lang: &Language, height: f32) {
+        if self.chat_session().is_some() {
+            self.chat_online(ui, lang, height);
+        } else {
+            self.chat_local(ui, lang, height);
+        }
+        self.report_rolls();
+    }
+
+    /// A local character's roll log as a chat: its rolls, initiative and
+    /// damage notes; what is typed stays here.
+    fn chat_local(&mut self, ui: &mut egui::Ui, lang: &Language, height: f32) {
+        use crate::gm_screen::chat::{self, ChatCtx, ChatDo, LocalLine};
+        use chummer_sync::msg::ChatBody;
+        let who = self.doc.display_name();
+        let rolls: Vec<GmRoll> = self.play.roller.history().iter().filter_map(|e| e.record().map(|r| GmRoll::new(&who, None, r))).collect();
+        // Notes (damage taken) as lines, for now; then the typed ones.
+        let keep = self.play.chat.local.len();
+        let notes: Vec<LocalLine> = self.play.roller.history().iter().filter_map(|e| match &e.outcome {
+            Outcome::Note(t) => Some(LocalLine { at: e.at, who: who.clone(), body: ChatBody::System(format!("{}: {t}", e.label)) }),
+            _ => None,
+        }).collect();
+        self.play.chat.local.extend(notes);
+        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new() };
+        self.play.chat.keyed(format!("local:{}", self.ws_id()));
+        let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
+        self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));
+        let now = chummer_core::campaign::now_ms();
+        match todo {
+            Some(ChatDo::Text(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Text(t) }),
+            Some(ChatDo::Expr(r)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Dice(r) }),
+            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
+                let keep = self.play.roller.rule_of_six;
+                self.play.roller.rule_of_six = edge;
+                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit);
+                self.play.roller.rule_of_six = keep;
+            }
+            Some(ChatDo::SkillRoll { key, label, roll }) => {
+                let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
+                let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
+                let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
+                let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
+                let keep = self.play.roller.rule_of_six;
+                self.play.roller.rule_of_six = roll.edge;
+                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit);
+                self.play.roller.rule_of_six = keep;
+            }
+            _ => {}
         }
     }
 
