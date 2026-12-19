@@ -745,6 +745,8 @@ pub const IGNORED: &[(&str, &str)] = &[
     ("unlockskills", "not automated"),
     ("swapskillspecattribute", "not automated"),
     ("actiondicepool", "not automated"),
+    ("blockskillspecializations", "not automated"),
+    ("blockskillcategoryspecializations", "not automated"),
 ];
 
 // ---------------------------------------------------------------------------

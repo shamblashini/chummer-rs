@@ -49,9 +49,19 @@ def cond(a):
     m = re.fullmatch(r'bonusNode\["(\w+)"\]\?\.InnerTextViaPool\(\) \?\? string\.Empty', a)
     return f'Some("{m.group(1)}")' if m else None
 
+# Handlers left out: what they store nothing reads. The first two no data
+# uses; the rest are `IGNORED` in handlers.rs (taken without an
+# improvement).
+DROPPED = {
+    "blockskillspecializations", "blockskillcategoryspecializations",
+    "disablebioware", "disablecyberware", "disablequality",
+    "enablecyberzombie", "allowcritterpowercategory", "cyberseeker",
+}
+
 rows = []
 for i, m in enumerate(meths):
     name = m.group(1)
+    if name in DROPPED: continue
     end = meths[i + 1].start() if i + 1 < len(meths) else len(src)
     body = src[m.end():end]
     body = re.sub(r'if \(bonusNode == null\)\s*throw new ArgumentNullException\(nameof\(bonusNode\)\);', '', body)
