@@ -480,6 +480,14 @@ fn shots_settings_page() {
                 h.app.open_settings(p);
                 h.frames(20);
                 h.shot(&format!("{tag}-{}-settings-{}", w as u32, format!("{p:?}").to_lowercase()));
+                // A built-in preset's options: values as text.
+                if p == Part::HouseRules && w > 1200.0 {
+                    h.click_text("Options");
+                    h.frames(4);
+                    h.shot(&format!("{tag}-settings-readonly-options"));
+                    h.click_text("General");
+                    h.frames(2);
+                }
             }
         }
     }

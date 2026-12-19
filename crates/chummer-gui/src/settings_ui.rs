@@ -567,22 +567,19 @@ impl SettingsEditor {
         let editable = self.editable(preset);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            // Read-only: no Save or Revert; Duplicate (in the header) is
+            // the one action.
+            if editable {
             let label = if preset.campaign.is_some() { lang.tr("Save for the campaign") } else { lang.tr("Save house rules") };
-            let save = ui.add_enabled_ui(editable && self.dirty, |ui| crate::workspace::dialog::button(ui, &label, true)).inner;
-            let save = if editable {
-                save.on_disabled_hover_text(lang.tr("No changes to save"))
-            } else if preset.campaign.is_some() {
-                save.on_disabled_hover_text(lang.tr("A campaign's presets are read-only: duplicate this one to edit it"))
-            } else {
-                save.on_disabled_hover_text(lang.tr("Built-in presets are read-only: duplicate this one to edit it"))
-            };
-            if save.clicked() {
+            let save = ui.add_enabled_ui(self.dirty, |ui| crate::workspace::dialog::button(ui, &label, true)).inner;
+            if save.on_disabled_hover_text(lang.tr("No changes to save")).clicked() {
                 reload |= self.save(engine);
             }
             if ui.add_enabled_ui(self.dirty, |ui| crate::workspace::dialog::button(ui, &lang.tr("Revert"), false)).inner.on_hover_text(lang.tr("Drop the unsaved changes")).clicked() {
                 self.revert();
             }
             ui.separator();
+            }
             if crate::workspace::dialog::button(ui, &lang.tr("Export…"), false).on_hover_text(lang.tr("Save this preset as a settings file to share, e.g. with your players. Chummer5a reads it too.")).clicked() {
                 let file = if !preset.is_builtin() && preset.key().to_ascii_lowercase().ends_with(".xml") { preset.key() } else { format!("{}.xml", settings::file_stem_for(&preset.name())) };
                 // The dialog and the write on their own thread.
@@ -605,7 +602,7 @@ impl SettingsEditor {
     /// The shown page. Returns true when `el` changed.
     fn page_ui(&mut self, ui: &mut egui::Ui, el: &mut Element, editable: bool, engine: &Engine, lang: &Language) -> bool {
         match self.page {
-            Page::General => ui.add_enabled_ui(editable, |ui| general_ui(ui, el, engine, lang)).inner,
+            Page::General => general_ui(ui, el, editable, engine, lang),
             Page::Options => indexed_page(ui, el, editable, crate::settings_defs::OPTIONS, false, &mut self.option_filter, &mut self.jump, lang),
             Page::KarmaCosts => indexed_page(ui, el, editable, crate::settings_defs::KARMA, true, &mut self.option_filter, &mut self.jump, lang),
             Page::Books => {
@@ -617,7 +614,7 @@ impl SettingsEditor {
                 let linked = self.linked.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
                 books_ui(ui, el, editable, &mut self.book_filter, &sources::book_list(&engine.store), &linked, lang)
             }
-            Page::CustomData => ui.add_enabled_ui(editable, |ui| custom_data_ui(ui, el, engine, lang)).inner,
+            Page::CustomData => custom_data_ui(ui, el, editable, engine, lang),
         }
     }
 }
@@ -661,8 +658,23 @@ fn page_tabs(ui: &mut egui::Ui, page: Page, lang: &Language) -> Option<Page> {
 }
 
 /// Name, build method, priority table and the numeric values.
-fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Language) -> bool {
+fn general_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, engine: &Engine, lang: &Language) -> bool {
     let mut dirty = false;
+    let ws = crate::theme::ws(ui);
+    if !editable {
+        // Read-only: the values as text.
+        egui::Grid::new("set_general").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, k: String, v: String| {
+                ui.label(RichText::new(k).color(ws.muted));
+                ui.label(RichText::new(v).font(crate::workspace::widgets::bold(13.0)).color(ws.text));
+                ui.end_row();
+            };
+            row(ui, lang.tr("Name"), el.get("name"));
+            row(ui, lang.tr("Build method"), build_method_label(&el.get("buildmethod"), lang));
+            let pt = el.get("prioritytable");
+            row(ui, lang.tr("Priority table"), if pt.is_empty() { "—".into() } else { pt });
+        });
+    } else {
     egui::Grid::new("set_general").num_columns(2).striped(true).show(ui, |ui| {
         ui.label(lang.tr("Name"));
         let mut name = el.get("name");
@@ -701,13 +713,13 @@ fn general_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Langu
         });
         ui.end_row();
     });
+    }
     // The creation budget, as the Options page's rows.
     ui.add_space(10.0);
-    let ws = crate::theme::ws(ui);
     ui.label(crate::workspace::widgets::overline(&lang.tr("Creation budget"), &ws));
     ui.add_space(2.0);
     for o in crate::settings_defs::BUDGET {
-        dirty |= opt_row(ui, el, o, false, true, lang);
+        dirty |= opt_row(ui, el, o, false, editable, lang);
     }
     dirty
 }
@@ -771,6 +783,11 @@ fn opt_row(ui: &mut egui::Ui, el: &mut Element, o: &crate::settings_defs::Opt, k
         if o.needs.is_some() {
             ui.label(icons::icon(icons::ARROW_ELBOW_DOWN_RIGHT, 12.0, ws.muted));
         }
+        if !editable {
+            // Read-only: the value as text, nothing that looks clickable.
+            ro_value(ui, &label, &opt_value(el, o, karma), o.kind, indent, changed, lang);
+            return;
+        }
         ui.add_enabled_ui(editable, |ui| {
             let v = opt_value(el, o, karma);
             match o.kind {
@@ -827,6 +844,36 @@ fn opt_row(ui: &mut egui::Ui, el: &mut Element, o: &crate::settings_defs::Opt, k
         });
     }
     dirty
+}
+
+/// An option of a read-only preset: a mark and its label for a switch,
+/// the label and the value for a number or a text; the accent dot when
+/// it differs from the core rules.
+#[allow(clippy::too_many_arguments)]
+fn ro_value(ui: &mut egui::Ui, label: &str, v: &str, kind: crate::settings_defs::Kind, indent: f32, changed: bool, lang: &Language) {
+    use crate::settings_defs::Kind;
+    use crate::workspace::icons;
+    let ws = crate::theme::ws(ui);
+    match kind {
+        Kind::Flag => {
+            let on = v.trim().eq_ignore_ascii_case("true");
+            let (glyph, c) = if on { (icons::CHECK, ws.accent) } else { (icons::MINUS, ws.muted) };
+            ui.label(icons::icon(glyph, 13.0, c)).on_hover_text(if on { lang.tr("on") } else { lang.tr("off") });
+            ui.label(RichText::new(label).size(12.5).color(if on { ws.text } else { ws.muted }));
+        }
+        Kind::Int(..) | Kind::Text => {
+            let (r, _) = ui.allocate_exact_size(egui::vec2((300.0 - indent).max(160.0), 20.0), egui::Sense::hover());
+            ui.painter().text(egui::pos2(r.left(), r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), ws.text);
+            let shown = if matches!(kind, Kind::Int(..)) { v.trim().parse::<f64>().map_or(0, |f| f.round() as i32).to_string() } else { v.to_owned() };
+            ui.label(RichText::new(if shown.is_empty() { "—".to_owned() } else { shown }).font(crate::workspace::widgets::bold(12.5)).color(ws.text));
+        }
+    }
+    if changed {
+        ui.add_space(4.0);
+        let (dot, resp) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.5, ws.accent);
+        resp.on_hover_text(lang.tr("Changed from the core rules"));
+    }
 }
 
 /// A page of options by section: the sections on the left (each with
@@ -929,7 +976,7 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
     let on = books.iter().filter(|b| b.permanent || set.contains(&b.code)).count();
     ui.horizontal_wrapped(|ui| {
         crate::workspace::dialog::search(ui, filter, &lang.tr("Search books (code or name)"), 260.0);
-        ui.add_enabled_ui(editable, |ui| {
+        if editable {
             if crate::workspace::dialog::button(ui, &lang.tr("All"), false).on_hover_text(lang.tr("Enable every book")).clicked() {
                 set = books.iter().map(|b| b.code.clone()).collect();
             }
@@ -941,15 +988,18 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
             if r.on_hover_text(lang.tr("Only the books you have a PDF of (and the core rulebook)")).on_disabled_hover_text(lang.tr("No PDFs linked yet: Settings → Sourcebooks")).clicked() {
                 set = books.iter().filter(|b| b.permanent || linked.contains(&b.code)).map(|b| b.code.clone()).collect();
             }
-        });
+        }
         crate::workspace::dialog::note(ui, lang.tr_fmt("{0} of {1} enabled", &[&on, &books.len()]));
     });
     ui.add_space(4.0);
     let shown = filter_books(books, filter);
-    ui.add_enabled_ui(editable, |ui| {
+    {
         egui::Grid::new("set_books").num_columns(2).striped(true).show(ui, |ui| {
             for b in &shown {
                 let mut checked = b.permanent || set.contains(&b.code);
+                if !editable {
+                    ro_check(ui, checked, &b.code);
+                } else {
                 let r = ui.add_enabled_ui(!b.permanent, |ui| crate::workspace::dialog::check(ui, &mut checked, &b.code)).inner;
                 if b.permanent {
                     r.on_disabled_hover_text(lang.tr("The core rulebook is always enabled"));
@@ -959,6 +1009,7 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
                     } else {
                         set.retain(|x| *x != b.code);
                     }
+                }
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -970,7 +1021,7 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
                 ui.end_row();
             }
         });
-    });
+    }
     if shown.is_empty() {
         crate::workspace::dialog::note(ui, lang.tr("No books match."));
     }
@@ -979,6 +1030,18 @@ fn books_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, filter: &mut St
         return true;
     }
     false
+}
+
+/// A read-only check: a mark and the text, nothing to click.
+fn ro_check(ui: &mut egui::Ui, on: bool, text: &str) {
+    use crate::workspace::icons;
+    let ws = crate::theme::ws(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (glyph, c) = if on { (icons::CHECK, ws.accent) } else { (icons::MINUS, ws.divider) };
+        ui.label(icons::icon(glyph, 13.0, c));
+        ui.label(RichText::new(text).color(if on { ws.text } else { ws.muted }));
+    });
 }
 
 /// Display name of a `<buildmethod>` value.
@@ -1014,7 +1077,7 @@ fn user_folder_row(ui: &mut egui::Ui, lang: &Language) {
 
 /// Toggle custom data directories for a preset. Writes Chummer's
 /// `<customdatadirectorynames>` layout (directoryname, order, enabled).
-fn custom_data_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &Language) -> bool {
+fn custom_data_ui(ui: &mut egui::Ui, el: &mut Element, editable: bool, engine: &Engine, lang: &Language) -> bool {
     use chummer_core::custom_data;
     let dirs = engine.custom_data_directories();
     user_folder_row(ui, lang);
@@ -1026,7 +1089,7 @@ fn custom_data_ui(ui: &mut egui::Ui, el: &mut Element, engine: &Engine, lang: &L
     let mut set = enabled.clone();
     for d in dirs {
         let mut on = set.contains(&d.name);
-        let r = crate::workspace::dialog::check(ui, &mut on, &d.name);
+        let r = if editable { crate::workspace::dialog::check(ui, &mut on, &d.name) } else { ui.horizontal(|ui| ro_check(ui, on, &d.name)).response };
         let r = match d.manifest.as_ref().and_then(|m| m.description("en-us")) {
             Some(desc) => r.on_hover_text(desc),
             None => r,
