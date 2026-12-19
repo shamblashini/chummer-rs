@@ -11,7 +11,15 @@
 //! chummer-authority status [--data DIR]
 //! chummer-authority backup [--data DIR] [--out DIR]
 //! chummer-authority export --campaign ID|NAME --out DIR [--data DIR]
+//! chummer-authority migrate-media [--data DIR]   (S3 settings as for serve)
 //! ```
+//!
+//! Pictures and files (blobs) are kept in an S3-compatible bucket
+//! (`CHUMMER_S3_ENDPOINT`, `_BUCKET`, `_REGION`, `_ACCESS_KEY`,
+//! `_SECRET_KEY`, `_PATH_STYLE`; see `s3.rs`): `serve` does not start
+//! without them (`--dev-disk-media` keeps them in the data folder, for
+//! development only). `migrate-media` copies the blobs an older server
+//! kept in its folder to the bucket, and checks each.
 //!
 //! The setup key is printed on the first start (and kept in
 //! `<data>/setup-key`); the GM enters it in the app once, which makes
@@ -20,6 +28,8 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+mod s3;
 
 use anyhow::{Context, Result};
 use chummer_core::engine::Engine;
@@ -47,6 +57,21 @@ enum Cmd {
         /// saved one, or a new random one on the first start).
         #[arg(long, env = "CHUMMER_SETUP_KEY")]
         setup_key: Option<String>,
+        #[command(flatten)]
+        s3: s3::S3Config,
+        /// Keep the pictures in the data folder instead of a bucket (for
+        /// development and tests only).
+        #[arg(long, env = "CHUMMER_DEV_DISK_MEDIA")]
+        dev_disk_media: bool,
+    },
+    /// Copy the pictures an older server kept in its data folder to the
+    /// S3 bucket (each read back and checked). The folder's copies stay
+    /// until you remove them.
+    MigrateMedia {
+        #[command(flatten)]
+        data: Data,
+        #[command(flatten)]
+        s3: s3::S3Config,
     },
     /// Print the setup key.
     SetupKey {
@@ -84,6 +109,30 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+}
+
+/// Copies the blobs in the campaigns' folders (`campaigns/<id>/blobs/`)
+/// to `media`, each read back and checked. Returns (copied, there
+/// already).
+fn migrate_media(dir: &Path, media: &dyn chummer_sync::media::MediaStore) -> Result<(usize, usize)> {
+    let (mut copied, mut there) = (0, 0);
+    for e in std::fs::read_dir(dir.join("campaigns")).with_context(|| format!("no campaigns in {}", dir.display()))?.flatten() {
+        let Ok(id) = e.file_name().to_string_lossy().parse::<chummer_net::invite::CampaignId>() else { continue };
+        let blobs = e.path().join("blobs");
+        let have: std::collections::BTreeSet<_> = media.list(&id)?.into_iter().map(|(b, _)| b).collect();
+        let store = chummer_core::blob::Store::new(&blobs);
+        for (b, _) in chummer_sync::media::files_in(&blobs) {
+            if have.contains(&b) {
+                there += 1;
+                continue;
+            }
+            let bytes = store.get(&b).with_context(|| format!("{id}: picture {b} is damaged"))?;
+            media.put(&id, &b, &bytes)?;
+            anyhow::ensure!(media.get(&id, &b)?.as_deref() == Some(bytes.as_slice()), "{id}: picture {b} did not read back the same");
+            copied += 1;
+        }
+    }
+    Ok((copied, there))
 }
 
 /// Copies folder `from` into `to` (made), every file and subfolder.
@@ -164,15 +213,29 @@ async fn shutdown_signal() {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     match Args::parse().cmd {
-        Cmd::Serve { listen, data, setup_key } => {
+        Cmd::Serve { listen, data, setup_key, s3, dev_disk_media } => {
             let dir = data.dir()?;
-            let server = Server::open(&dir, engine(&dir)?, setup_key).with_context(|| format!("could not open {}", dir.display()))?;
+            let server = if dev_disk_media {
+                tracing::warn!("pictures are kept in the data folder (--dev-disk-media): for development only");
+                Server::open(&dir, engine(&dir)?, setup_key)
+            } else {
+                let media = s3::S3Media::new(&s3).map_err(|e| anyhow::anyhow!("{e} (the S3 bucket the pictures are kept in; --dev-disk-media keeps them in the data folder, for development only)"))?;
+                tracing::info!("pictures kept in {media:?}");
+                Server::open_with_media(&dir, engine(&dir)?, setup_key, Arc::new(media))
+            }
+            .with_context(|| format!("could not open {}", dir.display()))?;
             let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("could not listen on {listen}"))?;
             tracing::info!("chummer-rs authority server {} listening on {listen} (data in {})", env!("CARGO_PKG_VERSION"), dir.display());
             if server.admins().is_empty() {
                 tracing::info!("No admin yet. In chummer-rs, add this server with its address and the setup key: {}", server.setup_key());
             }
             server.serve(listener, shutdown_signal()).await?;
+        }
+        Cmd::MigrateMedia { data, s3 } => {
+            let dir = data.dir()?;
+            let media = s3::S3Media::new(&s3).map_err(|e| anyhow::anyhow!(e))?;
+            let n = migrate_media(&dir, &media)?;
+            println!("Copied {} picture(s) to the bucket ({} there already).", n.0, n.1);
         }
         Cmd::SetupKey { data, new } => {
             let dir = data.dir()?;

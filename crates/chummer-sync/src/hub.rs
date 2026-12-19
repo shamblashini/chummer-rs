@@ -52,18 +52,6 @@ pub enum BlobRefusal {
     Failed,
 }
 
-/// The bytes of the files under `dir`.
-fn walk_size(dir: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
-    rd.flatten()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => walk_size(&e.path()),
-            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
-            Err(_) => 0,
-        })
-        .sum()
-}
-
 /// Where a connection's pushes go.
 pub type Outbox = mpsc::UnboundedSender<Frame>;
 
@@ -117,8 +105,10 @@ pub struct CampaignHub {
     snapshotted: Mutex<HashMap<CharacterId, u64>>,
     /// Boards and battle scenes (`scenes/`).
     scenes: Mutex<SceneStore>,
-    /// Pictures the scenes show (`blobs/`), by hash.
-    blobs: chummer_core::blob::Store,
+    /// Pictures and files (blobs), by hash: where the server keeps them,
+    /// and what the campaign has (hash, size), read once at open.
+    media: Arc<dyn crate::media::MediaStore>,
+    blob_index: Mutex<BTreeMap<chummer_core::blob::BlobId, u64>>,
     /// Tokens for the picture routes: device and expiry (Unix seconds).
     blob_tokens: Mutex<HashMap<String, (EndpointId, u64)>>,
     /// The GM's knowledge base for the members (`knowledge.json`; the
@@ -135,18 +125,26 @@ impl std::fmt::Debug for CampaignHub {
 }
 
 impl CampaignHub {
-    /// A new, empty campaign in `dir`, hosted by the server `server`.
-    pub fn create(dir: &Path, engine: Arc<Engine>, id: CampaignId, server: EndpointId, name: &str) -> std::io::Result<CampaignHub> {
+    /// A new, empty campaign in `dir`, hosted by the server `server`; its
+    /// blobs in `media`.
+    pub fn create_in(dir: &Path, engine: Arc<Engine>, id: CampaignId, server: EndpointId, name: &str, media: Arc<dyn crate::media::MediaStore>) -> std::io::Result<CampaignHub> {
         std::fs::create_dir_all(dir)?;
         let mut a = Authority::new(id, server, "Server");
         a.set_name(name);
-        let hub = CampaignHub::with(dir, engine, a, false);
+        let hub = CampaignHub::with(dir, engine, a, false, media);
         hub.save_now()?;
         Ok(hub)
     }
 
-    /// The campaign saved in `dir` (with the changes its journal kept).
+    /// The campaign saved in `dir`, its blobs in its folder.
     pub fn open(dir: &Path, engine: Arc<Engine>) -> Result<CampaignHub, String> {
+        let media = Arc::new(crate::media::DiskMedia::new(dir.parent().unwrap_or(dir)));
+        Self::open_in(dir, engine, media)
+    }
+
+    /// The campaign saved in `dir` (with the changes its journal kept),
+    /// its blobs in `media`.
+    pub fn open_in(dir: &Path, engine: Arc<Engine>, media: Arc<dyn crate::media::MediaStore>) -> Result<CampaignHub, String> {
         let path = dir.join(AUTHORITY_FILE);
         let mut a = Authority::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // The rulesets in place before the journal's changes run again.
@@ -165,7 +163,7 @@ impl CampaignHub {
             tracing::info!("{}: took back {replayed} change(s) made after the last save from the journal", a.campaign());
         }
         let _ = (a.take_applied(), a.take_rolled());
-        Ok(CampaignHub::with(dir, engine, a, replayed > 0 || seeded))
+        Ok(CampaignHub::with(dir, engine, a, replayed > 0 || seeded, media))
     }
 
     /// The built-ins and the campaign's rulesets in place (in the engine,
@@ -196,7 +194,14 @@ impl CampaignHub {
         self.engine.set_campaign_presets(&scope, presets);
     }
 
-    fn with(dir: &Path, engine: Arc<Engine>, mut a: Authority, dirty: bool) -> CampaignHub {
+    fn with(dir: &Path, engine: Arc<Engine>, mut a: Authority, dirty: bool, media: Arc<dyn crate::media::MediaStore>) -> CampaignHub {
+        let blob_index = match media.list(&a.campaign()) {
+            Ok(l) => l.into_iter().collect(),
+            Err(e) => {
+                tracing::warn!("{}: the pictures could not be listed: {e}", a.campaign());
+                BTreeMap::new()
+            }
+        };
         let dirty = Self::prepare(&mut a, &engine) || dirty;
         let path = dir.join(AUTHORITY_FILE);
         // Older logs are rewritten in the current form, and the campaign
@@ -224,7 +229,8 @@ impl CampaignHub {
             last_change: AtomicI64::new(0),
             snapshotted: Mutex::default(),
             scenes: Mutex::new(SceneStore::open(&dir.join("scenes"))),
-            blobs: chummer_core::blob::Store::new(dir.join("blobs")),
+            media,
+            blob_index: Mutex::new(blob_index),
             blob_tokens: Mutex::default(),
             knowledge: Mutex::new(KnowledgeStore::open(&dir.join("knowledge.json"))),
             notes: Mutex::new(crate::notes::NoteStore::open(&dir.join("notes"))),
@@ -597,7 +603,7 @@ impl CampaignHub {
                     return (Some(ServerMessage::Error("only the GM shares a knowledge base".into())), Vec::new());
                 }
                 let mut k = self.knowledge();
-                match k.apply(id, req, |b| self.blobs.has(b)) {
+                match k.apply(id, req, |b| self.has_blob(b)) {
                     Ok(changed) => {
                         let state = k.state().clone();
                         drop(k);
@@ -648,7 +654,22 @@ impl CampaignHub {
         if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) && !self.notes().may_fetch(&peer, role, id) {
             return Err(BlobRefusal::NotFound);
         }
-        self.blobs.get(id).ok_or(BlobRefusal::NotFound)
+        self.media.get(&self.id, id).ok().flatten().ok_or(BlobRefusal::NotFound)
+    }
+
+    /// Whether the campaign has blob `id`.
+    pub fn has_blob(&self, id: &chummer_core::blob::BlobId) -> bool {
+        self.blob_index.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
+    }
+
+    /// The campaign's blobs and their sizes.
+    pub fn blob_list(&self) -> Vec<(chummer_core::blob::BlobId, u64)> {
+        self.blob_index.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+
+    /// A blob's bytes (an export).
+    pub fn blob_bytes(&self, id: &chummer_core::blob::BlobId) -> std::io::Result<Option<Vec<u8>>> {
+        self.media.get(&self.id, id)
     }
 
     /// Store a picture a member uploads.
@@ -657,11 +678,20 @@ impl CampaignHub {
         if bytes.len() > chummer_core::blob::MAX_BLOB {
             return Err(BlobRefusal::TooLarge);
         }
-        let used: u64 = walk_size(self.blobs.dir());
+        let id = chummer_core::blob::BlobId::of(bytes);
+        if self.has_blob(&id) {
+            return Ok(id);
+        }
+        let used: u64 = self.blob_index.lock().unwrap_or_else(|e| e.into_inner()).values().sum();
         if used + bytes.len() as u64 > BLOB_QUOTA {
             return Err(BlobRefusal::TooLarge);
         }
-        self.blobs.put(bytes).map_err(|_| BlobRefusal::Failed)
+        if let Err(e) = self.media.put(&self.id, &id, bytes) {
+            tracing::warn!("{}: a picture could not be kept: {e}", self.id);
+            return Err(BlobRefusal::Failed);
+        }
+        self.blob_index.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), bytes.len() as u64);
+        Ok(id)
     }
 
     fn history_page(&self, peer: &EndpointId, id: &CharacterId, before: Option<u64>, limit: u32) -> ServerMessage {

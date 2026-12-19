@@ -20,6 +20,12 @@ clap.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# The media store (s3.rs): the same reqwest/rustls build the app uses.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { workspace = true, features = ["ring"] }
+sha2 = "0.11"
+url = "2"
+quick-xml.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

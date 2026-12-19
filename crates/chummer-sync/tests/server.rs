@@ -465,3 +465,70 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// A store kept in memory: the server with its blobs outside its folders
+/// (as in an S3 bucket).
+#[derive(Debug, Default)]
+struct MemMedia(std::sync::Mutex<std::collections::BTreeMap<(String, String), Vec<u8>>>);
+
+impl chummer_sync::media::MediaStore for MemMedia {
+    fn get(&self, c: &CampaignId, id: &chummer_core::blob::BlobId) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().get(&(c.to_string(), id.0.clone())).cloned())
+    }
+    fn put(&self, c: &CampaignId, id: &chummer_core::blob::BlobId, bytes: &[u8]) -> std::io::Result<()> {
+        assert_eq!(chummer_core::blob::BlobId::of(bytes), *id);
+        self.0.lock().unwrap().insert((c.to_string(), id.0.clone()), bytes.to_vec());
+        Ok(())
+    }
+    fn list(&self, c: &CampaignId) -> std::io::Result<Vec<(chummer_core::blob::BlobId, u64)>> {
+        Ok(self.0.lock().unwrap().iter().filter(|((k, _), _)| *k == c.to_string()).map(|((_, h), b)| (chummer_core::blob::BlobId(h.clone()), b.len() as u64)).collect())
+    }
+    fn adopt(&self, c: &CampaignId, dir: &Path) -> std::io::Result<()> {
+        for (id, _) in chummer_sync::media::files_in(dir) {
+            let bytes = chummer_core::blob::Store::new(dir).get(&id).unwrap();
+            self.put(c, &id, &bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// With the blobs outside the server's folders (a bucket): an export
+/// takes them from the store, an import puts them there (a copy under its
+/// new id too), and a server keeping them in its folders takes them as
+/// files.
+#[test]
+fn blobs_in_a_store_go_with_the_campaign() -> Result<()> {
+    let dir = tmp("media");
+    let (a_dir, b_dir, c_dir) = (dir.join("a"), dir.join("b"), dir.join("c"));
+    let (ma, mb) = (Arc::new(MemMedia::default()), Arc::new(MemMedia::default()));
+    let a = Server::open_with_media(&a_dir, engine(&a_dir), None, ma.clone())?;
+    let campaign = CampaignId::random();
+    a.create_campaign(campaign, "Pictures").map_err(anyhow::Error::msg)?;
+    let picture = b"a map".to_vec();
+    let id = chummer_core::blob::BlobId::of(&picture);
+    use chummer_sync::media::MediaStore;
+    ma.put(&campaign, &id, &picture)?;
+    drop(a);
+    let a = Server::open_with_media(&a_dir, engine(&a_dir), None, ma.clone())?;
+    assert!(a.campaign(&campaign).unwrap().has_blob(&id), "the index read at open");
+    let files = a.export_campaign(&campaign).map_err(anyhow::Error::msg)?;
+    let path = chummer_sync::media::archive_path(&id);
+    assert!(files.iter().any(|(p, b)| *p == path && *b == picture), "from the store");
+    assert!(!a_dir.join("campaigns").join(campaign.to_string()).join("blobs").exists(), "not in the folder");
+    // Into another server with a store: there, not in its folder.
+    let b = Server::open_with_media(&b_dir, engine(&b_dir), None, mb.clone())?;
+    b.import_campaign(&campaign, &files).map_err(anyhow::Error::msg)?;
+    assert_eq!(mb.get(&campaign, &id)?, Some(picture.clone()));
+    assert!(b.campaign(&campaign).unwrap().has_blob(&id));
+    assert!(!b_dir.join("campaigns").join(campaign.to_string()).join("blobs").exists());
+    // A copy beside it (a new id): its own.
+    let copy = CampaignId::random();
+    b.import_campaign_as(&copy, "Pictures (restored)", &files).map_err(anyhow::Error::msg)?;
+    assert_eq!(mb.get(&copy, &id)?, Some(picture.clone()));
+    // A server keeping them in its folders: as files.
+    let c = Server::open(&c_dir, engine(&c_dir), None)?;
+    c.import_campaign(&campaign, &files).map_err(anyhow::Error::msg)?;
+    assert!(c.campaign(&campaign).unwrap().has_blob(&id));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

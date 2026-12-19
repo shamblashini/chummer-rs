@@ -666,10 +666,15 @@ dependencies = [
  "chummer-net",
  "chummer-sync",
  "clap",
+ "quick-xml 0.42.0",
+ "reqwest",
+ "rustls",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

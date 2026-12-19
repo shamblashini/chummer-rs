@@ -73,9 +73,12 @@ struct Inner {
     file: Mutex<ServerFile>,
     campaigns: Mutex<BTreeMap<CampaignId, Arc<CampaignHub>>>,
     next_conn: AtomicU64,
-    /// Exports in progress: the parts as they were at part 0 (later parts
-    /// come from it, so a change meanwhile moves nothing between them).
-    exports: Mutex<BTreeMap<CampaignId, Vec<crate::archive::Files>>>,
+    /// Exports in progress: when they started, and the parts as they
+    /// were at part 0 (later parts come from it, so a change meanwhile
+    /// moves nothing between them; a blob's bytes are read with its part).
+    exports: Mutex<BTreeMap<CampaignId, Export>>,
+    /// Where the campaigns' blobs are kept.
+    media: Arc<dyn crate::media::MediaStore>,
 }
 
 fn random_setup_key() -> String {
@@ -103,6 +106,13 @@ impl Server {
     /// presets from `<dir>/settings` ([`Server::settings_dir`]).
     /// `setup_key`: the operator's; else the saved one, else a new one.
     pub fn open(dir: &Path, engine: Arc<Engine>, setup_key: Option<String>) -> std::io::Result<Server> {
+        let media = Arc::new(crate::media::DiskMedia::new(dir.join("campaigns")));
+        Self::open_with_media(dir, engine, setup_key, media)
+    }
+
+    /// [`Server::open`] with the campaigns' blobs in `media` (an
+    /// S3-compatible bucket on an authority server).
+    pub fn open_with_media(dir: &Path, engine: Arc<Engine>, setup_key: Option<String>, media: Arc<dyn crate::media::MediaStore>) -> std::io::Result<Server> {
         std::fs::create_dir_all(dir.join("campaigns"))?;
         let key_path = dir.join("server.key");
         let key = chummer_net::identity::load_or_create(&key_path)?;
@@ -122,7 +132,7 @@ impl Server {
         let mut campaigns = BTreeMap::new();
         for e in std::fs::read_dir(dir.join("campaigns"))?.flatten() {
             let Ok(id) = e.file_name().to_string_lossy().parse::<CampaignId>() else { continue };
-            match CampaignHub::open(&e.path(), engine.clone()) {
+            match CampaignHub::open_in(&e.path(), engine.clone(), media.clone()) {
                 Ok(h) => {
                     campaigns.insert(id, Arc::new(h));
                 }
@@ -130,7 +140,7 @@ impl Server {
             }
         }
         tracing::info!("{} campaign(s) in {}", campaigns.len(), dir.display());
-        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1), exports: Mutex::default() }) })
+        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1), exports: Mutex::default(), media }) })
     }
 
     /// Where the server keeps the GMs' settings presets.
@@ -195,7 +205,7 @@ impl Server {
         if list.contains_key(&id) {
             return Err(ALREADY_ON_SERVER.into());
         }
-        let hub = CampaignHub::create(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), name).map_err(|e| e.to_string())?;
+        let hub = CampaignHub::create_in(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), name, self.inner.media.clone()).map_err(|e| e.to_string())?;
         list.insert(id, Arc::new(hub));
         Ok(())
     }
@@ -213,22 +223,50 @@ impl Server {
     }
 
     /// Everything kept of campaign `id` (saved first), as (relative path,
-    /// bytes), sorted.
+    /// bytes), sorted; its blobs as `blobs/<xx>/<hash>` wherever the
+    /// server keeps them.
     pub fn export_campaign(&self, id: &CampaignId) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let items = self.export_items(id)?;
+        let mut out = Vec::with_capacity(items.len());
+        for i in items {
+            out.push(self.export_read(id, i)?);
+        }
+        Ok(out)
+    }
+
+    /// What an export holds (saved first): the folder's files, and the
+    /// blobs kept elsewhere (read when sent).
+    fn export_items(&self, id: &CampaignId) -> Result<Vec<ExportItem>, String> {
         let hub = self.campaign(id).ok_or("no such campaign")?;
         hub.save_now().map_err(|e| e.to_string())?;
-        crate::archive::read_dir(&hub::campaign_dir(&self.inner.dir.join("campaigns"), id)).map_err(|e| e.to_string())
+        let mut items: Vec<ExportItem> = crate::archive::read_dir(&hub::campaign_dir(&self.inner.dir.join("campaigns"), id)).map_err(|e| e.to_string())?.into_iter().map(|(p, b)| ExportItem::File(p, b)).collect();
+        if !self.inner.media.in_folders() {
+            items.extend(hub.blob_list().into_iter().map(|(b, size)| ExportItem::Blob(b, size)));
+        }
+        Ok(items)
+    }
+
+    fn export_read(&self, id: &CampaignId, item: ExportItem) -> Result<(String, Vec<u8>), String> {
+        match item {
+            ExportItem::File(p, b) => Ok((p, b)),
+            ExportItem::Blob(b, _) => {
+                let bytes = self.inner.media.get(id, &b).map_err(|e| e.to_string())?.ok_or_else(|| format!("picture {b} is missing"))?;
+                Ok((crate::media::archive_path(&b), bytes))
+            }
+        }
     }
 
     /// Part `part` of [`Server::export_campaign`], and whether more follow.
     fn export_part(&self, id: &CampaignId, part: u32) -> Result<(crate::archive::Files, bool), String> {
         let mut exports = self.inner.exports.lock().unwrap_or_else(|e| e.into_inner());
+        // (An export left halfway is dropped after an hour.)
+        exports.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(3600));
         if part == 0 {
             // The campaign as it is now, kept until its last part is sent.
-            let all = self.export_campaign(id)?;
-            exports.insert(*id, crate::archive::parts(all));
+            let items = self.export_items(id)?;
+            exports.insert(*id, (std::time::Instant::now(), export_parts(items)));
         }
-        let parts = exports.get_mut(id).ok_or("ask for part 0 first")?;
+        let (_, parts) = exports.get_mut(id).ok_or("ask for part 0 first")?;
         let n = parts.len();
         let i = part as usize;
         if i >= n {
@@ -239,7 +277,12 @@ impl Server {
         if !more {
             exports.remove(id);
         }
-        Ok((mine, more))
+        drop(exports);
+        let mut files = Vec::with_capacity(mine.len());
+        for item in mine {
+            files.push(self.export_read(id, item)?);
+        }
+        Ok((files, more))
     }
 
     fn import_part(&self, id: &CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool, replace: bool) -> Result<(), String> {
@@ -304,7 +347,7 @@ impl Server {
         }
         a.rehome(self.id());
         a.save(&path).map_err(|e| e.to_string())?;
-        drop(CampaignHub::open(staging, self.inner.engine.clone())?);
+        drop(CampaignHub::open_in(staging, self.inner.engine.clone(), Arc::new(crate::media::DiskMedia::new(staging.parent().unwrap_or(staging))))?);
         if replace && self.campaign(id).is_some() {
             self.delete_campaign(id)?;
         }
@@ -314,7 +357,12 @@ impl Server {
         }
         let to = hub::campaign_dir(&self.inner.dir.join("campaigns"), id);
         std::fs::rename(staging, &to).map_err(|e| e.to_string())?;
-        let hub = CampaignHub::open(&to, self.inner.engine.clone())?;
+        // Its blobs where the server keeps them (checked by their hash).
+        self.inner.media.adopt(id, &to.join("blobs")).map_err(|e| format!("the pictures could not be kept: {e}"))?;
+        if !self.inner.media.in_folders() {
+            let _ = std::fs::remove_dir_all(to.join("blobs"));
+        }
+        let hub = CampaignHub::open_in(&to, self.inner.engine.clone(), self.inner.media.clone())?;
         list.insert(*id, Arc::new(hub));
         Ok(())
     }
@@ -589,4 +637,40 @@ async fn connection(server: Server, mut socket: WebSocket) {
             h.disconnect(&device, conn);
         }
     }
+}
+
+/// An export in progress: when it started, its parts.
+type Export = (std::time::Instant, Vec<Vec<ExportItem>>);
+
+/// One entry of an export: a file of the campaign's folder, or a blob
+/// kept elsewhere (hash, size), read when its part is sent.
+#[derive(Debug, Clone)]
+enum ExportItem {
+    File(String, Vec<u8>),
+    Blob(chummer_core::blob::BlobId, u64),
+}
+
+impl ExportItem {
+    fn size(&self) -> usize {
+        match self {
+            ExportItem::File(p, b) => p.len() + b.len(),
+            ExportItem::Blob(b, n) => b.0.len() + *n as usize,
+        }
+    }
+}
+
+/// `items` in parts of at most [`crate::archive::PART_BYTES`].
+fn export_parts(items: Vec<ExportItem>) -> Vec<Vec<ExportItem>> {
+    let mut out: Vec<Vec<ExportItem>> = vec![Vec::new()];
+    let mut size = 0;
+    for i in items {
+        let n = i.size();
+        if size > 0 && size + n > crate::archive::PART_BYTES {
+            out.push(Vec::new());
+            size = 0;
+        }
+        size += n;
+        out.last_mut().expect("one").push(i);
+    }
+    out
 }
