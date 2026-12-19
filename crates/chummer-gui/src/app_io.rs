@@ -496,9 +496,8 @@ impl App {
         }
         if retry {
             ui.close();
-            if let Some(e) = self.autosave.get_mut(&view) {
-                e.now = true;
-                e.state = State::Saving;
+            if let Some(i) = self.views.iter().position(|v| v.ws_id() == view) {
+                self.autosave_write(i);
             }
         }
     }

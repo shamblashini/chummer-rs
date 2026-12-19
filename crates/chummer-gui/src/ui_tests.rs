@@ -4346,8 +4346,10 @@ fn autosave_in_place_conflicts_and_restore() {
         if shots {
             h.shot(&format!("{tag}-autosave-conflict-popover"));
         }
+        let tabs = h.app.views.len();
         h.click_where("Open the copy on disk", |t| t.ends_with("Open the copy on disk"));
-        h.wait_loaded(2);
+        h.wait_loaded(tabs + 1);
+        assert_eq!(h.app.views.len(), tabs + 1, "a tab of its own");
         assert!(h.app.views.iter().any(|v| v.path().as_deref() == Some(path.as_path())), "the other version in its own tab");
         h.app.active = i;
         h.frames(2);
@@ -4356,12 +4358,31 @@ fn autosave_in_place_conflicts_and_restore() {
         h.click_where("Dismiss", |t| t.ends_with("Dismiss"));
         h.frames(2);
         assert!(h.find_where(|t| t.ends_with("Changed elsewhere")).is_none(), "dismissed");
+        // It stays so: the next change goes on in the copy.
+        h.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Ghost 3".into() }).unwrap();
+        h.frames(45);
+        assert_eq!(h.app.views[i].path().unwrap(), now);
+        assert_eq!(chummer_core::chumrs::load_any(&now).unwrap().0.field("alias"), "Ghost 3");
+        assert!(h.find_where(|t| t.ends_with("Changed elsewhere")).is_none(), "no new warning: {:?}", h.on_screen());
+        // Couldn't save: the reason and Retry in its popover.
+        let id = h.app.views[i].ws_id();
+        h.app.autosave.get_mut(&id).unwrap().state = crate::autosave::State::Failed("the disk is full".into());
+        h.frames(2);
+        h.click_where("the chip", |t| t.ends_with("Couldn't save"));
+        h.frames(2);
+        assert!(h.find_where(|t| t.contains("the disk is full")).is_some(), "{:?}", h.on_screen());
+        if shots {
+            h.shot(&format!("{tag}-autosave-failed-popover"));
+        }
+        h.click_where("Retry", |t| t.ends_with("Retry"));
+        h.frames(45);
+        assert!(h.find_text("Saved").is_some(), "retried: {:?}", h.on_screen());
         // Back to when it was opened: one change; Undo takes it back.
         let engine = h.app.engine.clone();
         assert!(h.app.views[i].ws_restore_opened(&engine));
         assert_eq!(h.app.views[i].ch().field("alias"), alias0);
         h.app.views[i].doc_mut().undo();
-        assert_eq!(h.app.views[i].ch().field("alias"), "Ghost 2", "Undo takes the restore back");
+        assert_eq!(h.app.views[i].ch().field("alias"), "Ghost 3", "Undo takes the restore back");
         h.app.views[i].ws_restore_opened(&engine);
         h.frames(3);
         if shots {
