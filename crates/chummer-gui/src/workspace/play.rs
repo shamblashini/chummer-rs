@@ -30,7 +30,6 @@ use eframe::egui::{self, RichText};
 use super::{CharacterView, Tab};
 use crate::campaign_ui::{self, DamageForm};
 use crate::dice_ui::{DiceRoller, Outcome};
-use crate::doc::Backend;
 use crate::gm_screen::rolls::GmRoll;
 use crate::pdf_ui::Status;
 use crate::theme;
@@ -55,12 +54,6 @@ pub enum Panel {
     Matrix,
     Vehicles,
     Notes,
-    /// Inspector: the dice roller.
-    Roller,
-    /// Inspector: the recent rolls.
-    Log,
-    /// Inspector, online campaigns: the rolls at the table.
-    Table,
 }
 
 impl Panel {
@@ -76,9 +69,6 @@ impl Panel {
             Panel::Matrix => "Matrix",
             Panel::Vehicles => "Drones & Vehicles",
             Panel::Notes => "Session notes",
-            Panel::Roller => "Dice Roller",
-            Panel::Log => "Recent rolls",
-            Panel::Table => "Campaign chat",
         }
     }
 
@@ -220,17 +210,10 @@ fn mode_code(m: ammo::FireMode) -> &'static str {
     }
 }
 
-/// The time of a log entry ("20:41").
-fn clock(at: i64) -> String {
-    let t = crate::history_ui::short_time(at);
-    t.get(t.len().saturating_sub(5)..).unwrap_or("").to_owned()
-}
-
 /// What a header button asks for.
 enum Ask {
     Skills,
     ResetEdge,
-    ClearLog,
 }
 
 impl CharacterView {
@@ -287,24 +270,28 @@ impl CharacterView {
         changed
     }
 
-    /// The session of the character's online campaign, for a player.
-    /// The label of the newest roll in the Play screen's roller.
-    /// Set the roller's pool as if typed.
-    #[cfg(test)]
-    pub(crate) fn ws_roller_typed(&mut self) {
-        self.play.roller.manual = true;
+    /// Roll `pool` dice for `label` into the character's roll log (the
+    /// chat panel; online, the campaign's).
+    pub fn ws_roll_pool(&mut self, label: &str, pool: u32) {
+        self.play.roller.roll_as(label, pool, None);
+        self.report_rolls();
     }
 
+    /// How many rolls the character's roll log has.
+    pub fn ws_roll_count(&self) -> usize {
+        self.play.roller.logged_count() as usize
+    }
+
+    /// The newest roll's line ("Composure: 3 hits"), for a toast while
+    /// the chat is folded.
+    pub fn ws_last_roll_line(&self, lang: &Language) -> Option<String> {
+        self.play.roller.history().first().map(|e| e.line(lang))
+    }
+
+    /// The label of the newest roll in the character's roll log.
     #[cfg(test)]
     pub(crate) fn ws_last_roll_label(&self) -> Option<String> {
-        self.play.roller.last().map(|e| e.label.clone())
-    }
-
-    fn player_session(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId)> {
-        match self.doc.backend() {
-            Some(Backend::Player { session, id }) => Some((session.clone(), id.clone())),
-            _ => None,
-        }
+        self.play.roller.history().first().map(|e| e.label.clone())
     }
 
     /// Rolls made since the last call go to the GM's app when the
@@ -335,7 +322,6 @@ impl CharacterView {
             Panel::Sustaining => !self.sheet.sustained.is_empty() || !chummer_core::play::sustain::sustainable(&self.doc).is_empty(),
             Panel::Matrix => self.play_device().is_some(),
             Panel::Vehicles => !self.doc.items("vehicles", "vehicle").is_empty(),
-            Panel::Table => self.player_session().is_some(),
             _ => true,
         }
     }
@@ -347,7 +333,6 @@ impl CharacterView {
         let title = lang.tr(p.title());
         let block = match p {
             Panel::Rolls | Panel::Notes | Panel::Weapons | Panel::Vehicles => Block::bare(key, &title),
-            Panel::Roller | Panel::Log | Panel::Table => Block::inspector(key, &title),
             _ => Block::card(key, &title),
         };
         // Header contents, worked out before the body borrows the view.
@@ -365,7 +350,6 @@ impl CharacterView {
             _ => None,
         };
         let mono = (p == Panel::Initiative).then(|| format!("{} + {}d6", s.initiative, s.initiative_dice));
-        let has_log = !self.play.roller.history().is_empty();
         let mut ask = None;
         let mut asked = None;
         let mut changed = false;
@@ -378,21 +362,6 @@ impl CharacterView {
                     Panel::Rolls => {
                         if widgets::button(ui, Some(icons::LIGHTNING), &lang.tr("Skills"), Look::Ghost, 22.0).clicked() {
                             asked = Some(Ask::Skills);
-                        }
-                    }
-                    Panel::Log if has_log => {
-                        // The log has no undo: a second click clears it.
-                        let cid = egui::Id::new("ws_play_clear_log");
-                        let armed: bool = ui.data(|d| d.get_temp(cid)).unwrap_or(false);
-                        let (label, look) = if armed { (lang.tr("Click again to clear"), Look::Danger) } else { (lang.tr("Clear"), Look::Ghost) };
-                        let r = widgets::button(ui, Some(icons::TRASH), &label, look, 22.0);
-                        if r.clicked() {
-                            if armed {
-                                asked = Some(Ask::ClearLog);
-                            }
-                            ui.data_mut(|d| d.insert_temp(cid, !armed));
-                        } else if armed && !r.hovered() && ui.input(|i| i.pointer.any_click()) {
-                            ui.data_mut(|d| d.insert_temp(cid, false));
                         }
                     }
                     _ => {}
@@ -410,7 +379,6 @@ impl CharacterView {
         match ask.or(asked) {
             Some(Ask::Skills) => self.tab = Tab::Skills,
             Some(Ask::ResetEdge) => changed |= self.doc.set(Command::RefreshEdge),
-            Some(Ask::ClearLog) => self.play.roller = DiceRoller::default(),
             None => {}
         }
         changed
@@ -436,18 +404,6 @@ impl CharacterView {
             Panel::Matrix => self.play_matrix(ui, lang),
             Panel::Vehicles => self.play_vehicles(ui, lang, status),
             Panel::Notes => self.play_notes(ui, lang),
-            Panel::Roller => {
-                self.play_roller(ui, lang);
-                false
-            }
-            Panel::Log => {
-                self.play_log(ui, lang);
-                false
-            }
-            Panel::Table => {
-                self.play_chat(ui, lang);
-                false
-            }
         }
     }
 
@@ -458,25 +414,10 @@ impl CharacterView {
         self.report_rolls();
         match ask {
             Some(Ask::ResetEdge) => self.doc.set(Command::RefreshEdge) || changed,
-            Some(Ask::ClearLog) => {
-                self.play.roller = DiceRoller::default();
-                changed
-            }
             Some(Ask::Skills) | None => changed,
         }
     }
 
-    /// The Play screen's inspector: the dice roller and the recent rolls.
-    pub fn ws_play_inspector(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status, pops: &mut PopOuts) -> bool {
-        let mut changed = false;
-        for p in [Panel::Roller, Panel::Log, Panel::Table] {
-            if self.play_has(p, lang) {
-                changed |= self.play_block(ui, p, lang, status, pops);
-            }
-        }
-        self.report_rolls();
-        changed
-    }
 
     // ----- condition -----
 
@@ -1503,120 +1444,6 @@ impl CharacterView {
 
     // ----- inspector -----
 
-    fn play_roller(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        ui.spacing_mut().item_spacing.y = 8.0;
-        let (modifier, wound, sustain) = (self.sheet.dice_modifier(), self.sheet.wound_modifier.min(0), self.sheet.sustain_modifier);
-        let roller = &mut self.play.roller;
-        if let Some(e) = roller.last().cloned() {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let title = match chummer_core::dice::label_title(&e.label) {
-                    "" => lang.tr("Roll"),
-                    t => t.to_owned(),
-                };
-                ui.add(egui::Label::new(RichText::new(title).font(widgets::bold(12.5)).color(ws.text)).wrap());
-                let mut detail = format!("{}d6", e.pool);
-                if let Some(l) = e.limit {
-                    detail = format!("{detail} · {}", lang.tr_fmt("Limit {0}", &[&l]));
-                }
-                if !matches!(e.outcome, Outcome::Note(_)) {
-                    ui.label(RichText::new(detail).size(11.5).color(ws.muted));
-                }
-            });
-            match &e.outcome {
-                Outcome::Hits(r) => {
-                    let key = ("play-roller", e.at, r.dice.len());
-                    crate::dice_anim::sr_dice(ui, key, &r.dice, 24.0, e.at, true);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        crate::dice_anim::result(ui, key, r.dice.len(), &r.hits.to_string(), 24.0, ws.accent, e.at);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(widgets::text(if r.hits == 1 { lang.tr("hit") } else { lang.tr("hits") }, widgets::Role::Caption, ws.muted));
-                            let glitch = match r.glitch {
-                                chummer_core::dice::Glitch::None => lang.tr("no glitch"),
-                                chummer_core::dice::Glitch::Glitch => lang.tr("Glitch"),
-                                chummer_core::dice::Glitch::Critical => lang.tr("Critical glitch"),
-                            };
-                            let color = if r.glitch == chummer_core::dice::Glitch::None { ws.muted } else { ws.error };
-                            ui.label(RichText::new(format!("{} · {glitch}", lang.tr_fmt(if r.ones == 1 { "{0} one" } else { "{0} ones" }, &[&r.ones]))).size(11.5).color(color));
-                        });
-                    });
-                    if let Some(t) = chummer_core::dice::label_threshold(&e.label) {
-                        let v = chummer_core::dice::verdict(r.hits, t, r.glitch);
-                        if !crate::dice_anim::rolling(ui.ctx(), key, r.dice.len()) {
-                            let text = crate::gm_screen::rolls::verdict_text(lang, v, t);
-                            let (word, detail) = text.split_once(": ").unwrap_or((text.as_str(), ""));
-                            widgets::status_pill(ui, crate::gm_screen::rolls::verdict_status(v), word, detail);
-                        }
-                    }
-                }
-                Outcome::Initiative { score, dice } => {
-                    let key = ("play-init", e.at, dice.len());
-                    crate::dice_anim::sr_dice(ui, key, dice, 24.0, e.at, false);
-                    crate::dice_anim::result(ui, key, dice.len(), &score.to_string(), 24.0, ws.accent, e.at);
-                }
-                Outcome::Note(t) => {
-                    ui.label(RichText::new(t).size(12.0).color(ws.text));
-                }
-            }
-        } else {
-            ui.label(RichText::new(lang.tr("Click a pool or a weapon's Roll to roll it here.")).size(11.5).color(ws.muted));
-        }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(lang.tr("Dice")).size(11.5).color(ws.muted));
-            let mut pool = roller.pool as i32;
-            if widgets::num_stepper(ui, "play_roller_pool", &mut pool, 1, 100, &lang.tr("Fewer dice"), &lang.tr("More dice")).changed() {
-                roller.manual = true;
-            }
-            roller.pool = pool.max(1) as u32;
-            widgets::check(ui, &mut roller.use_limit, &lang.tr("Limit"));
-            let mut limit = roller.limit as i32;
-            ui.add_enabled_ui(roller.use_limit, |ui| widgets::num_stepper(ui, "play_roller_limit", &mut limit, 0, 50, &lang.tr("Lower"), &lang.tr("Raise")));
-            roller.limit = limit.max(0) as u32;
-        });
-        widgets::check(ui, &mut roller.rule_of_six, &lang.tr("Rule of Six (Edge)"));
-        // A typed pool: the character's wounds and sustained spells, on
-        // unless switched off (a quick roll's pool holds them already).
-        let applied = if modifier != 0 && roller.manual {
-            let mut parts = Vec::new();
-            if wound != 0 {
-                parts.push(format!("{} {wound}", lang.tr("Wounds")));
-            }
-            if sustain != 0 {
-                parts.push(format!("{} {sustain}", lang.tr("Sustained spells")));
-            }
-            let text = parts.join(", ");
-            if widgets::toggle_pill(ui, roller.with_modifiers, &text).on_hover_text(lang.tr("Take the character's modifiers off the typed pool (SR5 p. 169, p. 281). Quick rolls include them already.")).clicked() {
-                roller.with_modifiers = !roller.with_modifiers;
-            }
-            if roller.with_modifiers { modifier } else { 0 }
-        } else {
-            0
-        };
-        let label = lang.tr_fmt("Roll {0} dice", &[&(roller.pool as i32 + applied).max(0)]);
-        if widgets::wide_button(ui, Some(icons::DICE_FIVE), &label, Look::Primary, 28.0).clicked() {
-            if roller.manual {
-                roller.roll_modified(applied);
-            } else {
-                roller.roll();
-            }
-            // Edge is spent on one roll.
-            roller.rule_of_six = false;
-        }
-    }
-
-    /// The campaign chat (online campaigns): what the table says and
-    /// rolls (ours, the GM's open ones and, when the GM allows it, the
-    /// other players'), the GM's roll requests with Roll buttons, and a
-    /// composer (text, /r, /sr; the lock sends to the GM only).
-    fn play_chat(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let height = ui.available_height().clamp(260.0, 520.0);
-        self.chat_online(ui, lang, height);
-    }
-
     /// The campaign's chat (the character online, the player's or the
     /// GM's copy), `height` high.
     fn chat_online(&mut self, ui: &mut egui::Ui, lang: &Language, height: f32) {
@@ -1655,7 +1482,8 @@ impl CharacterView {
         let rolls = self.play.table.as_ref().map(|t| t.1.clone()).unwrap_or_default();
         // This character's roll types, for /rs.
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names };
+        let (modifier, edge) = self.chat_extras(lang);
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge };
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let private = self.play.chat.private;
@@ -1667,21 +1495,15 @@ impl CharacterView {
                 session.post(Some(me_char), private, ChatBody::Dice(r));
             }
             Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                let keep = self.play.roller.rule_of_six;
-                self.play.roller.rule_of_six = edge;
-                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit);
-                self.play.roller.rule_of_six = keep;
+                self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
             }
             Some(ChatDo::SkillRoll { key, label, roll }) => {
                 let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
-                let keep = self.play.roller.rule_of_six;
-                self.play.roller.rule_of_six = roll.edge;
                 self.play.next_private = Some(private);
-                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit);
-                self.play.roller.rule_of_six = keep;
+                self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
             Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
                 let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
@@ -1693,6 +1515,35 @@ impl CharacterView {
             }
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
+    }
+
+    /// Roll `pool` dice for `label` into the roll log; `push`: Push the
+    /// Limit (1 Edge spent; Edge dice added, 6s explode, no limit), when
+    /// there is Edge left.
+    fn roll_pool(&mut self, label: &str, pool: u32, limit: Option<u32>, push: bool) {
+        let rating = self.sheet.attr("EDG").max(0) as u32;
+        if push && rating > 0 && self.doc.set(Command::SpendEdge) {
+            self.play.roller.roll_pushed(label, pool, rating);
+        } else {
+            self.play.roller.roll_as(label, pool, limit);
+        }
+    }
+
+    /// The pool builder's character parts: the dice modifier and what
+    /// makes it up; Edge (rating, points left).
+    fn chat_extras(&self, lang: &Language) -> (Option<(i32, String)>, Option<(u32, u32)>) {
+        let s = &self.sheet;
+        let mut parts = Vec::new();
+        if s.wound_modifier < 0 {
+            parts.push(format!("{} {}", lang.tr("Wounds"), s.wound_modifier));
+        }
+        if s.sustain_modifier < 0 {
+            parts.push(format!("{} {}", lang.tr("Sustained spells"), s.sustain_modifier));
+        }
+        let modifier = (s.dice_modifier() != 0).then(|| (s.dice_modifier(), parts.join(", ")));
+        let rating = s.attr("EDG").max(0);
+        let used = self.doc.doc.get_i32("edgeused").unwrap_or(0).clamp(0, rating);
+        (modifier, (rating > 0).then_some((rating as u32, (rating - used) as u32)))
     }
 
     /// The character's chat session: its campaign's, on the player's or
@@ -1746,7 +1597,8 @@ impl CharacterView {
         }).collect();
         self.play.chat.local.extend(notes);
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
-        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new() };
+        let (modifier, edge) = self.chat_extras(lang);
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge };
         self.play.chat.keyed(format!("local:{}", self.ws_id()));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));
@@ -1755,57 +1607,16 @@ impl CharacterView {
             Some(ChatDo::Text(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Text(t) }),
             Some(ChatDo::Expr(r)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Dice(r) }),
             Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                let keep = self.play.roller.rule_of_six;
-                self.play.roller.rule_of_six = edge;
-                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit);
-                self.play.roller.rule_of_six = keep;
+                self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
             }
             Some(ChatDo::SkillRoll { key, label, roll }) => {
                 let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
-                let keep = self.play.roller.rule_of_six;
-                self.play.roller.rule_of_six = roll.edge;
-                self.play.roller.roll_as(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit);
-                self.play.roller.rule_of_six = keep;
+                self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
             _ => {}
-        }
-    }
-
-    fn play_log(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        let history = self.play.roller.history();
-        if history.is_empty() {
-            ui.label(RichText::new(lang.tr("No rolls yet.")).size(11.5).color(ws.muted));
-            return;
-        }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for e in history {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
-            if !ui.is_rect_visible(rect) {
-                continue;
-            }
-            let painter = ui.painter();
-            painter.hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0_f32, ws.divider));
-            let time = painter.layout_no_wrap(clock(e.at), egui::FontId::monospace(11.0), ws.muted);
-            let what = match &e.outcome {
-                Outcome::Hits(_) => {
-                    let l = if e.label.is_empty() { lang.tr("Roll") } else { e.label.clone() };
-                    format!("{l} {}", e.pool)
-                }
-                _ => e.label.clone(),
-            };
-            let result = painter.layout_no_wrap(e.result(lang), egui::FontId::monospace(11.5), ws.text);
-            let tx = rect.right() - time.size().x;
-            let rx = tx - 8.0 - result.size().x;
-            let label = painter.layout_no_wrap(what, egui::FontId::proportional(12.0), ws.text);
-            let y = |h: f32| rect.center().y - h / 2.0;
-            painter.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rx - 8.0, rect.bottom()))).galley(egui::pos2(rect.left(), y(label.size().y)), label, ws.text);
-            painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(rect.left() + 60.0, rect.top()), rect.max)).galley(egui::pos2(rx, y(result.size().y)), result, ws.text);
-            painter.galley(egui::pos2(tx, y(time.size().y)), time, ws.muted);
-            resp.on_hover_text(e.line(lang));
         }
     }
 }
@@ -1874,8 +1685,7 @@ mod tests {
     #[test]
     fn panels_pop_out_by_id() {
         assert_eq!(Panel::Condition.id(), PanelId::Condition);
-        assert_eq!(Panel::Log.id(), PanelId::Play(Panel::Log));
-        assert_eq!(clock(0), "00:00");
+        assert_eq!(Panel::Notes.id(), PanelId::Play(Panel::Notes));
     }
 }
 

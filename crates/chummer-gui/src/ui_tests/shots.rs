@@ -1198,12 +1198,16 @@ fn play_sustaining_card() {
         h.frames(3);
         assert_eq!(h.app.views[i].sheet.sustained.len(), 1);
         assert_eq!(pool(&h), before - 2);
-        // A typed pool in the roller: the modifier is offered, on.
-        h.app.views[i].ws_roller_typed();
+        // The chat's pool builder offers the modifier (on) for a typed pool.
+        h.app.ws.chat_folded = Some(false);
         h.frames(3);
-        assert!(h.find_where(|t| t.contains("Sustained spells -2") || t.contains("Sustained spells −2")).is_some(), "the roller's modifier: {:?}", h.on_screen());
-        assert!(h.find_text("Roll 4 dice").is_some(), "6 typed, 2 off: {:?}", h.on_screen());
-        h.shot(&format!("{tag}-play-sustaining-roller"));
+        let dice = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::DICE_FIVE && r.left() < 520.0).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the builder's button: {:?}", h.on_screen()));
+        h.click_at(dice.center());
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("Sustained spells -2")).is_some(), "the builder's modifier: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.starts_with("Roll 4")).is_some(), "6 dice, 2 off: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-play-sustaining-builder"));
+        h.app.ws.chat_folded = Some(true);
         // Focused Concentration 3: the Force 3 spell is free.
         let p = chummer_core::items::Purchase { qty: 1.0, rating: 3, cost_multiplier: 1.0, free: true, ..Default::default() };
         h.app.views[i].doc_mut().apply(chummer_core::command::Command::AddItem { tag: "quality".into(), record: chummer_core::command::RecordRef { id: String::new(), name: "Focused Concentration".into() }, purchase: p }).unwrap();

@@ -62,6 +62,26 @@ pub(crate) struct ChatState {
     /// Which chat this is (a campaign), for the fold kept between
     /// sessions; `None`: not kept.
     key: Option<String>,
+    /// The pool builder beside the field: open, and what it holds.
+    pub builder: Builder,
+}
+
+/// The pool builder's settings (a dice count, a limit, Push the Limit,
+/// the character's modifiers on or off).
+#[derive(Debug, Clone)]
+pub(crate) struct Builder {
+    pub open: bool,
+    pub dice: i32,
+    pub use_limit: bool,
+    pub limit: i32,
+    pub push: bool,
+    pub modifiers: bool,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Builder { open: false, dice: 6, use_limit: false, limit: 6, push: false, modifiers: true }
+    }
 }
 
 /// Where each chat was `/clear`ed (chat key -> time), kept between
@@ -137,6 +157,11 @@ pub(crate) struct ChatCtx<'a> {
     pub mine: Vec<(CharacterId, String)>,
     /// Whose roll an answer to a request is (id -> name).
     pub names: Vec<(CharacterId, String)>,
+    /// The character's dice modifier on its tests (wounds, sustained
+    /// spells) and what makes it up, for the pool builder.
+    pub modifier: Option<(i32, String)>,
+    /// The character's Edge (rating, points left), for Push the Limit.
+    pub edge: Option<(u32, u32)>,
 }
 
 /// What `text` asks for; `Err` with what is wrong.
@@ -362,7 +387,8 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
         ui.add_space(4.0);
         if items.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new(lang.tr("Nothing said yet. Type to talk; /r 12 rolls 12 dice for hits; /help lists the commands.")).size(11.5).color(ws.muted));
+            let empty = if ctx.online { lang.tr("Nothing said yet. Type to talk; /r 12 rolls 12 dice for hits; /help lists the commands.") } else { lang.tr("No rolls yet. Rolls made on the character's pages land here; /r 12 rolls 12 dice; /help lists the commands.") };
+            ui.label(RichText::new(empty).size(11.5).color(ws.muted));
         }
         // `/clear`: the earlier lines, folded into one line at the top.
         let cut = st.folded_before.map_or(0, |t| items.iter().take_while(|it| it.at() <= t).count());
@@ -691,6 +717,58 @@ fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> 
     todo
 }
 
+/// The pool builder: a dice count, a limit, Push the Limit (with the
+/// character's Edge), the character's modifiers, and Roll.
+fn builder_ui(ui: &mut egui::Ui, b: &mut Builder, ctx: &ChatCtx) -> Option<ChatDo> {
+    let ws = theme::ws(ui);
+    let lang = ctx.lang;
+    let mut todo = None;
+    egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            widgets::num_stepper(ui, "chat_builder_dice", &mut b.dice, 1, 60, &lang.tr("Fewer dice"), &lang.tr("More dice"));
+            ui.label(RichText::new(lang.tr("dice")).size(11.5).color(ws.muted));
+            widgets::check(ui, &mut b.use_limit, &lang.tr("Limit"));
+            if b.use_limit {
+                widgets::num_stepper(ui, "chat_builder_limit", &mut b.limit, 0, 30, &lang.tr("Lower"), &lang.tr("Raise"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            let mut modifier = 0;
+            if let Some((m, what)) = ctx.modifier.as_ref().filter(|(m, _)| *m != 0) {
+                if widgets::toggle_pill(ui, b.modifiers, what).on_hover_text(lang.tr("Your wounds and sustained spells, on this pool (SR5 p. 169, p. 281); a skill's or a quick roll's pool holds them already")).clicked() {
+                    b.modifiers = !b.modifiers;
+                }
+                if b.modifiers {
+                    modifier = *m;
+                }
+            }
+            let mut edge_dice = 0;
+            if let Some((rating, left)) = ctx.edge {
+                let r = ui.add_enabled_ui(left > 0, |ui| widgets::toggle_pill(ui, b.push && left > 0, &lang.tr_fmt("Push the Limit +{0}", &[&rating]))).inner;
+                let r = r.on_hover_text(lang.tr("Spend 1 Edge: add your Edge in dice, 6s explode, no limit (SR5 p. 56)")).on_disabled_hover_text(lang.tr("No Edge left"));
+                if r.clicked() {
+                    b.push = !b.push;
+                }
+                if b.push && left > 0 {
+                    edge_dice = rating as i32;
+                }
+            }
+            let total = (b.dice + modifier).max(0);
+            let label = if edge_dice > 0 { lang.tr_fmt("Roll {0} + {1}", &[&total, &edge_dice]) } else { lang.tr_fmt("Roll {0}", &[&total]) };
+            if widgets::button(ui, Some(icons::DICE_FIVE), &label, widgets::Look::Primary, 24.0).clicked() {
+                let push = edge_dice > 0;
+                todo = Some(ChatDo::Pool { pool: total as u32, limit: (b.use_limit && !push).then_some(b.limit.max(0) as u32), edge: push, label: String::new(), threshold: None });
+                // Edge is spent on one roll.
+                b.push = false;
+            }
+        });
+    });
+    todo
+}
+
 /// The toolbar control height.
 fn controls_h() -> f32 {
     crate::workspace::controls::H
@@ -770,14 +848,24 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
             state.store(ui.ctx(), id);
         }
     }
+    if st.builder.open {
+        if let Some(d) = builder_ui(ui, &mut st.builder, ctx) {
+            todo = Some(d);
+        }
+        ui.add_space(4.0);
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // Who sees it: a switch where the Send button was (Enter sends).
-        let audience = !ctx.gm || ctx.online;
+        let audience = ctx.online;
         let tip = lang.tr("Who sees what you send (Enter sends). Everyone: the whole table. GM only: just the GM.");
         let switch = [(icons::GLOBE, tip.as_str()), (icons::LOCK, tip.as_str())];
         // Exactly what the switch takes: the row never outgrows its panel.
         let right = if audience { widgets::segmented_width(ui, &switch, 26.0) } else { 28.0 };
+        // The pool builder's button, left of the field.
+        if widgets::icon_toggle(ui, icons::DICE_FIVE, st.builder.open, 26.0).on_hover_text(lang.tr("Roll a pool: dice, limit, Edge")).clicked() {
+            st.builder.open = !st.builder.open;
+        }
         // The field's width leaves room for its own margin (8 + 8) and
         // what is right of it, so the row never widens the panel.
         let w = (ui.available_width() - 16.0 - right - 4.0).max(40.0);
@@ -850,6 +938,8 @@ mod tests {
             targets: vec![("attr:AGI".into(), "Agility".into()), ("test:defense".into(), "Defense".into()), ("skill:Pistols".into(), "Pistols".into())],
             mine: Vec::new(),
             names: Vec::new(),
+            modifier: None,
+            edge: None,
         }
     }
 

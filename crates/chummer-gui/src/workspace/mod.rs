@@ -337,6 +337,9 @@ pub struct Workspace {
     /// How many lines and rolls each chat had when last seen open (the
     /// rail's unread count).
     pub chat_seen: HashMap<u64, usize>,
+    /// How many rolls each character's roll log had last frame (a new
+    /// roll while the chat is folded is shown as a toast).
+    pub chat_rolls: HashMap<u64, usize>,
     /// The Add a character dialog, while open.
     pub bring: Option<home::BringForm>,
     /// The campaign (key) a character being made goes to when done.

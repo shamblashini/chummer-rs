@@ -36,7 +36,8 @@ enum Edit {
     Run(Command),
     Action(CareerAction),
     Select(Selected),
-    Roll(i32),
+    /// Roll a skill's pool (its name, the dice).
+    Roll(String, i32),
     Book(SourceRef),
 }
 
@@ -130,7 +131,10 @@ impl CharacterView {
                 Edit::Run(c) => changed |= self.doc.run(c, status).is_some_and(|r| r.changed),
                 Edit::Action(a) => self.action = Some(a),
                 Edit::Select(s) => self.ws_select(s),
-                Edit::Roll(p) => *roll = Some(p.max(1) as u32),
+                Edit::Roll(name, p) => {
+                    let _ = &roll;
+                    self.ws_roll_pool(&lang.data_name("skills.xml", "", &name), p.max(1) as u32);
+                }
                 Edit::Book(r) => crate::pdf_ui::open(pdfs, &r, status),
             }
         }
@@ -219,7 +223,7 @@ impl CharacterView {
                         let shown = if s.native || (s.rating == 0 && !s.default) { "—".to_owned() } else { crate::view::skill_pool_text(s) };
                         let r = ui.add(egui::Label::new(widgets::mono(shown, 12.5, ws.accent)).sense(egui::Sense::click())).on_hover_text(lang.tr("Roll this pool")).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if r.clicked() {
-                            edits.push(Edit::Roll(s.pool));
+                            edits.push(Edit::Roll(s.name.clone(), s.pool));
                         }
                     });
                     if career_mode {

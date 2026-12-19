@@ -279,6 +279,8 @@ impl GmScreen {
             targets,
             mine: Vec::new(),
             names,
+            modifier: None,
+            edge: None,
         };
         // An attack that wants a counter roll.
         let mut ask_defense: Option<Vec<String>> = None;

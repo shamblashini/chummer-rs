@@ -1334,15 +1334,16 @@ impl App {
         let folded = self.views[i].ws_inspector_folded(width);
         // Narrow windows: hidden until something is picked that it shows
         // (an item, a stat), so a click on a row never seems to do nothing.
-        // Also kept: At the table rolls into it, and creation without the
-        // guide has its Issues and Finish creation only there.
+        // Also kept: creation without the guide has its Issues and Finish
+        // creation only there. At the table it waits to be asked for (its
+        // rolls are in the chat panel).
         let v = &self.views[i];
         let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
-        let picked = v.ws_has_item() || v.ws_selected().is_some() || at_table || (v.ws_creating() && !v.guided());
+        let picked = v.ws_has_item() || v.ws_selected().is_some() || (v.ws_creating() && !v.guided());
         // The item pages show the selected item under its row: the side
         // panel waits to be asked for.
         let item_page = v.ws_item_page(v.ws_tab()).is_some() && !at_table;
-        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else { self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked) };
+        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else if at_table { self.ws.inspector.unwrap_or(false) || picked } else { self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked) };
         // The page's own buttons (pop it out, the side panel) sit at the
         // right end of the budget strip: no title row that only says
         // which section the sidebar already marks.
@@ -1404,8 +1405,17 @@ impl App {
     /// a linked character, turning the guide off.
     fn ws_after_character(&mut self, ctx: &egui::Context, i: usize, roll: Option<u32>) {
         if let Some(pool) = roll {
-            self.dice.set_pool(pool);
-            self.show_dice = true;
+            self.views[i].ws_roll_pool("", pool);
+        }
+        // A roll while the chat is folded: its result as a toast (the
+        // rail counts it too); the page does not move.
+        let n = self.views[i].ws_roll_count();
+        let key = Self::ws_chat_key(DocKey::Character(self.views[i].ws_id()));
+        let last = self.ws.chat_rolls.insert(key, n);
+        if self.ws_chat_folded(ctx) && last.is_some_and(|l| n > l) {
+            if let Some(line) = self.views[i].ws_last_roll_line(&self.lang) {
+                self.status = Some((line, false));
+            }
         }
         if let Some(p) = crate::relationships_ui::take_open_request(ctx) {
             self.open(&p);
@@ -1455,10 +1465,6 @@ impl App {
             if close {
                 v.ws_close_item();
             }
-        }
-        if self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab()) {
-            // At the table: the character's dice roller and its rolls.
-            return v.ws_play_inspector(ui, lang, &mut self.status, &mut self.ws.pops) || changed;
         }
         if v.ws_selected().is_some() {
             let mut close = false;

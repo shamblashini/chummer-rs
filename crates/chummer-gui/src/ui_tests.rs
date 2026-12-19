@@ -887,6 +887,8 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     // chat with the GM's request and a Roll button.
     let mut hp = Harness::new(ThemeKind::Dark);
     hp.size = WIDE;
+    // (The campaign chat is the character page's chat panel.)
+    hp.app.ws.chat_folded = Some(false);
     hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
     hp.app.open_player(0, c.clone());
     let ws_id = hp.app.views.last().expect("her tab").ws_id();

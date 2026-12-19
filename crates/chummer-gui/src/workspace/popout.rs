@@ -251,9 +251,9 @@ fn on_screen(p: egui::Pos2, monitor: egui::Vec2) -> bool {
 }
 
 /// The blocks of the Play screen.
-const PLAY_PANELS: [crate::view::play::Panel; 10] = {
+const PLAY_PANELS: [crate::view::play::Panel; 9] = {
     use crate::view::play::Panel as P;
-    [P::Condition, P::Initiative, P::Rolls, P::Weapons, P::AtHand, P::Matrix, P::Vehicles, P::Notes, P::Roller, P::Log]
+    [P::Condition, P::Initiative, P::Rolls, P::Weapons, P::AtHand, P::Sustaining, P::Matrix, P::Vehicles, P::Notes]
 };
 
 /// The parts of the GM screen.
@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn geometry_is_kept_between_sessions() {
         let doc = DocKey::Character(7);
-        let rolls = PopKey::new(doc, PanelId::Play(crate::view::play::Panel::Log));
+        let rolls = PopKey::new(doc, PanelId::Play(crate::view::play::Panel::Notes));
         let mut p = PopOuts::default();
         p.pop_out(rolls);
         assert_eq!(p.first_size(rolls), None, "the panel's default size the first time");

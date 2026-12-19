@@ -394,7 +394,7 @@ impl App {
         });
         let used = 34.0;
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
-            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names };
+            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names, modifier: None, edge: None };
             todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
         });
         if fold {

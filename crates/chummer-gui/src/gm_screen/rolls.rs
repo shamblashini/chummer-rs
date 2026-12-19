@@ -194,15 +194,6 @@ pub(crate) fn verdict_text(lang: &Language, v: dice::Verdict, threshold: u32) ->
     }
 }
 
-/// A verdict's pill.
-pub(crate) fn verdict_status(v: dice::Verdict) -> Status {
-    match v {
-        dice::Verdict::Failure => Status::Failed,
-        dice::Verdict::Success { .. } => Status::Success,
-        dice::Verdict::Critical { .. } => Status::CriticalSuccess,
-    }
-}
-
 /// The colour that marks a roll: critical glitch error, glitch warning,
 /// else `ok`.
 fn tone(r: &GmRoll, ws: &theme::WsPalette, ok: Color32) -> Color32 {

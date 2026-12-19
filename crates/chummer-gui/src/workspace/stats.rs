@@ -169,14 +169,21 @@ impl CharacterView {
             widgets::stat_row(ui, &lang.tr("Karma"), &s.karma.to_string(), false);
         }
         let pool = if s.native || (s.rating == 0 && !s.default) { "—".to_owned() } else { s.pool.to_string() };
+        let mut rolled = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(lang.tr("Pool")).size(12.0).color(ws.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_button(ui, icons::DICE_FIVE, 22.0).on_hover_text(lang.tr("Roll this pool")).clicked() {
                     *roll = Some(s.pool.max(1) as u32);
+                    rolled = Some(lang.data_name("skills.xml", "", &s.name));
                 }
                 ui.label(widgets::mono(pool, 12.5, ws.accent));
             });
+        // Into the character's roll log (the chat panel).
+        if let Some(label) = rolled {
+            *roll = None;
+            self.ws_roll_pool(&label, s.pool.max(1) as u32);
+        }
         });
         if s.rating == 0 && s.default && !s.knowledge {
             ui.label(RichText::new(lang.tr("Unrated: defaults to the attribute − 1.")).size(12.0).color(ws.muted));

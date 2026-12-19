@@ -31,6 +31,8 @@ pub struct Entry {
     pub limit: Option<u32>,
     /// Rolled with the Rule of Six (Edge).
     pub rule_of_six: bool,
+    /// Push the Limit: the Edge dice added to `pool`.
+    pub edge: Option<u32>,
     pub outcome: Outcome,
     /// Unix ms.
     pub at: i64,
@@ -39,7 +41,7 @@ pub struct Entry {
 impl Entry {
     /// The roll as the campaign logs it; `None` for a note.
     pub fn record(&self) -> Option<dice::RollRecord> {
-        let base = dice::RollRecord { at: self.at, label: self.label.clone(), pool: self.pool, limit: self.limit, rule_of_six: self.rule_of_six, ..Default::default() };
+        let base = dice::RollRecord { at: self.at, label: self.label.clone(), pool: self.pool, edge: self.edge, limit: self.limit, rule_of_six: self.rule_of_six, ..Default::default() };
         match &self.outcome {
             Outcome::Hits(r) => Some(dice::RollRecord { dice: r.dice.clone(), ..base }),
             Outcome::Initiative { score, dice } => {
@@ -90,21 +92,17 @@ pub struct DiceRoller {
     pub limit: u32,
     pub use_limit: bool,
     pub rule_of_six: bool,
-    /// The pool was typed (not a quick roll's, which holds the
-    /// character's modifiers already).
-    pub manual: bool,
-    /// Apply the character's modifiers (wounds, sustained spells) to a
-    /// typed pool.
-    pub with_modifiers: bool,
     rng: Rng,
     history: Vec<Entry>,
     /// Rolls made since [`DiceRoller::take_new`].
     new: Vec<Entry>,
+    /// Everything logged so far (the history keeps the last ones).
+    logged: u64,
 }
 
 impl Default for DiceRoller {
     fn default() -> Self {
-        Self { pool: 6, limit: 6, use_limit: false, rule_of_six: false, manual: false, with_modifiers: true, rng: Rng::from_time(), history: Vec::new(), new: Vec::new() }
+        Self { pool: 6, limit: 6, use_limit: false, rule_of_six: false, rng: Rng::from_time(), history: Vec::new(), new: Vec::new(), logged: 0 }
     }
 }
 
@@ -118,11 +116,13 @@ impl DiceRoller {
         &self.history
     }
 
-    pub fn last(&self) -> Option<&Entry> {
-        self.history.first()
+    /// How many entries were logged so far.
+    pub fn logged_count(&self) -> u64 {
+        self.logged
     }
 
     fn push(&mut self, e: Entry) {
+        self.logged += 1;
         if !matches!(e.outcome, Outcome::Note(_)) {
             self.new.push(e.clone());
         }
@@ -138,49 +138,41 @@ impl DiceRoller {
 
     /// Log a roll made another way (a soak roll).
     pub fn logged(&mut self, label: &str, pool: u32, r: dice::Roll) {
-        self.push(Entry { label: label.to_owned(), pool, limit: None, rule_of_six: false, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { edge: None, label: label.to_owned(), pool, limit: None, rule_of_six: false, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
-    /// Roll the pool, limit and Rule of Six set in the roller.
-    pub fn roll(&mut self) {
-        let label = self.last().filter(|e| e.pool == self.pool && matches!(e.outcome, Outcome::Hits(_))).map(|e| e.label.clone()).unwrap_or_default();
-        self.roll_as(&label, self.pool, self.use_limit.then_some(self.limit));
-    }
 
     /// Roll `pool` dice for `label` (a quick roll); the roller keeps the
     /// pool and limit for rolling again.
     pub fn roll_as(&mut self, label: &str, pool: u32, limit: Option<u32>) {
         self.pool = pool;
-        self.manual = false;
         self.use_limit = limit.is_some();
         if let Some(l) = limit {
             self.limit = l;
         }
         let r = dice::roll(&mut self.rng, pool, self.rule_of_six, limit);
-        self.push(Entry { label: label.to_owned(), pool, limit, rule_of_six: self.rule_of_six, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { edge: None, label: label.to_owned(), pool, limit, rule_of_six: self.rule_of_six, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
-    /// Roll the typed pool with `modifier` dice more (wounds, sustained
-    /// spells: negative), keeping the typed pool for the next roll.
-    pub fn roll_modified(&mut self, modifier: i32) {
-        let typed = self.pool;
-        let pool = (typed as i32 + modifier).max(0) as u32;
-        self.roll_as("", pool, self.use_limit.then_some(self.limit));
-        self.pool = typed;
-        self.manual = true;
+
+    /// Push the Limit (SR5 p. 56): `pool` dice and `edge` more, every 6
+    /// exploding, no limit (the Edge point is spent by the caller).
+    pub fn roll_pushed(&mut self, label: &str, pool: u32, edge: u32) {
+        let r = dice::roll(&mut self.rng, pool + edge, true, None);
+        self.push(Entry { edge: Some(edge), label: label.to_owned(), pool, limit: None, rule_of_six: true, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
     /// Roll initiative (`base` + `dice`d6) for the log; returns the score
     /// and the dice.
     pub fn initiative(&mut self, label: &str, base: i32, dice: u32) -> (i32, Vec<u8>) {
         let (score, rolled) = dice::initiative(&mut self.rng, base, dice);
-        self.push(Entry { label: label.to_owned(), pool: dice, limit: None, rule_of_six: false, outcome: Outcome::Initiative { score, dice: rolled.clone() }, at: chummer_core::campaign::now_ms() });
+        self.push(Entry { edge: None, label: label.to_owned(), pool: dice, limit: None, rule_of_six: false, outcome: Outcome::Initiative { score, dice: rolled.clone() }, at: chummer_core::campaign::now_ms() });
         (score, rolled)
     }
 
     /// Log something that is not a roll (damage taken).
     pub fn note(&mut self, label: &str, text: String) {
-        self.push(Entry { label: label.to_owned(), pool: 0, limit: None, rule_of_six: false, outcome: Outcome::Note(text), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { edge: None, label: label.to_owned(), pool: 0, limit: None, rule_of_six: false, outcome: Outcome::Note(text), at: chummer_core::campaign::now_ms() });
     }
 
     /// The random source, for rolls logged another way (a soak roll).
@@ -242,25 +234,20 @@ mod tests {
         let mut d = DiceRoller::default();
         d.roll_as("Pistols", 9, Some(5));
         assert_eq!((d.pool, d.limit, d.use_limit), (9, 5, true), "the roller keeps the quick roll's pool and limit");
-        let Some(Entry { outcome: Outcome::Hits(r), .. }) = d.last() else { panic!("a roll") };
+        let Some(Entry { outcome: Outcome::Hits(r), .. }) = d.history().first() else { panic!("a roll") };
         assert!(r.hits <= 5, "hits are capped by the limit");
         assert_eq!(r.dice.len(), 9);
-        d.roll();
-        assert_eq!(d.last().unwrap().label, "Pistols", "rolling again keeps the label");
         let (score, dice) = d.initiative("Initiative", 9, 2);
         assert_eq!(score, 9 + dice.iter().map(|&x| i32::from(x)).sum::<i32>());
-        assert_eq!(d.history().len(), 3);
-        assert!(d.last().unwrap().line(&lang).starts_with(&format!("Initiative: {score} [")));
-        d.set_pool(4);
-        d.use_limit = false;
-        d.roll();
-        assert_eq!(d.last().unwrap().label, "", "a new pool is a plain roll");
-        assert!(d.last().unwrap().line(&lang).starts_with("4d6 → "));
+        assert_eq!(d.history().len(), 2);
+        assert!(d.history()[0].line(&lang).starts_with(&format!("Initiative: {score} [")));
+        d.roll_as("", 4, None);
+        assert!(d.history()[0].line(&lang).starts_with("4d6 → "));
         d.note("Damage", "took 6P: 2 Physical".into());
-        assert_eq!(d.last().unwrap().line(&lang), "Damage: took 6P: 2 Physical");
-        assert_eq!(d.last().unwrap().result(&lang), "2 Physical");
+        assert_eq!(d.history()[0].line(&lang), "Damage: took 6P: 2 Physical");
+        assert_eq!(d.history()[0].result(&lang), "2 Physical");
         for _ in 0..40 {
-            d.roll();
+            d.roll_as("", 4, None);
         }
         assert_eq!(d.history().len(), HISTORY);
     }
