@@ -2114,6 +2114,18 @@ impl Canvas {
                                 }).collect();
                             }
                         }
+                        // Text: its size, in steps (the box follows).
+                        if objs.iter().all(|o| matches!(o.kind, Kind::Text { .. })) {
+                            let u = unit(scene);
+                            let now = objs.iter().find_map(|o| if let Kind::Text { size, .. } = o.kind { Some(size / u) } else { None }).unwrap_or(24.0);
+                            widgets::divider(ui, Some(20.0));
+                            let items: Vec<(&str, &str)> = TEXT_SIZES.iter().map(|(l, _)| (*l, "")).collect();
+                            let at = TEXT_SIZES.iter().position(|(_, s)| (*s - now).abs() < 0.5).unwrap_or(usize::MAX);
+                            if let Some(k) = ui.push_id("text_size", |ui| widgets::segmented(ui, &items, at, 26.0)).inner {
+                                let want = TEXT_SIZES[k].1 * u;
+                                changes = objs.iter().map(|o| text_sized(o, want)).collect();
+                            }
+                        }
                         if objs.iter().all(|o| matches!(o.kind, Kind::Shape { .. })) {
                             let filled = objs.iter().all(|o| matches!(o.kind, Kind::Shape { fill, .. } if fill.0[3] > 0));
                             if tool_button(ui, icons::PAINT_BUCKET, filled).on_hover_text(lang.tr("Fill")).clicked() {
@@ -2868,8 +2880,29 @@ fn handles(r: Rect) -> [Pos2; 8] {
     [r.left_top(), r.center_top(), r.right_top(), r.right_center(), r.right_bottom(), r.center_bottom(), r.left_bottom(), r.left_center()]
 }
 
+/// A board text's sizes: (the step's label, letter height in units of
+/// the board).
+const TEXT_SIZES: [(&str, f64); 4] = [("S", 16.0), ("M", 24.0), ("L", 36.0), ("XL", 54.0)];
+
+/// Text `o` with letters `size` high: its box scales with them (the top
+/// left stays where it is).
+fn text_sized(o: &Object, size: f64) -> Object {
+    let mut n = o.clone();
+    if let Kind::Text { size: s, .. } = &mut n.kind {
+        let k = if *s > 0.0 { size / *s } else { 1.0 };
+        *s = size;
+        let (left, top) = (o.x - o.w / 2.0, o.y - o.h / 2.0);
+        n.w = o.w * k;
+        n.h = o.h * k;
+        n.x = left + n.w / 2.0;
+        n.y = top + n.h / 2.0;
+    }
+    n
+}
+
 /// `o` resized by dragging handle `h` to `w`. Pictures and tokens keep
-/// their shape at the corners; Shift keeps it for everything else.
+/// their shape at the corners; Shift keeps it for everything else. Text
+/// scales its letters with the box's height.
 fn resized(o: &Object, h: usize, w: World, shift: bool) -> Object {
     let b = o.bounds();
     let (mut x0, mut y0, mut x1, mut y1) = (b[0], b[1], b[2], b[3]);
@@ -2928,6 +2961,12 @@ fn resized(o: &Object, h: usize, w: World, shift: bool) -> Object {
     n.y = (y0 + y1) / 2.0;
     n.w = nw;
     n.h = nh;
+    if let Kind::Text { size, .. } = &mut n.kind {
+        // The letters follow the height (a wider box only rewraps).
+        if sy.is_finite() && sy > 0.0 && (sy - 1.0).abs() > 1e-9 {
+            *size = (*size * sy).max(1.0e-3);
+        }
+    }
     n
 }
 
@@ -2984,6 +3023,22 @@ mod tests {
         assert_eq!(Canvas::hit(&s, [0.0, 400.0], 1.0), Some(filled.id));
         assert_eq!(Canvas::hit(&s, [0.0, 200.0], 1.0), Some(line.id));
         assert_eq!(Canvas::hit(&s, [40.0, 160.0], 1.0), None, "inside the line's box but far from it");
+    }
+
+    #[test]
+    fn text_sizes_scale_letters_and_box() {
+        let t = Object::new(Layer::Objects, 150.0, 0.0, 300.0, 33.6, Kind::Text { text: "Hi".into(), size: 24.0, color: Rgba::WHITE });
+        let l = text_sized(&t, 48.0);
+        assert!(matches!(l.kind, Kind::Text { size, .. } if size == 48.0));
+        assert_eq!((l.w, l.h), (600.0, 67.2));
+        assert_eq!((l.x - l.w / 2.0, l.y - l.h / 2.0), (t.x - t.w / 2.0, t.y - t.h / 2.0), "the top left stays");
+        // Dragging the bottom edge down to twice the height: twice the letters.
+        let b = t.bounds();
+        let d = resized(&t, 5, [t.x, b[1] + 2.0 * t.h], false);
+        assert!(matches!(d.kind, Kind::Text { size, .. } if (size - 48.0).abs() < 1e-9), "{:?}", d.kind);
+        // Only wider: the letters stay.
+        let w = resized(&t, 3, [b[2] + 100.0, t.y], false);
+        assert!(matches!(w.kind, Kind::Text { size, .. } if size == 24.0));
     }
 
     #[test]

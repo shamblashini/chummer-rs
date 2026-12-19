@@ -1913,3 +1913,36 @@ fn shots_player_campaign_rules() {
         h.frames(1);
     }
 }
+
+/// Board text: the property bar's size steps (S, M, L, XL) change its
+/// letters and box; both themes.
+#[test]
+fn board_text_sizes() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = boards_page(kind);
+        new_scene(&mut h, SceneKind::Board);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(2);
+        let c = Pos2::new(h.size.x * 0.55, h.size.y * 0.5);
+        h.click_at(c);
+        h.frames(2);
+        h.key(Key::V, Modifiers::NONE);
+        h.key(Key::T, Modifiers::NONE);
+        h.frames(1);
+        h.click_at(c + Vec2::new(-260.0, 60.0));
+        h.frames(2);
+        h.type_text("The Ork Underground");
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(2);
+        let text = |h: &Harness| board(h).objects.iter().find(|o| matches!(&o.kind, Kind::Text { text, .. } if text == "The Ork Underground")).cloned().unwrap_or_else(|| panic!("the text: {:?}", board(h).objects));
+        let before = text(&h);
+        let size = |o: &chummer_core::campaign::scene::Object| if let Kind::Text { size, .. } = o.kind { size } else { 0.0 };
+        assert!(h.find_text("XL").is_some(), "the size steps: {:?}", h.on_screen());
+        h.click_text("XL");
+        h.frames(3);
+        let after = text(&h);
+        assert!((size(&after) / size(&before) - 54.0 / 24.0).abs() < 1e-6, "{} -> {}", size(&before), size(&after));
+        assert!(after.h > before.h * 2.0, "the box grows with it");
+        h.shot(&format!("{tag}-board-text-xl"));
+    }
+}
