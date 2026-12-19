@@ -1178,7 +1178,16 @@ fn skill_values(ch: &Character, sheet: &Sheet, sk: &Skill, cat: &SkillCatalog, r
         .unwrap_or_else(|| def.attribute.clone());
     let (base, karma, total_base_rating) = (lv.base, lv.karma, lv.total_base);
     let hardwire = imps.of_kind("Hardwire").filter(|i| i.improved_name == key).map(|i| i.val as i32).max();
-    let rating = total_base_rating.max(hardwire.unwrap_or(0));
+    // `Skill.CyberwareRating`: a hardwire, else an activesoft up to the
+    // skillwires' rating (and the skillsoft access's).
+    let cyber = hardwire.unwrap_or_else(|| {
+        let cap = standard_round(imps.val("Skillwire", None).min(imps.val("SkillsoftAccess", None)));
+        if cap <= 0 {
+            return 0;
+        }
+        imps.of_kind("Activesoft").filter(|i| i.improved_name == key).map(|i| standard_round(i.val)).max().unwrap_or(0).min(cap)
+    });
+    let rating = total_base_rating.max(cyber);
 
     let blocked = ["BlockSkillDefault", "BlockSkillCategoryDefault", "BlockSkillGroupDefault"].iter().any(|k| {
         imps.of_kind(k).any(|i| i.improved_name.is_empty() || i.improved_name == key || i.improved_name == def.category || i.improved_name == def.group)

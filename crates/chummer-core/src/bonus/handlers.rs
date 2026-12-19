@@ -502,13 +502,6 @@ pub fn apply_node(ctx: &mut Ctx<'_>, node: &Element) -> bool {
             i.target = node.get("limittoskill");
             ctx.push(i);
         }
-        "unlockskills" => {
-            let opts: Vec<String> = node.text().split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
-            let choice = if opts.len() == 1 { opts[0].clone() } else { match ctx.answer() { Some(a) => a, None => return false } };
-            let mut i = ctx.imp("SpecialSkills", &choice);
-            i.target = node.attr("name").unwrap_or("").to_owned();
-            ctx.push(i);
-        }
         "livingpersona" => {
             for (child, kind) in [
                 ("devicerating", "LivingPersonaDeviceRating"),
@@ -687,8 +680,6 @@ pub fn apply_node(ctx: &mut Ctx<'_>, node: &Element) -> bool {
             ctx.push(i);
             ctx.selected = Some(a);
         }
-        "swapskillspecattribute" => return swap_skill_spec_attribute(ctx, node),
-        "actiondicepool" => return action_dice_pool(ctx, node),
         "hardwires" => return hardwires(ctx, node),
         "activesoft" => return activesoft(ctx, node),
         "skillsoft" => return skillsoft(ctx, node),
@@ -750,6 +741,10 @@ pub const IGNORED: &[(&str, &str)] = &[
     ("allowcritterpowercategory", "not automated"),
     ("enablecyberzombie", "not automated"),
     ("cyberseeker", "not automated"),
+    // Nothing reads what these store, so they ask nothing either.
+    ("unlockskills", "not automated"),
+    ("swapskillspecattribute", "not automated"),
+    ("actiondicepool", "not automated"),
 ];
 
 // ---------------------------------------------------------------------------
@@ -945,10 +940,13 @@ fn spell_restriction(ctx: &mut Ctx<'_>, node: &Element) -> bool {
         _ => "BlockSpellDescriptor",
     };
     let text = node.text().trim().to_owned();
+    // Nothing reads these; asked only beside a `spellcategorydrain` that
+    // uses the category chosen (`bonus::choices`), and nothing without an
+    // answer.
     let value = if text.is_empty() && kind != "AllowSpellRange" {
         match ctx.answer() {
             Some(a) => a,
-            None => return false,
+            None => return true,
         }
     } else {
         text
@@ -1018,37 +1016,6 @@ fn dealer_connection(ctx: &mut Ctx<'_>, node: &Element) -> bool {
     i.unique_name = a.clone();
     ctx.push(i);
     ctx.selected = Some(a);
-    true
-}
-
-/// `swapskillspecattribute`: attribute (answer, or the only one listed)
-/// replacing the linked attribute of one specialization. The skill comes
-/// from `limittoskill`; a second skill prompt is not supported (no data
-/// uses one).
-fn swap_skill_spec_attribute(ctx: &mut Ctx<'_>, node: &Element) -> bool {
-    let attrs = super::select::swap_attribute_options(ctx.ch, node);
-    let Some(attr) = answer_or_single(ctx, &attrs) else { return false };
-    let Some(skill) = node.child_text("limittoskill").filter(|s| !s.is_empty()) else { return false };
-    let mut i = ctx.imp("SwapSkillSpecAttribute", &attr);
-    i.exclude = node.get("spec");
-    i.target = skill;
-    ctx.push(i);
-    ctx.selected = Some(attr);
-    true
-}
-
-/// `actiondicepool`: the answer, else `<name>`; an answered action name
-/// is stored by its actions.xml id, as the C# list does.
-fn action_dice_pool(ctx: &mut Ctx<'_>, node: &Element) -> bool {
-    let value = match (ctx.answer(), node.child_text("name")) {
-        (Some(a), _) => ctx.store.doc("actions.xml").ok().and_then(|d| crate::data::find(&d, "actions", "action", &a).map(|r| r.id())).filter(|id| !id.is_empty()).unwrap_or(a),
-        (None, Some(n)) => n,
-        (None, None) => return false,
-    };
-    let mut i = ctx.imp("ActionDicePool", &value);
-    i.val = ctx.dec(&node.get("val"));
-    ctx.push(i);
-    ctx.selected = Some(value);
     true
 }
 

@@ -239,17 +239,50 @@ impl CharacterView {
                 .ok()
                 .and_then(|d| d.child("traditions").and_then(|t| t.children_named("tradition").find(|t| t.get("name") == stream)).and_then(|t| t.child("spirits")).map(|sp| sp.children_named("spirit").map(chummer_core::xml::Element::text).collect()))
                 .unwrap_or_default();
-            let names = if from_stream.is_empty() { ["Courier Sprite", "Crack Sprite", "Data Sprite", "Fault Sprite", "Machine Sprite"].iter().map(|s| (*s).to_owned()).collect() } else { from_stream };
-            return names.into_iter().map(|n| (String::new(), n)).collect();
+            let names: Vec<String> = if from_stream.is_empty() { ["Courier Sprite", "Crack Sprite", "Data Sprite", "Fault Sprite", "Machine Sprite"].iter().map(|s| (*s).to_owned()).collect() } else { from_stream };
+            let mut out: Vec<(String, String)> = names.into_iter().map(|n| (String::new(), n)).collect();
+            // Sprites an echo or a quality adds (`addsprite`), saying from what.
+            for (from, n) in self.ws_unlocks("AddSprite") {
+                if !out.iter().any(|(_, x)| *x == n) {
+                    out.push((from, n));
+                }
+            }
+            return out;
         }
         let holder = match self.doc.doc.child("tradition") {
             Some(t) if t.elements().next().is_some() => t,
             _ => &self.doc.doc,
         };
-        [("Combat", "spiritcombat"), ("Detection", "spiritdetection"), ("Health", "spirithealth"), ("Illusion", "spiritillusion"), ("Manipulation", "spiritmanipulation")]
+        let mut out: Vec<(String, String)> = [("Combat", "spiritcombat"), ("Detection", "spiritdetection"), ("Health", "spirithealth"), ("Illusion", "spiritillusion"), ("Manipulation", "spiritmanipulation")]
             .iter()
             .map(|(label, k)| ((*label).to_owned(), holder.get(k)))
             .filter(|(_, v)| !v.is_empty())
+            .collect();
+        // Spirits a mentor or a quality adds (`addspirit`), saying from what.
+        for (from, n) in self.ws_unlocks("AddSpirit") {
+            if !out.iter().any(|(_, x)| *x == n) {
+                out.push((from, n));
+            }
+        }
+        // An aspected conjurer may summon only these (`limitspiritcategory`).
+        let only: Vec<String> = self.ws_unlocks("LimitSpiritCategory").into_iter().map(|(_, n)| n).collect();
+        if !only.is_empty() {
+            out.retain(|(_, n)| only.contains(n));
+        }
+        out
+    }
+
+    /// The improvements of `kind` the character has: (what gives it, the
+    /// name it improves), e.g. a spirit an item lets it summon.
+    pub(crate) fn ws_unlocks(&self, kind: &str) -> Vec<(String, String)> {
+        self.doc
+            .improvements
+            .of_kind(kind)
+            .filter(|i| i.enabled && !i.improved_name.is_empty())
+            .map(|i| {
+                let from = chummer_core::items::edit::find(&self.doc, &i.source_name).map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| i.source.clone());
+                (from, i.improved_name.clone())
+            })
             .collect()
     }
 

@@ -103,21 +103,6 @@ pub fn dealer_options(ch: &Character, node: &Element) -> Vec<String> {
         .collect()
 }
 
-const ATTRIBUTES: &[&str] = &["BOD", "AGI", "REA", "STR", "CHA", "INT", "LOG", "WIL", "EDG", "MAG", "MAGAdept", "RES", "DEP"];
-
-/// Attributes a `swapskillspecattribute` offers: its `<attribute>`s, else
-/// all minus `<excludeattribute>`s.
-pub fn swap_attribute_options(ch: &Character, node: &Element) -> Vec<String> {
-    let listed: Vec<String> = node.children_named("attribute").map(Element::text).collect();
-    let names = if listed.is_empty() {
-        let ex: Vec<String> = node.children_named("excludeattribute").map(Element::text).collect();
-        ATTRIBUTES.iter().map(|s| s.to_string()).filter(|a| !ex.contains(a)).collect()
-    } else {
-        listed
-    };
-    attribute_options(ch, names.into_iter())
-}
-
 /// Sprites `selectsprite` (critters.xml "Sprites") or `addsprite`
 /// (streams.xml spirits plus critters.xml sprites, limited to the listed
 /// `<spirit>`s) offers.
@@ -247,10 +232,6 @@ pub fn choice_for(ch: &Character, store: &DataStore, node: &Element, src: &Bonus
             let excluded: Vec<String> = node.children_named("excludeattribute").map(Element::text).collect();
             mk(format!("Choose an attribute for {}", src.name), attribute_options(ch, names.into_iter().filter(|n| !excluded.contains(n))))
         }
-        "unlockskills" => {
-            let opts = csv(Some(&node.text()));
-            (opts.len() > 1).then(|| Choice { node: node.name.clone(), prompt: format!("Choose skills to unlock for {}", src.name), options: opts })
-        }
         "selecttradition" => mk("Choose a tradition".into(), names_of(store, "traditions.xml", "traditions", "tradition")),
         "selectmentorspirit" => mk("Choose a mentor spirit".into(), names_of(store, "mentors.xml", "mentors", "mentor")),
         "selectparagon" => mk("Choose a paragon".into(), names_of(store, "paragons.xml", "mentors", "mentor")),
@@ -315,17 +296,6 @@ pub fn choice_for(ch: &Character, store: &DataStore, node: &Element, src: &Bonus
             }
             groups.sort();
             mk("Choose a skill group to disable".into(), groups)
-        }
-        "swapskillspecattribute" => {
-            let opts = swap_attribute_options(ch, node);
-            (opts.len() > 1).then(|| Choice { node: node.name.clone(), prompt: format!("Choose an attribute for {}", src.name), options: opts })
-        }
-        "actiondicepool" => {
-            if node.child("name").is_some() {
-                return None;
-            }
-            let cat = node.attr("category").unwrap_or("").to_owned();
-            mk(format!("Choose an action for {}", src.name), names_where(store, "actions.xml", "actions", "action", |r| cat.is_empty() || r.category() == cat))
         }
         "hardwires" | "activesoft" => {
             if node.attr("select").is_some_and(|s| !s.is_empty()) {

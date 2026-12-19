@@ -101,6 +101,11 @@ impl Ctx<'_> {
 pub fn choices(ch: &Character, store: &DataStore, bonus: &Element, src: &BonusSource) -> Vec<Choice> {
     let mut v = Vec::new();
     for node in bonus.elements() {
+        // A spell category or descriptor nothing reads: asked only when a
+        // `spellcategorydrain` beside it takes the category chosen.
+        if matches!(node.name.as_str(), "allowspellcategory" | "limitspellcategory" | "blockspelldescriptor") && bonus.child("spellcategorydrain").is_none() {
+            continue;
+        }
         if let Some(c) = select::choice_for(ch, store, node, src) {
             if !v.iter().any(|x: &Choice| x.node == c.node) {
                 v.push(c);

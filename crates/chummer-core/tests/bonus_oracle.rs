@@ -163,13 +163,15 @@ fn bonus_processor_reproduces_saved_improvements() {
             //   license's `Restricted` item are not automated here: the
             //   license names its item in its text instead.
             // - Improvements nothing reads and nothing asks for (Disable…,
-            //   AllowCritterPowerCategory, EnableCyberzombie, Seeker) are
-            //   not made.
+            //   AllowCritterPowerCategory, EnableCyberzombie, Seeker,
+            //   SpecialSkills, SwapSkillSpecAttribute, ActionDicePool; a
+            //   spell category or descriptor no drain reads) are not made.
             let item_name = it.get("name");
             let mentor_mask = it.name == "mentorspirit" && it.get_bool("mentormask").unwrap_or(false);
             let mut want: Vec<String> = saved
                 .iter()
-                .filter(|i| !matches!(i.kind.as_str(), "RestrictedGear" | "Restricted" | "DisableBioware" | "DisableCyberware" | "DisableQuality" | "AllowCritterPowerCategory" | "EnableCyberzombie" | "Seeker"))
+                .filter(|i| !matches!(i.kind.as_str(), "RestrictedGear" | "Restricted" | "DisableBioware" | "DisableCyberware" | "DisableQuality" | "AllowCritterPowerCategory" | "EnableCyberzombie" | "Seeker" | "SpecialSkills" | "SwapSkillSpecAttribute" | "ActionDicePool"))
+                .filter(|i| !(matches!(i.kind.as_str(), "AllowSpellCategory" | "LimitSpellCategory" | "BlockSpellDescriptor") && bonus_el.child("spellcategorydrain").is_none() && bonus_el.child(&i.kind.to_ascii_lowercase()).is_some_and(|n| n.text().trim().is_empty())))
                 .filter(|i| !(mentor_mask && i.improved_name.is_empty() && matches!((i.kind.as_str(), i.val), ("AdeptPowerPoints", 1.0) | ("DrainValue", -1.0))))
                 .map(|i| {
                     let mut i = (*i).clone();
