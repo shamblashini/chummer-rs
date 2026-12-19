@@ -675,11 +675,11 @@ pub fn can_read_pdfs() -> bool {
     which("pdftotext").is_some()
 }
 
-/// Text of PDF pages `first..=last` with pdfium when Poppler's
-/// `pdftotext` is not installed (as the import reads); none else.
+/// Text of PDF pages `first..=last` with pdfium, as the import reads
+/// (none: Poppler's `pdftotext` instead).
 #[cfg(feature = "knowledge")]
 fn pdfium_pages(pdf: &Path, first: usize, last: usize) -> Option<Vec<String>> {
-    if which("pdftotext").is_some() || !crate::knowledge::pdfium::available() {
+    if !crate::knowledge::import::pdfium_reader() {
         return None;
     }
     let doc = crate::knowledge::pdfium::Doc::open(pdf).ok()?;

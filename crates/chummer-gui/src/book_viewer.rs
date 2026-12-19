@@ -50,6 +50,22 @@ thread_local! {
     static CONTEXT: RefCell<Option<Find>> = const { RefCell::new(None) };
 }
 
+/// Whether the pointer is over the Book pane (its Back and Forward are
+/// then the book's).
+pub fn hovered(ctx: &egui::Context) -> bool {
+    let r: Option<Rect> = ctx.data(|d| d.get_temp(egui::Id::new(PANE_RECT)));
+    r.zip(ctx.pointer_hover_pos()).is_some_and(|(r, p)| r.contains(p))
+}
+
+const PANE_RECT: &str = "book_pane_rect";
+
+/// The window's width less the Book pane's: what the page beside it has
+/// (for layouts that fold their side parts when narrow).
+pub fn room(ctx: &egui::Context) -> f32 {
+    let pane: Option<Rect> = ctx.data(|d| d.get_temp(egui::Id::new(PANE_RECT)));
+    ctx.content_rect().width() - pane.map_or(0.0, |r| r.width())
+}
+
 /// Whether books open in the app (pdfium loads).
 pub fn can_view() -> bool {
     pdfium::available()
@@ -201,6 +217,9 @@ struct Selection {
     to: usize,
 }
 
+/// gui.ini: the bookmarks shown or folded, as the user left them.
+const OUTLINE_KEY: &str = "book_outline";
+
 /// Pages kept as textures, and their pictures' bytes at most.
 const TEXTURES: usize = 16;
 const TEXTURE_BYTES: usize = 160 << 20;
@@ -229,6 +248,12 @@ pub struct BookViewer {
     /// 1: the page fills the width.
     zoom: f32,
     show_outline: bool,
+    /// The user's choice for the bookmarks (saved); none: shown when the
+    /// pane is wide.
+    outline_pref: Option<Option<bool>>,
+    /// Back and forward: (the book, its PDF page).
+    back: Vec<(Show, u32)>,
+    forward: Vec<(Show, u32)>,
     /// Jump to this page (PDF page) on the next frame, and the scroll
     /// animation's start.
     jump: Option<u32>,
@@ -245,10 +270,25 @@ pub struct BookViewer {
     pub timings: Vec<f64>,
     /// The longest a picture took to become a texture (ms).
     upload_ms: f64,
+    /// The page jumped to: the current one while it is in view and the
+    /// user has not scrolled (the last pages cannot reach the top).
+    pinned: Option<u32>,
+    /// Where each page shown was drawn, and its points-to-screen scale.
+    drawn: HashMap<u32, (Rect, f32)>,
 }
 
 impl BookViewer {
     fn open_show(&mut self, ctx: &egui::Context, show: Show) {
+        // Where we were, for Back.
+        if self.open && !self.show.path.as_os_str().is_empty() {
+            self.back.push((self.show.clone(), self.current.max(1)));
+            self.forward.clear();
+        }
+        self.open_place(ctx, show);
+    }
+
+    /// Show a place (no history).
+    fn open_place(&mut self, ctx: &egui::Context, show: Show) {
         let same = self.show.path == show.path;
         let worker = self.worker.get_or_insert_with(|| Worker::start(ctx));
         if !same {
@@ -276,8 +316,6 @@ impl BookViewer {
             match d {
                 Done::Info { path, sizes, outline } if path == self.show.path => {
                     self.sizes = sizes;
-                    // The bookmarks shown when there are some.
-                    self.show_outline = !outline.is_empty();
                     self.outline = outline;
                 }
                 Done::Failed { path, error } if path == self.show.path => self.error = Some(error),
@@ -321,6 +359,7 @@ impl BookViewer {
             self.open_show(ctx, show);
         }
         if !self.open {
+            ctx.data_mut(|d| d.remove::<Rect>(egui::Id::new(PANE_RECT)));
             return;
         }
         self.frame += 1;
@@ -328,12 +367,13 @@ impl BookViewer {
         let ws = theme::current(ctx).ws;
         let screen = ctx.content_rect();
         egui::SidePanel::right("book_pane")
-            .default_width((screen.width() * 0.42).clamp(420.0, 760.0))
+            .default_width((screen.width() * 0.38).clamp(380.0, 720.0))
             .min_width(340.0)
             .max_width((screen.width() - 360.0).max(360.0))
             .resizable(true)
             .frame(egui::Frame::new().fill(ws.chrome).stroke(Stroke::new(1.0_f32, ws.divider)))
             .show(ctx, |ui| {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(PANE_RECT), ui.max_rect()));
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                 self.header(ui, lang, lib, status);
                 let line = ui.available_rect_before_wrap();
@@ -347,11 +387,15 @@ impl BookViewer {
                     ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(18.0)));
                     return;
                 }
+                // The bookmarks: the user's choice, else shown when the
+                // pane has room for them.
+                let pref = *self.outline_pref.get_or_insert_with(|| if cfg!(test) { None } else { crate::theme::load_value(OUTLINE_KEY) }.map(|v| v == "on"));
+                self.show_outline = !self.outline.is_empty() && pref.unwrap_or(ui.available_width() >= 620.0);
                 ui.horizontal_top(|ui| {
                     if self.show_outline {
                         self.outline_ui(ui, lang);
                     }
-                    self.pages_ui(ui, lang);
+                    self.pages_ui(ui, lang, lib);
                 });
             });
     }
@@ -383,8 +427,29 @@ impl BookViewer {
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                // Back and forward (Alt+←/→).
+                // (The mouse's side buttons too, over the pane.)
+                let over = hovered(ui.ctx());
+                let (alt_l, alt_r) = ui.input_mut(|i| {
+                    (
+                        (over && i.pointer.button_pressed(egui::PointerButton::Extra1)) || i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+                        (over && i.pointer.button_pressed(egui::PointerButton::Extra2)) || i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
+                    )
+                });
+                let b = ui.add_enabled_ui(!self.back.is_empty(), |ui| widgets::icon_button(ui, icons::ARROW_LEFT, 24.0)).inner.on_hover_text(lang.tr("Back (Alt+←)"));
+                if (b.clicked() || alt_l) && !self.back.is_empty() {
+                    self.step(ui.ctx(), true);
+                }
+                let f = ui.add_enabled_ui(!self.forward.is_empty(), |ui| widgets::icon_button(ui, icons::ARROW_RIGHT, 24.0)).inner.on_hover_text(lang.tr("Forward (Alt+→)"));
+                if (f.clicked() || alt_r) && !self.forward.is_empty() {
+                    self.step(ui.ctx(), false);
+                }
                 if widgets::icon_toggle(ui, icons::LIST_BULLETS, self.show_outline, 26.0).on_hover_text(lang.tr("Bookmarks")).clicked() {
-                    self.show_outline = !self.show_outline;
+                    let on = !self.show_outline;
+                    self.outline_pref = Some(Some(on));
+                    if !cfg!(test) {
+                        let _ = crate::theme::save_value(OUTLINE_KEY, if on { "on" } else { "off" });
+                    }
                 }
                 ui.add_space(4.0);
                 // The printed page; Enter goes there.
@@ -393,7 +458,7 @@ impl BookViewer {
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     if let Ok(p) = self.page_box.trim().parse::<i32>() {
                         let pdf = (p + if self.show.book.starts_with('~') { 0 } else { self.show.offset }).clamp(1, self.sizes.len().max(1) as i32);
-                        self.jump = Some(pdf as u32);
+                        self.go(pdf as u32);
                     }
                 }
                 if !r.has_focus() {
@@ -433,11 +498,11 @@ impl BookViewer {
                 if !self.hits.is_empty() {
                     if widgets::icon_button(ui, icons::CARET_UP, 22.0).on_hover_text(lang.tr("Previous hit")).clicked() {
                         self.hit = (self.hit + self.hits.len() - 1) % self.hits.len();
-                        self.jump = Some(self.hits[self.hit]);
+                        self.go(self.hits[self.hit]);
                     }
                     if widgets::icon_button(ui, icons::CARET_DOWN, 22.0).on_hover_text(lang.tr("Next hit (F3, Enter)")).clicked() || f3 || enter {
                         self.hit = (self.hit + 1) % self.hits.len();
-                        self.jump = Some(self.hits[self.hit]);
+                        self.go(self.hits[self.hit]);
                     }
                     ui.label(RichText::new(format!("{}/{}", self.hit + 1, self.hits.len())).size(11.5).color(ws.muted));
                 } else if self.searched.chars().count() >= 3 {
@@ -449,6 +514,7 @@ impl BookViewer {
 
     fn outline_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
+        let mut go = None;
         let height = ui.available_height();
         ui.allocate_ui_with_layout(egui::vec2(210.0, height), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(210.0);
@@ -474,17 +540,42 @@ impl BookViewer {
                     let g = ui.painter().layout_no_wrap(title.clone(), font, ink);
                     ui.painter().with_clip_rect(rect.shrink2(egui::vec2(4.0, 0.0))).galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, ink);
                     if resp.on_hover_text(title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.jump = Some(*page);
+                        go = Some(*page);
                     }
                 }
             });
         });
         let r = ui.available_rect_before_wrap();
         ui.painter().vline(r.left(), r.y_range(), Stroke::new(1.0_f32, ws.divider));
+        if let Some(p) = go {
+            self.go(p);
+        }
+    }
+
+    /// Go to PDF page `p` of this book (Back returns).
+    fn go(&mut self, p: u32) {
+        if p != self.current {
+            self.back.push((self.show.clone(), self.current.max(1)));
+            self.forward.clear();
+        }
+        self.jump = Some(p);
+    }
+
+    /// Back (or forward) one place.
+    fn step(&mut self, ctx: &egui::Context, back: bool) {
+        let (from, to) = if back { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
+        let Some((show, page)) = from.pop() else { return };
+        to.push((self.show.clone(), self.current.max(1)));
+        if show.path == self.show.path {
+            self.jump = Some(page);
+        } else {
+            let query = self.show.query.clone();
+            self.open_place(ctx, Show { pdf_page: page, query, ..show });
+        }
     }
 
     /// The pages, one under the other.
-    fn pages_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
+    fn pages_ui(&mut self, ui: &mut egui::Ui, lang: &Language, lib: &SourcebookLibrary) {
         let ws = theme::ws(ui);
         let avail = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
@@ -513,6 +604,7 @@ impl BookViewer {
             let to = tops.get(p.saturating_sub(1) as usize).copied().unwrap_or(0.0) - GAP;
             let from = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("book_offset"))).unwrap_or(0.0);
             self.current = p;
+            self.pinned = Some(p);
             // A short glide to a page near by; a far one is there at once.
             self.scroll = if (to - from).abs() < avail.y * 6.0 { Some((from, to, now)) } else { Some((to, to, now - 1.0)) };
         }
@@ -531,6 +623,8 @@ impl BookViewer {
         let marks = self.mark_words();
         let mut copy: Option<String> = None;
         let mut make: Option<String> = None;
+        // A "(see p. N)" clicked: (book or none for this one, printed page).
+        let mut follow: Option<(Option<String>, i32)> = None;
         let out = area.show_viewport(ui, |ui, vp| {
             ui.set_min_size(egui::vec2(page_w + 24.0, total));
             let origin = ui.max_rect().min;
@@ -581,8 +675,25 @@ impl BookViewer {
                     glyphs_wanted.push(n);
                 }
                 let k = page_w / s.0.max(1.0);
+                self.drawn.insert(n, (rect, k));
                 let to_screen = |g: &Glyph| Rect::from_min_max(rect.min + egui::vec2(g.left * k, g.top * k), rect.min + egui::vec2(g.right * k, g.bottom * k));
                 if let Some(gs) = self.glyphs.get(&n) {
+                    // Page references: a link on hover, a click goes there.
+                    let pointer = ui.input(|i| i.pointer.hover_pos());
+                    for r in page_refs(gs) {
+                        let rects = line_rects(&gs[r.from..r.to], &to_screen);
+                        let over = pointer.is_some_and(|p| rects.iter().any(|x| x.expand(1.0).contains(p)));
+                        let book_ok = r.book.as_ref().is_none_or(|b| lib.is_linked(b) || *b == self.show.book);
+                        if over && book_ok {
+                            for x in &rects {
+                                ui.painter().hline(x.x_range(), x.bottom(), Stroke::new(1.5_f32, ws.accent));
+                            }
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                follow = Some((r.book.clone().filter(|b| *b != self.show.book), r.page));
+                            }
+                        }
+                    }
                     for (a, b) in find_words(gs, &marks) {
                         for r in line_rects(&gs[a..b], &to_screen) {
                             // A marker's yellow: the page stays as printed, so the
@@ -602,7 +713,7 @@ impl BookViewer {
                                 sel.to = p;
                             }
                         }
-                    } else if resp.clicked() {
+                    } else if resp.clicked() && follow.is_none() {
                         self.selection = None;
                     }
                     if resp.hovered() && gs.iter().any(|g| to_screen(g).contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))) {
@@ -641,8 +752,31 @@ impl BookViewer {
             }
         });
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("book_offset"), out.state.offset.y));
+        // Scrolled by the user: the page at the top is the current one.
+        if hovered && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.raw_scroll_delta.y != 0.0) {
+            self.pinned = None;
+        }
+        if let Some(p) = self.pinned {
+            let vp = out.inner_rect;
+            if self.drawn.get(&p).is_some_and(|(r, _)| r.intersects(vp)) {
+                self.current = p;
+            }
+        }
         if let Some(t) = copy {
             ui.ctx().copy_text(t);
+        }
+        match follow {
+            Some((None, printed)) => {
+                let pdf = (printed + if self.show.book.starts_with('~') { 0 } else { self.show.offset }).clamp(1, self.sizes.len().max(1) as i32);
+                self.go(pdf as u32);
+            }
+            Some((Some(book), printed)) => {
+                if let Some(show) = show_for(lib, &SourceRef { book, page: printed }) {
+                    let ctx = ui.ctx().clone();
+                    self.open_show(&ctx, show);
+                }
+            }
+            None => {}
         }
         if let Some(text) = make {
             let source = SourceRef { book: self.show.book.clone(), page: self.printed(self.selection.map_or(self.current, |s| s.page)) };
@@ -671,6 +805,59 @@ impl BookViewer {
         let q = if self.searched.is_empty() { self.show.query.clone().unwrap_or_default() } else { self.searched.clone() };
         q.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| w.chars().count() >= 3).collect()
     }
+}
+
+/// A page reference in a page's text: "p. 161", "(p. 165, SR5)".
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PageRef {
+    /// The glyphs it covers.
+    from: usize,
+    to: usize,
+    page: i32,
+    book: Option<String>,
+}
+
+fn page_refs(gs: &[Glyph]) -> Vec<PageRef> {
+    let chars: Vec<char> = gs.iter().map(|g| g.ch).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 3 < chars.len() {
+        // "p." or "pp." at a word start.
+        let start = i == 0 || !chars[i - 1].is_alphanumeric();
+        let pp = chars[i] == 'p' && chars.get(i + 1) == Some(&'p');
+        let dot = if pp { i + 2 } else { i + 1 };
+        if !(start && chars[i] == 'p' && chars.get(dot) == Some(&'.')) {
+            i += 1;
+            continue;
+        }
+        let mut j = dot + 1;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let digits: String = chars[j..].iter().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() || digits.len() > 4 {
+            i += 1;
+            continue;
+        }
+        let mut end = j + digits.len();
+        // ", SR5" after it: that book.
+        let mut book = None;
+        let mut k = end;
+        if chars.get(k) == Some(&',') {
+            k += 1;
+            while k < chars.len() && chars[k].is_whitespace() {
+                k += 1;
+            }
+            let code: String = chars[k..].iter().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit()).collect();
+            if (2..=6).contains(&code.len()) && code.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                book = Some(code.clone());
+                end = k + code.len();
+            }
+        }
+        out.push(PageRef { from: i, to: end, page: digits.parse().unwrap_or(1), book });
+        i = end;
+    }
+    out
 }
 
 /// The glyph nearest to `p` (points from the page's top left), if one
@@ -796,8 +983,25 @@ impl BookViewer {
         true
     }
 
+    /// The bookmarks shown or folded, as the toggle does.
+    pub fn set_outline(&mut self, on: bool) {
+        self.outline_pref = Some(Some(on));
+    }
+
     pub fn current_page(&self) -> u32 {
         self.current
+    }
+
+    /// Where `needle` on `page` is on the screen.
+    pub fn screen_rect(&self, page: u32, needle: &str) -> Option<Rect> {
+        let (rect, k) = self.drawn.get(&page)?;
+        let gs = self.glyphs.get(&page)?;
+        let text: Vec<char> = gs.iter().map(|g| g.ch).collect();
+        let n: Vec<char> = needle.chars().collect();
+        let i = (0..text.len().saturating_sub(n.len() - 1)).find(|&i| text[i..i + n.len()] == n[..])?;
+        let g = &gs[i..i + n.len()];
+        let r = g.iter().map(|g| Rect::from_min_max(rect.min + egui::vec2(g.left * k, g.top * k), rect.min + egui::vec2(g.right * k, g.bottom * k))).reduce(|a, b| a.union(b))?;
+        Some(r)
     }
 
     pub fn render_stats(&self) -> (usize, f64) {
@@ -814,7 +1018,16 @@ mod tests {
     use super::*;
 
     fn g(ch: char, x: f32) -> Glyph {
-        Glyph { ch, left: x, top: 0.0, right: x + 5.0, bottom: 10.0, size: 10.0, font: String::new(), bold: false, italic: false, color: String::new(), generated: false }
+        Glyph { ch, left: x, top: 0.0, right: x + 5.0, bottom: 10.0, size: 10.0, font: String::new(), bold: false, italic: false, color: String::new(), generated: false, baseline: 8.0, origin: x }
+    }
+
+    #[test]
+    fn page_references() {
+        let gs: Vec<Glyph> = "see p. 161 and (p. 165, SR5) or pp. 12-14; top. 3".chars().enumerate().map(|(i, c)| g(c, i as f32 * 5.0)).collect();
+        let r = page_refs(&gs);
+        assert_eq!(r.iter().map(|r| (r.page, r.book.clone())).collect::<Vec<_>>(), vec![(161, None), (165, Some("SR5".into())), (12, None)]);
+        let text: String = gs[r[1].from..r[1].to].iter().map(|g| g.ch).collect();
+        assert_eq!(text, "p. 165, SR5");
     }
 
     #[test]

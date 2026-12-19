@@ -2016,3 +2016,49 @@ fn battle_ring_more_actions() {
         }
     }
 }
+
+/// The Book pane beside each screen: Home (its campaigns under the
+/// library when narrow), a character with its side panel, the GM's table
+/// and a battle map. Shots in both themes; the PDF is invented.
+#[test]
+fn book_pane_beside_every_screen() {
+    if !crate::book_viewer::can_view() {
+        return;
+    }
+    let path = scratch().join("invented-beside.pdf");
+    let body: &[&str] = &["Widgets are small things that hum.", "See p. 2 for more widgets."];
+    invented_pdf(&path, &[("Widgets", body), ("More Widgets", body)]);
+    let open = |h: &mut Harness| {
+        crate::book_viewer::request(crate::book_viewer::Show { path: path.clone(), book: "~invented".into(), offset: 0, pdf_page: 1, query: None, find: None });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !h.app.book.ready(1) && std::time::Instant::now() < end {
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.frames(20);
+    };
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        open(&mut h);
+        assert!(h.find_text("Campaigns").is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-pane-home"));
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.frames(10);
+        h.shot(&format!("{tag}-pane-character"));
+        // The side panel asked for: both beside the page.
+        h.app.ws.inspector = Some(true);
+        h.frames(10);
+        h.shot(&format!("{tag}-pane-character-inspector"));
+        drop(h);
+        let (mut h, _) = gm_with_campaign(kind);
+        h.frames(3);
+        open(&mut h);
+        h.shot(&format!("{tag}-pane-gm-table"));
+        new_scene(&mut h, SceneKind::Battle);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(10);
+        h.shot(&format!("{tag}-pane-battle"));
+    }
+}

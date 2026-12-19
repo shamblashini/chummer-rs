@@ -856,6 +856,16 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let size: u64 = ["", "-wal"].iter().filter_map(|x| std::fs::metadata(format!("{}{x}", path.display())).ok()).map(|m| m.len()).sum();
             println!("{} read, {} kept, {} dropped, {} failed; {} pages read; {} pages in all; {:.1} s; {:.1} MB", n.read, n.kept, n.dropped, n.failed, n.pages, ix.pages(), t.elapsed().as_secs_f64(), size as f64 / 1e6);
         }
+        Some("pdfium-lines") => {
+            // A page's lines as the import gets them through pdfium.
+            let (book, page) = (rest.get(1).context("book")?, rest.get(2).and_then(|p| p.parse::<u32>().ok()).context("PDF page")?);
+            let path = lib.books.get(book.as_str()).and_then(|b| b.path.clone()).context("not linked")?;
+            for p in knowledge::pdfium::read_pages(&path, page, page).unwrap_or_default() {
+                for l in &p.lines {
+                    println!("{:>5} {:>5} {:>5} {:>3} {:<22} {}", l.top, l.left, l.width, l.font.size, l.font.family, l.text());
+                }
+            }
+        }
         Some("pdfium-fonts") => {
             // The fonts of a page as pdfium reads them: name, weight, italic.
             let (book, page) = (rest.get(1).context("book")?, rest.get(2).and_then(|p| p.parse::<u32>().ok()).context("PDF page")?);
@@ -867,7 +877,7 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
                 let text: String = gs.iter().map(|g| g.ch).collect();
                 if let Some(i) = text.find(needle.as_str()).map(|b| text[..b].chars().count()) {
                     for g in &gs[i.saturating_sub(8)..(i + needle.chars().count() + 4).min(gs.len())] {
-                        println!("{:?} l={:.1} t={:.1} r={:.1} b={:.1} size={:.2} {} gen={}", g.ch, g.left, g.top, g.right, g.bottom, g.size, g.font, g.generated);
+                        println!("{:?} l={:.1} t={:.1} r={:.1} b={:.1} base={:.2} size={:.2} {} gen={} poppler-zoomed-top={:.2}", g.ch, g.left, g.top, g.right, g.bottom, g.baseline, g.size, g.font, g.generated, g.top * 1.5);
                     }
                 }
                 return Ok(());

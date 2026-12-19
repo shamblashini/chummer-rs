@@ -288,10 +288,11 @@ impl App {
     /// Alt+Right) move through the places visited; the place shown now
     /// is recorded.
     fn ws_navigate(&mut self, ctx: &egui::Context) {
-        let typing = ctx.wants_keyboard_input();
+        // (Over the Book pane, Back and Forward are the book's.)
+        let typing = ctx.wants_keyboard_input() || crate::book_viewer::hovered(ctx);
         let (back, forward) = ctx.input_mut(|i| {
-            let back = i.pointer.button_pressed(egui::PointerButton::Extra1) || (!typing && i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft));
-            let forward = i.pointer.button_pressed(egui::PointerButton::Extra2) || (!typing && i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight));
+            let back = !typing && (i.pointer.button_pressed(egui::PointerButton::Extra1) || i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft));
+            let forward = !typing && (i.pointer.button_pressed(egui::PointerButton::Extra2) || i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight));
             (back, forward)
         });
         let open = self.ws_docs();
@@ -1456,7 +1457,8 @@ impl App {
         let mut roll = None;
         // Inspector (folded into the catalog's details strip on narrow
         // windows while the catalog is open).
-        let width = ctx.content_rect().width();
+        // (Less the Book pane's room when it is open.)
+        let width = crate::book_viewer::room(ctx);
         let folded = self.views[i].ws_inspector_folded(width);
         // Narrow windows: hidden until something is picked that it shows
         // (an item, a stat), so a click on a row never seems to do nothing.

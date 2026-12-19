@@ -116,17 +116,16 @@ pub enum Got {
     NoBook,
 }
 
-/// Which reads the PDFs: Poppler's `pdftohtml` when it is installed,
-/// else pdfium (it comes with the app). pdfium gives the same texts on
-/// every hand-checked record; over all records a few differ either way
-/// (see the A6 report), so Poppler stays first where it is.
-/// `CHUMMER_PDF_READER=poppler` or `=pdfium` picks one.
-fn pdfium_reader() -> bool {
-    static POPPLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// Which reads the PDFs: pdfium (it comes with the app), else Poppler's
+/// `pdftohtml`. On every hand-checked record pdfium gives Poppler's
+/// texts; over all records it finds two more and reads some better
+/// (marks Poppler drops, run-in labels in their place).
+/// `CHUMMER_PDF_READER=poppler` (or `=pdfium`) picks one.
+pub fn pdfium_reader() -> bool {
     match std::env::var("CHUMMER_PDF_READER").as_deref() {
         Ok("poppler") => false,
         Ok("pdfium") => true,
-        _ => !*POPPLER.get_or_init(|| sources::which(TOOL).or_else(|| sources::which(&format!("{TOOL}.exe"))).is_some()) && super::pdfium::available(),
+        _ => super::pdfium::available(),
     }
 }
 

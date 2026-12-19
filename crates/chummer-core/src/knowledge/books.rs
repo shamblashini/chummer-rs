@@ -393,10 +393,8 @@ fn stamp(path: &Path) -> Option<(i64, i64, String)> {
 /// A PDF's text per page (Poppler's `pdftotext`) and its bookmarks
 /// (`pdftohtml -xml`): (page, depth, title).
 fn read_pdf(path: &Path) -> Option<(Vec<String>, Outline)> {
-    // Poppler when it is installed (twice as fast here: it runs beside
-    // the app), else pdfium.
-    static POPPLER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*POPPLER.get_or_init(|| crate::sources::which("pdftotext").is_some()) && super::pdfium::available() {
+    // pdfium, as the import (else Poppler).
+    if super::import::pdfium_reader() {
         let doc = super::pdfium::Doc::open(path).ok()?;
         let pages = (1..=doc.pages()).map(|n| doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")).collect();
         return Some((pages, doc.outline()));

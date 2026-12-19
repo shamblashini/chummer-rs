@@ -936,6 +936,12 @@ impl KnowledgeWindow {
         self.gaps.as_ref().and_then(|(_, g)| g.first().cloned())
     }
 
+    /// The text typed for the gap (tests).
+    #[cfg(test)]
+    pub fn gap_text(&self) -> &str {
+        &self.gap_text
+    }
+
     /// Fill gap `i` next (tests).
     #[cfg(test)]
     pub fn pick_gap(&mut self, i: usize) {

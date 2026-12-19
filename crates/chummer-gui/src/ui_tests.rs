@@ -4239,6 +4239,8 @@ fn book_pane_shows_marks_and_makes_an_entry() {
             h.frame(Vec::new());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        // (Folded at first in a narrow pane; the toggle shows them.)
+        h.app.book.set_outline(true);
         h.frames(3);
         if std::env::var_os("CHUMMER_SHOTS").is_some() {
             h.shot(&format!("{tag}-book-pane"));
@@ -4282,6 +4284,71 @@ fn book_pane_shows_marks_and_makes_an_entry() {
         assert!(h.find_where(|t| t == "Invented Gadget").is_some(), "the record's entry: {:?}", h.on_screen());
         assert!(h.find_where(|t| t.contains("count to ten")).is_some(), "{:?}", h.on_screen());
     }
+}
+
+/// The Book pane: a "see p. N" link goes there, Back and Forward
+/// (Alt+←/→) return; a selection feeds the gap being filled. Invented
+/// pages.
+#[test]
+fn book_pane_links_history_and_gaps() {
+    use chummer_core::sources::{SourceRef, Sourcebook};
+    if !crate::book_viewer::can_view() {
+        return;
+    }
+    let dir = scratch();
+    let path = dir.join("invented-links.pdf");
+    let p1: &[&str] = &["Widgets are small things that hum.", "Keep them dry."];
+    let p2: &[&str] = &["The statue stance: stand very still.", "For gadgets, see p. 3 of this book."];
+    let p3: &[&str] = &["Gadgets click where widgets hum."];
+    invented_pdf(&path, &[("Widgets", p1), ("Statue Stance", p2), ("Gadgets", p3)]);
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.app.pdfs.books.insert("XW".into(), Sourcebook { path: Some(path.clone()), offset: 0 });
+    let wait = |h: &mut Harness, p: u32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !h.app.book.ready(p) && std::time::Instant::now() < end {
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.frames(3);
+    };
+    let mut status = None;
+    crate::pdf_ui::open(&h.app.pdfs, &SourceRef { book: "XW".into(), page: 2 }, &mut status);
+    wait(&mut h, 2);
+    // The link: hovered, clicked, the page shown. (After the glide.)
+    h.frames(30);
+    let at = h.app.book.screen_rect(2, "p. 3").expect("the link on the page").center();
+    h.click_at(at);
+    h.frames(30);
+    assert_eq!(h.app.book.current_page(), 3, "followed");
+    h.key(Key::ArrowLeft, Modifiers::ALT);
+    h.frames(30);
+    assert_eq!(h.app.book.current_page(), 2, "back");
+    h.key(Key::ArrowRight, Modifiers::ALT);
+    h.frames(30);
+    assert_eq!(h.app.book.current_page(), 3, "forward");
+    // The Gaps queue: "Open p. N" opens the pane for that record; the
+    // selection goes into the gap's text.
+    h.app.show_knowledge = true;
+    h.frames(2);
+    h.click_text(&h.app.lang.tr("Gaps"));
+    h.frames(3);
+    h.click_text(&h.app.lang.tr("Include books without a PDF"));
+    h.frames(3);
+    let first = h.app.knowledge.first_gap().expect("a gap");
+    h.app.pdfs.books.insert(first.source.book.clone(), Sourcebook { path: Some(path.clone()), offset: 1 - first.source.page });
+    h.app.knowledge.pick_gap(0);
+    h.frames(3);
+    h.click_text(&h.app.lang.tr_fmt("Open p. {0}", &[&first.source.page]));
+    wait(&mut h, 1);
+    // (The window put away: the selection's bar is under it.)
+    h.app.show_knowledge = false;
+    h.frames(30);
+    assert!(h.app.book.select(1, "Widgets are small things"));
+    h.frames(2);
+    h.click_text("Make an entry from selection");
+    h.frames(4);
+    assert!(h.app.knowledge.gap_text().contains("Widgets are small things"), "{:?} {:?}", h.app.knowledge.gap_text(), h.on_screen());
+    h.app.show_knowledge = false;
 }
 
 /// A real book scrolled through (CHUMMER_REAL_BOOK=<pdf>; never in the

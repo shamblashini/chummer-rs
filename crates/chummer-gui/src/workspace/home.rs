@@ -195,13 +195,24 @@ impl App {
         self.ws_home_cache();
         let ws = theme::current(ctx).ws;
         let mut todo: Vec<Do> = Vec::new();
-        egui::SidePanel::right("ws_home_campaigns").exact_width(CAMPAIGNS_WIDTH).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::same(12))).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("ws_home_campaigns").auto_shrink(false).show(ui, |ui| self.ws_home_campaigns(ui, &mut todo));
-        });
+        // Narrow (the Book pane open, a small window): the campaigns go
+        // under the library instead of beside it.
+        let beside = ctx.available_rect().width() >= CAMPAIGNS_WIDTH + 640.0;
+        if beside {
+            egui::SidePanel::right("ws_home_campaigns").exact_width(CAMPAIGNS_WIDTH).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(Margin::same(12))).show(ctx, |ui| {
+                egui::ScrollArea::vertical().id_salt("ws_home_campaigns").auto_shrink(false).show(ui, |ui| self.ws_home_campaigns(ui, &mut todo));
+            });
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 8 })).show(ctx, |ui| {
             egui::ScrollArea::vertical().id_salt("ws_home").auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 self.ws_home_library(ui, &mut todo);
+                if !beside {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    self.ws_home_campaigns(ui, &mut todo);
+                }
             });
         });
         self.ws_home_do(ctx, todo);
@@ -644,12 +655,19 @@ impl App {
         let ws = theme::ws(ui);
         let lang = &self.lang;
         let now = SystemTime::now();
-        // Welcome and the main actions.
-        ui.horizontal(|ui| {
-            let name = self.online.settings.name.trim().to_owned();
-            let hello = if name.is_empty() { lang.tr("Welcome back") } else { lang.tr_fmt("Welcome back, {0}", &[&name]) };
-            ui.label(RichText::new(hello).font(widgets::bold(18.0)).color(ws.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Welcome and the main actions (under it when narrow).
+        let name = self.online.settings.name.trim().to_owned();
+        let hello = if name.is_empty() { lang.tr("Welcome back") } else { lang.tr_fmt("Welcome back, {0}", &[&name]) };
+        let narrow = ui.available_width() < 640.0;
+        if narrow {
+            ui.label(RichText::new(&hello).font(widgets::bold(18.0)).color(ws.text));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !narrow {
+                ui.label(RichText::new(&hello).font(widgets::bold(18.0)).color(ws.text));
+            }
+            let layout = if narrow { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
+            ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if widgets::button(ui, Some(icons::FOLDER_OPEN), &lang.tr("Open"), Look::Secondary, 28.0).on_hover_text("Ctrl+O").clicked() {
                     todo.push(Do::Run(Cmd::Open));
@@ -786,14 +804,35 @@ impl App {
                 (lang.tr("Essence"), 0.1),
                 (lang.tr("Modified"), 0.14),
             ];
-            let xs: Vec<f32> = cols.iter().scan(10.0, |x, (_, f)| {
-                let at = *x;
-                *x += (width - 20.0) * f;
-                Some(at)
-            }).collect();
+            // Narrow (a pane beside it): the least needed columns go
+            // first, so the rest keep their room.
+            const MIN: [f32; 6] = [120.0, 150.0, 72.0, 52.0, 58.0, 84.0];
+            const DROP: [usize; 4] = [5, 4, 2, 3];
+            let mut shown = [true; 6];
+            for i in DROP {
+                if (0..6).filter(|j| shown[*j]).map(|j| MIN[j]).sum::<f32>() + 20.0 <= width {
+                    break;
+                }
+                shown[i] = false;
+            }
+            let total: f32 = (0..6).filter(|j| shown[*j]).map(|j| cols[j].1).sum();
+            // Each column's x (hidden ones: none).
+            let mut xs: Vec<Option<f32>> = Vec::new();
+            let mut x = 10.0;
+            for (j, (_, f)) in cols.iter().enumerate() {
+                if shown[j] {
+                    xs.push(Some(x));
+                    x += (width - 20.0) * f / total;
+                } else {
+                    xs.push(None);
+                }
+            }
+            let end_of = |i: usize, right: f32, left: f32| xs[i + 1..].iter().flatten().next().map_or(right - 10.0, |n| left + n - 8.0);
             let (head, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
-            for ((t, _), x) in cols.iter().zip(&xs) {
-                ui.painter().text(egui::pos2(head.left() + x, head.center().y), egui::Align2::LEFT_CENTER, t, egui::FontId::proportional(10.5), ws.muted);
+            for (i, ((t, _), x)) in cols.iter().zip(&xs).enumerate() {
+                let Some(x) = x else { continue };
+                let clip = egui::Rect::from_min_max(egui::pos2(head.left() + x, head.top()), egui::pos2(end_of(i, head.right(), head.left()), head.bottom()));
+                ui.painter().with_clip_rect(clip).text(egui::pos2(head.left() + x, head.center().y), egui::Align2::LEFT_CENTER, t, egui::FontId::proportional(10.5), ws.muted);
             }
             ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
             if rows.is_empty() {
@@ -817,8 +856,8 @@ impl App {
                     p.rect_filled(rect, 0.0, ws.hover);
                 }
                 let cell = |i: usize, t: String, color: Color32, mono: bool| {
-                    let x = rect.left() + xs[i];
-                    let end = xs.get(i + 1).map_or(rect.right() - 10.0, |n| rect.left() + n - 8.0);
+                    let Some(x) = xs[i].map(|x| rect.left() + x) else { return };
+                    let end = end_of(i, rect.right(), rect.left());
                     let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(end, rect.bottom()));
                     let font = if mono { egui::FontId::monospace(12.0) } else { egui::FontId::proportional(12.5) };
                     p.with_clip_rect(clip).text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, t, font, color);
@@ -853,7 +892,8 @@ impl App {
             (icons::TIMER, lang.tr("Initiative tracker"), lang.tr("Combat turns and passes"), Do::Initiative),
             (icons::SLIDERS, lang.tr("House rules"), rules_note, Do::Run(Cmd::CharacterSettings)),
         ];
-        let per_row = 3.0;
+        // (Fewer per row when narrow: a card keeps room for its words.)
+        let per_row = (ui.available_width() / 220.0).floor().clamp(1.0, 3.0);
         let w = ((ui.available_width() - (per_row - 1.0) * 8.0) / per_row).floor() - 1.0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);

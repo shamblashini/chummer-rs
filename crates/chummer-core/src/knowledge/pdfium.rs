@@ -86,6 +86,10 @@ pub struct Glyph {
     pub color: String,
     /// Added by pdfium (a space or line end the page does not draw).
     pub generated: bool,
+    /// The baseline, in points from the page's top, and where the
+    /// character starts on it (its origin).
+    pub baseline: f32,
+    pub origin: f32,
 }
 
 /// An open PDF.
@@ -147,7 +151,7 @@ impl Doc {
             let font = c.font_name();
             let bold = matches!(weight, Some(PdfFontWeight::Weight600 | PdfFontWeight::Weight700Bold | PdfFontWeight::Weight800 | PdfFontWeight::Weight900)) || weight.is_none() && ["bold", "black", "heavy", "semibold", "demi"].iter().any(|w| font.to_ascii_lowercase().contains(w));
             let color = c.fill_color().map(|c| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())).unwrap_or_else(|_| "#000000".into());
-            out.push(Glyph { ch, left: b.left().value, top: h - b.top().value, right: b.right().value, bottom: h - b.bottom().value, size: c.scaled_font_size().value, italic: c.font_is_italic() || font.to_ascii_lowercase().contains("italic") || font.to_ascii_lowercase().contains("oblique"), bold, font, color, generated: c.is_generated().unwrap_or(false) });
+            out.push(Glyph { ch, left: b.left().value, top: h - b.top().value, right: b.right().value, bottom: h - b.bottom().value, size: c.scaled_font_size().value, italic: c.font_is_italic() || font.to_ascii_lowercase().contains("italic") || font.to_ascii_lowercase().contains("oblique"), bold, font, color, generated: c.is_generated().unwrap_or(false), baseline: c.origin_y().map_or(h - b.bottom().value, |y| h - y.value), origin: c.origin_x().map_or(b.left().value, |x| x.value) });
         }
         out
     }
@@ -230,13 +234,25 @@ fn page_of(doc: &Doc, n: u32) -> super::pdf::Page {
         let drawn: Vec<&&Glyph> = cur.iter().filter(|g| !g.generated).collect();
         if let (Some(first), false) = (drawn.first(), drawn.iter().all(|g| g.ch.is_whitespace())) {
             let font = font_of(first);
-            let (l, t) = (drawn.iter().map(|g| g.left).fold(f32::MAX, f32::min), drawn.iter().map(|g| g.top).fold(f32::MAX, f32::min));
-            let (r, b) = (drawn.iter().map(|g| g.right).fold(f32::MIN, f32::max), drawn.iter().map(|g| g.bottom).fold(f32::MIN, f32::max));
+            // Poppler's box of a line: its baseline less the font's
+            // ascent (at most 1.05 of the size) and descent (at most 0.4).
+            // (From the characters, not the spaces: a space can be in
+            // another font.)
+            let inked: Vec<&&Glyph> = drawn.iter().copied().filter(|g| !g.ch.is_whitespace()).collect();
+            let top_of = |g: &&&Glyph| g.baseline - ((g.baseline - g.top) / g.size.max(0.1)).min(1.05) * g.size;
+            let bottom_of = |g: &&&Glyph| g.baseline + ((g.bottom - g.baseline) / g.size.max(0.1)).min(0.4) * g.size;
+            // (Poppler starts a line where its first character's origin is.)
+            // (The top is the first character's, as Poppler's line takes
+            // its first string's.)
+            let (l, t) = (drawn.iter().map(|g| g.origin).fold(f32::MAX, f32::min), inked.first().map_or(0.0, top_of));
+            let (r, b) = (drawn.iter().map(|g| g.right).fold(f32::MIN, f32::max), inked.iter().map(bottom_of).fold(f32::MIN, f32::max));
             let mut spans: Vec<Span> = Vec::new();
             for g in cur.iter() {
                 let ch = if g.generated && (g.ch == '\r' || g.ch == '\n') { continue } else { g.ch };
-                // (A space takes the run it is in.)
-                let (bold, italic) = if ch.is_whitespace() { spans.last().map_or((false, false), |s| (s.bold, s.italic)) } else { (g.bold, g.italic) };
+                // (A space takes the run it is in; at the start, the run
+                // after it.)
+                let next = || cur.iter().find(|n| !n.ch.is_whitespace()).map_or((false, false), |n| (n.bold, n.italic));
+                let (bold, italic) = if ch.is_whitespace() { spans.last().map_or_else(next, |s| (s.bold, s.italic)) } else { (g.bold, g.italic) };
                 match spans.last_mut() {
                     Some(s) if s.bold == bold && s.italic == italic => s.text.push(ch),
                     _ => spans.push(Span { text: ch.to_string(), bold, italic }),
@@ -257,9 +273,18 @@ fn page_of(doc: &Doc, n: u32) -> super::pdf::Page {
                 let gap = g.left - prev.right;
                 // (As Poppler: a new line at another size or colour; bold
                 // and italic stay in the line.)
-                let new_font = (prev.size * ZOOM).round() != (g.size * ZOOM).round() || prev.color != g.color;
+                let new_font = (prev.size * ZOOM).round() != (g.size * ZOOM).round() || prev.color != g.color || family(&prev.font) != family(&g.font);
                 if !same_line || gap > prev.size.max(g.size) * 1.2 || gap < -prev.size * 2.0 || new_font {
+                    // Spaces in the new font start the new line (as
+                    // Poppler's strings).
+                    let mut carry: Vec<&Glyph> = Vec::new();
+                    if same_line && new_font {
+                        while cur.last().is_some_and(|c| c.ch.is_whitespace() && !c.generated && family(&c.font) == family(&g.font) && c.size == g.size) {
+                            carry.insert(0, cur.pop().expect("there"));
+                        }
+                    }
                     flush(&mut cur, &mut page);
+                    cur = carry;
                 }
             }
         }

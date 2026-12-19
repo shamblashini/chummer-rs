@@ -111,11 +111,21 @@ fn new_name(kind: SceneKind) -> &'static str {
 pub(crate) fn side_panel(ctx: &egui::Context, id: impl std::hash::Hash, open: &mut bool, title: &str, lang: &chummer_core::lang::Language, body: impl FnOnce(&mut egui::Ui)) {
     let ws = theme::current(ctx).ws;
     let id = egui::Id::new(("gm_side", id));
-    if !*open {
+    // Narrow (the Book pane open): folded until asked for, so the map
+    // keeps its room.
+    let narrow = ctx.available_rect().width() < 270.0 + 520.0;
+    let asked = ctx.data(|d| d.get_temp::<bool>(id.with("asked"))).unwrap_or(false);
+    if !narrow && asked {
+        ctx.data_mut(|d| d.remove::<bool>(id.with("asked")));
+    }
+    if !*open || (narrow && !asked) {
         egui::SidePanel::right(id.with("folded")).exact_width(36.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 4, right: 4, top: 10, bottom: 8 })).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 if widgets::icon_button(ui, icons::SIDEBAR_SIMPLE, 26.0).on_hover_text(lang.tr_fmt("Show the {0} panel", &[&title.to_lowercase()])).clicked() {
                     *open = true;
+                    if narrow {
+                        ui.ctx().data_mut(|d| d.insert_temp(id.with("asked"), true));
+                    }
                 }
             });
         });
