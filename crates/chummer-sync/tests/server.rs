@@ -349,3 +349,76 @@ async fn the_campaign_document_is_the_gms_only() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// A whole campaign moves to another server in parts (export, import):
+/// its characters with their history, its document and chat; the new
+/// server keeps it as its own; one it has already is refused; a file
+/// that would leave the campaign's folder is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_campaign_moves_to_another_server() -> Result<()> {
+    let dir = tmp("move");
+    let (a_dir, b_dir) = (dir.join("a"), dir.join("b"));
+    let (a, b) = (start(&a_dir).await?, start(&b_dir).await?);
+    let tls = chummer_net::config::tls_config(&[]).map_err(anyhow::Error::msg)?;
+    let gm_key = SecretKey::generate();
+    let campaign = CampaignId::random();
+    for run in [&a, &b] {
+        let (c, _) = Connection::connect(&run.url, &gm_key, tls.clone()).await?;
+        c.server_request(ServerRequest::Claim { setup_key: "let-me-in".into(), name: "GM".into() }).await?;
+    }
+    let (ca, _) = Connection::connect(&a.url, &gm_key, tls.clone()).await?;
+    ca.server_request(ServerRequest::CreateCampaign { id: campaign, name: "Moving".into() }).await?;
+    let gm = session(&gm_key, &dir, "GM", InviteLink { server: a.url.clone(), campaign, member: None })?;
+    assert_eq!(gm.sync().await, SyncMode::Online);
+    let pc = CharacterId::new("pc");
+    admin(&gm, AdminRequest::AddCharacter { id: pc.clone(), owner: None, snapshot: command::snapshot(&munin()) }).await?;
+    until("the character", || gm.replica().character(&pc).is_some()).await?;
+    gm.edit_now(&pc, gain(3.0, "moving day"))?;
+    let k = karma(&gm, &pc);
+    admin(&gm, AdminRequest::PutCampaignDoc { base: 0, doc: b"the GM's notes".to_vec() }).await?;
+    gm.post(None, false, ChatBody::Text("before the move".into()));
+    until("the edit and the line on the server", || {
+        a.server.campaign(&campaign).is_some_and(|h| {
+            let auth = h.authority();
+            auth.character(&pc).map(|c| c.karma) == k && !auth.chat_for(&auth.gm()).is_empty()
+        })
+    })
+    .await?;
+    gm.close();
+    // Out of the first, in parts.
+    let mut files = Vec::new();
+    for part in 0.. {
+        let ServerReply::CampaignFiles { files: f, more } = ca.server_request(ServerRequest::ExportCampaign { id: campaign, part }).await? else { bail!("files") };
+        files.extend(f);
+        if !more {
+            break;
+        }
+    }
+    assert!(files.iter().any(|(p, _)| p == chummer_sync::hub::AUTHORITY_FILE), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    // Into the second, in two parts.
+    let (cb, _) = Connection::connect(&b.url, &gm_key, tls.clone()).await?;
+    let half = files.len() / 2;
+    let bad = vec![("../outside".to_owned(), vec![1])];
+    assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: bad, done: false }).await.is_err(), "a path leaving the folder");
+    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files[..half].to_vec(), done: false }).await?;
+    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 1, files: files[half..].to_vec(), done: true }).await?;
+    let hub = b.server.campaign(&campaign).expect("moved");
+    {
+        let auth = hub.authority();
+        assert_eq!(auth.character(&pc).map(|c| c.karma), k);
+        assert_eq!(auth.campaign_doc(), (1, &b"the GM's notes"[..]));
+        assert!(auth.chat_for(&auth.gm()).iter().any(|l| l.body == ChatBody::Text("before the move".into())));
+    }
+    assert!(!hub.history().entries(&pc).is_empty(), "the history came along");
+    assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true }).await.is_err(), "here already");
+    // The GM goes on there.
+    let gm = session(&gm_key, &dir.join("b-gm"), "GM", InviteLink { server: b.url.clone(), campaign, member: None })?;
+    assert_eq!(gm.sync().await, SyncMode::Online);
+    until("the character there", || gm.replica().character(&pc).is_some()).await?;
+    gm.edit_now(&pc, gain(1.0, "after the move"))?;
+    until("the edit there", || b.server.campaign(&campaign).and_then(|h| h.authority().character(&pc).map(|c| c.karma)) == k.map(|k| k + 1)).await?;
+    gm.close();
+    let _ = (a.stop.send(()), b.stop.send(()));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

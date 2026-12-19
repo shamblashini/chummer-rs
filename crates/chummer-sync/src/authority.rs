@@ -445,6 +445,20 @@ impl Authority {
         }
     }
 
+    /// Another server keeps the campaign now (moved, or a backup brought
+    /// in): it is the server's own member, under its id.
+    pub fn rehome(&mut self, server: EndpointId) {
+        if server == self.me {
+            return;
+        }
+        if let Some(m) = self.members.remove(&self.me) {
+            self.members.insert(server, m);
+        }
+        self.me = server;
+        self.membership_rev += 1;
+        self.gm_rev += 1;
+    }
+
     /// Use another clock (Unix milliseconds) for the GM's own commands.
     pub fn with_clock(mut self, clock: fn() -> i64) -> Authority {
         self.clock = clock;

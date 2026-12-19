@@ -22,6 +22,7 @@
 //! - [`journal`]: the authority's journal of acknowledged changes, so a
 //!   crash between saves loses none of them.
 
+pub mod archive;
 pub mod authority;
 pub mod feed;
 pub mod history;

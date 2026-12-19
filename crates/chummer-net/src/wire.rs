@@ -33,7 +33,8 @@ use crate::keys::{PublicKey, Signature};
 /// reads its answer (unbound). 16: commands `SustainSpell`,
 /// `ReleaseSpell`, `SetSustainedNote`; chat whispers and emotes; Edge
 /// after a roll (`RollRecord::follow`); pinned cards (`Kind::Card`); the
-/// GM's campaign document (`PutCampaignDoc`, `CampaignDoc`).
+/// GM's campaign document (`PutCampaignDoc`, `CampaignDoc`); whole
+/// campaigns moved between servers (`ExportCampaign`, `ImportCampaign`).
 pub const PROTOCOL_VERSION: u32 = 16;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
@@ -130,6 +131,17 @@ pub enum ServerRequest {
     Admins,
     /// Takes an admin out (not the last one).
     RemoveAdmin { device: PublicKey },
+    /// Part `part` of everything the server keeps of a campaign (its
+    /// files: characters with their history, boards, pictures, chat,
+    /// rolls, rulesets, knowledge base, the GM's document), answered with
+    /// [`ServerReply::CampaignFiles`]; ask for the next part while `more`.
+    /// Part 0 saves the campaign first.
+    ExportCampaign { id: CampaignId, part: u32 },
+    /// A campaign from another server (or a backup), in parts: part 0
+    /// starts it, `done` checks everything and puts it in place (refused
+    /// when the server has the campaign already). Paths are relative,
+    /// `/`-separated.
+    ImportCampaign { id: CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool },
 }
 
 /// One campaign as [`ServerRequest::Campaigns`] lists it.
@@ -157,6 +169,8 @@ pub enum ServerReply {
     Done,
     Campaigns(Vec<CampaignSummary>),
     Admins(Vec<AdminInfo>),
+    /// A part of [`ServerRequest::ExportCampaign`]: (path, bytes).
+    CampaignFiles { files: Vec<(String, Vec<u8>)>, more: bool },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

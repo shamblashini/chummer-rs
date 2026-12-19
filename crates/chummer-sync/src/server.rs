@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::hub::{self, Caller, CampaignHub};
+use crate::Authority;
 
 /// The refusal of a campaign that is on the server already (putting it
 /// online again resumes).
@@ -196,6 +197,87 @@ impl Server {
         Ok(())
     }
 
+    /// Takes campaign `id` out (its folder goes to `deleted/`, kept).
+    /// Returns where it went.
+    pub fn delete_campaign(&self, id: &CampaignId) -> Result<PathBuf, String> {
+        let hub = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner()).remove(id).ok_or("no such campaign")?;
+        let _ = hub.save_now();
+        let from = hub::campaign_dir(&self.inner.dir.join("campaigns"), id);
+        let to = self.inner.dir.join("deleted").join(format!("{id}-{}", hub::now_secs()));
+        std::fs::create_dir_all(to.parent().expect("has a parent")).map_err(|e| e.to_string())?;
+        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        Ok(to)
+    }
+
+    /// Everything kept of campaign `id` (saved first), as (relative path,
+    /// bytes), sorted.
+    pub fn export_campaign(&self, id: &CampaignId) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let hub = self.campaign(id).ok_or("no such campaign")?;
+        hub.save_now().map_err(|e| e.to_string())?;
+        crate::archive::read_dir(&hub::campaign_dir(&self.inner.dir.join("campaigns"), id)).map_err(|e| e.to_string())
+    }
+
+    /// Part `part` of [`Server::export_campaign`], and whether more follow.
+    fn export_part(&self, id: &CampaignId, part: u32) -> Result<(Vec<(String, Vec<u8>)>, bool), String> {
+        let hub = self.campaign(id).ok_or("no such campaign")?;
+        if part == 0 {
+            hub.save_now().map_err(|e| e.to_string())?;
+        }
+        let all = crate::archive::read_dir(&hub::campaign_dir(&self.inner.dir.join("campaigns"), id)).map_err(|e| e.to_string())?;
+        let parts = crate::archive::parts(all);
+        let n = parts.len();
+        let mine = parts.into_iter().nth(part as usize).unwrap_or_default();
+        Ok((mine, (part as usize) + 1 < n))
+    }
+
+    fn import_part(&self, id: &CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool) -> Result<(), String> {
+        if self.campaign(id).is_some() {
+            return Err(ALREADY_ON_SERVER.into());
+        }
+        let staging = self.inner.dir.join("incoming").join(id.to_string());
+        if part == 0 {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        crate::archive::write_files(&staging, &files)?;
+        if done {
+            self.import_staged(id, &staging)?;
+        }
+        Ok(())
+    }
+
+    /// Campaign `id` from files (a backup, another server's), checked and
+    /// put in place. Refused when it is here already.
+    pub fn import_campaign(&self, id: &CampaignId, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+        if self.campaign(id).is_some() {
+            return Err(ALREADY_ON_SERVER.into());
+        }
+        let staging = self.inner.dir.join("incoming").join(id.to_string());
+        let _ = std::fs::remove_dir_all(&staging);
+        crate::archive::write_files(&staging, files)?;
+        self.import_staged(id, &staging)
+    }
+
+    fn import_staged(&self, id: &CampaignId, staging: &Path) -> Result<(), String> {
+        // This server keeps it now; it is checked before it goes in place.
+        let path = staging.join(hub::AUTHORITY_FILE);
+        let mut a = Authority::load(&path).map_err(|e| format!("not a campaign: {e}"))?;
+        if a.campaign() != *id {
+            return Err("the files are of another campaign".into());
+        }
+        a.rehome(self.id());
+        a.save(&path).map_err(|e| e.to_string())?;
+        drop(CampaignHub::open(staging, self.inner.engine.clone())?);
+        let mut list = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner());
+        if list.contains_key(id) {
+            return Err(ALREADY_ON_SERVER.into());
+        }
+        let to = hub::campaign_dir(&self.inner.dir.join("campaigns"), id);
+        std::fs::rename(staging, &to).map_err(|e| e.to_string())?;
+        let hub = CampaignHub::open(&to, self.inner.engine.clone())?;
+        list.insert(*id, Arc::new(hub));
+        Ok(())
+    }
+
     /// Saves every campaign that changed.
     pub fn save_all(&self) {
         for c in self.campaigns() {
@@ -257,13 +339,19 @@ impl Server {
                 Ok(ServerReply::Done)
             }
             ServerRequest::DeleteCampaign { id } => {
-                let hub = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id).ok_or("no such campaign")?;
-                let _ = hub.save_now();
-                let from = hub::campaign_dir(&self.inner.dir.join("campaigns"), &id);
-                let to = self.inner.dir.join("deleted").join(format!("{id}-{}", hub::now_secs()));
-                std::fs::create_dir_all(to.parent().expect("has a parent")).map_err(|e| e.to_string())?;
-                std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+                let to = self.delete_campaign(&id)?;
                 tracing::info!("campaign {id} deleted by {} (kept in {})", device.fmt_short(), to.display());
+                Ok(ServerReply::Done)
+            }
+            ServerRequest::ExportCampaign { id, part } => {
+                let (files, more) = self.export_part(&id, part)?;
+                Ok(ServerReply::CampaignFiles { files, more })
+            }
+            ServerRequest::ImportCampaign { id, part, files, done } => {
+                self.import_part(&id, part, files, done)?;
+                if done {
+                    tracing::info!("campaign {id} brought in by {}", device.fmt_short());
+                }
                 Ok(ServerReply::Done)
             }
             ServerRequest::Admins => Ok(ServerReply::Admins(self.admins())),
