@@ -1192,10 +1192,21 @@ fn battle_map_encounter_and_turn_movement() {
 /// the end; then a rigger's console deploys a drone that aims too.
 #[test]
 fn battle_combat_exchange_and_rigger_console() {
+    combat_and_rigger(ThemeKind::Dark, "dark");
+}
+
+/// The same in the light theme, for the shots.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_battle_combat_light() {
+    combat_and_rigger(ThemeKind::Light, "light");
+}
+
+fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     use chummer_core::campaign::scene::Kind;
     use chummer_core::combat::Stage;
     use chummer_core::command::{Command, RecordRef};
-    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    let (mut h, members) = gm_with_campaign(kind);
     h.size = Vec2::new(1500.0, 950.0);
     // The first member gets a combat drone with a gun in its turret.
     {
@@ -1241,7 +1252,7 @@ fn battle_combat_exchange_and_rigger_console() {
     // The wheel; Attack fans out the weapons.
     h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
     h.frames(3);
-    h.shot("dark-battle-combat-wheel");
+    h.shot(&format!("{tag}-battle-combat-wheel"));
     let cross = crate::workspace::icons::CROSSHAIR;
     h.click_where("the wheel's Attack", |t| t == cross);
     h.frames(3);
@@ -1253,11 +1264,11 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frame(vec![egui::Event::PointerMoved(tc)]);
     h.frames(2);
     assert!(h.find_where(|t| t.contains("dice [") || t.contains("die [")).is_some(), "the odds by the target: {:?}", h.on_screen());
-    h.shot("dark-battle-combat-aim");
+    h.shot(&format!("{tag}-battle-combat-aim"));
     h.click_at(tc);
     h.frames(3);
     assert_eq!(battle(&h).combat.len(), 1, "an exchange began");
-    h.shot("dark-battle-combat-card");
+    h.shot(&format!("{tag}-battle-combat-card"));
     // Roll each step the card asks for until it is done.
     for _ in 0..4 {
         let e = battle(&h).combat[0].clone();
@@ -1289,7 +1300,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frames(4);
     let drone = battle(&h).objects.iter().find(|o| matches!(&o.kind, Kind::Token { vehicle: Some(_), .. })).cloned();
     assert!(drone.is_some(), "the drone is on the map");
-    h.shot("dark-battle-rigger-console");
+    h.shot(&format!("{tag}-battle-rigger-console"));
     // A grenade and an assault rifle.
     {
         let App { gm, views, .. } = &mut h.app;
@@ -1322,7 +1333,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frame(vec![egui::Event::PointerMoved(spot)]);
     h.frames(2);
     assert!(h.find_where(|t| t.contains("in it")).is_some(), "who the blast reaches: {:?}", h.on_screen());
-    h.shot("dark-battle-combat-grenade");
+    h.shot(&format!("{tag}-battle-combat-grenade"));
     h.click_at(spot);
     h.frames(3);
     let lead = battle(&h).combat.iter().find(|e| e.attack.kind == chummer_core::combat::exchange::AttackKind::Throw).cloned().expect("a throw");
@@ -1340,7 +1351,7 @@ fn battle_combat_exchange_and_rigger_console() {
             assert!(s.combat.iter().any(|e| e.attack.group == lead.id && e.target.token == o.id), "a blast card for each token within {d:.1} m: {:?}", s.combat.iter().map(|e| (e.attack.kind, e.target.name.clone())).collect::<Vec<_>>());
         }
     }
-    h.shot("dark-battle-combat-blast");
+    h.shot(&format!("{tag}-battle-combat-blast"));
     {
         let App { gm, views, .. } = &mut h.app;
         let d = gm.as_mut().unwrap().member_doc_mut(views, members[0].0).unwrap();
@@ -1408,7 +1419,7 @@ fn battle_combat_exchange_and_rigger_console() {
     let test = battle(&h).combat.iter().find(|e| e.attack.group == 99 && e.target.token == toks[1].id).cloned().expect("the target in the zone tests");
     assert_eq!(test.stage, Stage::Defense);
     assert!(h.find_where(|t| t.contains("Suppressed")).is_some(), "the zone is drawn: {:?}", h.on_screen());
-    h.shot("dark-battle-combat-suppression");
+    h.shot(&format!("{tag}-battle-combat-suppression"));
     // Soma's card is the upper one.
     let button = h.texts.iter().filter(|(t, _)| t == "Test").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Test");
     h.click_at(button.center());
@@ -1457,7 +1468,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.mods = Modifiers::NONE;
     h.frames(2);
     assert!(h.find_where(|t| t == "Targets 1").is_some(), "Soma picked: {:?}", h.on_screen().iter().rev().take(60).collect::<Vec<_>>());
-    h.shot("dark-battle-combat-spread-aim");
+    h.shot(&format!("{tag}-battle-combat-spread-aim"));
     h.click_at(at(&h, drone));
     h.frames(3);
     let shots: Vec<_> = battle(&h).combat.clone();
@@ -1467,7 +1478,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.click_where("Attack", |t| t == "Attack");
     h.frames(3);
     assert!(battle(&h).combat.iter().all(|e| e.attack_roll.roll.is_some()), "one roll for both");
-    h.shot("dark-battle-combat-spread");
+    h.shot(&format!("{tag}-battle-combat-spread"));
     // A grapple: unarmed with the Grapple maneuver, Soma within reach.
     clear(&mut h);
     {
@@ -1536,7 +1547,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frames(2);
     h.frame(vec![egui::Event::PointerMoved(st)]);
     h.frames(2);
-    h.shot("dark-battle-combat-ram");
+    h.shot(&format!("{tag}-battle-combat-ram"));
     h.click_at(st);
     h.frames(3);
     let ram = battle(&h).combat.first().cloned().unwrap_or_else(|| panic!("a ram: {:?}", h.on_screen()));
@@ -1556,7 +1567,7 @@ fn battle_combat_exchange_and_rigger_console() {
     h.frames(3);
     let c = battle(&h).combat.first().cloned().unwrap_or_else(|| panic!("a chase action: {:?}", h.on_screen()));
     assert_eq!(c.attack.chase, "catchup");
-    h.shot("dark-battle-combat-chase");
+    h.shot(&format!("{tag}-battle-combat-chase"));
     let roll = h.texts.iter().filter(|(t, _)| t == "Catch up").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the card's roll button");
     h.click_at(roll.center());
     h.frames(4);
@@ -1571,10 +1582,15 @@ fn battle_combat_exchange_and_rigger_console() {
 #[test]
 #[ignore = "writes screenshots; run by hand"]
 fn shots_battle_turn_record() {
+    battle_turn_record(ThemeKind::Dark, "dark");
+    battle_turn_record(ThemeKind::Light, "light");
+}
+
+fn battle_turn_record(kind: ThemeKind, tag: &str) {
     use chummer_core::campaign::scene::Kind;
     use chummer_core::combat::Stage;
     use chummer_core::command::{Command, RecordRef};
-    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    let (mut h, members) = gm_with_campaign(kind);
     h.size = Vec2::new(1500.0, 950.0);
     {
         let App { gm, views, .. } = &mut h.app;
@@ -1624,7 +1640,7 @@ fn shots_battle_turn_record() {
     // Shoot the other one with the pistol.
     h.click_at(cam.to_screen(view, [me.x, me.y]));
     h.frames(3);
-    h.shot("dark-battle-wheel-pills");
+    h.shot(&format!("{tag}-battle-wheel-pills"));
     h.click_text("Attack…");
     h.frames(2);
     h.click_where("the pistol", |t| t == "Ares Predator V");
@@ -1632,12 +1648,12 @@ fn shots_battle_turn_record() {
     let tc = cam.to_screen(view, [toks[1].x, toks[1].y]);
     h.frame(vec![egui::Event::PointerMoved(tc)]);
     h.frames(2);
-    h.shot("dark-battle-aim-hostile");
+    h.shot(&format!("{tag}-battle-aim-hostile"));
     h.click_at(tc);
     h.frames(3);
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
-    h.shot("dark-battle-shot-in-progress");
+    h.shot(&format!("{tag}-battle-shot-in-progress"));
     for _ in 0..4 {
         let Some(e) = battle(&h).combat.first().cloned() else { break };
         if e.stage == Stage::Done {
@@ -1652,7 +1668,7 @@ fn shots_battle_turn_record() {
         h.frames(3);
     }
     h.frames(3);
-    h.shot("dark-battle-turn-record");
+    h.shot(&format!("{tag}-battle-turn-record"));
     // Its stances show under it: prone, good cover.
     let me = battle(&h).objects.iter().find(|o| o.id == toks[0].id).cloned().unwrap();
     h.click_at(cam.to_screen(view, [me.x, me.y]));
@@ -1664,7 +1680,7 @@ fn shots_battle_turn_record() {
     // Let go of it (a click on the empty map): its chips show.
     h.click_at(view.left_bottom() + Vec2::new(300.0, -80.0));
     h.frames(3);
-    h.shot("dark-battle-status-chips");
+    h.shot(&format!("{tag}-battle-status-chips"));
 }
 
 /// The campaign's library: a character's token is kept on its own; a

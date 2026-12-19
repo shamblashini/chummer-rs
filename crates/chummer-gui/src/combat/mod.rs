@@ -267,7 +267,7 @@ impl CombatUi {
         // What the side panel's Rigger section asked for this frame.
         let mut out = std::mem::take(&mut self.side_out);
         let now = ui.input(|i| i.time);
-        self.note_results(cx, now);
+        self.note_results(cx, now, &theme::ws(ui));
         self.draw_follow(ui, cx);
         self.draw_floats(ui, cx, now);
         self.pending_rings(ui, cx, now);
@@ -337,8 +337,9 @@ impl CombatUi {
     }
 
     /// Floats a result once for each exchange that just ended.
-    fn note_results(&mut self, cx: &Ctx<'_>, now: f64) {
-        let ws_dark = theme::WsPalette::DARK;
+    fn note_results(&mut self, cx: &Ctx<'_>, now: f64, ws: &theme::WsPalette) {
+        // The theme's colours: a light map needs dark text.
+        let ws_dark = ws;
         for e in &cx.scene.combat {
             let before = self.seen.insert(e.id, e.stage);
             if before == Some(e.stage) || before.is_none() && !e.stage.open() {
@@ -371,13 +372,19 @@ impl CombatUi {
             return;
         }
         let p = ui.painter_at(cx.view);
+        let ws = theme::ws(ui);
         for f in &self.floats {
             let Some(t) = tok(cx.scene, f.token) else { continue };
             let age = (now - f.at) as f32;
             let c = cx.cam.to_screen(cx.view, t.at()) - Vec2::new(0.0, cx.cam.len(t.o.h / 2.0) + 8.0 + age * 26.0);
             let alpha = (1.0 - (age - 1.4).max(0.0) / 0.8).clamp(0.0, 1.0);
             let font = egui::FontId::new(18.0 + (0.3 - age).max(0.0) * 20.0, egui::FontFamily::Proportional);
-            p.text(c + Vec2::new(1.0, 1.0), egui::Align2::CENTER_BOTTOM, &f.text, font.clone(), Color32::from_black_alpha((160.0 * alpha) as u8));
+            // A halo of the ground colour: readable over a map picture in
+            // either theme.
+            let halo = ws.ground.gamma_multiply(0.85 * alpha);
+            for d in [Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0), Vec2::new(1.0, -1.0), Vec2::new(-1.0, -1.0)] {
+                p.text(c + d, egui::Align2::CENTER_BOTTOM, &f.text, font.clone(), halo);
+            }
             p.text(c, egui::Align2::CENTER_BOTTOM, &f.text, font, f.color.gamma_multiply(alpha));
         }
         ui.ctx().request_repaint();
