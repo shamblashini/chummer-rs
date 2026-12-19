@@ -87,6 +87,16 @@ fn grade_cost(store: &DataStore, bioware: bool, name: &str) -> f64 {
         .unwrap_or(1.0)
 }
 
+/// Grades the character may not take (`DisableCyberwareGrade` /
+/// `DisableBiowareGrade`): (the grade name part, what blocks it).
+pub fn blocked_grades(ch: &Character, bioware: bool) -> Vec<(String, String)> {
+    let kind = if bioware { "DisableBiowareGrade" } else { "DisableCyberwareGrade" };
+    ch.improvements
+        .of_kind(kind)
+        .map(|i| (i.improved_name.clone(), crate::items::edit::improvement_source(ch, i)))
+        .collect()
+}
+
 /// Grades offered for a record (`SelectCyberware.PopulateGrades` with the
 /// record's `forcegrade` / `bannedgrades`). Adapsin and Burnout's Way grades
 /// are shown only when the character has the matching improvement, and

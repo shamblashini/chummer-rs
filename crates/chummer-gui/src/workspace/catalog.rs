@@ -2241,6 +2241,8 @@ impl CharacterView {
             budget: self.budget.clone(),
             career: self.doc.created,
             quality_taken: if slot.kind.tag == "quality" { items::quality::taken(&self.doc, r) } else { 0 },
+            grade_blocks: if matches!(slot.kind.tag, "cyberware" | "bioware") { items::cyberware::blocked_grades(&self.doc, slot.kind.tag == "bioware") } else { Vec::new() },
+            grades_offered: if matches!(slot.kind.tag, "cyberware" | "bioware") { items::cyberware::grades(&self.doc, &self.store, slot.kind.tag == "bioware", r) } else { Vec::new() },
             power_max: if slot.kind.tag == "power" { items::magic::power::total_maximum_levels(r.el(), self.sheet.attr("MAG"), self.doc.flag("ignorerules")).max(1) } else { 1 },
             decimals: self.rules.essence_decimals,
         })
@@ -2682,6 +2684,10 @@ struct CardCtx {
     quality_taken: i32,
     /// A power's most levels (1 when it has none).
     power_max: i32,
+    /// Ware: grades the character may not take, with what blocks them.
+    grade_blocks: Vec<(String, String)>,
+    /// Ware: the grades this record offers (empty: not worked out).
+    grades_offered: Vec<String>,
     decimals: u32,
     /// The room it takes in the item it goes into: (used, total, needed,
     /// the Rigger 5 category, the target is a vehicle).
@@ -2857,11 +2863,35 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
             if !grade_list.is_empty() {
                 caption(ui, &lang.tr("Grade"));
-                let cur = grade.as_ref().map_or_else(|| "Standard".to_owned(), |g| g.name.clone());
+                let mut cur = grade.as_ref().map_or_else(|| "Standard".to_owned(), |g| g.name.clone());
+                // A quality rules the current grade out (Cyber-snob and
+                // Standard): the first one it allows instead.
+                let blocked = |n: &str| cx.grade_blocks.iter().any(|(b, _)| n.contains(b.as_str()));
+                if blocked(&cur) {
+                    if let Some(g) = grade_list.iter().find(|g| !blocked(&g.name) && (cx.grades_offered.is_empty() || cx.grades_offered.contains(&g.name))) {
+                        c.purchase.grade = Some(g.name.clone());
+                        cur = g.name.clone();
+                    }
+                }
                 crate::combo::Combo::from_id_salt("ws_catalog_card_grade").selected_text(cur.clone()).width(150.0).show_ui(ui, |ui| {
                     for g in &grade_list {
-                        if crate::combo::selectable_label(ui, cur == g.name, format!("{} ({} ×{})", g.name, lang.tr("ess"), chummer_core::improvement::fmt_num(g.ess))).clicked() {
-                            c.purchase.grade = Some(g.name.clone());
+                        let label = format!("{} ({} ×{})", g.name, lang.tr("ess"), chummer_core::improvement::fmt_num(g.ess));
+                        // Blocked by a quality: in the list, greyed, saying
+                        // which. Not offered for this ware (its banned or
+                        // forced grades, the Adapsin variants): left out.
+                        let why = cx.grade_blocks.iter().find(|(n, _)| g.name.contains(n.as_str())).map(|(_, from)| lang.tr_fmt("{0} rules this grade out", &[from]));
+                        if why.is_none() && !cx.grades_offered.is_empty() && !cx.grades_offered.contains(&g.name) {
+                            continue;
+                        }
+                        match why {
+                            Some(w) => {
+                                ui.add_enabled(false, egui::Button::selectable(false, label)).on_disabled_hover_text(w);
+                            }
+                            None => {
+                                if crate::combo::selectable_label(ui, cur == g.name, label).clicked() {
+                                    c.purchase.grade = Some(g.name.clone());
+                                }
+                            }
                         }
                     }
                 });

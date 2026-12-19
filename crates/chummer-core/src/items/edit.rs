@@ -1163,3 +1163,21 @@ pub fn sell(ch: &mut Character, store: &DataStore, guid: &str, fraction: f64) ->
     }
     Ok(amount)
 }
+
+/// What gives an improvement, by name: the element anywhere in the
+/// character whose guid is its source (a quality, a power, an item), else
+/// the kind of source ("Quality").
+pub fn improvement_source(ch: &Character, i: &crate::improvement::Improvement) -> String {
+    fn walk<'a>(e: &'a crate::xml::Element, guid: &str) -> Option<&'a crate::xml::Element> {
+        if e.child_text("guid").is_some_and(|g| g.eq_ignore_ascii_case(guid)) {
+            return Some(e);
+        }
+        e.elements().find_map(|c| walk(c, guid))
+    }
+    (!i.source_name.is_empty())
+        .then(|| walk(&ch.doc, &i.source_name))
+        .flatten()
+        .map(|e| e.get("name"))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| i.source.clone())
+}

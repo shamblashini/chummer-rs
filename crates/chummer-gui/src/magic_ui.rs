@@ -654,7 +654,9 @@ fn spirits_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status
                 col(ui, w, 2, |ui| c |= int_input(ui, ("services", k), &mut services, 0, 99, lang, &lang.tr("Services")).changed());
                 col(ui, w, 3, |ui| c |= check_box(ui, &mut bound, &if sprite { lang.tr("Registered") } else { lang.tr("Bound") }).changed());
                 col(ui, w, 4, |ui| {
-                    if sprite {
+                    // A sprite only where something allows it (the
+                    // Technoshaman stream); the Sprites card says what.
+                    if sprite && !ch.improvements.has("AllowSpriteFettering") {
                         ui.label("");
                     } else {
                         // A fettered spirit gains Banishing Resistance (SG p. 192).

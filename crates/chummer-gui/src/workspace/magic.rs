@@ -272,6 +272,19 @@ impl CharacterView {
         out
     }
 
+    /// What gives the character an improvement of `kind` (one each), with
+    /// its name.
+    pub(crate) fn ws_unlock_sources(&self, kind: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for i in self.doc.improvements.of_kind(kind).filter(|i| i.enabled) {
+            let from = chummer_core::items::edit::improvement_source(&self.doc, i);
+            if !out.iter().any(|(f, _)| *f == from) {
+                out.push((from, i.improved_name.clone()));
+            }
+        }
+        out
+    }
+
     /// The improvements of `kind` the character has: (what gives it, the
     /// name it improves), e.g. a spirit an item lets it summon.
     pub(crate) fn ws_unlocks(&self, kind: &str) -> Vec<(String, String)> {
@@ -280,7 +293,7 @@ impl CharacterView {
             .of_kind(kind)
             .filter(|i| i.enabled && !i.improved_name.is_empty())
             .map(|i| {
-                let from = chummer_core::items::edit::find(&self.doc, &i.source_name).map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| i.source.clone());
+                let from = chummer_core::items::edit::improvement_source(&self.doc, i);
                 (from, i.improved_name.clone())
             })
             .collect()
@@ -343,6 +356,12 @@ impl CharacterView {
                 }
                 ui.label(RichText::new(st.services.to_string()).size(12.0).color(ws.text));
             });
+            // An unlock that changes what can be done here, said here.
+            if sprite {
+                for (from, _) in self.ws_unlock_sources("AllowSpriteFettering") {
+                    widgets::tag(ui, &lang.tr_fmt("Fettering allowed — {0}", &[&from]), ws.accent, ws.accent.gamma_multiply(0.6)).on_hover_text(lang.tr("Registered sprites can be fettered (their row's Fettered)"));
+                }
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let bound_label = if sprite { lang.tr("Registered") } else { lang.tr("Bound") };

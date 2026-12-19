@@ -946,3 +946,43 @@ fn shots_radar_max_preview() {
         h.shot(&format!("{tag}-radar-max-preview"));
     }
 }
+
+/// Unlocks and blocks shown where they act: Cyber-snob's grades greyed in
+/// the catalog (saying why); the Technoshaman stream's sprite fettering.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_unlocks_shown() {
+    use chummer_core::command::{Command, RecordRef};
+    let quality = |name: &str| Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: name.into() }, purchase: chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() } };
+    for (theme, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1500.0, 900.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].doc_mut().apply(quality("Cyber-snob")).expect("Cyber-snob");
+        h.app.views[i].ws_go(Section::Page(Tab::Cyberware));
+        h.frames(3);
+        h.app.views[i].ws_open_catalog((Tab::Cyberware, 0), "cyberware");
+        h.frames(30);
+        super::catalog_search(&mut h, i, "Wired Reflexes");
+        h.frames(6);
+        h.click_where("the grade", |t| t == "Betaware");
+        h.frames(3);
+        let r = h.find_where(|t| t.starts_with("Standard (")).expect("Standard listed");
+        h.frame(vec![egui::Event::PointerMoved(r.center())]);
+        h.frames(40);
+        h.shot(&format!("{tag}-grade-blocked"));
+        let mut h = Harness::new(theme);
+        h.size = Vec2::new(1400.0, 900.0);
+        let i = h.open(&fixture("SCSi.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].doc_mut().apply(quality("Resonant Stream: Technoshaman")).expect("the stream");
+        h.app.views[i].ws_go(Section::Page(Tab::Technomancer));
+        h.frames(3);
+        h.click_where("Compile", |t| t.starts_with("Compile "));
+        h.frames(4);
+        h.shot(&format!("{tag}-sprite-fettering"));
+    }
+}
