@@ -856,6 +856,7 @@ impl App {
         // Local characters are written as they change (no Save).
         let now = ctx.input(|i| i.time);
         self.autosave_tick(now);
+        self.online.host_tick();
         if self.autosave.values().any(|e| matches!(e.state, autosave::State::Saving)) || self.views.iter().any(|v| v.ch().dirty && !v.doc().is_online()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }

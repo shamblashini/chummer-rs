@@ -440,6 +440,37 @@ mod tests {
         assert_eq!(out.name, "Mine");
     }
 
+    /// Both sides edit the same member (different fields and one field
+    /// both changed) and both add to the log.
+    #[test]
+    fn the_same_member_and_the_log_changed_on_both_sides() {
+        use chummer_core::campaign::LogItem;
+        let mut c = campaign();
+        c.log = vec![LogItem { at: 1, description: "start".into(), ..Default::default() }];
+        let base = encode(&c);
+        let id = c.members[0].id;
+        let mut mine = c.clone();
+        {
+            let m = mine.members.iter_mut().find(|m| m.id == id).unwrap();
+            m.notes = "owes the GM".into();
+            m.group = "Mine".into();
+        }
+        mine.log.push(LogItem { at: 2, description: "here".into(), ..Default::default() });
+        let mut theirs = c.clone();
+        {
+            let m = theirs.members.iter_mut().find(|m| m.id == id).unwrap();
+            m.player = "Anna".into();
+            m.group = "Theirs".into();
+        }
+        theirs.log.push(LogItem { at: 3, description: "there".into(), ..Default::default() });
+        let mut out = c.clone();
+        apply(&mut out, &merge(&base, &encode(&mine), &encode(&theirs)).unwrap()).unwrap();
+        let m = out.members.iter().find(|m| m.id == id).unwrap();
+        assert_eq!((m.notes.as_str(), m.player.as_str(), m.group.as_str()), ("owes the GM", "Anna", "Mine"), "both fields; ours where both changed");
+        assert_eq!(out.members.len(), 1);
+        assert_eq!(out.log.iter().map(|l| l.description.as_str()).collect::<Vec<_>>(), ["start", "there", "here"]);
+    }
+
     #[test]
     fn rolls_without_ids_are_not_mixed_up() {
         use chummer_core::campaign::LoggedRoll;

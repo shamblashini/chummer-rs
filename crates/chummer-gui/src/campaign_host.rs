@@ -16,9 +16,16 @@ use chummer_net::invite::{CampaignId, ServerUrl};
 use chummer_net::EndpointId;
 use chummer_sync::server::{Server, ALREADY_ON_SERVER};
 
+/// While a campaign changes, a copy of its files this often.
+const COPY_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 pub struct CampaignHost {
     url: ServerUrl,
     server: Server,
+    dir: PathBuf,
+    /// When the last copies were taken, and the campaigns' files' newest
+    /// change then.
+    copied: (std::time::Instant, Option<std::time::SystemTime>),
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// Held while the app runs: the folder is this app's.
     _lock: std::fs::File,
@@ -38,6 +45,7 @@ impl CampaignHost {
             return Err("Another Chummer is running your local campaigns: close it, then open the campaign again.".into());
         }
         keep_copies(dir);
+        let newest = newest_change(dir);
         let server = Server::open(dir, engine.clone(), None).map_err(|e| format!("Could not start the campaign server: {e}"))?;
         if !server.is_admin(&gm) {
             server.add_admin(gm, "GM").map_err(|e| e.to_string())?;
@@ -49,7 +57,7 @@ impl CampaignHost {
         rt.spawn(server.clone().serve(listener, async move {
             let _ = rx.await;
         }));
-        Ok(CampaignHost { url, server, stop: Some(stop), _lock: lock })
+        Ok(CampaignHost { url, server, dir: dir.to_owned(), copied: (std::time::Instant::now(), newest), stop: Some(stop), _lock: lock })
     }
 
     pub fn url(&self) -> &ServerUrl {
@@ -59,6 +67,21 @@ impl CampaignHost {
     #[cfg(test)]
     pub fn server(&self) -> &Server {
         &self.server
+    }
+
+    /// Now and then (the app calls it each frame): after
+    /// [`COPY_EVERY`], when a campaign changed since the last copies, its
+    /// files are copied again (the backups keep the newest few).
+    pub fn tick(&mut self) {
+        if self.copied.0.elapsed() < COPY_EVERY {
+            return;
+        }
+        self.server.save_all();
+        let newest = newest_change(&self.dir);
+        if newest != self.copied.1 {
+            keep_copies(&self.dir);
+        }
+        self.copied = (std::time::Instant::now(), newest);
     }
 
     /// Makes campaign `id` here unless it is here already. Returns whether
@@ -79,6 +102,11 @@ impl Drop for CampaignHost {
             let _ = s.send(());
         }
     }
+}
+
+/// When a campaign's file last changed.
+fn newest_change(dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::read_dir(dir.join("campaigns")).into_iter().flatten().flatten().flat_map(|c| std::fs::read_dir(c.path()).into_iter().flatten().flatten()).filter_map(|f| f.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())).max()
 }
 
 /// Copies of the campaigns' files (not their pictures, which never

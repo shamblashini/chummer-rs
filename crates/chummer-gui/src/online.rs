@@ -113,6 +113,13 @@ impl Online {
         self.host_dir = dir;
     }
 
+    /// The server in this app's rolling copies (each frame).
+    pub fn host_tick(&mut self) {
+        if let Some(h) = self.host.as_mut() {
+            h.tick();
+        }
+    }
+
     /// Whether local campaigns run on the server in this app.
     pub fn hosts(&self) -> bool {
         self.host_dir.is_some()
