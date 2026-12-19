@@ -543,7 +543,7 @@ impl App {
     }
 
     /// Open a campaign member as a character tab (or bring its tab front).
-    fn open_member(&mut self, id: chummer_core::campaign::MemberId) {
+    pub(crate) fn open_member(&mut self, id: chummer_core::campaign::MemberId) {
         if let Some(i) = self.views.iter().position(|v| v.campaign_member == Some(id)) {
             self.select(Mdi::Character(i));
             return;
@@ -938,6 +938,7 @@ impl App {
         }
         self.show_export = open;
         self.export_question(ctx);
+        self.move_dialog(ctx);
         let mut open = self.show_print;
         if open {
             workspace::dialog::window(ctx, "character_sheet", &self.lang.tr("Character Sheet"), &mut open, egui::vec2(560.0, 240.0), true, |ui| self.print_ui(ui));

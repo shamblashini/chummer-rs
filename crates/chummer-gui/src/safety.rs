@@ -1,5 +1,5 @@
-//! Crash safety: crash logs, emergency saves, autosave to a recovery
-//! folder, and the "closed unexpectedly" dialog on the next start.
+//! Crash safety: crash logs, emergency saves to a recovery folder, and
+//! the "closed unexpectedly" dialog on the next start.
 //!
 //! Everything lives in the state root ([`data_dir`], see
 //! [`chummer_core::paths`]):
@@ -8,11 +8,10 @@
 //!   marker whose process is gone is a session that did not exit
 //!   cleanly (two windows at once each have their own).
 //! * `recovery/<pid>/<view>.chum5` (+ `.ini`: name, original file, time)
-//!   — copies of unsaved characters: every few minutes and when the
-//!   window loses focus ([`crate::prefs::Prefs::autosave_minutes`]),
-//!   and once more when the app panics. Never written over the user's
-//!   file; removed when the character is saved or closed, and at a
-//!   clean exit.
+//!   — copies of characters whose change was not written yet, when the
+//!   app panics (characters are written as they change, see
+//!   [`crate::autosave`]). Never written over the user's file; removed
+//!   at a clean exit.
 //! * `crashes/crash-<time>-<pid>.log` — the panic message, backtrace,
 //!   version, OS and the last actions.
 //!
@@ -24,7 +23,7 @@
 //!
 //! The recovery files are written on other threads ([`crate::bg`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -312,6 +311,7 @@ pub fn write_recovery(dir: &Path, key: u64, name: &str, original: Option<&Path>,
 }
 
 /// Remove `<key>`'s copy from `dir`.
+#[cfg(test)]
 pub fn remove_recovery(dir: &Path, key: u64) {
     let _ = std::fs::remove_file(dir.join(format!("{key}.chum5")));
     let _ = std::fs::remove_file(dir.join(format!("{key}.ini")));
@@ -433,7 +433,6 @@ fn snap_of(v: &CharacterView) -> Snap {
 
 // ----- the app's side -----
 
-const AUTOSAVE: &str = "autosave:";
 const SCAN_JOB: &str = "ux:crashed-scan";
 const RECOVER_JOB: &str = "ux:recover";
 const DISCARD_JOB: &str = "ux:recover-discard";
@@ -442,12 +441,7 @@ const DISCARD_JOB: &str = "ux:recover-discard";
 #[derive(Default)]
 pub struct Safety {
     last_snapshot: Option<Instant>,
-    last_autosave: Option<Instant>,
     focused: bool,
-    /// Copies written this session: view → revision.
-    autosaved: HashMap<u64, u64>,
-    /// Copies to delete (their view was saved or closed).
-    remove: HashSet<u64>,
     last_status: Option<String>,
     last_undo: Option<String>,
     /// Sessions to offer, and which documents are ticked.
@@ -495,17 +489,12 @@ impl App {
         }
         self.note_actions();
         let now = Instant::now();
-        let dir = recovery_dir(&s.root, s.pid);
-        // Views no longer kept: drop their copies.
+        // Characters are written as they change ([`crate::autosave`]);
+        // what is not written yet is kept for the panic hook.
         let keep: HashSet<u64> = self.views.iter().filter(|v| eligible(v)).map(|v| v.ws_id()).collect();
         {
             let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
             snaps.retain(|k, _| keep.contains(k));
-        }
-        let gone: Vec<u64> = self.ux.safety.autosaved.keys().filter(|k| !keep.contains(k)).copied().collect();
-        for k in gone {
-            self.ux.safety.autosaved.remove(&k);
-            self.ux.safety.remove.insert(k);
         }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
         let lost_focus = std::mem::replace(&mut self.ux.safety.focused, focused) && !focused;
@@ -513,49 +502,9 @@ impl App {
             // Changes are written at once (not after the pause).
             self.autosave_soon();
         }
-        let last = *self.ux.safety.last_autosave.get_or_insert(now);
-        let due = self.ux.prefs.autosave_every().is_some_and(|every| now.duration_since(last) >= every);
-        let refresh = due || lost_focus || self.ux.safety.last_snapshot.is_none_or(|t| now.duration_since(t) >= SNAPSHOT_EVERY);
-        if refresh && !keep.is_empty() {
+        if !keep.is_empty() && self.ux.safety.last_snapshot.is_none_or(|t| now.duration_since(t) >= SNAPSHOT_EVERY) {
             self.refresh_snapshots(false);
             self.ux.safety.last_snapshot = Some(now);
-        }
-        if due || lost_focus {
-            self.ux.safety.last_autosave = Some(now);
-            let snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
-            let todo: Vec<(u64, String, Option<PathBuf>, u64, Character)> = snaps
-                .iter()
-                .filter(|(k, s)| self.ux.safety.autosaved.get(k) != Some(&s.revision))
-                .map(|(k, s)| (*k, s.name.clone(), s.original.clone(), s.revision, s.ch.clone()))
-                .collect();
-            drop(snaps);
-            for (key, name, original, revision, ch) in todo {
-                let d = dir.clone();
-                let started = crate::bg::spawn(ctx, format!("{AUTOSAVE}{key}"), self.lang.tr("Autosaving…"), move || -> Result<Option<(u64, u64)>, String> {
-                    write_recovery(&d, key, &name, original.as_deref(), &ch).map(|_| Some((key, revision))).map_err(|e| e.to_string())
-                });
-                if started {
-                    self.ux.safety.autosaved.insert(key, revision);
-                }
-            }
-        }
-        // Deletions wait for a write of the same copy to finish.
-        for key in std::mem::take(&mut self.ux.safety.remove) {
-            let d = dir.clone();
-            if !crate::bg::spawn(ctx, format!("{AUTOSAVE}{key}"), self.lang.tr("Autosaving…"), move || -> Result<Option<(u64, u64)>, String> {
-                remove_recovery(&d, key);
-                Ok(None)
-            }) {
-                self.ux.safety.remove.insert(key);
-            }
-        }
-        for id in crate::bg::finished_with(AUTOSAVE) {
-            if let Some(Err(e)) = crate::bg::take::<Result<Option<(u64, u64)>, String>>(&id) {
-                if let Some(key) = id.strip_prefix(AUTOSAVE).and_then(|k| k.parse::<u64>().ok()) {
-                    self.ux.safety.autosaved.remove(&key);
-                }
-                self.status = Some((self.lang.tr_fmt("Could not autosave: {0}", &[&e]), true));
-            }
         }
     }
 
@@ -584,9 +533,8 @@ impl App {
         self.ux.safety.last_undo = undo;
     }
 
-    /// A clean exit: wait for copies being written, then remove them.
+    /// A clean exit: this session's marker and copies go.
     pub(crate) fn safety_exit(&mut self) {
-        crate::bg::wait(AUTOSAVE, Duration::from_secs(10));
         end_session();
     }
 

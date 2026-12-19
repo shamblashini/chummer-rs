@@ -109,6 +109,16 @@ pub(crate) fn load_folds(text: &str) {
 }
 
 impl ChatState {
+    /// `now` (the members as the session knows them this frame), or the
+    /// ones last known when the session was busy.
+    pub(crate) fn members_or_known(&self, now: Vec<(chummer_net::EndpointId, String)>) -> Vec<(chummer_net::EndpointId, String)> {
+        if now.is_empty() {
+            self.members.clone()
+        } else {
+            now
+        }
+    }
+
     /// Name the chat (a campaign's): its `/clear` is kept between
     /// sessions.
     pub(crate) fn keyed(&mut self, key: String) {
@@ -375,7 +385,14 @@ fn target_or_free<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(Strin
 
 /// What Tab would complete the composer's text with: (what to show,
 /// the whole new text).
+#[cfg(test)]
 pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
+    completions_with(text, ctx, &ctx.members)
+}
+
+/// [`completions`] with the members as last known (a frame where the
+/// session was busy has none in `ctx`).
+fn completions_with(text: &str, ctx: &ChatCtx, members: &[(chummer_net::EndpointId, String)]) -> Vec<(String, String)> {
     let lower = text.to_ascii_lowercase();
     if text.starts_with('/') && !text.contains(char::is_whitespace) {
         let cmds: &[&str] = match (ctx.gm, ctx.online) {
@@ -389,10 +406,10 @@ pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
     // A member's name: /w <name>.
     for cmd in ["/w ", "/whisper ", "/msg "] {
         if let Some(part) = lower.strip_prefix(cmd) {
-            if ctx.members.iter().any(|(_, n)| part.starts_with(&format!("{} ", n.to_lowercase()))) {
+            if members.iter().any(|(_, n)| part.starts_with(&format!("{} ", n.to_lowercase()))) {
                 return Vec::new();
             }
-            return ctx.members.iter().filter(|(_, n)| n.to_lowercase().starts_with(part.trim_start())).take(8).map(|(_, n)| (n.clone(), format!("{}{n} ", &text[..cmd.len()]))).collect();
+            return members.iter().filter(|(_, n)| n.to_lowercase().starts_with(part.trim_start())).take(8).map(|(_, n)| (n.clone(), format!("{}{n} ", &text[..cmd.len()]))).collect();
         }
     }
     // A roll type alone: /rs <type>.
@@ -930,7 +947,7 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     let ws = theme::ws(ui);
     let lang = ctx.lang;
     let mut todo = None;
-    let choices = completions(&st.text, ctx);
+    let choices = completions_with(&st.text, ctx, &st.members);
     st.pick = st.pick.min(choices.len().saturating_sub(1));
     // The suggestions, above the field.
     if !choices.is_empty() {

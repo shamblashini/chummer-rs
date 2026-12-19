@@ -350,6 +350,11 @@ pub struct Workspace {
     pub leave_sure: Option<u64>,
     /// A character brought into a campaign, opened once it arrives.
     pub open_on_arrival: Option<(String, chummer_sync::CharacterId)>,
+    /// The Move to campaign dialog, for this character tab.
+    pub move_form: Option<u64>,
+    /// A character moved into a joined campaign: once it arrives there,
+    /// its tab closes and its file goes to the archive.
+    pub archive_on_arrival: Option<(u64, std::path::PathBuf)>,
 }
 
 /// A place in the app: a document and its section.

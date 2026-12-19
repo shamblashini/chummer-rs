@@ -444,6 +444,45 @@ impl App {
         }
     }
 
+    /// The popover of an online character's problem chip (Refused,
+    /// Offline with changes waiting): what happened and what to do.
+    pub(crate) fn sync_popover(&mut self, ui: &mut egui::Ui, view: u64) {
+        let Some(i) = self.views.iter().position(|v| v.ws_id() == view) else { return };
+        let ws = crate::theme::ws(ui);
+        ui.set_max_width(380.0);
+        let doc = self.views[i].doc();
+        let refused = doc.refused();
+        let waiting = doc.sync_state().map_or(0, |s| s.pending);
+        let mut dismiss = false;
+        let mut retry = false;
+        if !refused.is_empty() {
+            ui.label(egui::RichText::new(self.lang.tr("The campaign's server refused these changes; the character is as the server has it:")).size(12.5).color(ws.text));
+            for r in refused.iter().take(8) {
+                ui.label(egui::RichText::new(format!("• {}: {}", r.description, r.reason)).size(12.0).color(ws.muted));
+            }
+            ui.add_space(4.0);
+            if ui.button(format!("{}  {}", crate::workspace::icons::X, self.lang.tr("Dismiss"))).clicked() {
+                dismiss = true;
+            }
+        } else if waiting > 0 {
+            ui.label(egui::RichText::new(self.lang.tr_fmt("Not connected to the campaign's server: {0} changes wait here and go once it is back.", &[&waiting])).size(12.5).color(ws.text));
+            ui.add_space(4.0);
+            if ui.button(format!("{}  {}", crate::workspace::icons::ARROWS_CLOCKWISE, self.lang.tr("Try again"))).clicked() {
+                retry = true;
+            }
+        }
+        if dismiss {
+            ui.close();
+            self.views[i].doc_mut().dismiss_refused();
+        }
+        if retry {
+            ui.close();
+            if let Some(crate::doc::Backend::Player { session, .. }) = self.views[i].doc().backend() {
+                session.sync_soon();
+            }
+        }
+    }
+
     /// The popover of the campaign's Couldn't save chip: why, and Retry.
     pub(crate) fn campaign_doc_popover(&mut self, ui: &mut egui::Ui) {
         let Some(why) = self.gm.as_ref().and_then(|g| g.doc_error().map(str::to_owned)) else { return };
@@ -818,5 +857,134 @@ impl App {
     pub(crate) fn finish_io(&mut self) {
         bg::wait("save:", std::time::Duration::from_secs(120));
         bg::wait(STATUS, std::time::Duration::from_secs(30));
+    }
+}
+
+// ----- a character into a campaign, and out of one -----
+
+/// Moves `path` into the `archive` folder beside it (a free name there),
+/// read-only: the snapshot of a character that moved into a campaign.
+pub(crate) fn archive_file(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = path.parent().unwrap_or(Path::new(".")).join("archive");
+    std::fs::create_dir_all(&dir)?;
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Character".into());
+    let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| chumrs::EXTENSION.into());
+    let to = chummer_core::paths::free_name(&dir, &stem, &ext);
+    std::fs::rename(path, &to)?;
+    let mut perm = std::fs::metadata(&to)?.permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&to, perm)?;
+    Ok(to)
+}
+
+impl App {
+    /// The Move to campaign dialog: the campaigns the character can go
+    /// to (the campaign open here, the campaigns joined as a player).
+    pub(crate) fn move_dialog(&mut self, ctx: &egui::Context) {
+        let Some(view) = self.ws.move_form else { return };
+        let Some(i) = self.views.iter().position(|v| v.ws_id() == view) else {
+            self.ws.move_form = None;
+            return;
+        };
+        let name = self.views[i].ch().display_name();
+        let gm = self.gm.as_ref().filter(|g| g.doc_mode()).map(|g| g.campaign.name.clone());
+        let joined: Vec<(usize, String)> = self.online.joined.iter().enumerate().filter(|(_, c)| !c.gm).map(|(n, c)| (n, c.name())).collect();
+        let mut pick: Option<Option<usize>> = None;
+        let mut close = false;
+        dialog::modal(ctx, "move_to_campaign", 460.0, |ui| {
+            dialog::heading(ui, &self.lang.tr_fmt("Move {0} to a campaign", &[&name]));
+            ui.label(self.lang.tr("The campaign's server keeps it from then on (with its history). Its file goes to the archive folder beside it, as it is now."));
+            ui.add_space(4.0);
+            if let Some(g) = &gm {
+                if ui.button(format!("{}  {}", crate::workspace::icons::USERS_THREE, self.lang.tr_fmt("{0} (your campaign)", &[g]))).clicked() {
+                    pick = Some(None);
+                }
+            }
+            for (n, c) in &joined {
+                if ui.button(format!("{}  {c}", crate::workspace::icons::USERS_THREE)).clicked() {
+                    pick = Some(Some(*n));
+                }
+            }
+            if gm.is_none() && joined.is_empty() {
+                ui.label(egui::RichText::new(self.lang.tr("No campaign to move it to: open your campaign, or join one.")).color(crate::theme::ws(ui).muted));
+            }
+            dialog::buttons(ui, |ui| {
+                if ui.button(self.lang.tr("Cancel")).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.ws.move_form = None;
+        }
+        let Some(to) = pick else { return };
+        self.ws.move_form = None;
+        // Written first: the archive keeps it as it is now.
+        self.autosave_flush(Some(i));
+        let ch = self.views[i].ch().clone();
+        let path = self.views[i].path();
+        match to {
+            Some(n) => {
+                self.bring_to(n, &ch);
+                if let Some(p) = path {
+                    self.ws.archive_on_arrival = Some((view, p));
+                }
+            }
+            None => {
+                let engine = self.engine.clone();
+                let Some(g) = self.gm.as_mut() else { return };
+                let id = g.add_member(chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Player, &ch), ch.clone(), &engine);
+                match path {
+                    Some(p) => self.finish_move(view, &p),
+                    None => {
+                        if let Some(i) = self.views.iter().position(|v| v.ws_id() == view) {
+                            self.close_tab(i, true);
+                        }
+                    }
+                }
+                self.status = Some((self.lang.tr_fmt("{0} is in the campaign now.", &[&ch.display_name()]), false));
+                let _ = id;
+            }
+        }
+    }
+
+    /// A move into a campaign arrived: the local tab closes and its file
+    /// goes to the archive.
+    pub(crate) fn finish_move(&mut self, view: u64, path: &Path) {
+        if let Some(i) = self.views.iter().position(|v| v.ws_id() == view) {
+            self.close_tab(i, true);
+        }
+        self.autosave.remove(&view);
+        match archive_file(path) {
+            Ok(to) => self.status = Some((self.lang.tr_fmt("Moved to the campaign; its file is in {0}", &[&shown_name(&to)]), false)),
+            Err(e) => self.status = Some((self.lang.tr_fmt("Moved to the campaign, but its file could not go to the archive: {0}", &[&e.to_string()]), true)),
+        }
+    }
+
+    /// Make a local copy of a campaign's character: a new file in the
+    /// library, as the server has it now, opened in a tab of its own.
+    pub(crate) fn local_copy(&mut self, idx: usize) {
+        let Some(v) = self.views.get(idx) else { return };
+        let mut ch = v.ch().clone();
+        ch.file = None;
+        ch.dirty = false;
+        let Some(lib) = chummer_core::paths::library_dir() else {
+            self.status = Some((self.lang.tr("No folder for your characters"), true));
+            return;
+        };
+        let name = ch.display_name();
+        let stem: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+        let stem = if stem.trim().is_empty() { "Character".to_owned() } else { format!("{} (copy)", stem.trim()) };
+        let r = std::fs::create_dir_all(&lib).map_err(|e| e.to_string()).and_then(|()| {
+            let p = chummer_core::paths::free_name(&lib, &stem, chumrs::EXTENSION);
+            self.engine.save(&mut ch, &p).map(|()| p).map_err(|e| e.to_string())
+        });
+        match r {
+            Ok(p) => {
+                self.open(&p);
+                self.status = Some((self.lang.tr_fmt("A local copy: {0}", &[&shown_name(&p)]), false));
+            }
+            Err(e) => self.status = Some((self.lang.tr_fmt("Could not make a local copy: {0}", &[&e]), true)),
+        }
     }
 }

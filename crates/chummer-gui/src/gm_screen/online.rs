@@ -64,6 +64,8 @@ pub(crate) struct OnlineView {
     pub connected: bool,
     /// The campaign is online (on a server).
     pub online: bool,
+    /// On the server in this app: on this computer only (no invites).
+    pub local: bool,
     /// The server's address (players reach it there).
     pub server: Option<String>,
     /// Why the server is not reachable, when it is not.
@@ -573,6 +575,10 @@ impl GmScreen {
             match ev {
                 Event::Admin(AdminReply::Invite { member, .. }) => {
                     let link = InviteLink { server: o.public.clone(), campaign: o.link.campaign, member: Some(member) };
+                    // (Never a link to the server in this app.)
+                    if self.hosted.is_some() {
+                        continue;
+                    }
                     o.shown = Some((o.asked.take().unwrap_or_default(), link.to_string()));
                 }
                 Event::Admin(AdminReply::Reverted { dropped, .. }) => {
@@ -797,6 +803,9 @@ impl GmScreen {
         let Some(o) = &self.online else { return OnlineView { online: self.campaign.server.is_some(), ..Default::default() } };
         let connected = o.session.is_online();
         let error = if connected { None } else { o.session.denied().map(|d| d.to_string()).or_else(|| o.session.last_error()) };
+        if self.hosted.is_some() {
+            return OnlineView { connected, online: false, local: true, error, ..Default::default() };
+        }
         let mut v = OnlineView { connected, online: true, server: Some(o.public.to_string()), error, ..Default::default() };
         let Some(r) = o.session.try_replica() else { return v };
         let Some(g) = r.gm_state() else { return v };
@@ -850,6 +859,9 @@ impl GmScreen {
 
     /// Opens the New invite form (the Invite buttons).
     pub(crate) fn new_invite(&mut self, _net: &Online) {
+        if self.hosted.is_some() {
+            return;
+        }
         if let Some(o) = &mut self.online {
             o.form.get_or_insert_with(InviteForm::default);
             o.confirm = None;
@@ -860,6 +872,11 @@ impl GmScreen {
     /// actions.
     pub(crate) fn invites_ui(&mut self, ui: &mut egui::Ui, net: &mut Online, lang: &Language, status: &mut crate::pdf_ui::Status) {
         let Some(o) = &self.online else { return };
+        // The server in this app: no player reaches it (never a link to
+        // 127.0.0.1).
+        if self.hosted.is_some() {
+            return;
+        }
         let v = self.online_view(net);
         let (form, shown, confirm) = (o.form.clone(), o.shown.clone(), o.confirm);
         let (public, campaign) = (o.public.clone(), o.link.campaign);

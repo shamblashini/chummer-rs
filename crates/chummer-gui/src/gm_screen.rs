@@ -261,11 +261,22 @@ impl GmScreen {
         doc_mut(&mut self.live, views, id)
     }
 
-    /// The open battle map (tests).
+    /// The open battle map as shown (tests).
     #[cfg(test)]
-    pub(crate) fn battle_scene_mut(&mut self) -> &mut chummer_core::campaign::scene::Scene {
+    pub(crate) fn open_battle(&self) -> chummer_core::campaign::scene::Scene {
         let id = self.battle.open.expect("a battle map");
-        self.campaign.scenes.iter_mut().find(|s| s.id == id).expect("the battle map")
+        self.board_scenes().into_iter().find(|s| s.id == id).expect("the battle map")
+    }
+
+    /// Change the open battle map as the app does (through the server
+    /// when online; tests).
+    #[cfg(test)]
+    pub(crate) fn edit_battle<R>(&mut self, f: impl FnOnce(&mut chummer_core::campaign::scene::Scene) -> R) -> R {
+        let old = self.open_battle();
+        let mut s = old.clone();
+        let r = f(&mut s);
+        self.scene_replace(&old, s);
+        r
     }
 }
 
@@ -417,7 +428,7 @@ impl GmScreen {
     }
 
     /// Add a member with its character; selects it.
-    fn add_member(&mut self, m: Member, ch: Character, engine: &Arc<Engine>) -> MemberId {
+    pub(crate) fn add_member(&mut self, m: Member, ch: Character, engine: &Arc<Engine>) -> MemberId {
         let id = self.campaign.add(m);
         self.insert(id, ch, engine);
         self.select_member(id);

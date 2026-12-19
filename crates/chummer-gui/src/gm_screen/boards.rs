@@ -144,7 +144,7 @@ impl GmScreen {
     }
 
     /// The boards as shown: the server's (online) or the file's.
-    fn board_scenes(&self) -> Vec<Scene> {
+    pub(super) fn board_scenes(&self) -> Vec<Scene> {
         match &self.online {
             Some(o) => match o.session.try_replica() {
                 Some(r) => r.scenes().shown().values().cloned().collect(),
@@ -201,6 +201,19 @@ impl GmScreen {
                 }
             }
         }
+        self.dirty = true;
+    }
+
+    /// Scene `old` becomes `new` (tests: an edit made directly).
+    #[cfg(test)]
+    pub(crate) fn scene_replace(&mut self, old: &Scene, new: Scene) {
+        if let Some(o) = &self.online {
+            match chummer_sync::scenes::diff(old, &new) {
+                Some(cmds) => o.session.edit_scenes(|c| c.local(new.id, cmds)),
+                None => o.session.edit_scenes(|c| c.put(new.clone())),
+            }
+        }
+        self.mirror_one(new);
         self.dirty = true;
     }
 

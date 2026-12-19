@@ -521,6 +521,10 @@ impl App {
         let here = self.online.joined[i].session.try_replica().is_some_and(|r| r.character(&id).is_some());
         if here {
             self.ws.open_on_arrival = None;
+            // Moved there: the local tab closes, the file is archived.
+            if let Some((view, path)) = self.ws.archive_on_arrival.take() {
+                self.finish_move(view, &path);
+            }
             self.open_player(i, id);
         }
     }

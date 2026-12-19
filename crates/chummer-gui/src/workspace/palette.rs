@@ -27,6 +27,8 @@ pub enum Cmd {
     Save,
     SaveAs,
     RestoreOpened,
+    MoveToCampaign,
+    LocalCopy,
     Print,
     Export,
     ExportChummer,
@@ -56,7 +58,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 33] = [
+    pub const ALL: [Cmd; 35] = [
         Cmd::NewCharacter,
         Cmd::NewCritter,
         Cmd::Open,
@@ -64,6 +66,8 @@ impl Cmd {
         Cmd::Save,
         Cmd::SaveAs,
         Cmd::RestoreOpened,
+        Cmd::MoveToCampaign,
+        Cmd::LocalCopy,
         Cmd::Print,
         Cmd::Export,
         Cmd::ExportChummer,
@@ -102,6 +106,8 @@ impl Cmd {
             Cmd::Save => "Save",
             Cmd::SaveAs => "Save a copy…",
             Cmd::RestoreOpened => "Restore to when it was opened",
+            Cmd::MoveToCampaign => "Move to campaign…",
+            Cmd::LocalCopy => "Make a local copy",
             Cmd::Print => "Print…",
             Cmd::Export => "Export…",
             Cmd::ExportChummer => "Export to Chummer5a (.chum5)…",
@@ -136,7 +142,7 @@ impl Cmd {
     pub fn menu(self) -> &'static str {
         match self {
             Cmd::NewCharacter | Cmd::NewCritter | Cmd::Open | Cmd::OpenFile => "The + menu",
-            Cmd::Save | Cmd::SaveAs | Cmd::RestoreOpened | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => "A character's ⋯ menu",
+            Cmd::Save | Cmd::SaveAs | Cmd::RestoreOpened | Cmd::MoveToCampaign | Cmd::LocalCopy | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => "A character's ⋯ menu",
             Cmd::NewCampaign | Cmd::OpenCampaign | Cmd::JoinCampaign => "The space switcher",
             Cmd::Undo | Cmd::Redo | Cmd::Dark | Cmd::Light => "The sidebar's foot",
             Cmd::DiceRoller | Cmd::Initiative => "Home",
@@ -168,6 +174,8 @@ impl Cmd {
             Cmd::OpenFile => icons::FILE_ARROW_UP,
             Cmd::Save | Cmd::SaveAs => icons::FLOPPY_DISK,
             Cmd::RestoreOpened => icons::CLOCK_COUNTER_CLOCKWISE,
+            Cmd::MoveToCampaign => icons::USERS_THREE,
+            Cmd::LocalCopy => icons::COPY,
             Cmd::Print => icons::PRINTER,
             Cmd::Export | Cmd::ExportChummer => icons::EXPORT,
             Cmd::Close => icons::X,

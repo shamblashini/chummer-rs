@@ -244,14 +244,11 @@ impl Harness {
         app.ws.chat_folded = Some(true);
         // Its own device key: parallel tests do not race for one key file.
         app.online.set_secret(chummer_net::SecretKey::generate());
-        // Local campaigns offline (the offline branch), unless a test
-        // gives the app a campaign server of its own (`Harness::host`).
-        app.online.set_host_dir(None);
-        // (CHUMMER_TEST_HOST: every test as the app ships, with one.)
+        // Local campaigns run on a server in the app, as the app ships
+        // (a folder of its own: `Harness::host`; `Harness::offline` for
+        // the offline branch while it exists).
         let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
-        if std::env::var_os("CHUMMER_TEST_HOST").is_some() {
-            h.host();
-        }
+        h.host();
         h.frame(Vec::new());
         h
     }
@@ -370,6 +367,11 @@ impl Harness {
 
     /// Draws frames until `n` characters are open (loads finish on other
     /// threads) or a minute passed.
+    /// Local campaigns stay offline (the offline GM branch, until P6).
+    fn offline(&mut self) {
+        self.app.online.set_host_dir(None);
+    }
+
     /// Local campaigns run on a server in this app (a folder of its own).
     fn host(&mut self) {
         static HOSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -951,7 +953,14 @@ fn gm_chat_with_a_player_and_a_roll_request() {
 /// /sr a Shadowrun pool, /help lists the commands.
 #[test]
 fn gm_chat_offline_rolls() {
-    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    // (The offline branch, while it exists.)
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.offline();
+    h.size = WIDE;
+    h.app.open_campaign(&campaign_file());
+    assert!(!h.app.gm.as_ref().unwrap().is_online());
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Encounter;
+    h.frames(3);
     h.click_text("Message, /r 2d6, /rr name roll…");
     h.type_text("/r 2d6 + 3");
     h.key(Key::Enter, Modifiers::NONE);
@@ -994,10 +1003,20 @@ fn gm_online_chip_opens_players() {
     h.app.home = Some(Home::Campaign);
     h.frames(3);
     assert!(h.find_text("Put online…").is_none(), "not in the chat header: {:?}", h.on_screen());
-    h.click_text("Only on this computer");
+    // On the server in this app: its own state, no players.
+    frames_until(&mut h, "the campaign on the server in the app", |h| h.app.gm.as_ref().unwrap().doc_mode());
+    assert!(h.find_where(|t| t.contains("players here")).is_none(), "{:?}", h.on_screen());
+    h.click_text("On this computer");
     h.frames(3);
     assert_eq!(h.app.gm.as_ref().unwrap().page, crate::gm_screen::drawer::GmPage::Players);
     assert!(h.find_text("Put online…").is_some(), "on the Players page: {:?}", h.on_screen());
+    // No invites (nobody reaches the server in this app): never a link to it.
+    h.app.gm.as_mut().unwrap().new_invite(&h.app.online);
+    h.frames(2);
+    assert!(h.find_where(|t| t.contains("127.0.0.1") || t.starts_with("Link for")).is_none(), "{:?}", h.on_screen());
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        h.shot("dark-gm-on-this-computer");
+    }
 }
 
 fn in_encounter(h: &Harness, id: chummer_core::campaign::MemberId) -> bool {
@@ -4600,7 +4619,6 @@ fn versions_back_to_this() {
 fn a_campaign_file_is_imported_to_the_server_in_the_app() {
     use chummer_core::campaign::{scene, Campaign, LoggedRoll, Member, MemberCharacter, MemberKind};
     let mut h = Harness::new(ThemeKind::Dark);
-    h.host();
     // (A file of its own: another test's save on this thread may still
     // be writing the usual one.)
     let path = scratch().join(format!("import-{}.chummercampaign", std::process::id()));
@@ -4673,7 +4691,6 @@ fn a_campaign_file_is_imported_to_the_server_in_the_app() {
 fn a_local_campaign_put_online_takes_its_document_along() {
     use chummer_core::command::Command;
     let mut h = Harness::new(ThemeKind::Dark);
-    h.host();
     let (_file, server) = online_campaign(&mut h);
     let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
     let remote_doc = |s: &chummer_sync::server::Server| s.campaign(&id).map(|hub| hub.authority().campaign_doc().0).unwrap_or(0);
@@ -4687,4 +4704,69 @@ fn a_local_campaign_put_online_takes_its_document_along() {
     d.apply(Command::SetField { key: "alias".into(), value: "Moved".into() }).unwrap();
     let cid = crate::gm_screen::online::character_id(m);
     frames_until(&mut h, "the edit on the new server", |_| server.campaign(&id).and_then(|hub| hub.authority().character(&cid).map(|c| c.field("alias"))).as_deref() == Some("Moved"));
+}
+
+/// A local character moved into the GM's campaign (its ⋯ menu, then the
+/// campaign in the dialog): the server keeps it, its tab closes and its
+/// file goes, read-only, to the archive folder beside it. A local copy of
+/// a campaign's character is a new file in the library, in a tab of its
+/// own; the campaign's character tab says Synced.
+#[test]
+fn move_to_campaign_and_make_a_local_copy() {
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    h.app.open_campaign(&campaign_file());
+    frames_until(&mut h, "the campaign on the server in the app", |h| h.app.gm.as_ref().unwrap().doc_mode());
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.frames(3);
+    let path = h.app.views[i].path().unwrap();
+    let name = h.app.views[i].ch().display_name();
+    // The ⋯ menu: Move to campaign… (no Make a local copy for a local one).
+    h.click_where("the ⋯ menu", |t| t == crate::workspace::icons::DOTS_THREE_VERTICAL);
+    h.frames(2);
+    assert!(h.find_where(|t| t.ends_with("Make a local copy")).is_none(), "{:?}", h.on_screen());
+    h.click_where("Move to campaign…", |t| t.ends_with("Move to campaign…"));
+    h.frames(2);
+    if shots {
+        h.shot("dark-move-to-campaign");
+    }
+    h.click_where("the campaign", |t| t.ends_with("UI test (your campaign)"));
+    h.frames(3);
+    assert!(h.app.views.iter().all(|v| v.path().as_deref() != Some(path.as_path())), "its local tab closed");
+    assert!(!path.exists(), "the file moved");
+    let archived = path.parent().unwrap().join("archive").join(path.file_name().unwrap());
+    assert!(archived.is_file() && std::fs::metadata(&archived).unwrap().permissions().readonly(), "{}", archived.display());
+    let m = h.app.gm.as_ref().unwrap().campaign.members.iter().find(|m| m.name == name).map(|m| m.id).expect("a member now");
+    let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
+    let cid = crate::gm_screen::online::character_id(m);
+    frames_until(&mut h, "on the server", |h| h.app.online.running_host().and_then(|x| x.server().campaign(&id)).is_some_and(|hub| hub.authority().character(&cid).is_some()));
+    // Its tab (the server's): Synced; Make a local copy.
+    h.app.home = Some(Home::Campaign);
+    let backed = |h: &mut Harness| {
+        let App { gm, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().member_doc_mut(views, m).is_some_and(|d| d.is_online())
+    };
+    for _ in 0..1500 {
+        h.frames(1);
+        if backed(&mut h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(backed(&mut h), "the member backed by the server");
+    h.app.open_member(m);
+    frames_until(&mut h, "the member's tab, synced", |h| h.find_where(|t| t.starts_with("Synced")).is_some());
+    if shots {
+        h.shot("dark-campaign-character-synced");
+    }
+    let before = h.app.views.len();
+    h.app.local_copy(h.app.active);
+    h.wait_loaded(before + 1);
+    let copy = h.app.views.last().unwrap();
+    let p = copy.path().expect("a file");
+    assert!(p.starts_with(chummer_core::paths::library_dir().unwrap()) && p.to_string_lossy().contains("(copy)"), "{}", p.display());
+    assert!(!copy.doc().is_online() && copy.campaign_member.is_none(), "a local character");
 }

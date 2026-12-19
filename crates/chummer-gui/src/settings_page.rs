@@ -301,17 +301,6 @@ impl App {
             }
             Part::Files => {
                 let mut changed = false;
-                heading(ui, &self.lang.tr("Autosave"));
-                ui.horizontal(|ui| {
-                    let mut v = self.ux.prefs.autosave_minutes as i32;
-                    ui.label(RichText::new(self.lang.tr("Every")).size(12.5).color(ws.text));
-                    if widgets::num_stepper(ui, "settings_autosave", &mut v, 0, 120, &self.lang.tr("Lower"), &self.lang.tr("Raise")).changed() {
-                        self.ux.prefs.autosave_minutes = v.clamp(0, 120) as u32;
-                        changed = true;
-                    }
-                    ui.label(RichText::new(self.lang.tr("minutes")).size(12.5).color(ws.text));
-                });
-                help(ui, &self.lang.tr("Unsaved characters are copied to a recovery folder (never over your file). 0 turns the timer off."));
                 heading(ui, &self.lang.tr("Backups"));
                 ui.horizontal(|ui| {
                     let mut v = self.ux.prefs.backup_count as i32;

@@ -7,8 +7,6 @@
 //! * `setup_done=true` — the first-start setup ran (or was skipped).
 //! * `check_updates=true|false` — whether the updater may look for new
 //!   versions (read by the updater; on unless turned off).
-//! * `autosave_minutes=2` — how often unsaved characters are copied to
-//!   the recovery folder; 0 turns the timer off (focus loss still saves).
 //! * `backup_count=5` — previous versions kept per file on save; 0 keeps
 //!   none.
 //! * `translation_notice_seen=de-de,fr-fr` — languages whose
@@ -24,14 +22,12 @@ use crate::theme;
 
 pub const SETUP_DONE: &str = "setup_done";
 pub const CHECK_UPDATES: &str = "check_updates";
-pub const AUTOSAVE_MINUTES: &str = "autosave_minutes";
 pub const BACKUP_COUNT: &str = "backup_count";
 pub const NOTICE_SEEN: &str = "translation_notice_seen";
 /// `chummer_export_notice_seen=true`: the notice before an export to
 /// Chummer5a's format was dismissed with "Don't show this again".
 pub const EXPORT_NOTICE_SEEN: &str = "chummer_export_notice_seen";
 
-pub const DEFAULT_AUTOSAVE_MINUTES: u32 = 2;
 pub const DEFAULT_BACKUP_COUNT: usize = 5;
 
 /// The backups kept per file, for save jobs on other threads.
@@ -60,7 +56,6 @@ fn parse_bool(v: Option<&str>, default: bool) -> bool {
 /// The preferences, read from gui.ini once and kept in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
-    pub autosave_minutes: u32,
     pub backup_count: usize,
     pub check_updates: bool,
     pub notice_seen: Vec<String>,
@@ -68,7 +63,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { autosave_minutes: DEFAULT_AUTOSAVE_MINUTES, backup_count: DEFAULT_BACKUP_COUNT, check_updates: true, notice_seen: Vec::new() }
+        Prefs { backup_count: DEFAULT_BACKUP_COUNT, check_updates: true, notice_seen: Vec::new() }
     }
 }
 
@@ -78,7 +73,6 @@ impl Prefs {
         let d = Prefs::default();
         let get = |k: &str| theme::config_get(text, k);
         Prefs {
-            autosave_minutes: get(AUTOSAVE_MINUTES).and_then(|v| v.parse().ok()).map_or(d.autosave_minutes, |m: u32| m.min(120)),
             backup_count: get(BACKUP_COUNT).and_then(|v| v.parse().ok()).map_or(d.backup_count, |n: usize| n.min(100)),
             check_updates: parse_bool(get(CHECK_UPDATES).as_deref(), true),
             notice_seen: get(NOTICE_SEEN).map(|v| v.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
@@ -87,8 +81,7 @@ impl Prefs {
 
     /// `text` with these preferences set; other lines are kept.
     pub fn to_config(&self, text: &str) -> String {
-        let s = theme::config_set(text, AUTOSAVE_MINUTES, &self.autosave_minutes.to_string());
-        let s = theme::config_set(&s, BACKUP_COUNT, &self.backup_count.to_string());
+        let s = theme::config_set(text, BACKUP_COUNT, &self.backup_count.to_string());
         let s = theme::config_set(&s, CHECK_UPDATES, if self.check_updates { "true" } else { "false" });
         theme::config_set(&s, NOTICE_SEEN, &self.notice_seen.join(","))
     }
@@ -113,11 +106,6 @@ impl Prefs {
     /// Make the values other threads read current.
     fn publish(&self) {
         BACKUPS.store(self.backup_count, Ordering::Relaxed);
-    }
-
-    /// The autosave interval; `None` when the timer is off.
-    pub fn autosave_every(&self) -> Option<std::time::Duration> {
-        (self.autosave_minutes > 0).then(|| std::time::Duration::from_secs(u64::from(self.autosave_minutes) * 60))
     }
 }
 
@@ -190,15 +178,14 @@ mod tests {
     fn prefs_round_trip() {
         let p = Prefs::from_config("");
         assert_eq!(p, Prefs::default());
-        assert_eq!((p.autosave_minutes, p.backup_count, p.check_updates), (2, 5, true));
-        let p = Prefs { autosave_minutes: 5, backup_count: 0, check_updates: false, notice_seen: vec!["de-de".into(), "fr-fr".into()] };
+        assert_eq!((p.backup_count, p.check_updates), (5, true));
+        let p = Prefs { backup_count: 0, check_updates: false, notice_seen: vec!["de-de".into(), "fr-fr".into()] };
         let text = p.to_config("theme=classic\n");
         assert!(text.starts_with("theme=classic\n"));
         assert!(text.contains("check_updates=false\n"));
         assert_eq!(Prefs::from_config(&text), p);
         // Out-of-range and broken values.
         let q = Prefs::from_config("autosave_minutes=9999\nbackup_count=x\ncheck_updates=maybe\n");
-        assert_eq!((q.autosave_minutes, q.backup_count, q.check_updates), (120, 5, true));
-        assert_eq!(Prefs { autosave_minutes: 0, ..Prefs::default() }.autosave_every(), None);
+        assert_eq!((q.backup_count, q.check_updates), (5, true));
     }
 }

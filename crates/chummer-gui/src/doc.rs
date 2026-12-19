@@ -266,9 +266,8 @@ impl Doc {
         let pulled = if wait { pull(&o.backend) } else { try_pull(&o.backend) };
         let Some((mut ch, seen)) = pulled else { return false };
         ch.file = o.ch.file.clone();
-        // A GM's copy is saved into the campaign file too (a local copy);
-        // a player's is the campaign's to keep.
-        ch.dirty = o.backend.is_gm();
+        // The server keeps it (for the GM too: no local copy to write).
+        ch.dirty = false;
         o.ch = ch;
         o.seen = seen;
         o.revision += 1;

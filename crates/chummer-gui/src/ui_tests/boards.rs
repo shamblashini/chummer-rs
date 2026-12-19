@@ -204,10 +204,7 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     assert_eq!(battle(&h).kind, SceneKind::Battle);
     // The map picture, put in directly (no file dialog in tests).
     // A real map picture from `CHUMMER_BATTLEMAP`, when it is set.
@@ -217,9 +214,7 @@ fn gm_battle_map_tokens_measure_blast_fog() {
         let (w, hh) = (img.width as f64 / 50.0 * 1.5, img.height as f64 / 50.0 * 1.5);
         let mut o = Object::new(Layer::Map, w / 2.0, hh / 2.0, w, hh, Kind::Image { image: img });
         o.locked = true;
-        let gm = h.app.gm.as_mut().unwrap();
-        let id = gm.battle.open.unwrap();
-        gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap().apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap();
+        h.app.gm.as_mut().unwrap().edit_battle(|s| s.apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap());
         frames_until(&mut h, "the map picture", |h| matches!(crate::canvas::images::Images::of(&h.ctx).lock().unwrap().get(&h.ctx, &blob), crate::canvas::images::Shown::Ready(_)));
     }
     // A token for the first member, from the place menu.
@@ -373,10 +368,7 @@ fn gm_battle_planning_ranges_route_steps_blast() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     let (_, name) = members[0].clone();
     place_member(&mut h, &name);
     let token = battle(&h).objects.iter().find(|o| matches!(o.kind, Kind::Token { .. })).cloned().unwrap();
@@ -446,10 +438,7 @@ fn gm_battle_hides_and_shows_tokens() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     for (_, name) in members.iter().take(2) {
         place_member(&mut h, name);
     }
@@ -618,12 +607,11 @@ fn battle_tactical_style_sheet() {
     objs.push(Object::new(Layer::Objects, 6.0, 34.0, 1.0, 1.0, Kind::Measure { points: [[-4.0, 0.0], [8.0, -3.0]] }));
     objs.push(Object::new(Layer::Objects, 52.0, 32.0, 1.0, 1.0, Kind::Path { points: vec![[-4.0, 3.0], [-1.0, -3.0], [4.0, -2.0], [6.0, 3.0]], color: Rgba::TRANSPARENT }));
     {
-        let gm = h.app.gm.as_mut().unwrap();
-        let id = gm.battle.open.unwrap();
-        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
-        for o in objs {
-            s.apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap();
-        }
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            for o in objs {
+                s.apply(&SceneCmd::Add { object: o, index: None }, Author::Gm).unwrap();
+            }
+        });
     }
     h.frames(2);
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 22.0;
@@ -733,10 +721,7 @@ fn gm_battle_drawing_tools() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     // 1.5 m squares; zoomed so a metre is 20 points.
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
     h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [12.0, 9.0];
@@ -855,23 +840,19 @@ fn battle_map_handling() {
     h.frames(2);
     assert!(!Tool::BATTLE.iter().chain(Tool::BOARD.iter()).chain(Tool::CITY.iter()).any(|t| t.label() == "Pan"));
     assert_eq!(Tool::BATTLE[1], Tool::Pen, "the pen where the hand was");
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     // A locked building, and a free tree beside it.
     let mut house = Object::new(Layer::Objects, 12.0, 9.0, 6.0, 6.0, Kind::Building { points: vec![[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]], floors: 3.0 });
     house.locked = true;
     let tree = Object::new(Layer::Objects, 20.0, 9.0, 4.0, 4.0, Kind::Tree { bush: false });
     let (hid, tid) = (house.id, tree.id);
     {
-        let gm = h.app.gm.as_mut().unwrap();
-        let id = gm.battle.open.unwrap();
-        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
-        s.apply(&SceneCmd::Add { object: house, index: None }, Author::Gm).unwrap();
-        s.apply(&SceneCmd::Add { object: tree, index: None }, Author::Gm).unwrap();
-        gm.battle.canvas.cam.zoom = 20.0;
-        gm.battle.canvas.cam.center = [16.0, 9.0];
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            s.apply(&SceneCmd::Add { object: house, index: None }, Author::Gm).unwrap();
+            s.apply(&SceneCmd::Add { object: tree, index: None }, Author::Gm).unwrap();
+        });
+        h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
+        h.app.gm.as_mut().unwrap().battle.canvas.cam.center = [16.0, 9.0];
     }
     h.frames(2);
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
@@ -955,10 +936,7 @@ fn battle_place_menu() {
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     assert_eq!(Tool::BATTLE.to_vec(), vec![Tool::Select, Tool::Pen, Tool::Ruler, Tool::Sight, Tool::Reveal, Tool::Darken]);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
     // All options at once, in any order, one misspelt.
     h.key(Key::A, Modifiers::SHIFT);
@@ -1029,21 +1007,17 @@ fn battle_view_as_players() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     let center = h.app.gm.as_ref().unwrap().battle.canvas.cam.center;
     let open = Object::new(Layer::Objects, center[0], center[1], 3.0, 3.0, Kind::Note { text: "open".into(), color: Rgba::NOTES[0] });
     let mut secret = Object::new(Layer::Objects, center[0] + 6.0, center[1], 3.0, 3.0, Kind::Note { text: "secret".into(), color: Rgba::NOTES[0] });
     secret.hidden = true;
     {
-        let gm = h.app.gm.as_mut().unwrap();
-        let id = gm.battle.open.unwrap();
-        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
-        for o in [&open, &secret] {
-            s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
-        }
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            for o in [&open, &secret] {
+                s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
+            }
+        });
     }
     h.frames(2);
     assert!(h.find_text("View as").is_some(), "{:?}", h.on_screen());
@@ -1074,10 +1048,7 @@ fn battle_token_move_path_and_picture_look() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
     h.frames(2);
     let (_, name) = members[0].clone();
@@ -1130,10 +1101,7 @@ fn battle_map_encounter_and_turn_movement() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     assert!(h.find_text("Roll initiative").is_some(), "the encounter in the side panel: {:?}", h.on_screen());
     let open = battle(&h).id;
     assert!(h.app.gm.as_ref().unwrap().campaign.battle_encounters.contains_key(&open), "linked to an encounter");
@@ -1223,10 +1191,7 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
     h.frames(2);
     place_member(&mut h, &members[0].1.clone());
@@ -1239,12 +1204,11 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     assert_eq!(toks.len(), 2, "{:?}", h.on_screen());
     // The second right next to the first (within unarmed reach).
     {
-        let gm = h.app.gm.as_mut().unwrap();
-        let id = gm.battle.open.unwrap();
-        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
-        let o = s.objects.iter_mut().find(|o| o.id == toks[1].id).unwrap();
-        o.x = toks[0].x + 1.5;
-        o.y = toks[0].y;
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            let o = s.objects.iter_mut().find(|o| o.id == toks[1].id).unwrap();
+            o.x = toks[0].x + 1.5;
+            o.y = toks[0].y;
+        });
     }
     h.frames(2);
     let toks: Vec<_> = battle(&h).objects.iter().filter(|o| matches!(o.kind, Kind::Token { .. })).cloned().collect();
@@ -1359,7 +1323,7 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     }
     // Suppressive fire: a zone out to a spot past the target.
     // (The cards cleared off the tray, so the fan is in the open.)
-    h.app.gm.as_mut().unwrap().battle_scene_mut().combat.clear();
+    h.app.gm.as_mut().unwrap().edit_battle(|s| s.combat.clear());
     h.frames(2);
     assert!(battle(&h).combat.is_empty(), "a card called off stays off");
     h.click_at(cam.to_screen(view, [toks[0].x, toks[0].y]));
@@ -1390,29 +1354,29 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     // A zone with hits: the target in it gets its Reaction + Edge card.
     {
         use chummer_core::combat::exchange::{Attack, AttackKind, Exchange, Party};
-        let gm = h.app.gm.as_mut().unwrap();
-        let s = gm.battle_scene_mut();
-        s.combat.clear();
-        let a = s.objects.iter().find(|o| o.id == toks[0].id).unwrap().clone();
-        for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
-            if let Kind::Token { state, .. } = &mut o.kind {
-                state.prone = false;
-                state.cover = Default::default();
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            s.combat.clear();
+            let a = s.objects.iter().find(|o| o.id == toks[0].id).unwrap().clone();
+            for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
+                if let Kind::Token { state, .. } = &mut o.kind {
+                    state.prone = false;
+                    state.cover = Default::default();
+                }
             }
-        }
-        let t = s.objects.iter().find(|o| o.id == toks[1].id).unwrap().clone();
-        let now = chummer_core::campaign::now_ms();
-        let roll = chummer_core::dice::RollRecord { at: now, label: "zone".into(), pool: 3, dice: vec![5, 5, 6], ..Default::default() };
-        s.combat.push(Exchange {
-            id: 99,
-            attacker: Party { token: a.id, name: "Munin".into(), ..Default::default() },
-            target: Party { token: a.id, name: "Munin".into(), ..Default::default() },
-            attack: Attack { kind: AttackKind::Suppress, weapon_name: "Ares Alpha".into(), origin: Some([a.x, a.y]), at: Some([t.x + 6.0, t.y]), ..Default::default() },
-            attack_roll: chummer_core::combat::Step { roll: Some(roll), ..Default::default() },
-            dv: chummer_core::combat::Formula::new().with(chummer_core::combat::Term::base("Ares Alpha", 11)),
-            stage: Stage::Done,
-            at: now,
-            ..Default::default()
+            let t = s.objects.iter().find(|o| o.id == toks[1].id).unwrap().clone();
+            let now = chummer_core::campaign::now_ms();
+            let roll = chummer_core::dice::RollRecord { at: now, label: "zone".into(), pool: 3, dice: vec![5, 5, 6], ..Default::default() };
+            s.combat.push(Exchange {
+                id: 99,
+                attacker: Party { token: a.id, name: "Munin".into(), ..Default::default() },
+                target: Party { token: a.id, name: "Munin".into(), ..Default::default() },
+                attack: Attack { kind: AttackKind::Suppress, weapon_name: "Ares Alpha".into(), origin: Some([a.x, a.y]), at: Some([t.x + 6.0, t.y]), ..Default::default() },
+                attack_roll: chummer_core::combat::Step { roll: Some(roll), ..Default::default() },
+                dv: chummer_core::combat::Formula::new().with(chummer_core::combat::Term::base("Ares Alpha", 11)),
+                stage: Stage::Done,
+                at: now,
+                ..Default::default()
+            });
         });
     }
     h.frames(4);
@@ -1428,7 +1392,7 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     assert!(test.defense.roll.is_some() && matches!(test.stage, Stage::Soak | Stage::Done), "{test:?}");
     let drone = drone.unwrap().id;
     let clear = |h: &mut Harness| {
-        h.app.gm.as_mut().unwrap().battle_scene_mut().combat.clear();
+        h.app.gm.as_mut().unwrap().edit_battle(|s| s.combat.clear());
         h.frames(2);
     };
     let at = |h: &Harness, id| {
@@ -1439,17 +1403,18 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     clear(&mut h);
     {
         // The drone beside Soma, not on it.
-        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
-        let soma = s.objects.iter().find(|o| o.id == toks[1].id).map(|o| (o.x, o.y)).unwrap();
-        for o in s.objects.iter_mut().filter(|o| o.id == drone) {
-            o.x = soma.0;
-            o.y = soma.1 + 2.0;
-        }
-        for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
-            if let Kind::Token { state, .. } = &mut o.kind {
-                state.aboard = None;
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            let soma = s.objects.iter().find(|o| o.id == toks[1].id).map(|o| (o.x, o.y)).unwrap();
+            for o in s.objects.iter_mut().filter(|o| o.id == drone) {
+                o.x = soma.0;
+                o.y = soma.1 + 2.0;
             }
-        }
+            for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
+                if let Kind::Token { state, .. } = &mut o.kind {
+                    state.aboard = None;
+                }
+            }
+        });
     }
     h.frames(2);
     h.click_at(at(&h, toks[0].id));
@@ -1482,12 +1447,13 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     // A grapple: unarmed with the Grapple maneuver, Soma within reach.
     clear(&mut h);
     {
-        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
-        let m = s.objects.iter().find(|o| o.id == toks[0].id).map(|o| (o.x, o.y)).unwrap();
-        for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
-            o.x = m.0 + 1.5;
-            o.y = m.1;
-        }
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            let m = s.objects.iter().find(|o| o.id == toks[0].id).map(|o| (o.x, o.y)).unwrap();
+            for o in s.objects.iter_mut().filter(|o| o.id == toks[1].id) {
+                o.x = m.0 + 1.5;
+                o.y = m.1;
+            }
+        });
     }
     h.frames(2);
     h.click_at(at(&h, toks[0].id));
@@ -1521,14 +1487,15 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     // A ram: the bike moved this turn, drives into Soma.
     clear(&mut h);
     {
-        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
-        s.turn = 1;
-        for o in s.objects.iter_mut().filter(|o| o.id == drone) {
-            if let Kind::Token { moved, moved_turn, .. } = &mut o.kind {
-                *moved = 30.0;
-                *moved_turn = 1;
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            s.turn = 1;
+            for o in s.objects.iter_mut().filter(|o| o.id == drone) {
+                if let Kind::Token { moved, moved_turn, .. } = &mut o.kind {
+                    *moved = 30.0;
+                    *moved_turn = 1;
+                }
             }
-        }
+        });
     }
     h.frames(2);
     h.click_at(at(&h, drone));
@@ -1555,16 +1522,17 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     // A chase: the bike chases Soma; catching up moves the range on the GM's app.
     clear(&mut h);
     {
-        let s = h.app.gm.as_mut().unwrap().battle_scene_mut();
-        s.chase = chummer_core::combat::tactics::Chase { on: true, handling: false, terrain: 0, legs: vec![chummer_core::combat::tactics::Leg { pursuer: drone, target: toks[1].id, range: 2 }] };
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            s.chase = chummer_core::combat::tactics::Chase { on: true, handling: false, terrain: 0, legs: vec![chummer_core::combat::tactics::Leg { pursuer: drone, target: toks[1].id, range: 2 }] };
+        });
     }
-    h.frames(2);
+    frames_until(&mut h, "the chase on the map", |h| battle(h).chase.on);
     h.click_at(at(&h, toks[0].id));
     h.frames(3);
     h.click_where("the wheel's rigger console", |t| t == robot);
     h.frames(4);
     h.click_where("Catch up", |t| t == "Catch up");
-    h.frames(3);
+    frames_until(&mut h, "a chase action", |h| !battle(h).combat.is_empty());
     let c = battle(&h).combat.first().cloned().unwrap_or_else(|| panic!("a chase action: {:?}", h.on_screen()));
     assert_eq!(c.attack.chase, "catchup");
     h.shot(&format!("{tag}-battle-combat-chase"));
@@ -1607,10 +1575,7 @@ fn battle_turn_record(kind: ThemeKind, tag: &str) {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
     h.frames(2);
     place_member(&mut h, &members[0].1.clone());
@@ -1694,10 +1659,7 @@ fn battle_library_keeps_tokens() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
     h.frames(2);
     place_member(&mut h, &members[0].1.clone());
@@ -1756,10 +1718,7 @@ fn battle_prototype_tokens_follow_to_new_maps() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
     h.frames(2);
     place_member(&mut h, &members[0].1.clone());
@@ -1776,18 +1735,17 @@ fn battle_prototype_tokens_follow_to_new_maps() {
     assert!(wide.w > wide.h * 1.5, "2×1 here: {} {}", wide.w, wide.h);
     // Their drone on the map: a prototype of its own.
     {
-        let gm = h.app.gm.as_mut().unwrap();
-        let id = gm.battle.open.unwrap();
-        let s = gm.campaign.scenes.iter_mut().find(|s| s.id == id).unwrap();
-        let mut d = wide.clone();
-        d.id = chummer_core::campaign::scene::ObjectId(d.id.0 ^ 0xD0);
-        d.x += 6.0;
-        d.w = me.w;
-        d.h = me.h * 2.0;
-        if let Kind::Token { vehicle, .. } = &mut d.kind {
-            *vehicle = Some("drone-guid".into());
-        }
-        s.objects.push(d);
+        h.app.gm.as_mut().unwrap().edit_battle(|s| {
+            let mut d = wide.clone();
+            d.id = chummer_core::campaign::scene::ObjectId(d.id.0 ^ 0xD0);
+            d.x += 6.0;
+            d.w = me.w;
+            d.h = me.h * 2.0;
+            if let Kind::Token { vehicle, .. } = &mut d.kind {
+                *vehicle = Some("drone-guid".into());
+            }
+            s.objects.push(d);
+        });
     }
     h.frames(3);
     let lib = h.app.gm.as_ref().unwrap().campaign.library.clone();
@@ -1818,10 +1776,7 @@ fn battle_token_turns() {
     new_scene(&mut h, SceneKind::Battle);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    let battle = |h: &Harness| {
-        let gm = h.app.gm.as_ref().unwrap();
-        gm.campaign.scenes.iter().find(|s| Some(s.id) == gm.battle.open).cloned().expect("a battle map")
-    };
+    let battle = |h: &Harness| h.app.gm.as_ref().unwrap().open_battle();
     h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 30.0;
     h.frames(2);
     place(&mut h, "token hostile vehicle ground");
@@ -1968,8 +1923,7 @@ fn chat_whisper_emote_and_completion() {
         frames_until(&mut h, "Anna in the membership", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna"))));
         h.click_text("Message, /r 2d6, /rr name roll…");
         h.type_text("/w An");
-        h.frames(2);
-        assert!(h.find_text("Anna").is_some(), "the name offered: {:?}", h.on_screen());
+        frames_until(&mut h, "the name offered", |h| h.find_text("Anna").is_some());
         h.key(Key::Tab, Modifiers::NONE);
         h.type_text("meet me at the docks");
         h.key(Key::Enter, Modifiers::NONE);

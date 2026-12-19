@@ -823,6 +823,7 @@ impl App {
                             let chip = egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
                             let r = ui.add(chip).on_hover_text(self.lang.tr("What happened, and what to do"));
                             egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match doc {
+                                DocKey::Character(view) if self.ws_index(view).is_some_and(|i| self.views[i].doc().is_online()) => self.sync_popover(ui, view),
                                 DocKey::Character(view) => self.autosave_popover(ui, view),
                                 _ => self.campaign_doc_popover(ui),
                             });
@@ -925,7 +926,8 @@ impl App {
             DocKey::Character(id) => {
                 let Some(v) = self.ws_index(id).map(|i| &self.views[i]) else { return (icons::FILE, String::new(), ws.muted) };
                 match v.doc().sync_state() {
-                    Some(s) if s.refused > 0 => (icons::WARNING, self.lang.tr_fmt("{0} refused", &[&s.refused]), ws.warning),
+                    Some(s) if s.refused > 0 => (icons::WARNING, self.lang.tr("Refused"), ws.warning),
+                    Some(s) if matches!(s.mode, Some(chummer_sync::SyncMode::Offline) | None) && s.pending > 0 => (icons::WARNING, self.lang.tr_fmt("Offline · {0} waiting", &[&s.pending]), ws.warning),
                     Some(s) if s.pending > 0 => (icons::CLOUD_ARROW_UP, self.lang.tr_fmt("Sending {0}", &[&s.pending]), ws.accent),
                     Some(s) if matches!(s.mode, Some(chummer_sync::SyncMode::Offline) | None) => (icons::CLOUD_SLASH, self.lang.tr("Offline"), ws.muted),
                     Some(_) => (icons::CLOUD_CHECK, self.lang.tr("Synced"), ws.accent),
@@ -1350,7 +1352,13 @@ impl App {
                 if let DocKey::Character(_) = doc {
                     let r = widgets::icon_button(ui, icons::DOTS_THREE_VERTICAL, 22.0).on_hover_text(self.lang.tr("Save, print, export, close"));
                     egui::Popup::menu(&r).show(|ui| {
-                        for c in [Cmd::Save, Cmd::SaveAs, Cmd::RestoreOpened, Cmd::Print, Cmd::Export, Cmd::ExportChummer, Cmd::Close] {
+                        let local = self.current().is_some_and(|i| !self.views[i].doc().is_online() && self.views[i].campaign_member.is_none());
+                        for c in [Cmd::Save, Cmd::SaveAs, Cmd::RestoreOpened, Cmd::MoveToCampaign, Cmd::LocalCopy, Cmd::Print, Cmd::Export, Cmd::ExportChummer, Cmd::Close] {
+                            // Local characters move to a campaign; a
+                            // campaign's are copied out of it.
+                            if (matches!(c, Cmd::RestoreOpened | Cmd::MoveToCampaign) && !local) || (c == Cmd::LocalCopy && local) {
+                                continue;
+                            }
                             if c == Cmd::Close {
                                 ui.separator();
                                 // Turned off from the chip it shows.
@@ -2054,7 +2062,8 @@ impl App {
             let enabled = match c {
                 Cmd::Save => has || self.home == Some(Home::Campaign),
                 Cmd::SaveAs | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => has,
-                Cmd::RestoreOpened => has && self.current().is_some_and(|i| !self.views[i].doc().is_online() && self.views[i].campaign_member.is_none()),
+                Cmd::RestoreOpened | Cmd::MoveToCampaign => has && self.current().is_some_and(|i| !self.views[i].doc().is_online() && self.views[i].campaign_member.is_none()),
+                Cmd::LocalCopy => has && self.current().is_some_and(|i| self.views[i].doc().is_online() || self.views[i].campaign_member.is_some()),
                 Cmd::Undo => undo.is_some(),
                 Cmd::Redo => redo.is_some(),
                 Cmd::Dark => kind != ThemeKind::Dark,
@@ -2182,6 +2191,8 @@ impl App {
                 self.save_campaign(false);
             }
             Cmd::SaveAs if has => self.save_copy(self.active),
+            Cmd::MoveToCampaign if has => self.ws.move_form = Some(self.views[self.active].ws_id()),
+            Cmd::LocalCopy if has => self.local_copy(self.active),
             Cmd::RestoreOpened if has => {
                 let i = self.active;
                 let engine = self.engine.clone();
@@ -2221,7 +2232,7 @@ impl App {
             Cmd::GuidedCreation => self.set_guided(!crate::view::guided_preference()),
             Cmd::About => self.open_settings(crate::settings_page::Part::About),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Cmd::Save | Cmd::SaveAs | Cmd::RestoreOpened | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => {}
+            Cmd::Save | Cmd::SaveAs | Cmd::RestoreOpened | Cmd::MoveToCampaign | Cmd::LocalCopy | Cmd::Print | Cmd::Export | Cmd::ExportChummer | Cmd::Close => {}
         }
     }
 }

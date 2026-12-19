@@ -192,7 +192,9 @@ impl GmScreen {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let connected = view.players.iter().filter(|p| p.connected).count();
-                let (color, text) = if view.connected {
+                let (color, text) = if view.local {
+                    (ws.accent, lang.tr("On this computer"))
+                } else if view.connected {
                     (ws.primary, lang.tr_fmt("Online · {0} of {1} players here", &[&connected, &view.players.len()]))
                 } else if view.online {
                     (ws.warning, view.error.clone().unwrap_or_else(|| lang.tr("Connecting to the campaign's server…")))
@@ -278,7 +280,7 @@ impl GmScreen {
             names,
             modifier: None,
             edge: None,
-            members: self.online.as_ref().map(|o| super::chat::members(&o.session)).unwrap_or_default(),
+            members: self.chat.members_or_known(self.online.as_ref().map(|o| super::chat::members(&o.session)).unwrap_or_default()),
             edge_ats: self.edge_ready(env.views),
         };
         // An attack that wants a counter roll.
@@ -1783,6 +1785,9 @@ impl GmScreen {
         }
         if !v.online {
             ui.label(small(lang.tr("This campaign is on this computer only. Put it online to invite players: their characters then live on the campaign's server, save themselves there, and every change shows here."), ws.muted));
+            if v.local {
+                ui.add_enabled_ui(false, |ui| widgets::button(ui, Some(icons::USER_PLUS), &lang.tr("New invite…"), Look::Ghost, 22.0)).inner.on_disabled_hover_text(lang.tr("Invites need the campaign online: Put online… first"));
+            }
             let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
             if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 26.0)).inner.clicked() {
                 self.put_form = Some(env.net.settings.servers.first().map(|s| s.url.clone()));
