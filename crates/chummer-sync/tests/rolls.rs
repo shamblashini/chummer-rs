@@ -264,3 +264,28 @@ fn journaled_rolls_come_back_after_a_crash() {
     assert!(t.auth.rolls().iter().all(|x| x.id != gm.id), "the GM's roll ids go on after the replayed ones");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A whisper (`/w`) reaches the one member it is for and the GM (and its
+/// author), never anyone else; one to a stranger is refused.
+#[test]
+fn whispers_reach_only_their_member_and_the_gm() {
+    use chummer_sync::msg::{ChatBody, ChatPost, RollId};
+    let mut t = table();
+    let carol = id();
+    t.auth.add_member(carol, Role::Player, "Carol");
+    let gm = t.auth.gm();
+    let post = |seq, body| ChatPost { id: RollId { origin: [1; 16], seq }, character: None, private: false, body };
+    let (line, notify) = t.auth.post_chat(t.p1, post(1, ChatBody::Whisper { to: t.p2, text: "Meet me at the docks".into() }), 5).unwrap();
+    assert!(line.is_some());
+    assert!(notify.contains(&t.p2) && !notify.contains(&carol), "{notify:?}");
+    let has = |auth: &Authority, p: &EndpointId| auth.chat_for(p).iter().any(|l| matches!(&l.body, ChatBody::Whisper { text, .. } if text == "Meet me at the docks"));
+    assert!(has(&t.auth, &t.p2), "the one it is for");
+    assert!(has(&t.auth, &gm), "the GM");
+    assert!(has(&t.auth, &t.p1), "its author");
+    assert!(!has(&t.auth, &carol), "nobody else");
+    // To someone not in the campaign: refused.
+    assert!(t.auth.post_chat(t.p1, post(2, ChatBody::Whisper { to: id(), text: "hi".into() }), 6).is_err());
+    // An emote goes to everyone.
+    t.auth.post_chat(t.p1, post(3, ChatBody::Emote("waves".into())), 7).unwrap();
+    assert!(t.auth.chat_for(&carol).iter().any(|l| matches!(&l.body, ChatBody::Emote(t) if t == "waves")));
+}

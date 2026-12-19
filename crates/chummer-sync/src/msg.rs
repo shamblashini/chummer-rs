@@ -65,7 +65,8 @@ use serde::{Deserialize, Serialize};
 /// its rulesets ([`AdminRequest::PutRuleset`], [`AdminReply::Rules`]).
 /// 14: commands changed (`RemoveInitiationGrade`, `SetIgnoreRules`). 15:
 /// `AddItem` of a spirit reads its answer ("Unbound"). 16: commands
-/// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`).
+/// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`); chat
+/// whispers and emotes (`ChatBody::Whisper`, `ChatBody::Emote`).
 pub const SYNC_VERSION: u8 = 16;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
@@ -448,6 +449,11 @@ pub enum ChatBody {
     Request(RollAsk),
     /// Written by the server ("Anna joined").
     System(String),
+    /// A message to one member (`/w`): only they, the GM and the author
+    /// see it.
+    Whisper { to: EndpointId, text: String },
+    /// An emote (`/me waves`), shown as "Anna waves".
+    Emote(String),
 }
 
 /// A roll the GM asks for.

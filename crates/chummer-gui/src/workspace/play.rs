@@ -504,9 +504,9 @@ impl CharacterView {
 
     // ----- initiative -----
 
-    fn play_initiative(&mut self, ui: &mut egui::Ui, lang: &Language) {
-        let ws = theme::ws(ui);
-        // Which initiative: physical, astral (awakened), Matrix (with a device).
+    /// The initiatives the character has: (kind, its name, base, dice):
+    /// physical, astral (awakened), Matrix (with a device).
+    fn init_kinds(&self, lang: &Language) -> Vec<(usize, String, i32, i32)> {
         let s = &self.sheet;
         let mut kinds: Vec<(usize, String, i32, i32)> = vec![(0, lang.tr("Physical"), s.initiative, s.initiative_dice)];
         if s.attr("MAG") > 0 {
@@ -516,6 +516,27 @@ impl CharacterView {
             kinds.push((2, lang.tr("Cold-sim"), s.matrix_cold_initiative, s.matrix_cold_dice));
             kinds.push((3, lang.tr("Hot-sim"), s.matrix_hot_initiative, s.matrix_hot_dice));
         }
+        kinds
+    }
+
+    /// Roll initiative (the kind the Initiative card has chosen) into the
+    /// turn and the roll log: a new combat turn (`/init`, the card's Roll).
+    fn roll_initiative(&mut self, lang: &Language) {
+        let kinds = self.init_kinds(lang);
+        let kind = kinds.iter().find(|k| k.0 == self.play.init_kind).cloned().unwrap_or_else(|| kinds[0].clone());
+        let (base, dice) = (kind.2, kind.3.max(1) as u32);
+        let i = &mut self.play.init;
+        let (bonus, n) = i.start_turn(base, dice);
+        let what = if kind.0 == 0 { lang.tr("Initiative") } else { format!("{} · {}", lang.tr("Initiative"), kind.1) };
+        let label = if i.c.adjust.is_empty() { what } else { format!("{what} ({})", i.c.adjust.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(", ")) };
+        // One roll for the log (and the GM): every die, every bonus.
+        let (_, rolled) = self.play.roller.initiative(&label, base.saturating_add(bonus), n);
+        self.play.init.c.take_roll(rolled);
+    }
+
+    fn play_initiative(&mut self, ui: &mut egui::Ui, lang: &Language) {
+        let ws = theme::ws(ui);
+        let kinds = self.init_kinds(lang);
         if !kinds.iter().any(|k| k.0 == self.play.init_kind) {
             self.play.init_kind = 0;
         }
@@ -527,8 +548,6 @@ impl CharacterView {
                 self.play.init_kind = kinds[i].0;
             }
         }
-        let kind = kinds.iter().find(|k| k.0 == self.play.init_kind).cloned().unwrap_or_else(|| kinds[0].clone());
-        let (base, dice) = (kind.2, kind.3.max(1) as u32);
         let mut roll = false;
         let mut next = false;
         let mut reset = false;
@@ -578,13 +597,7 @@ impl CharacterView {
             });
         });
         if roll {
-            let i = &mut self.play.init;
-            let (bonus, n) = i.start_turn(base, dice);
-            let what = if kind.0 == 0 { lang.tr("Initiative") } else { format!("{} · {}", lang.tr("Initiative"), kind.1) };
-            let label = if i.c.adjust.is_empty() { what } else { format!("{what} ({})", i.c.adjust.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(", ")) };
-            // One roll for the log (and the GM): every die, every bonus.
-            let (_, rolled) = self.play.roller.initiative(&label, base.saturating_add(bonus), n);
-            self.play.init.c.take_roll(rolled);
+            self.roll_initiative(lang);
         }
         if next {
             self.play.init.next_pass();
@@ -1478,7 +1491,7 @@ impl CharacterView {
         // This character's roll types, for /rs.
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge };
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session) };
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let private = self.play.chat.private;
@@ -1508,6 +1521,16 @@ impl CharacterView {
                 self.play.next_private = Some(private);
                 self.play.roller.roll_as(&label, pool, limit);
             }
+            Some(ChatDo::Whisper { to, text }) => {
+                session.post(Some(me_char), false, ChatBody::Whisper { to, text });
+            }
+            Some(ChatDo::ToGm(t)) => {
+                session.post(Some(me_char), true, ChatBody::Text(t));
+            }
+            Some(ChatDo::Emote(t)) => {
+                session.post(Some(me_char), private, ChatBody::Emote(t));
+            }
+            Some(ChatDo::Init) => self.roll_initiative(lang),
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
     }
@@ -1593,7 +1616,7 @@ impl CharacterView {
         self.play.chat.local.extend(notes);
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge };
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new() };
         self.play.chat.keyed(format!("local:{}", self.ws_id()));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));
@@ -1611,6 +1634,8 @@ impl CharacterView {
                 let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
+            Some(ChatDo::Emote(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Emote(t) }),
+            Some(ChatDo::Init) => self.roll_initiative(lang),
             _ => {}
         }
     }

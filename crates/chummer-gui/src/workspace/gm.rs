@@ -281,6 +281,7 @@ impl GmScreen {
             names,
             modifier: None,
             edge: None,
+            members: self.online.as_ref().map(|o| super::chat::members(&o.session)).unwrap_or_default(),
         };
         // An attack that wants a counter roll.
         let mut ask_defense: Option<Vec<String>> = None;
@@ -371,7 +372,19 @@ impl GmScreen {
                 let ids: Vec<chummer_sync::CharacterId> = characters.iter().filter_map(|n| self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(n))).map(|m| super::online::character_id(m.id)).collect();
                 o.session.post(None, false, ChatBody::Request(RollAsk { characters: ids, key, label, modifier, note }));
             }
-            ChatDo::Answer { .. } => {}
+            ChatDo::Answer { .. } | ChatDo::ToGm(_) => {}
+            ChatDo::Whisper { to, text } => {
+                if let Some(o) = &self.online {
+                    o.session.post(None, false, ChatBody::Whisper { to, text });
+                }
+            }
+            ChatDo::Emote(t) => match &self.online {
+                Some(o) => {
+                    o.session.post(None, private, ChatBody::Emote(t));
+                }
+                None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Emote(t) }),
+            },
+            ChatDo::Init => self.roll_initiative(env.views),
         }
     }
 

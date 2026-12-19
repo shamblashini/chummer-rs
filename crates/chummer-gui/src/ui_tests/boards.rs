@@ -1946,3 +1946,43 @@ fn board_text_sizes() {
         h.shot(&format!("{tag}-board-text-xl"));
     }
 }
+
+/// The chat's commands on an online campaign: `/` lists them, `/w`
+/// completes the member's name and whispers, `/me` emotes; both themes.
+#[test]
+fn chat_whisper_emote_and_completion() {
+    use chummer_sync::msg::{AdminReply, AdminRequest, ChatBody};
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let (_file, _server) = online_campaign(&mut h);
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+        let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+        let anna = {
+            let _g = rt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+        };
+        assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        frames_until(&mut h, "Anna in the membership", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna"))));
+        h.click_text("Message, /r 2d6, /rr name roll…");
+        h.type_text("/w An");
+        h.frames(2);
+        assert!(h.find_text("Anna").is_some(), "the name offered: {:?}", h.on_screen());
+        h.key(Key::Tab, Modifiers::NONE);
+        h.type_text("meet me at the docks");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(2);
+        h.type_text("/me counts the nuyen");
+        h.key(Key::Enter, Modifiers::NONE);
+        frames_until(&mut h, "both on the server", |_| gm.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Whisper { .. })) && r.chat().iter().any(|l| matches!(l.body, ChatBody::Emote(_)))));
+        frames_until(&mut h, "both shown", |h| h.find_where(|t| t.starts_with("Whisper to Anna")).is_some() && h.find_where(|t| t.contains("counts the nuyen")).is_some());
+        h.type_text("/");
+        h.frames(2);
+        assert!(h.find_text("/w").is_some() && h.find_text("/init").is_some(), "the commands: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-chat-commands"));
+        assert!(h.app.close_campaign(true));
+        h.frames(1);
+    }
+}

@@ -1517,8 +1517,16 @@ impl Authority {
         let character = post.character.filter(|c| self.can_see(&peer, c));
         let who = character.as_ref().map(|c| self.chars[c].name.clone()).unwrap_or_else(|| author_name.clone());
         let audience = match &post.body {
-            ChatBody::Text(t) if t.trim().is_empty() => return Err("an empty message".into()),
-            ChatBody::Text(t) if t.len() > 4000 => return Err("the message is too long".into()),
+            ChatBody::Text(t) | ChatBody::Emote(t) | ChatBody::Whisper { text: t, .. } if t.trim().is_empty() => return Err("an empty message".into()),
+            ChatBody::Text(t) | ChatBody::Emote(t) | ChatBody::Whisper { text: t, .. } if t.len() > 4000 => return Err("the message is too long".into()),
+            // A whisper: the one member (the GM and the author see every
+            // line they may).
+            ChatBody::Whisper { to, .. } => {
+                if self.role(to).is_none() {
+                    return Err("no such member to whisper to".into());
+                }
+                Audience::Members(vec![*to])
+            }
             ChatBody::Dice(r) if !r.is_valid() => return Err("the dice do not fit the roll".into()),
             ChatBody::System(_) => return Err("only the server writes system lines".into()),
             ChatBody::Request(ask) => {

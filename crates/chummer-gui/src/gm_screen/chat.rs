@@ -64,6 +64,9 @@ pub(crate) struct ChatState {
     key: Option<String>,
     /// The pool builder beside the field: open, and what it holds.
     pub builder: Builder,
+    /// The members last known (a frame where the session is busy has
+    /// none): whispers name them.
+    members: Vec<(chummer_net::EndpointId, String)>,
 }
 
 /// The pool builder's settings (a dice count, a limit, Push the Limit,
@@ -132,6 +135,15 @@ pub(crate) enum ChatDo {
     Request { characters: Vec<String>, key: String, label: String, modifier: i32, note: String },
     /// A player answers request `seq` for `character`.
     Answer { seq: u64, character: CharacterId, key: String, modifier: i32, label: String, private: bool },
+    /// `/w <member> <text>`: to that member only (the GM sees it too).
+    Whisper { to: chummer_net::EndpointId, text: String },
+    /// `/gm <text>`: to the GM only.
+    ToGm(String),
+    /// `/me <text>`: an emote.
+    Emote(String),
+    /// `/init`: roll initiative (the character's, into its turn; the
+    /// GM's: the encounter's).
+    Init,
 }
 
 /// What the chat shows and offers.
@@ -162,6 +174,14 @@ pub(crate) struct ChatCtx<'a> {
     pub modifier: Option<(i32, String)>,
     /// The character's Edge (rating, points left), for Push the Limit.
     pub edge: Option<(u32, u32)>,
+    /// The campaign's other members (id, name), for `/w`; empty offline.
+    pub members: Vec<(chummer_net::EndpointId, String)>,
+}
+
+/// The campaign's other members (id, name) as `session` knows them,
+/// for `/w`.
+pub(crate) fn members(session: &chummer_sync::PlayerSession) -> Vec<(chummer_net::EndpointId, String)> {
+    session.try_replica().and_then(|r| r.membership().map(|m| m.members.iter().filter(|x| x.id != m.you && !x.name.is_empty()).map(|x| (x.id, x.name.clone())).collect())).unwrap_or_default()
 }
 
 /// What `text` asks for; `Err` with what is wrong.
@@ -234,6 +254,47 @@ pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String>
             };
             Ok(Some(ChatDo::SkillRoll { key, label, roll: roll_tail(tail) }))
         }
+        "/w" | "/whisper" | "/msg" => {
+            if !ctx.online {
+                return Err("whispers need an online campaign".into());
+            }
+            // The longest member name the text starts with.
+            let lower = rest.to_lowercase();
+            let mut found: Option<&(chummer_net::EndpointId, String)> = None;
+            for m in &ctx.members {
+                let n = m.1.to_lowercase();
+                if lower.starts_with(&n) && rest[n.len()..].starts_with(char::is_whitespace) && found.is_none_or(|f| f.1.len() < m.1.len()) {
+                    found = Some(m);
+                }
+            }
+            let Some((to, name)) = found else {
+                return Err("name someone in the campaign: /w <name> <message> (Tab lists them)".into());
+            };
+            let text = rest[name.len()..].trim();
+            if text.is_empty() {
+                return Err(format!("say something to {name}: /w {name} <message>"));
+            }
+            Ok(Some(ChatDo::Whisper { to: *to, text: text.to_owned() }))
+        }
+        "/gm" => {
+            if ctx.gm {
+                return Err("you are the GM: use /w <name> for one player, or the lock beside the field".into());
+            }
+            if !ctx.online {
+                return Err("/gm needs an online campaign".into());
+            }
+            if rest.is_empty() {
+                return Err("say something to the GM: /gm <message>".into());
+            }
+            Ok(Some(ChatDo::ToGm(rest.to_owned())))
+        }
+        "/me" | "/em" => {
+            if rest.is_empty() {
+                return Err("say what you do: /me <action>".into());
+            }
+            Ok(Some(ChatDo::Emote(rest.to_owned())))
+        }
+        "/init" | "/initiative" => Ok(Some(ChatDo::Init)),
         "/help" | "/?" => Err(HELP.into()),
         other => Err(format!("unknown command {other} (/help lists them)")),
     }
@@ -246,6 +307,10 @@ const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label]: a Shadowrun 
 /rs <roll type> [+2] [t3]: your character's skill or attribute
 /rn <NPC>, <NPC> <roll type> [+2] [t3]: NPCs roll (GM)
 /rr <character>, <character> <roll type> [+2] [note]: ask players for a roll (GM)
+/w <name> <message>: to one member only (the GM sees it too)
+/gm <message>: to the GM only
+/me <action>: an emote, shown as your name and the action
+/init: roll initiative (your character's; the GM: the encounter's)
 /clear: fold the messages so far into one line at the top (they are kept; only for you)
 Enter or Tab takes a suggestion; the switch right of the field sends to everyone or to the GM only";
 
@@ -308,8 +373,22 @@ fn target_or_free<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(Strin
 pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
     let lower = text.to_ascii_lowercase();
     if text.starts_with('/') && !text.contains(char::is_whitespace) {
-        let cmds: &[&str] = if ctx.gm { &["/r ", "/sr ", "/rn ", "/rr ", "/clear", "/help"] } else { &["/r ", "/rs ", "/sr ", "/clear", "/help"] };
+        let cmds: &[&str] = match (ctx.gm, ctx.online) {
+            (true, true) => &["/r ", "/sr ", "/rn ", "/rr ", "/w ", "/me ", "/init", "/clear", "/help"],
+            (true, false) => &["/r ", "/sr ", "/rn ", "/rr ", "/me ", "/init", "/clear", "/help"],
+            (false, true) => &["/r ", "/rs ", "/sr ", "/w ", "/gm ", "/me ", "/init", "/clear", "/help"],
+            (false, false) => &["/r ", "/rs ", "/sr ", "/me ", "/init", "/clear", "/help"],
+        };
         return cmds.iter().filter(|c| c.starts_with(&lower) && c.trim() != lower).map(|c| (c.trim().to_owned(), (*c).to_owned())).collect();
+    }
+    // A member's name: /w <name>.
+    for cmd in ["/w ", "/whisper ", "/msg "] {
+        if let Some(part) = lower.strip_prefix(cmd) {
+            if ctx.members.iter().any(|(_, n)| part.starts_with(&format!("{} ", n.to_lowercase()))) {
+                return Vec::new();
+            }
+            return ctx.members.iter().filter(|(_, n)| n.to_lowercase().starts_with(part.trim_start())).take(8).map(|(_, n)| (n.clone(), format!("{}{n} ", &text[..cmd.len()]))).collect();
+        }
     }
     // A roll type alone: /rs <type>.
     if let Some(rest) = lower.strip_prefix("/rs ").map(|_| &text[4..]) {
@@ -378,6 +457,10 @@ fn clock(at: i64) -> String {
 pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, height: f32) -> Option<ChatDo> {
     let ws = theme::ws(ui);
     let lang = ctx.lang;
+    if !ctx.members.is_empty() {
+        st.members.clone_from(&ctx.members);
+    }
+    let members = st.members.clone();
     let mut todo = None;
     let mut items: Vec<Item> = ctx.lines.iter().map(Item::Line).chain(ctx.rolls.iter().map(Item::Roll)).chain(st.local.iter().map(Item::Local)).collect();
     items.sort_by_key(Item::at);
@@ -410,7 +493,7 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
             }
             match it {
                 Item::Line(l) => {
-                    if let Some(d) = line_ui(ui, l, ctx) {
+                    if let Some(d) = line_ui(ui, l, ctx, &members) {
                         todo = Some(d);
                     }
                 }
@@ -554,7 +637,7 @@ fn bubble(ui: &mut egui::Ui, tint: Option<Color32>, add: impl FnOnce(&mut egui::
     });
 }
 
-fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx) -> Option<ChatDo> {
+fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx, members: &[(chummer_net::EndpointId, String)]) -> Option<ChatDo> {
     let ws = theme::ws(ui);
     let lang = ctx.lang;
     let private = l.audience == Audience::Gm;
@@ -573,8 +656,27 @@ fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx) -> Option<ChatDo> {
         ChatBody::Request(ask) => {
             todo = request_ui(ui, l, ask, ctx);
         }
+        ChatBody::Whisper { to, text } => {
+            let name = members.iter().find(|(id, _)| id == to).map_or_else(|| lang.tr("you"), |(_, n)| n.clone());
+            bubble(ui, Some(ws.accent), |ui| {
+                header(ui, &l.who, Some(l.author_role), l.at, false, lang);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(icons::icon(icons::LOCK, 11.0, ws.accent));
+                    ui.label(widgets::text(lang.tr_fmt("Whisper to {0}", &[&name]), widgets::Role::Caption, ws.accent)).on_hover_text(lang.tr("Only they, the GM and the sender see it"));
+                });
+                ui.add(egui::Label::new(widgets::text(text, widgets::Role::Body, ws.text)).wrap());
+            });
+        }
+        ChatBody::Emote(t) => emote_ui(ui, &l.who, t, l.at),
     }
     todo
+}
+
+/// An emote: "Anna waves", in italics, centred like the system lines.
+fn emote_ui(ui: &mut egui::Ui, who: &str, text: &str, at: i64) {
+    let ws = theme::ws(ui);
+    ui.add(egui::Label::new(widgets::text(format!("{who} {text} · {}", clock(at)), widgets::Role::Body, ws.text).italics()).wrap());
 }
 
 /// A free roll (`/r 1d6 + 10`) as a card, laid out like a pool's: the
@@ -646,7 +748,8 @@ fn local_ui(ui: &mut egui::Ui, l: &LocalLine, lang: &Language) {
             ui.add(egui::Label::new(widgets::text(t, widgets::Role::Body, ws.text)).wrap());
         }),
         ChatBody::Dice(r) => expr_card(ui, r, ("local", l.at), &l.who, l.at, false, lang),
-        ChatBody::Request(_) => {}
+        ChatBody::Emote(t) => emote_ui(ui, &l.who, t, l.at),
+        ChatBody::Request(_) | ChatBody::Whisper { .. } => {}
     }
 }
 
@@ -940,7 +1043,34 @@ mod tests {
             names: Vec::new(),
             modifier: None,
             edge: None,
+            members: Vec::new(),
         }
+    }
+
+    #[test]
+    fn whisper_gm_emote_and_init() {
+        let lang = Language::default();
+        let anna = chummer_net::SecretKey::generate().public();
+        let raven = chummer_net::SecretKey::generate().public();
+        let mut c = ctx(&lang);
+        c.gm = false;
+        c.members = vec![(anna, "Anna".into()), (raven, "Raven Black".into())];
+        assert_eq!(parse("/w Raven Black meet me at the docks", &c), Ok(Some(ChatDo::Whisper { to: raven, text: "meet me at the docks".into() })));
+        assert_eq!(parse("/whisper anna hi", &c), Ok(Some(ChatDo::Whisper { to: anna, text: "hi".into() })));
+        assert!(parse("/w Nobody hi", &c).is_err());
+        assert!(parse("/w Anna", &c).is_err(), "nothing to say");
+        assert_eq!(parse("/gm I steal the chip", &c), Ok(Some(ChatDo::ToGm("I steal the chip".into()))));
+        assert_eq!(parse("/me waves", &c), Ok(Some(ChatDo::Emote("waves".into()))));
+        assert_eq!(parse("/init", &c), Ok(Some(ChatDo::Init)));
+        // Completion: the command, then the member's name.
+        assert!(completions("/", &c).iter().any(|(l, _)| l == "/w") && completions("/", &c).iter().any(|(l, _)| l == "/gm"));
+        assert_eq!(completions("/w ra", &c), vec![("Raven Black".to_owned(), "/w Raven Black ".to_owned())]);
+        // Offline: no whispers, no /gm.
+        c.online = false;
+        assert!(parse("/w Anna hi", &c).is_err() && parse("/gm hi", &c).is_err());
+        // The GM: /gm says to use /w.
+        let gm = ctx(&lang);
+        assert!(parse("/gm hi", &gm).is_err());
     }
 
     #[test]

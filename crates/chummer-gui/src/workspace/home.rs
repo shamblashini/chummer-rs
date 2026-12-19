@@ -394,7 +394,7 @@ impl App {
         });
         let used = 34.0;
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
-            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names, modifier: None, edge: None };
+            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names, modifier: None, edge: None, members: chat::members(&session) };
             todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
         });
         if fold {
@@ -436,6 +436,16 @@ impl App {
                     session.roll_as(Some(character), None, roll(&mut rng, label, pool, limit, false), private, Some(seq));
                 }
             }
+            Some(ChatDo::Whisper { to, text }) => {
+                session.post(None, false, ChatBody::Whisper { to, text });
+            }
+            Some(ChatDo::ToGm(t)) => {
+                session.post(None, true, ChatBody::Text(t));
+            }
+            Some(ChatDo::Emote(t)) => {
+                session.post(None, private, ChatBody::Emote(t));
+            }
+            Some(ChatDo::Init) => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("Open your character to roll its initiative: /init in its chat panel.")) }),
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
     }
