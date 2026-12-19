@@ -44,9 +44,13 @@ impl CampaignHost {
         if lock.try_lock().is_err() {
             return Err("Another Chummer is running your local campaigns: close it, then open the campaign again.".into());
         }
-        keep_copies(dir);
         let newest = newest_change(dir);
         let server = Server::open(dir, engine.clone(), None).map_err(|e| format!("Could not start the campaign server: {e}"))?;
+        // (On a thread of its own: the campaigns may be large.)
+        {
+            let s = server.clone();
+            std::thread::spawn(move || keep_copies(&s));
+        }
         if !server.is_admin(&gm) {
             server.add_admin(gm, "GM").map_err(|e| e.to_string())?;
         }
@@ -83,7 +87,7 @@ impl CampaignHost {
             let newest = newest_change(&dir);
             let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
             if newest != *last {
-                keep_copies(&dir);
+                keep_copies(&server);
                 *last = newest;
             }
         });
@@ -114,19 +118,48 @@ fn newest_change(dir: &Path) -> Option<std::time::SystemTime> {
     std::fs::read_dir(dir.join("campaigns")).into_iter().flatten().flatten().flat_map(|c| std::fs::read_dir(c.path()).into_iter().flatten().flatten()).filter_map(|f| f.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())).max()
 }
 
-/// Copies of the campaigns' files (not their pictures, which never
-/// change) into the backups folder: the newest few per file.
-fn keep_copies(dir: &Path) {
+/// A backup of every campaign here (`.chummerbackup`, as Export the
+/// campaign writes; Open Campaign brings one back) in the backups folder,
+/// `campaigns/<id>/`: the newest few, none when nothing changed since the
+/// last.
+fn keep_copies(server: &Server) {
     let Some(root) = crate::backups::backups_dir() else { return };
-    let now = std::time::SystemTime::now();
-    for c in std::fs::read_dir(dir.join("campaigns")).into_iter().flatten().flatten() {
-        for f in std::fs::read_dir(c.path()).into_iter().flatten().flatten() {
-            let p = f.path();
-            if p.is_file() {
-                if let Err(e) = crate::backups::keep(&root, &p, crate::prefs::backup_count(), now) {
-                    eprintln!("chummer-rs: could not keep a copy of {}: {e}", p.display());
-                }
+    let keep = crate::prefs::backup_count();
+    if keep == 0 {
+        return;
+    }
+    for hub in server.campaigns() {
+        let id = hub.id();
+        let files = match server.export_campaign(&id) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("chummer-rs: could not keep a copy of campaign {id}: {e}");
+                continue;
             }
+        };
+        let name = hub.authority().name().to_owned();
+        let dir = root.join("campaigns").join(id.to_string());
+        if std::fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let mut old: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == crate::app_io::BACKUP_EXTENSION)).collect();
+        old.sort();
+        // The same as the newest: nothing to keep.
+        let newest = old.last().and_then(|p| std::fs::read(p).ok()).and_then(|b| chummer_sync::archive::Backup::from_bytes(&b).ok());
+        if newest.is_some_and(|n| n.files == files) {
+            continue;
+        }
+        let made = chummer_core::campaign::now_ms();
+        let stamp = crate::safety::stamp(std::time::SystemTime::now());
+        let b = chummer_sync::archive::Backup { campaign: id.to_string(), name, made, files };
+        let path = dir.join(format!("{stamp}.{}", crate::app_io::BACKUP_EXTENSION));
+        if let Err(e) = chummer_core::container::atomic_write(&path, &b.to_bytes()) {
+            eprintln!("chummer-rs: could not keep a copy of campaign {id}: {e}");
+            continue;
+        }
+        old.push(path);
+        while old.len() > keep {
+            let _ = std::fs::remove_file(old.remove(0));
         }
     }
 }

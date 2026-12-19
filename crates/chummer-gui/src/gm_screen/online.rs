@@ -519,7 +519,7 @@ impl GmScreen {
                 let parts = chummer_sync::archive::parts(files);
                 let n = parts.len();
                 for (i, files) in parts.into_iter().enumerate() {
-                    let req = chummer_net::wire::ServerRequest::ImportCampaign { id, part: i as u32, files, done: i + 1 == n };
+                    let req = chummer_net::wire::ServerRequest::ImportCampaign { id, part: i as u32, files, done: i + 1 == n, replace: false };
                     match c.server_request(req).await {
                         Ok(_) => {}
                         Err(chummer_net::NetError::Remote(e)) if e == chummer_sync::server::ALREADY_ON_SERVER => return Err(format!("{} has this campaign already.", url.host())),

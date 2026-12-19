@@ -436,9 +436,9 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     let (cb, _) = Connection::connect(&b.url, &gm_key, tls.clone()).await?;
     let half = files.len() / 2;
     let bad = vec![("../outside".to_owned(), vec![1])];
-    assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: bad, done: false }).await.is_err(), "a path leaving the folder");
-    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files[..half].to_vec(), done: false }).await?;
-    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 1, files: files[half..].to_vec(), done: true }).await?;
+    assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: bad, done: false, replace: false }).await.is_err(), "a path leaving the folder");
+    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files[..half].to_vec(), done: false, replace: false }).await?;
+    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 1, files: files[half..].to_vec(), done: true, replace: false }).await?;
     let hub = b.server.campaign(&campaign).expect("moved");
     {
         let auth = hub.authority();
@@ -449,7 +449,11 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     assert!(!hub.history().entries(&pc).is_empty(), "the history came along");
     assert!(hub.notes().pages().any(|p| p.id == page.id && p.body == page.body), "the page came along, its secret too");
     assert_eq!(std::fs::read(b_dir.join("campaigns").join(campaign.to_string()).join("blobs").join("picture"))?, picture, "the picture came along");
-    assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true }).await.is_err(), "here already");
+    assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true, replace: false }).await.is_err(), "here already");
+    // In its place (a backup put back): checked, then swapped.
+    cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true, replace: true }).await?;
+    assert!(b.server.campaign(&campaign).is_some_and(|h| h.authority().character(&pc).map(|c| c.karma) == k), "replaced");
+    let hub = b.server.campaign(&campaign).expect("there");
     // The GM goes on there.
     let gm = session(&gm_key, &dir.join("b-gm"), "GM", InviteLink { server: b.url.clone(), campaign, member: None })?;
     assert_eq!(gm.sync().await, SyncMode::Online);

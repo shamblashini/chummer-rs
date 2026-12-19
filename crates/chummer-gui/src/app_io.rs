@@ -1079,11 +1079,13 @@ impl App {
         }
         let key = crate::gm_screen::campaign_doc::kept_key(&b.campaign, ask.remote.as_ref().map(|s| s.url.as_str()));
         crate::gm_screen::campaign_doc::forget_kept(&key);
+        // The GM's copy of the campaign (newer versions, changes not sent):
+        // it starts again from the campaign put back.
+        self.online.forget_copy(&b.campaign);
         match &ask.remote {
             None => {
                 let host = self.online.host(&self.engine)?;
-                host.server().delete_campaign(&id)?;
-                host.server().import_campaign(&id, &b.files).map_err(|e| format!("Could not bring the campaign back: {e}"))?;
+                host.server().replace_campaign(&id, &b.files).map_err(|e| format!("Could not bring the campaign back: {e}"))?;
                 restored_file(&b.campaign, &b.name).map(Some)
             }
             Some(s) => {
@@ -1096,11 +1098,11 @@ impl App {
                     if !c.is_admin() {
                         return Err(format!("Only the GM device of {} can replace the campaign there.", url.host()));
                     }
-                    c.server_request(chummer_net::wire::ServerRequest::DeleteCampaign { id }).await.map_err(|e| e.to_string())?;
+                    // (The campaign there goes only once this one is checked.)
                     let parts = chummer_sync::archive::parts(files);
                     let n = parts.len();
                     for (i, files) in parts.into_iter().enumerate() {
-                        c.server_request(chummer_net::wire::ServerRequest::ImportCampaign { id, part: i as u32, files, done: i + 1 == n }).await.map_err(|e| e.to_string())?;
+                        c.server_request(chummer_net::wire::ServerRequest::ImportCampaign { id, part: i as u32, files, done: i + 1 == n, replace: true }).await.map_err(|e| e.to_string())?;
                     }
                     Ok::<(), String>(())
                 })?;

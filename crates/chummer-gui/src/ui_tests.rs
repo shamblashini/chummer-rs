@@ -5184,6 +5184,11 @@ fn a_campaign_backup_round_trip() {
     // In its place (asked twice): the campaign as it was in the backup.
     h.app.open_campaign(&path);
     frames_until(&mut h, "the campaign", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode()));
+    let m = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+    let cid = crate::gm_screen::online::character_id(m);
+    let alias0 = hub_of(&h).unwrap().authority().character(&cid).unwrap().field("alias");
+    member_online(&mut h, m).apply(chummer_core::command::Command::SetField { key: "alias".into(), value: "After the backup".into() }).unwrap();
+    frames_until(&mut h, "the member's change on the server", |h| hub_of(h).is_some_and(|hub| hub.authority().character(&cid).map(|c| c.field("alias")).as_deref() == Some("After the backup")));
     let g = h.app.gm.as_mut().unwrap();
     g.campaign.gm_notes = "Changed after the backup.".into();
     g.changed = true;
@@ -5197,6 +5202,11 @@ fn a_campaign_backup_round_trip() {
     h.frames(2);
     h.click_text("Replace it: click again");
     frames_until(&mut h, "the campaign replaced", |h| h.app.gm.as_ref().is_some_and(|g| g.doc_mode() && g.campaign.id == c.id && g.campaign.gm_notes == "Kept in the backup."));
+    // Its characters as in the backup; nothing of the GM's copy sent again.
+    member_online(&mut h, m);
+    h.frames(60);
+    assert_eq!(hub_of(&h).unwrap().authority().character(&cid).unwrap().field("alias"), alias0);
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.gm_notes, "Kept in the backup.");
     assert!(h.app.close_campaign(false));
     // Another computer: a new server in the app.
     let mut h2 = Harness::new(ThemeKind::Dark);

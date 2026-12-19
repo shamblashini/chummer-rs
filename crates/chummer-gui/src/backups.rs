@@ -125,6 +125,11 @@ pub fn list(root: &Path) -> Vec<FileBackups> {
         .flatten()
         .filter_map(|e| {
             let original = PathBuf::from(std::fs::read_to_string(e.path().join(SOURCE)).ok()?.trim());
+            // Characters only (campaigns keep whole backups of their own,
+            // `campaigns/`, that Open Campaign brings back).
+            if !chummer_core::chum5lz::is_character_file(&original) {
+                return None;
+            }
             let backups = list_in(&e.path());
             (!backups.is_empty()).then_some(FileBackups { original, backups })
         })

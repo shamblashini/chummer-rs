@@ -139,9 +139,10 @@ pub enum ServerRequest {
     ExportCampaign { id: CampaignId, part: u32 },
     /// A campaign from another server (or a backup), in parts: part 0
     /// starts it, `done` checks everything and puts it in place (refused
-    /// when the server has the campaign already). Paths are relative,
-    /// `/`-separated.
-    ImportCampaign { id: CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool },
+    /// when the server has the campaign already, unless `replace`: then
+    /// the campaign there goes to its deleted folder, only once the new
+    /// one is checked). Paths are relative, `/`-separated.
+    ImportCampaign { id: CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool, replace: bool },
 }
 
 /// One campaign as [`ServerRequest::Campaigns`] lists it.

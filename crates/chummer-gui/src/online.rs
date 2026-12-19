@@ -252,6 +252,20 @@ impl Online {
     }
 
     /// Closes the GM's session of a campaign (the GM screen closed it).
+    /// Forgets this app's copy of campaign `key` (its replica file: the
+    /// characters and changes not sent): the campaign was put back from a
+    /// backup, the next session starts from the server's.
+    pub fn forget_copy(&mut self, key: &str) {
+        if let Some(i) = self.joined.iter().position(|c| c.key == key) {
+            self.joined.remove(i).session.close();
+        }
+        if let Some(dir) = &self.dir {
+            for ext in ["replica", "replica.outbox", "replica.rolls"] {
+                let _ = std::fs::remove_file(dir.join(format!("{key}.{ext}")));
+            }
+        }
+    }
+
     pub fn close_gm_session(&mut self, campaign: &CampaignId) {
         let key = campaign.to_string();
         if let Some(i) = self.joined.iter().position(|c| c.gm && c.key == key) {

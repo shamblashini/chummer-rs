@@ -242,8 +242,8 @@ impl Server {
         Ok((mine, more))
     }
 
-    fn import_part(&self, id: &CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool) -> Result<(), String> {
-        if self.campaign(id).is_some() {
+    fn import_part(&self, id: &CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool, replace: bool) -> Result<(), String> {
+        if self.campaign(id).is_some() && !replace {
             return Err(ALREADY_ON_SERVER.into());
         }
         let staging = self.inner.dir.join("incoming").join(id.to_string());
@@ -252,7 +252,7 @@ impl Server {
         }
         crate::archive::write_files(&staging, &files)?;
         if done {
-            self.import_staged(id, &staging)?;
+            self.import_staged(id, &staging, replace)?;
         }
         Ok(())
     }
@@ -266,7 +266,16 @@ impl Server {
         let staging = self.inner.dir.join("incoming").join(id.to_string());
         let _ = std::fs::remove_dir_all(&staging);
         crate::archive::write_files(&staging, files)?;
-        self.import_staged(id, &staging)
+        self.import_staged(id, &staging, false)
+    }
+
+    /// Campaign `id` from files (a backup) in place of the one here: that
+    /// one goes to `deleted/` once these are checked.
+    pub fn replace_campaign(&self, id: &CampaignId, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+        let staging = self.inner.dir.join("incoming").join(id.to_string());
+        let _ = std::fs::remove_dir_all(&staging);
+        crate::archive::write_files(&staging, files)?;
+        self.import_staged(id, &staging, true)
     }
 
     /// A copy of a campaign from files (a backup), under the new id `as_id`
@@ -283,10 +292,10 @@ impl Server {
         a.set_campaign(*as_id);
         a.set_name(name);
         a.save(&path).map_err(|e| e.to_string())?;
-        self.import_staged(as_id, &staging)
+        self.import_staged(as_id, &staging, false)
     }
 
-    fn import_staged(&self, id: &CampaignId, staging: &Path) -> Result<(), String> {
+    fn import_staged(&self, id: &CampaignId, staging: &Path, replace: bool) -> Result<(), String> {
         // This server keeps it now; it is checked before it goes in place.
         let path = staging.join(hub::AUTHORITY_FILE);
         let mut a = Authority::load(&path).map_err(|e| format!("not a campaign: {e}"))?;
@@ -296,6 +305,9 @@ impl Server {
         a.rehome(self.id());
         a.save(&path).map_err(|e| e.to_string())?;
         drop(CampaignHub::open(staging, self.inner.engine.clone())?);
+        if replace && self.campaign(id).is_some() {
+            self.delete_campaign(id)?;
+        }
         let mut list = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner());
         if list.contains_key(id) {
             return Err(ALREADY_ON_SERVER.into());
@@ -376,8 +388,8 @@ impl Server {
                 let (files, more) = self.export_part(&id, part)?;
                 Ok(ServerReply::CampaignFiles { files, more })
             }
-            ServerRequest::ImportCampaign { id, part, files, done } => {
-                self.import_part(&id, part, files, done)?;
+            ServerRequest::ImportCampaign { id, part, files, done, replace } => {
+                self.import_part(&id, part, files, done, replace)?;
                 if done {
                     tracing::info!("campaign {id} brought in by {}", device.fmt_short());
                 }
