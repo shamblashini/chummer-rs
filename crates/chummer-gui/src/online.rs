@@ -69,6 +69,10 @@ pub struct Online {
     pub error: Option<String>,
     /// The campaign just joined (its key): the app shows it.
     pub just_joined: Option<String>,
+    /// The server in this app (the GM's local campaigns), once started;
+    /// its folder (tests: one per app).
+    host: Option<crate::campaign_host::CampaignHost>,
+    host_dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -86,7 +90,7 @@ impl Online {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("chummer-net").enable_all().build().expect("a tokio runtime");
         let dir = chummer_sync::joined::dir();
         let list = dir.as_deref().map(JoinedList::load).unwrap_or_default();
-        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, just_joined: None }
+        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, just_joined: None, host: None, host_dir: crate::campaign_host::default_dir() }
     }
 
     /// The runtime, for entering it on another thread.
@@ -99,6 +103,36 @@ impl Online {
     #[cfg(test)]
     pub(crate) fn set_secret(&mut self, s: SecretKey) {
         self.secret = Some(s);
+    }
+
+    /// The server in this app's folder (tests: one of their own; `None`:
+    /// no server in this app, local campaigns stay offline).
+    #[cfg(test)]
+    pub(crate) fn set_host_dir(&mut self, dir: Option<PathBuf>) {
+        self.host = None;
+        self.host_dir = dir;
+    }
+
+    /// Whether local campaigns run on the server in this app.
+    pub fn hosts(&self) -> bool {
+        self.host_dir.is_some()
+    }
+
+    /// The server in this app (started on first use), for the GM's local
+    /// campaigns.
+    pub fn host(&mut self, engine: &Arc<Engine>) -> Result<&crate::campaign_host::CampaignHost, String> {
+        if self.host.is_none() {
+            let dir = self.host_dir.clone().ok_or("no folder for the campaign server")?;
+            let me = self.secret()?.public();
+            self.host = Some(crate::campaign_host::CampaignHost::start(&dir, engine, me, &self.rt.handle().clone())?);
+        }
+        Ok(self.host.as_ref().expect("started"))
+    }
+
+    /// The server in this app, when running.
+    #[cfg(test)]
+    pub fn running_host(&self) -> Option<&crate::campaign_host::CampaignHost> {
+        self.host.as_ref()
     }
 
     /// This device's key (made on first use).

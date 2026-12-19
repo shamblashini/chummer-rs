@@ -1,0 +1,99 @@
+//! The server in this app: the GM's local campaigns run on it, as remote
+//! ones run on an authority server. It is the same server
+//! ([`chummer_sync::server::Server`]), listening on 127.0.0.1 on a port
+//! of its own each start, with this device as its admin. Its data lives
+//! in the state root (`campaign-server/`); each start keeps a copy of its
+//! campaigns' files in the backups folder (the newest few per file).
+//!
+//! One app at a time: a second copy of the same install finds the folder
+//! taken and its campaigns stay offline.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chummer_core::engine::Engine;
+use chummer_net::invite::{CampaignId, ServerUrl};
+use chummer_net::EndpointId;
+use chummer_sync::server::{Server, ALREADY_ON_SERVER};
+
+pub struct CampaignHost {
+    url: ServerUrl,
+    server: Server,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Held while the app runs: the folder is this app's.
+    _lock: std::fs::File,
+}
+
+/// Where the server in this app keeps its data.
+pub fn default_dir() -> Option<PathBuf> {
+    chummer_core::paths::state_root().map(|r| r.join("campaign-server"))
+}
+
+impl CampaignHost {
+    /// Starts the server in `dir` on `rt`, `gm` its admin.
+    pub fn start(dir: &Path, engine: &Arc<Engine>, gm: EndpointId, rt: &tokio::runtime::Handle) -> Result<CampaignHost, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("in-use.lock")).map_err(|e| e.to_string())?;
+        if lock.try_lock().is_err() {
+            return Err("Another Chummer is running your local campaigns: close it, then open the campaign again.".into());
+        }
+        keep_copies(dir);
+        let server = Server::open(dir, engine.clone(), None).map_err(|e| format!("Could not start the campaign server: {e}"))?;
+        if !server.is_admin(&gm) {
+            server.add_admin(gm, "GM").map_err(|e| e.to_string())?;
+        }
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).map_err(|e| format!("Could not start the campaign server: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let url: ServerUrl = format!("http://{addr}").parse().map_err(|e| format!("{e}"))?;
+        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+        rt.spawn(server.clone().serve(listener, async move {
+            let _ = rx.await;
+        }));
+        Ok(CampaignHost { url, server, stop: Some(stop), _lock: lock })
+    }
+
+    pub fn url(&self) -> &ServerUrl {
+        &self.url
+    }
+
+    #[cfg(test)]
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// Makes campaign `id` here unless it is here already. Returns whether
+    /// it is new.
+    pub fn ensure(&self, id: CampaignId, name: &str) -> Result<bool, String> {
+        match self.server.create_campaign(id, name) {
+            Ok(()) => Ok(true),
+            Err(e) if e == ALREADY_ON_SERVER => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Drop for CampaignHost {
+    fn drop(&mut self) {
+        self.server.save_all();
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+    }
+}
+
+/// Copies of the campaigns' files (not their pictures, which never
+/// change) into the backups folder: the newest few per file.
+fn keep_copies(dir: &Path) {
+    let Some(root) = crate::backups::backups_dir() else { return };
+    let now = std::time::SystemTime::now();
+    for c in std::fs::read_dir(dir.join("campaigns")).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(c.path()).into_iter().flatten().flatten() {
+            let p = f.path();
+            if p.is_file() {
+                if let Err(e) = crate::backups::keep(&root, &p, crate::prefs::backup_count(), now) {
+                    eprintln!("chummer-rs: could not keep a copy of {}: {e}", p.display());
+                }
+            }
+        }
+    }
+}

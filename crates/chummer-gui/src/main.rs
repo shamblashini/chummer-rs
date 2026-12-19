@@ -6,6 +6,7 @@ mod app_io;
 mod autosave;
 mod backups;
 mod bg;
+mod campaign_host;
 mod browser;
 mod canvas;
 mod combat;
@@ -475,6 +476,20 @@ impl App {
     /// its dialog started; `io.campaign_then` says what follows a save.
     fn save_campaign(&mut self, save_as: bool) -> bool {
         let Some(gm) = self.gm.as_mut() else { return false };
+        // Kept on its server: its changes go there as they are made (the
+        // file stays as it was).
+        if !save_as && gm.doc_mode() {
+            gm.doc_send_now();
+            self.status = Some((self.lang.tr("The campaign is kept on its server: changes go there as you make them"), false));
+            match std::mem::take(&mut self.io.campaign_then) {
+                app_io::Then::CloseTab => {
+                    self.close_campaign(true);
+                }
+                app_io::Then::Quit => self.save_all_and_quit(),
+                app_io::Then::Nothing => {}
+            }
+            return true;
+        }
         match gm.save_target(save_as) {
             Ok(Some(p)) => self.save_campaign_to(&p),
             Ok(None) => {

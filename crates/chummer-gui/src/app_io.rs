@@ -444,6 +444,21 @@ impl App {
         }
     }
 
+    /// The popover of the campaign's Couldn't save chip: why, and Retry.
+    pub(crate) fn campaign_doc_popover(&mut self, ui: &mut egui::Ui) {
+        let Some(why) = self.gm.as_ref().and_then(|g| g.doc_error().map(str::to_owned)) else { return };
+        let ws = crate::theme::ws(ui);
+        ui.set_max_width(360.0);
+        ui.label(egui::RichText::new(self.lang.tr_fmt("The campaign's last change is kept here but not on its server yet: {0}", &[&why])).size(12.5).color(ws.text));
+        ui.add_space(4.0);
+        if ui.button(format!("{}  {}", crate::workspace::icons::ARROWS_CLOCKWISE, self.lang.tr("Retry"))).clicked() {
+            ui.close();
+            if let Some(g) = self.gm.as_mut() {
+                g.doc_send_now();
+            }
+        }
+    }
+
     /// The popover of a problem chip (Changed elsewhere, Couldn't save):
     /// what happened and what can be done.
     pub(crate) fn autosave_popover(&mut self, ui: &mut egui::Ui, view: u64) {

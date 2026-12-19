@@ -244,6 +244,9 @@ impl Harness {
         app.ws.chat_folded = Some(true);
         // Its own device key: parallel tests do not race for one key file.
         app.online.set_secret(chummer_net::SecretKey::generate());
+        // Local campaigns offline (the offline branch), unless a test
+        // gives the app a campaign server of its own (`Harness::host`).
+        app.online.set_host_dir(None);
         let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
         h.frame(Vec::new());
         h
@@ -363,6 +366,13 @@ impl Harness {
 
     /// Draws frames until `n` characters are open (loads finish on other
     /// threads) or a minute passed.
+    /// Local campaigns run on a server in this app (a folder of its own).
+    fn host(&mut self) {
+        static HOSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = scratch().join(format!("host-{}", HOSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        self.app.online.set_host_dir(Some(dir));
+    }
+
     fn wait_loaded(&mut self, n: usize) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while self.app.views.len() < n && std::time::Instant::now() < end {
@@ -754,7 +764,7 @@ fn online_campaign(h: &mut Harness) -> (std::path::PathBuf, chummer_sync::server
         let App { gm, online, engine, views, .. } = &mut h.app;
         gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
     }
-    frames_until(h, "the campaign online", |h| h.app.gm.as_ref().unwrap().is_online());
+    frames_until(h, "the campaign online", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().is_online());
     assert!(h.app.gm.as_ref().unwrap().campaign.server.is_some(), "the file names the server");
     let n = h.app.gm.as_ref().unwrap().campaign.members.len();
     frames_until(h, "the GM's view", |h| gm_session(h).try_replica().is_some_and(|r| r.gm_state().is_some() && r.characters().count() == n));
@@ -4435,4 +4445,77 @@ fn versions_back_to_this() {
         assert_eq!(h.app.views[i].ch().field("height"), "190", "Undo takes it back");
         h.close_all();
     }
+}
+
+/// A local campaign file opened for the first time is imported to the
+/// server in this app: its document (notes, the roll log), every member's
+/// character, its boards and rules; a member whose file does not load is
+/// named. The file is left as it was. A change made from an older
+/// document (another device of the GM's wrote meanwhile) is made again on
+/// the newer one; the campaign opens again from the server.
+#[test]
+fn a_campaign_file_is_imported_to_the_server_in_the_app() {
+    use chummer_core::campaign::{scene, Campaign, LoggedRoll, Member, MemberCharacter, MemberKind};
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.host();
+    let path = campaign_file();
+    let mut c = Campaign::load(&path).unwrap();
+    c.add(Member { name: "Lost Ganger".into(), kind: MemberKind::Npc, character: MemberCharacter::Linked { path: scratch().join("nowhere.chum5") }, ..Default::default() });
+    let board = scene::Scene::new("Safehouse", scene::SceneKind::Board);
+    let board_id = board.id;
+    c.scenes.push(board);
+    c.rolls.push(LoggedRoll { who: "GM".into(), roll: chummer_core::dice::RollRecord { label: "Perception".into(), dice: vec![5, 6], pool: 2, ..Default::default() }, ..Default::default() });
+    c.gm_notes = "The Johnson lies.".into();
+    let standard = h.app.engine.settings().find(chummer_core::settings::STANDARD_ID).unwrap().key();
+    c.default_settings = standard.clone();
+    c.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    h.app.open_campaign(&path);
+    let id: chummer_net::invite::CampaignId = c.id.to_string().parse().unwrap();
+    let doc = |h: &Harness| h.app.online.running_host().and_then(|x| x.server().campaign(&id)).map(|hub| {
+        let a = hub.authority();
+        let (v, d) = a.campaign_doc();
+        (v, d.to_vec(), a.characters().count(), a.rules().map(|r| r.preset.clone()), hub.scenes().scenes().map(|s| s.id).collect::<Vec<_>>())
+    });
+    frames_until(&mut h, "everything on the server", |h| doc(h).is_some_and(|(v, _, n, rules, scenes)| v >= 1 && n == 3 && rules.is_some() && scenes.contains(&board_id)));
+    let (_, bytes, ..) = doc(&h).unwrap();
+    let mut on_server = Campaign::default();
+    crate::gm_screen::campaign_doc::apply(&mut on_server, &bytes).unwrap();
+    assert_eq!(on_server.gm_notes, "The Johnson lies.");
+    assert_eq!(on_server.rolls.len(), 1, "the roll log");
+    assert_eq!(on_server.members.len(), 4);
+    assert_eq!(doc(&h).unwrap().3.as_deref(), Some(standard.as_str()), "the rules");
+    assert!(h.app.status.as_ref().is_some_and(|(s, e)| *e && s.contains("Lost Ganger")), "the member left out is named: {:?}", h.app.status);
+    assert!(h.app.gm.as_ref().unwrap().doc_mode());
+    let imported = std::fs::read_to_string(chummer_core::paths::state_root().unwrap().join("imported-campaigns.json")).unwrap();
+    assert!(imported.contains(&c.id.to_string()), "{imported}");
+
+    // Another device of the GM's renames the campaign; this one changes
+    // the notes from the older document: made again on the newer one.
+    let (v, bytes, ..) = doc(&h).unwrap();
+    let mut theirs = on_server.clone();
+    theirs.name = "Renamed elsewhere".into();
+    {
+        let hub = h.app.online.running_host().unwrap().server().campaign(&id).unwrap();
+        hub.authority().put_campaign_doc(v, crate::gm_screen::campaign_doc::encode(&theirs)).unwrap();
+        let _ = bytes;
+    }
+    let gm = h.app.gm.as_mut().unwrap();
+    gm.campaign.gm_notes = "The Johnson lies. Twice.".into();
+    gm.dirty = true;
+    frames_until(&mut h, "the change made again", |h| doc(h).is_some_and(|(v2, d, ..)| {
+        let mut c = Campaign::default();
+        v2 > v + 1 && crate::gm_screen::campaign_doc::apply(&mut c, &d).is_ok() && c.gm_notes.ends_with("Twice.") && c.name == "Renamed elsewhere"
+    }));
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.name, "Renamed elsewhere", "taken here too");
+    assert!(h.app.gm.as_ref().unwrap().doc_error().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the file is left as it was");
+
+    // Closed and opened again: from the server, not the file.
+    assert!(h.app.close_campaign(false), "nothing to ask: it is on the server");
+    h.app.open_campaign(&path);
+    frames_until(&mut h, "the campaign from the server", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.gm_notes.ends_with("Twice.")));
+    assert_eq!(h.app.gm.as_ref().unwrap().campaign.name, "Renamed elsewhere");
+    assert_eq!(doc(&h).unwrap().2, 3, "nothing uploaded twice");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

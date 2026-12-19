@@ -184,6 +184,18 @@ impl Server {
         self.save_file()
     }
 
+    /// Makes campaign `id` (refused with [`ALREADY_ON_SERVER`] when it
+    /// is here already).
+    pub fn create_campaign(&self, id: CampaignId, name: &str) -> Result<(), String> {
+        let mut list = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner());
+        if list.contains_key(&id) {
+            return Err(ALREADY_ON_SERVER.into());
+        }
+        let hub = CampaignHub::create(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), name).map_err(|e| e.to_string())?;
+        list.insert(id, Arc::new(hub));
+        Ok(())
+    }
+
     /// Saves every campaign that changed.
     pub fn save_all(&self) {
         for c in self.campaigns() {
@@ -240,12 +252,7 @@ impl Server {
             }
             ServerRequest::Campaigns => Ok(ServerReply::Campaigns(self.campaigns().iter().map(|c| c.summary()).collect())),
             ServerRequest::CreateCampaign { id, name } => {
-                let mut list = self.inner.campaigns.lock().unwrap_or_else(|e| e.into_inner());
-                if list.contains_key(&id) {
-                    return Err(ALREADY_ON_SERVER.into());
-                }
-                let hub = CampaignHub::create(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), &name).map_err(|e| e.to_string())?;
-                list.insert(id, Arc::new(hub));
+                self.create_campaign(id, &name)?;
                 tracing::info!("campaign {id} ({name}) made by {}", device.fmt_short());
                 Ok(ServerReply::Done)
             }

@@ -819,11 +819,13 @@ impl App {
                         }
                         // A local character's problem: a short chip; what
                         // happened and what to do in its popover.
-                        _ if matches!(doc, DocKey::Character(_)) && glyph == icons::WARNING => {
-                            let DocKey::Character(view) = doc else { unreachable!() };
+                        _ if matches!(doc, DocKey::Character(_) | DocKey::Campaign) && glyph == icons::WARNING => {
                             let chip = egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
                             let r = ui.add(chip).on_hover_text(self.lang.tr("What happened, and what to do"));
-                            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.autosave_popover(ui, view));
+                            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match doc {
+                                DocKey::Character(view) => self.autosave_popover(ui, view),
+                                _ => self.campaign_doc_popover(ui),
+                            });
                         }
                         _ => {
                             ui.label(RichText::new(text).size(12.0).color(color));
@@ -938,7 +940,10 @@ impl App {
                     }
                 }
             }
-            DocKey::Campaign => (icons::USERS_THREE, self.gm.as_ref().map(|g| g.title(&self.views)).unwrap_or_default(), ws.muted),
+            DocKey::Campaign => match self.gm.as_ref() {
+                Some(g) if g.doc_error().is_some() => (icons::WARNING, self.lang.tr("Couldn't save"), ws.warning),
+                g => (icons::USERS_THREE, g.map(|g| g.title(&self.views)).unwrap_or_default(), ws.muted),
+            },
             DocKey::Home => (icons::INFO, format!("chummer-rs {}", env!("CARGO_PKG_VERSION")), ws.muted),
             DocKey::Joined(k) => match self.joined_index(k) {
                 Some(i) => match self.online.joined[i].session.last_mode() {

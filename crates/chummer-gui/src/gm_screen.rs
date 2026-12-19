@@ -19,6 +19,7 @@
 //! authority's, with Revert.
 
 pub(crate) mod boards;
+pub(crate) mod campaign_doc;
 pub(crate) mod chat;
 pub(crate) mod city;
 pub(crate) mod drawer;
@@ -162,7 +163,7 @@ pub struct GmScreen {
     pub campaign: Campaign,
     pub path: Option<PathBuf>,
     /// Campaign-level changes (roster, encounters, notes) not yet saved.
-    dirty: bool,
+    pub(crate) dirty: bool,
     live: BTreeMap<MemberId, Live>,
     /// Members whose character could not be loaded.
     errors: BTreeMap<MemberId, String>,
@@ -203,6 +204,9 @@ pub struct GmScreen {
     online: Option<online::GmOnline>,
     /// Why an online campaign opened without its online state.
     online_error: Option<String>,
+    /// Where a local campaign runs: the server in this app (never saved
+    /// in the file: its port changes each start).
+    pub(crate) hosted: Option<chummer_core::campaign::ServerLink>,
     /// What the online side has to say (shown in the status bar).
     pub(crate) notice: Option<(String, bool)>,
     /// The Put online dialog, while open: the server picked.
@@ -334,6 +338,7 @@ impl GmScreen {
             renaming: None,
             online: None,
             online_error: None,
+            hosted: None,
             notice: None,
             put_form: None,
             chat: Default::default(),
@@ -370,6 +375,19 @@ impl GmScreen {
     /// arrive.
     pub fn open(path: &Path, engine: &Arc<Engine>, net: &mut crate::online::Online) -> Result<GmScreen, String> {
         let mut s = GmScreen::open_local(path, engine)?;
+        // A local campaign runs on the server in this app.
+        if s.campaign.server.is_none() && net.hosts() {
+            let (id, name) = (s.campaign.id, s.campaign.name.clone());
+            let link = net.host(engine).and_then(|h| {
+                let cid: chummer_net::invite::CampaignId = id.to_string().parse().map_err(|e| format!("{e}"))?;
+                h.ensure(cid, &name)?;
+                Ok(chummer_core::campaign::ServerLink { url: h.url().to_string(), public_url: String::new(), campaign: id.to_string() })
+            });
+            match link {
+                Ok(l) => s.hosted = Some(l),
+                Err(e) => s.online_error = Some(e),
+            }
+        }
         if let Err(e) = s.go_online(net, engine, &mut []) {
             // Still open the file: the GM can look at it.
             s.online_error = Some(e);
@@ -417,7 +435,8 @@ impl GmScreen {
     }
 
     pub fn is_dirty(&self, views: &[CharacterView]) -> bool {
-        self.dirty || self.campaign.members.iter().any(|m| doc_ref(&self.live, views, m.id).is_some_and(|d| d.dirty))
+        // (On a server: its document is sent as it changes.)
+        (self.dirty && !self.doc_mode()) || self.campaign.members.iter().any(|m| doc_ref(&self.live, views, m.id).is_some_and(|d| d.dirty))
     }
 
     /// Hand a member's document to a character tab.

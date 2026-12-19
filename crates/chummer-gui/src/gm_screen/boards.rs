@@ -72,7 +72,7 @@ pub struct BoardsState {
     /// A board just made: its name field takes the keyboard.
     focus_name: Option<SceneId>,
     /// Online: the file's boards the server lacked were sent (once a run).
-    uploaded: bool,
+    pub(super) uploaded: bool,
     /// Online: the session's board revision last copied into the file.
     mirrored: u64,
     /// This GM's own pings: where, when (Unix ms).
