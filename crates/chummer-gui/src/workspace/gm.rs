@@ -1177,7 +1177,6 @@ impl GmScreen {
             self.dirty = true;
         }
         // Adding combatants.
-        let mut all = false;
         let mut add = None;
         let mut add_kind = None;
         let mut adhoc = false;
@@ -1267,15 +1266,8 @@ impl GmScreen {
                     }
                 });
             });
-            let players = self.campaign.members.iter().any(|m| m.kind == MemberKind::Player && self.live.contains_key(&m.id));
-            all = ui.add_enabled_ui(players, |ui| widgets::button(ui, Some(icons::USERS_THREE), &lang.tr("Add all players"), Look::Ghost, 24.0)).inner.clicked();
-            // The selected roster member, in one click.
-            if let Some(id) = self.selected.filter(|id| self.can_join(*id)) {
-                let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
-                if widgets::button(ui, Some(icons::PLUS_CIRCLE), &lang.tr_fmt("Add {0}", &[&name]), Look::Ghost, 24.0).on_hover_text(lang.tr("Add the selected character to the encounter")).clicked() {
-                    add = Some(id);
-                }
-            }
+            // (All of a group, or one character: the roster's ⊕ on its
+            // heading or its row, or a drag; one place each.)
         });
         if let Some(m) = add {
             self.add_to_encounter(m, env.views, true);
@@ -1285,9 +1277,6 @@ impl GmScreen {
         }
         if adhoc {
             self.add_adhoc();
-        }
-        if all {
-            self.add_all_players(env.views);
         }
     }
 

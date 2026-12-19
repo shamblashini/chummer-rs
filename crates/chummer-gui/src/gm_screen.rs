@@ -998,11 +998,6 @@ impl GmScreen {
         self.dirty = true;
     }
 
-    /// Add every player not in the encounter yet.
-    pub(crate) fn add_all_players(&mut self, views: &[CharacterView]) {
-        self.add_kind_to_encounter(&MemberKind::Player, views);
-    }
-
     /// Add the combatant without a character typed in `adhoc`.
     pub(crate) fn add_adhoc(&mut self) {
         let Some(e) = self.campaign.encounters.get_mut(self.encounter) else { return };
@@ -1224,7 +1219,7 @@ mod tests {
         assert_eq!(feed[0].who, "Munin");
         assert!(feed.iter().all(|f| f.revert.is_none()), "no Revert offline");
         // The encounter: players only, then an ad-hoc combatant on the card.
-        gm.add_all_players(&views);
+        gm.add_kind_to_encounter(&MemberKind::Player, &views);
         assert_eq!(gm.campaign.encounters[0].combatants.len(), 1);
         gm.roll_initiative(&views);
         assert_eq!(gm.campaign.encounters[0].round, 1);
@@ -1326,7 +1321,7 @@ mod tests {
         let views: Vec<CharacterView> = Vec::new();
         gm.add_member(Member::embedded(MemberKind::Player, &ch), ch, &engine);
         gm.sync(&engine, &views);
-        gm.add_all_players(&views);
+        gm.add_kind_to_encounter(&MemberKind::Player, &views);
         gm.adhoc = ("Guard".into(), 8, 1);
         gm.add_adhoc();
         gm.roll_initiative(&views);

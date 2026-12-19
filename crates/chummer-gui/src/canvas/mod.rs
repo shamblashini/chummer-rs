@@ -2076,9 +2076,12 @@ impl Canvas {
         let at = view.center_top() + Vec2::new(0.0, 12.0);
         let mut changes: Vec<Object> = Vec::new();
         let mut action: Option<&str> = None;
-        egui::Area::new(ui.id().with("canvas_props")).order(egui::Order::Middle).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ui.ctx(), |ui| {
+        // Inside the map, wrapping when the map is narrower than the bar
+        // (it covered the chat beside the map).
+        egui::Area::new(ui.id().with("canvas_props")).order(egui::Order::Middle).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).constrain_to(view.shrink(8.0)).show(ui.ctx(), |ui| {
             widgets::card(&ws, None).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.set_max_width((view.width() - 40.0).max(200.0));
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let notes = objs.iter().all(|o| matches!(o.kind, Kind::Note { .. }));
                     let inked = objs.iter().all(|o| matches!(o.kind, Kind::Text { .. } | Kind::Shape { .. } | Kind::Line { .. }));

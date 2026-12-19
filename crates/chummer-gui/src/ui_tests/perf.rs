@@ -230,7 +230,7 @@ fn perf_frames() {
             {
                 let crate::App { gm, views, .. } = &mut h.app;
                 let gm = gm.as_mut().unwrap();
-                gm.add_all_players(views);
+                gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
                 gm.roll_initiative(views);
             }
             let samples = timed_frames(&mut h, warm, n);

@@ -941,7 +941,7 @@ impl CharacterView {
         }
         // What is loaded and what is left to load.
         let slot = ammo::active_slot(w);
-        let loaded = info.loaded.unwrap_or_else(|| lang.tr(if left > 0 { "External Source" } else { "None" }));
+        let loaded = info.loaded.unwrap_or_else(|| lang.tr(if left > 0 { "Fed from outside" } else { "Nothing loaded" }));
         let spare = ammo::clips(w).iter().enumerate().filter(|(i, c)| i + 1 != slot && c.count > 0).count();
         let loose = info.loose;
         let mut line = vec![loaded];
@@ -989,13 +989,18 @@ impl CharacterView {
     /// Ammunition carried, with the rounds of each.
     fn play_ammunition(&self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
-        let rounds: Vec<(String, String)> = self
-            .doc
-            .items("gears", "gear")
-            .into_iter()
-            .filter(|g| g.get("category") == "Ammunition")
-            .map(|g| (super::display_name(&sections::GEAR, g, lang), chummer_core::improvement::fmt_num(g.get_f64("qty").unwrap_or(0.0))))
-            .collect();
+        // One line per kind of round, the lots of it added up (six "Spare
+        // Clip" lines read as one with their total).
+        let mut sums: Vec<(String, f64)> = Vec::new();
+        for g in self.doc.items("gears", "gear").into_iter().filter(|g| g.get("category") == "Ammunition") {
+            let n = super::display_name(&sections::GEAR, g, lang);
+            let q = g.get_f64("qty").unwrap_or(0.0);
+            match sums.iter_mut().find(|(x, _)| *x == n) {
+                Some(s) => s.1 += q,
+                None => sums.push((n, q)),
+            }
+        }
+        let rounds: Vec<(String, String)> = sums.into_iter().map(|(n, q)| (n, chummer_core::improvement::fmt_num(q))).collect();
         if rounds.is_empty() {
             return;
         }

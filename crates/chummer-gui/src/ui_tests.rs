@@ -644,7 +644,7 @@ fn home_and_campaign(kind: ThemeKind) {
     {
         let App { gm, views, .. } = &mut h.app;
         let gm = gm.as_mut().unwrap();
-        gm.add_all_players(views);
+        gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
         gm.roll_initiative(views);
     }
     sizes(&mut h, FRAMES);
@@ -1123,7 +1123,7 @@ fn gm_board_initiative_adjustments() {
     {
         let App { gm, views, .. } = &mut h.app;
         let gm = gm.as_mut().unwrap();
-        gm.add_all_players(views);
+        gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
         gm.roll_initiative(views);
     }
     h.frames(3);
@@ -2808,7 +2808,7 @@ fn home_and_campaign_random_clicks() {
                 h.app.open_campaign(&campaign_file());
                 let App { gm, views, .. } = &mut h.app;
                 let gm = gm.as_mut().expect("campaign opened");
-                gm.add_all_players(views);
+                gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
                 gm.roll_initiative(views);
             }
             h.frames(2);
@@ -3885,7 +3885,7 @@ fn shots_gm() {
     {
         let App { gm, views, .. } = &mut h.app;
         let gm = gm.as_mut().unwrap();
-        gm.add_all_players(views);
+        gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
         gm.roll_initiative(views);
         gm.page = crate::gm_screen::drawer::GmPage::Encounter;
         gm.selected = Some(members[0].0);

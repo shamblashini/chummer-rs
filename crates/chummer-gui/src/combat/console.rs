@@ -189,7 +189,10 @@ impl CombatUi {
                                 if chummer_core::play::ammo::uses_ammo(w) {
                                     let left = chummer_core::play::ammo::remaining(w);
                                     let cap = chummer_core::play::ammo::capacity(ch, w);
-                                    ui.label(RichText::new(format!("{left}/{cap}")).size(11.5).color(if left == 0 { ws.error } else { ws.muted }));
+                                    // Rounds loaded of what it holds, said so (a bare
+                                    // "0/42" read like a score).
+                                    let tip = if left == 0 { lang.tr("Empty: Reload") } else { lang.tr_fmt("{0} rounds loaded of {1}", &[&left, &cap]) };
+                                    ui.label(RichText::new(lang.tr_fmt("ammo {0}/{1}", &[&left, &cap])).size(11.5).color(if left == 0 { ws.error } else { ws.muted })).on_hover_text(tip);
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let token = deployed(cx, &member, &guid);

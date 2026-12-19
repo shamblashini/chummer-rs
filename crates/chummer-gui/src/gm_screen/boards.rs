@@ -624,8 +624,10 @@ impl GmScreen {
         ui.label(widgets::overline(&lang.tr("Chase"), &ws));
         self.battle_chase(ui, s, lang);
         ui.add_space(12.0);
-        ui.label(widgets::overline(&lang.tr("Tools"), &ws));
-        ui.label(widgets::text(lang.tr("Drag a token to move it (Space drops a corner); its rings show how far it may still walk and run this combat turn. Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
+        // How the tools work: folded (it is long; a click shows it).
+        egui::CollapsingHeader::new(widgets::overline(&lang.tr("How the tools work"), &ws)).id_salt("battle_tools_help").default_open(false).show(ui, |ui| {
+            ui.label(widgets::text(lang.tr("Drag a token to move it (Space drops a corner); its rings show how far it may still walk and run this combat turn. Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
+        });
     }
 
     /// The board's name in its header: click it to rename it there
@@ -964,16 +966,14 @@ impl GmScreen {
                 ("Wind", ["None", "Light", "Moderate", "Strong"], &mut c.wind),
                 ("Glare", ["None", "Weak", "Moderate", "Blinding"], &mut c.glare),
             ];
+            // Four levels each: a switch, one click (not a list to open).
             for (name, levels, v) in rows {
                 ui.label(egui::RichText::new(lang.tr(name)).size(11.5).color(ws.muted));
-                let cur = lang.tr(levels[(*v as usize).min(3)]);
-                crate::combo::Combo::from_id_salt(("battle_condition", name)).selected_text(cur).width(130.0).show_ui(ui, |ui| {
-                    for (k, l) in levels.iter().enumerate() {
-                        if crate::combo::selectable_label(ui, *v as usize == k, lang.tr(l)).clicked() {
-                            *v = k as u8;
-                        }
-                    }
-                });
+                let labels: Vec<String> = levels.iter().map(|l| lang.tr(l)).collect();
+                let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
+                if let Some(k) = widgets::segmented(ui, &items, (*v as usize).min(3), 22.0) {
+                    *v = k as u8;
+                }
                 ui.end_row();
             }
         });
