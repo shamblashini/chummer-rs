@@ -213,6 +213,11 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     // cannot switch away.
     admin(&gm, AdminRequest::SetRules(Some(CampaignRules { preset: "bob-rules.xml".into(), required: true }))).await?;
     until("Bob to see the rules", || bob.replica().membership().is_some_and(|m| m.rules.as_ref().is_some_and(|r| r.required))).await?;
+    // The GM suggests the learning aids to Bob; only the GM may.
+    admin(&gm, AdminRequest::SetLearning { member: bob_key.public(), on: Some(true) }).await?;
+    let learning = |s: &PlayerSession| s.replica().membership().and_then(|m| m.members.iter().find(|x| x.id == m.you).and_then(|x| x.learning));
+    until("Bob to get the suggestion", || learning(&bob) == Some(true)).await?;
+    assert!(admin(&bob, AdminRequest::SetLearning { member: anna_key.public(), on: Some(false) }).await.is_err(), "players do not suggest");
     until("his character on them", || bob.replica().character(&own).is_some_and(|c| c.field("settings") == "bob-rules.xml")).await?;
     assert!(bob.edit_now(&own, Command::SwitchSettings { key: "Standard.xml".into() }).is_err() || {
         tokio::time::sleep(Duration::from_millis(500)).await;

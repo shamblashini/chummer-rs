@@ -1936,6 +1936,16 @@ fn chat_whisper_emote_and_completion() {
         h.frames(2);
         assert!(h.find_text("/w").is_some() && h.find_text("/init").is_some(), "the commands: {:?}", h.on_screen());
         h.shot(&format!("{tag}-chat-commands"));
+        // The Players page: the GM suggests the learning aids to Anna.
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Players;
+        h.frames(3);
+        assert!(h.find_text("LEARNING THE RULES").is_some(), "{:?}", h.on_screen());
+        h.click_text("On");
+        frames_until(&mut h, "Anna's suggestion on the server", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna" && x.learning == Some(true)))));
+        frames_until(&mut h, "Anna to get it", |_| anna.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.id == m.you && x.learning == Some(true)))));
+        h.frames(2);
+        h.shot(&format!("{tag}-players-learning"));
+        h.app.gm.as_mut().unwrap().page = Default::default();
         assert!(h.app.close_campaign(true));
         h.frames(1);
     }

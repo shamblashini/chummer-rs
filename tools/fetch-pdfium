@@ -35,6 +35,7 @@ tar xzf "$tmp/$file" -C "$tmp/x"
 rm -rf "$out"
 mkdir -p "$out/licenses"
 cp "$tmp"/x/lib/*.so "$tmp"/x/lib/*.dylib "$tmp"/x/bin/*.dll "$out/" 2>/dev/null || true
+ls "$out"/*pdfium* >/dev/null 2>&1 || { echo "no pdfium library in $file" >&2; exit 1; }
 cp "$tmp/x/LICENSE" "$out/licenses/pdfium-binaries.txt"
 cp "$tmp"/x/licenses/* "$out/licenses/"
 cp "$tmp/x/VERSION" "$out/VERSION"

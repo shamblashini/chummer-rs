@@ -152,9 +152,11 @@ impl Doc {
         out
     }
 
-    /// Page `n`'s text.
+    /// Page `n`'s text (a line-end hyphen as "-", no other control
+    /// characters).
     pub fn text(&self, n: u32) -> String {
-        self.doc.pages().get(n as i32 - 1).ok().and_then(|p| p.text().ok().map(|t| t.all())).unwrap_or_default()
+        let t = self.doc.pages().get(n as i32 - 1).ok().and_then(|p| p.text().ok().map(|t| t.all())).unwrap_or_default();
+        t.chars().filter_map(|c| if c == '\u{2}' { Some('-') } else if c.is_control() && !c.is_whitespace() { None } else { Some(c) }).collect()
     }
 
     /// The bookmarks: (page, depth, title), in order.

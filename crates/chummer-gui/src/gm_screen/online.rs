@@ -894,7 +894,10 @@ impl GmScreen {
         for (id, name, on) in members {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(name).size(12.5).color(ws.text)).truncate());
+                ui.allocate_ui_with_layout(egui::vec2(150.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(150.0);
+                    ui.add(egui::Label::new(RichText::new(name).size(12.5).color(ws.text)).truncate());
+                });
                 for (label, v) in [(lang.tr("Player decides"), None), (lang.tr("On"), Some(true)), (lang.tr("Off"), Some(false))] {
                     if crate::workspace::widgets::toggle_pill(ui, on == v, &label).clicked() && on != v {
                         o.session.admin_now(AdminRequest::SetLearning { member: id, on: v });

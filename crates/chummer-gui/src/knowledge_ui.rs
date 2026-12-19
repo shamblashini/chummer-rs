@@ -767,6 +767,13 @@ impl KnowledgeWindow {
                     return;
                 }
                 self.gaps_mode = false;
+                // An entry being written gets the text added (nothing typed
+                // is lost).
+                if let Some(d) = self.draft.as_mut().filter(|d| !d.text.trim().is_empty()) {
+                    d.text.push_str("\n\n");
+                    d.text.push_str(&text);
+                    return;
+                }
                 match find {
                     Some(f) => {
                         self.handle(Request::NewItem(f, Some(source)));

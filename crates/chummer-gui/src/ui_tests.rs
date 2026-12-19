@@ -4267,7 +4267,47 @@ fn book_pane_shows_marks_and_makes_an_entry() {
         if std::env::var_os("CHUMMER_SHOTS").is_some() {
             h.shot(&format!("{tag}-book-entry"));
         }
+        // Opened for a record (a book link's popup, the Gaps queue): the
+        // entry is that record's.
+        h.click_text("Cancel");
+        h.frames(2);
+        crate::book_viewer::set_context(crate::knowledge_ui::Find::record("gear.xml", "invented-gadget", "Invented Gadget"));
+        let mut status = None;
+        crate::pdf_ui::open(&h.app.pdfs, &SourceRef { book: "XW".into(), page: 2 }, &mut status);
+        h.frames(4);
+        assert!(h.app.book.select(2, "count to ten"));
+        h.frames(2);
+        h.click_text("Make an entry from selection");
+        h.frames(4);
+        assert!(h.find_where(|t| t == "Invented Gadget").is_some(), "the record's entry: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.contains("count to ten")).is_some(), "{:?}", h.on_screen());
     }
+}
+
+/// A real book scrolled through (CHUMMER_REAL_BOOK=<pdf>; never in the
+/// repo): each page rendered once, and the render times.
+#[test]
+fn book_pane_scrolls_a_real_book() {
+    let Some(path) = std::env::var_os("CHUMMER_REAL_BOOK").map(PathBuf::from) else { return };
+    if !crate::book_viewer::can_view() {
+        return;
+    }
+    scratch();
+    let mut h = Harness::new(ThemeKind::Dark);
+    crate::book_viewer::request(crate::book_viewer::Show { path: path.clone(), book: "~real".into(), offset: 0, pdf_page: 40, query: None, find: None });
+    let t = std::time::Instant::now();
+    for p in 40..=50u32 {
+        crate::book_viewer::request(crate::book_viewer::Show { path: path.clone(), book: "~real".into(), offset: 0, pdf_page: p, query: None, find: None });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !h.app.book.ready(p) && std::time::Instant::now() < end {
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(h.app.book.ready(p), "page {p}");
+    }
+    let (n, ms) = h.app.book.render_stats();
+    eprintln!("11 pages in view in {:.1} s; {n} renders, mean {ms:.0} ms; UI frame for a picture: {:.1} ms max", t.elapsed().as_secs_f64(), h.app.book.upload_max());
+    assert!(n <= 11 * 3, "no page rendered over and over: {n}");
 }
 
 /// A record with no entry of its own shows its family's, labelled; the

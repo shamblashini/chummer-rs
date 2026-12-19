@@ -88,7 +88,7 @@ enum Job {
 enum Done {
     Info { path: PathBuf, sizes: Vec<(f32, f32)>, outline: Vec<(u32, usize, String)> },
     Failed { path: PathBuf, error: String },
-    Picture { path: PathBuf, page: u32, width: u32, picture: Picture, ms: f64 },
+    Picture { path: PathBuf, page: u32, width: u32, image: egui::ColorImage, ms: f64 },
     Glyphs { path: PathBuf, page: u32, glyphs: Vec<Glyph> },
 }
 
@@ -140,7 +140,8 @@ impl Worker {
                         Job::Render { path, page, width } => {
                             let t = std::time::Instant::now();
                             match doc.render(page, width) {
-                                Ok(picture) => Done::Picture { path, page, width, picture, ms: t.elapsed().as_secs_f64() * 1000.0 },
+                                // (The image made here, not on the UI thread.)
+                                Ok(p) => Done::Picture { path, page, width, image: image_of(&p), ms: t.elapsed().as_secs_f64() * 1000.0 },
                                 Err(error) => Done::Failed { path, error },
                             }
                         }
@@ -160,14 +161,22 @@ impl Worker {
     }
 
     /// The pages wanted now, in order: renders not started that are no
-    /// longer wanted are dropped.
-    fn want(&self, jobs: Vec<Job>) {
+    /// longer wanted are dropped (returned: (page, width)).
+    fn want(&self, jobs: Vec<Job>) -> Vec<(u32, u32)> {
         let mut q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
-        q.retain(|j| !matches!(j, Job::Render { .. }));
+        let mut dropped = Vec::new();
+        q.retain(|j| match j {
+            Job::Render { page, width, .. } => {
+                dropped.push((*page, *width));
+                false
+            }
+            _ => true,
+        });
         for j in jobs.into_iter().rev() {
             q.push_front(j);
         }
         self.queue.1.notify_one();
+        dropped
     }
 
     fn take(&self) -> Vec<Done> {
@@ -192,8 +201,13 @@ struct Selection {
     to: usize,
 }
 
-/// Pages kept as textures.
+/// Pages kept as textures, and their pictures' bytes at most.
 const TEXTURES: usize = 16;
+const TEXTURE_BYTES: usize = 160 << 20;
+
+fn image_of(p: &Picture) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.rgba)
+}
 /// Room between pages (points).
 const GAP: f32 = 10.0;
 
@@ -229,6 +243,8 @@ pub struct BookViewer {
     selection: Option<Selection>,
     /// Render timings (ms), for the trace.
     pub timings: Vec<f64>,
+    /// The longest a picture took to become a texture (ms).
+    upload_ms: f64,
 }
 
 impl BookViewer {
@@ -265,16 +281,18 @@ impl BookViewer {
                     self.outline = outline;
                 }
                 Done::Failed { path, error } if path == self.show.path => self.error = Some(error),
-                Done::Picture { path, page, width, picture, ms } if path == self.show.path => {
+                Done::Picture { path, page, width, image, ms } if path == self.show.path => {
                     self.rendering.retain(|r| *r != (page, width));
                     self.timings.push(ms);
-                    let img = egui::ColorImage::from_rgba_unmultiplied([picture.width, picture.height], &picture.rgba);
-                    let tex = ctx.load_texture(format!("book page {page}"), img, egui::TextureOptions::LINEAR);
+                    let t = std::time::Instant::now();
+                    let tex = ctx.load_texture(format!("book page {page}"), image, egui::TextureOptions::LINEAR);
+                    self.upload_ms = self.upload_ms.max(t.elapsed().as_secs_f64() * 1000.0);
                     self.textures.insert(page, Tex { width, tex, used: self.frame });
-                    if self.textures.len() > TEXTURES {
-                        if let Some(old) = self.textures.iter().filter(|(p, _)| **p != page).min_by_key(|(_, t)| t.used).map(|(p, _)| *p) {
-                            self.textures.remove(&old);
-                        }
+                    // At most 16 pages and about 160 MB of pictures.
+                    let bytes = |t: &HashMap<u32, Tex>| t.values().map(|x| x.tex.size()[0] * x.tex.size()[1] * 4).sum::<usize>();
+                    while self.textures.len() > 1 && (self.textures.len() > TEXTURES || bytes(&self.textures) > TEXTURE_BYTES) {
+                        let Some(old) = self.textures.iter().filter(|(p, _)| **p != page).min_by_key(|(_, t)| t.used).map(|(p, _)| *p) else { break };
+                        self.textures.remove(&old);
                     }
                 }
                 Done::Glyphs { path, page, glyphs } if path == self.show.path => {
@@ -634,14 +652,16 @@ impl BookViewer {
         // The renders wanted, those in view first.
         if let Some(w) = &self.worker {
             if !wanted.is_empty() || !glyphs_wanted.is_empty() {
-                self.rendering.retain(|r| wanted.iter().any(|w| w.0 == r.0));
                 let mut jobs: Vec<Job> = wanted.iter().map(|(p, px)| Job::Render { path: self.show.path.clone(), page: *p, width: *px }).collect();
                 for p in &glyphs_wanted {
                     jobs.push(Job::Glyphs { path: self.show.path.clone(), page: *p });
                 }
-                self.rendering.extend(wanted.iter().copied());
                 self.glyphs_asked.extend(glyphs_wanted.iter().copied());
-                w.want(jobs);
+                // (Renders dropped before they started are asked again
+                // when their page is wanted.)
+                let dropped = w.want(jobs);
+                self.rendering.retain(|r| !dropped.contains(r));
+                self.rendering.extend(wanted.iter().copied());
             }
         }
     }
@@ -778,6 +798,14 @@ impl BookViewer {
 
     pub fn current_page(&self) -> u32 {
         self.current
+    }
+
+    pub fn render_stats(&self) -> (usize, f64) {
+        (self.timings.len(), self.timings.iter().sum::<f64>() / self.timings.len().max(1) as f64)
+    }
+
+    pub fn upload_max(&self) -> f64 {
+        self.upload_ms
     }
 }
 
