@@ -757,6 +757,22 @@ fn member_online(h: &mut Harness, m: chummer_core::campaign::MemberId) -> &mut c
     gm.as_mut().unwrap().member_doc_mut(views, m).filter(|d| d.is_online()).expect("the member backed by the server")
 }
 
+/// Put the open campaign online at `url` once it has come in here
+/// (frames until then, or a minute).
+fn put_online(h: &mut Harness, url: chummer_net::invite::ServerUrl) {
+    let mut last = String::new();
+    for _ in 0..1500 {
+        h.frames(1);
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        match gm.as_mut().unwrap().put_online(online, engine, views, url.clone()) {
+            Ok(()) => return,
+            Err(e) => last = e,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    panic!("could not put the campaign online: {last}");
+}
+
 /// Frames until `cond` holds (or a minute passed).
 fn frames_until(h: &mut Harness, what: &str, cond: impl Fn(&Harness) -> bool) {
     for _ in 0..1500 {
@@ -775,10 +791,7 @@ fn online_campaign(h: &mut Harness) -> (std::path::PathBuf, chummer_sync::server
     let (url, server) = test_server(h);
     let file = campaign_file();
     h.app.open_campaign(&file);
-    {
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
-    }
+    put_online(h, url);
     frames_until(h, "the campaign online", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().is_online());
     assert!(h.app.gm.as_ref().unwrap().campaign.server.is_some(), "the file names the server");
     let n = h.app.gm.as_ref().unwrap().campaign.members.len();
@@ -5050,6 +5063,12 @@ fn a_local_campaign_put_online_moves_everything() {
     let (url, server) = test_server(&mut h);
     let file = campaign_file();
     h.app.open_campaign(&file);
+    // Not while it is still coming in.
+    {
+        let App { gm, online, engine, views, .. } = &mut h.app;
+        let r = gm.as_mut().unwrap().put_online(online, engine, views, url.clone());
+        assert!(r.as_ref().is_err_and(|e| e.contains("still coming in")), "{r:?}");
+    }
     frames_until(&mut h, "on the server in the app", |h| h.app.gm.as_ref().unwrap().doc_mode());
     let id: chummer_net::invite::CampaignId = h.app.gm.as_ref().unwrap().campaign.id.to_string().parse().unwrap();
     let here = |h: &Harness| h.app.online.running_host().unwrap().server().campaign(&id).is_some();
@@ -5061,18 +5080,12 @@ fn a_local_campaign_put_online_moves_everything() {
     frames_until(&mut h, "the change here", |h| h.app.online.running_host().unwrap().server().campaign(&id).and_then(|c| c.authority().character(&cid).map(|c| c.field("alias"))).as_deref() == Some("Before"));
     // Refused there: nothing changes here.
     server.create_campaign(id, "In the way").unwrap();
-    {
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().put_online(online, engine, views, url.clone()).unwrap();
-    }
+    put_online(&mut h, url.clone());
     frames_until(&mut h, "the refusal", |h| h.app.status.as_ref().is_some_and(|(s, e)| *e && s.contains("has this campaign already")));
     assert!(here(&h) && h.app.gm.as_ref().unwrap().hosted.is_some(), "still here");
     server.delete_campaign(&id).unwrap();
     // Taken.
-    {
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
-    }
+    put_online(&mut h, url);
     frames_until(&mut h, "moved", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
     assert!(!here(&h), "the copy here went");
     {
@@ -5137,6 +5150,9 @@ fn a_campaign_backup_round_trip() {
     let b = chummer_sync::archive::Backup { campaign: id.to_string(), name: c.name.clone(), made: 0, files };
     std::fs::write(&backup, b.to_bytes()).unwrap();
     assert!(h.app.close_campaign(false));
+    // Here, where it is already: never over it.
+    h.app.open_campaign(&backup);
+    assert!(h.app.gm.is_none() && h.app.status.as_ref().is_some_and(|(s, e)| *e && s.contains("on this computer already")), "{:?}", h.app.status);
     // Another computer: a new server in the app.
     let mut h2 = Harness::new(ThemeKind::Dark);
     h2.app.open_campaign(&backup);
@@ -5271,11 +5287,7 @@ fn a_campaign_whose_server_is_gone_waits_here() {
     let (server, at, stop, task) = start(&mut h, None);
     let file = campaign_file();
     h.app.open_campaign(&file);
-    {
-        let url: chummer_net::invite::ServerUrl = format!("http://{at}").parse().unwrap();
-        let App { gm, online, engine, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
-    }
+    put_online(&mut h, format!("http://{at}").parse().unwrap());
     frames_until(&mut h, "online with its document", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
     // Where it runs is noted here (the file is never written).
     assert!(crate::gm_screen::campaign_doc::record(&h.app.gm.as_ref().unwrap().campaign.id.to_string()).is_some_and(|r| r.server.is_some()));
@@ -5332,10 +5344,7 @@ fn a_players_chip_offline_with_changes_waiting() {
             let _ = rx.await;
         }));
         h.app.open_campaign(&campaign_file());
-        {
-            let App { gm, online, engine, views, .. } = &mut h.app;
-            gm.as_mut().unwrap().put_online(online, engine, views, url).unwrap();
-        }
+        put_online(&mut h, url);
         frames_until(&mut h, "online", |h| h.app.gm.as_ref().unwrap().campaign.server.is_some() && h.app.gm.as_ref().unwrap().doc_mode());
         let pc = h.app.gm.as_ref().unwrap().campaign.members[0].id;
         let c = crate::gm_screen::online::character_id(pc);

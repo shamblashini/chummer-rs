@@ -321,23 +321,48 @@ pub fn put_first(d: &mut DocSync, session: &chummer_sync::PlayerSession, doc: Ve
 /// Writes a change still unsent now and waits for it (a little): the
 /// campaign closes.
 pub fn flush(d: &mut DocSync, session: &chummer_sync::PlayerSession, rt: &tokio::runtime::Handle, mine: Vec<u8>) -> Result<(), String> {
-    let Some((v, base)) = d.base.clone() else { return Ok(()) };
+    let Some((mut v, base)) = d.base.clone() else { return Ok(()) };
     if !d.imported || mine == base {
         return Ok(());
     }
-    let s = session.clone();
-    let doc = mine.clone();
-    let r = rt.block_on(async move { tokio::time::timeout(Duration::from_secs(5), s.admin(AdminRequest::PutCampaignDoc { base: v, doc })).await });
-    match r {
-        Ok(Ok(AdminReply::CampaignDoc { version, .. })) => {
-            d.base = Some((version, mine));
-            d.changed = None;
-            Ok(())
+    // A write still on its way is dropped here (this one has all of it).
+    d.asked = None;
+    // Made again on a newer one (a write of ours that went meanwhile, or
+    // another device's): once.
+    let mut base = base;
+    let mut mine = mine;
+    for _ in 0..2 {
+        let s = session.clone();
+        let doc = mine.clone();
+        let r = rt.block_on(async move { tokio::time::timeout(Duration::from_secs(5), s.admin(AdminRequest::PutCampaignDoc { base: v, doc })).await });
+        match r {
+            Ok(Ok(AdminReply::CampaignDoc { version, .. })) => {
+                d.base = Some((version, mine));
+                d.changed = None;
+                return Ok(());
+            }
+            Ok(Ok(AdminReply::CampaignDocStale { version, doc })) if doc == mine => {
+                d.base = Some((version, doc));
+                d.changed = None;
+                return Ok(());
+            }
+            Ok(Ok(AdminReply::CampaignDocStale { version, doc })) => {
+                let merged = if base.is_empty() { mine.clone() } else { merge(&base, &mine, &doc)? };
+                if merged == doc {
+                    d.base = Some((version, doc));
+                    d.changed = None;
+                    return Ok(());
+                }
+                v = version;
+                base = doc;
+                mine = merged;
+            }
+            Ok(Ok(_)) => return Err("the server answered something else".into()),
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err("the campaign's server did not answer".into()),
         }
-        Ok(Ok(_)) => Err("the campaign changed on another device meanwhile".into()),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err("the campaign's server did not answer".into()),
     }
+    Err("the campaign changed on another device meanwhile".into())
 }
 
 // ----- in the state root -----
@@ -404,6 +429,9 @@ pub fn record(id: &str) -> Option<Record> {
 
 /// Notes where campaign `id` runs (and the file it came from).
 pub fn note_runs(id: &str, file: Option<&Path>, server: Option<chummer_core::campaign::ServerLink>) {
+    // (One writer at a time: read, change, write.)
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(p) = records_path() else { return };
     let mut list = records();
     let old = list.iter().position(|r| r.campaign == id).map(|i| list.remove(i));

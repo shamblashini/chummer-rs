@@ -221,6 +221,8 @@ pub struct GmOnline {
     scope: std::cell::OnceCell<String>,
     /// The GM's campaign document on the server.
     pub(crate) doc: super::campaign_doc::DocSync,
+    /// When the document was last compared with the server's.
+    compared: std::time::Instant,
 }
 
 impl GmScreen {
@@ -287,6 +289,19 @@ impl GmScreen {
     /// server, the server's (another device of the GM's) come here; the
     /// file is imported when the server has none.
     fn doc_tick(&mut self, views: &mut [CharacterView], status: &mut crate::pdf_ui::Status) -> bool {
+        // A change that did not say so: the document compared with the
+        // server's now and then.
+        if !self.changed && self.doc_mode() {
+            let due = self.online.as_ref().is_some_and(|o| o.compared.elapsed() >= std::time::Duration::from_secs(1) && !o.doc.pending());
+            if due {
+                let now = self.doc_now();
+                let o = self.online.as_mut().expect("online");
+                o.compared = std::time::Instant::now();
+                if o.doc.base.as_ref().is_some_and(|(_, b)| *b != now) {
+                    self.changed = true;
+                }
+            }
+        }
         if self.changed && self.doc_mode() {
             self.changed = false;
             self.online.as_mut().expect("online").doc.touch();
@@ -410,7 +425,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, scope: Default::default(), doc: Default::default() });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, scope: Default::default(), doc: Default::default(), compared: std::time::Instant::now() });
         // The document as last known here (the server may not be
         // reachable now), with changes not sent yet.
         if let Some(k) = super::campaign_doc::kept(&self.kept_key()) {
@@ -445,6 +460,15 @@ impl GmScreen {
             return Err("The campaign is online already.".into());
         }
         let id: CampaignId = self.campaign.id.to_string().parse().map_err(|e| format!("{e}"))?;
+        // Not while it is still coming in here (its document, every sheet).
+        let have = self.online.as_ref().map(|o| {
+            let r = o.session.replica();
+            r.membership().map_or(0, |m| m.characters.len()).max(r.characters().count())
+        }).unwrap_or(0);
+        let want = self.campaign.members.iter().filter(|m| !self.errors.contains_key(&m.id)).count();
+        if !self.doc_mode() || have < want {
+            return Err("The campaign is still coming in here: try again in a moment.".into());
+        }
         // What is still on its way here goes first.
         let rt = net.handle();
         if self.changed {
@@ -463,6 +487,7 @@ impl GmScreen {
         }
         let host = net.host(engine)?.server().clone();
         let connect = net.connect_job(url.clone())?;
+        let characters = have as u32;
         crate::bg::run(put_online_job(&self.campaign.id), "Putting the campaign online…", move || -> PutOnline {
             let files = host.export_campaign(&id)?;
             rt.block_on(async move {
@@ -484,7 +509,7 @@ impl GmScreen {
                 }
                 // Checked there before the copy here goes.
                 match c.server_request(chummer_net::wire::ServerRequest::Campaigns).await.map_err(|e| e.to_string())? {
-                    chummer_net::wire::ServerReply::Campaigns(list) if list.iter().any(|x| x.id == id) => {}
+                    chummer_net::wire::ServerReply::Campaigns(list) if list.iter().any(|x| x.id == id && x.characters >= characters) => {}
                     _ => return Err(format!("{} does not list the campaign after taking it.", url.host())),
                 }
                 Ok(ServerLink { url: url.to_string(), public_url: String::new(), campaign: id.to_string() })

@@ -996,10 +996,14 @@ impl App {
     pub(crate) fn restore_campaign(&mut self, path: &Path) -> Result<PathBuf, String> {
         let b = chummer_sync::archive::Backup::from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)?;
         let id: chummer_net::invite::CampaignId = b.campaign.parse().map_err(|e| format!("{e}"))?;
+        // Never over the campaign as it is now (here or on its server).
+        if let Some(s) = crate::gm_screen::campaign_doc::record(&b.campaign).and_then(|r| r.server) {
+            return Err(format!("{} runs on {} now: the backup was not brought back (open the campaign to go on there).", b.name, s.url));
+        }
         let host = self.online.host(&self.engine)?;
         match host.server().import_campaign(&id, &b.files) {
             Ok(()) => {}
-            Err(e) if e == chummer_sync::server::ALREADY_ON_SERVER => {}
+            Err(e) if e == chummer_sync::server::ALREADY_ON_SERVER => return Err(format!("{} is on this computer already: the backup was not brought back over it (open the campaign to go on with it).", b.name)),
             Err(e) => return Err(format!("Could not bring the campaign back: {e}")),
         }
         // Where it is opened from: the file it came from, else a new one

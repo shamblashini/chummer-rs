@@ -390,15 +390,27 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     })
     .await?;
     gm.close();
-    // Out of the first, in parts.
+    // A big picture: the export comes in more than one part.
+    let folder = a_dir.join("campaigns").join(campaign.to_string());
+    std::fs::create_dir_all(folder.join("blobs"))?;
+    let picture = vec![7u8; chummer_sync::archive::PART_BYTES + 1000];
+    std::fs::write(folder.join("blobs").join("picture"), &picture)?;
+    // Out of the first, in parts; a file new after part 0 is not in it,
+    // and none goes missing.
     let mut files = Vec::new();
     for part in 0.. {
         let ServerReply::CampaignFiles { files: f, more } = ca.server_request(ServerRequest::ExportCampaign { id: campaign, part }).await? else { bail!("files") };
         files.extend(f);
+        if part == 0 {
+            std::fs::write(folder.join("blobs").join("aaa-new"), b"later")?;
+        }
         if !more {
+            assert!(part >= 1, "more than one part");
             break;
         }
     }
+    assert!(files.iter().any(|(p, b)| p == "blobs/picture" && *b == picture), "the picture");
+    assert!(!files.iter().any(|(p, _)| p == "blobs/aaa-new"), "as it was at part 0");
     assert!(files.iter().any(|(p, _)| p == chummer_sync::hub::AUTHORITY_FILE), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
     // Into the second, in two parts.
     let (cb, _) = Connection::connect(&b.url, &gm_key, tls.clone()).await?;
@@ -415,6 +427,7 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
         assert!(auth.chat_for(&auth.gm()).iter().any(|l| l.body == ChatBody::Text("before the move".into())));
     }
     assert!(!hub.history().entries(&pc).is_empty(), "the history came along");
+    assert_eq!(std::fs::read(b_dir.join("campaigns").join(campaign.to_string()).join("blobs").join("picture"))?, picture, "the picture came along");
     assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true }).await.is_err(), "here already");
     // The GM goes on there.
     let gm = session(&gm_key, &dir.join("b-gm"), "GM", InviteLink { server: b.url.clone(), campaign, member: None })?;

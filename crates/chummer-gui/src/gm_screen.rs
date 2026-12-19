@@ -202,6 +202,8 @@ pub struct GmScreen {
     pub(crate) notice: Option<(String, bool)>,
     /// The Put online dialog, while open: the server picked.
     pub(crate) put_form: Option<Option<chummer_net::invite::ServerUrl>>,
+    /// The Put online dialog stays until the move is done.
+    pub(crate) putting: bool,
     /// The chat's composer and its state.
     pub(crate) chat: crate::gm_screen::chat::ChatState,
     /// The right drawer's tab and filters.
@@ -341,6 +343,7 @@ impl GmScreen {
             hosted: None,
             notice: None,
             put_form: None,
+            putting: false,
             chat: Default::default(),
             drawer: Default::default(),
             page: Default::default(),
@@ -377,7 +380,8 @@ impl GmScreen {
     pub fn open(path: &Path, engine: &Arc<Engine>, net: &mut crate::online::Online) -> Result<GmScreen, String> {
         let c = Campaign::load(path).map_err(|e| e.to_string())?;
         let record = campaign_doc::record(&c.id.to_string());
-        let mut s = GmScreen::open_local(c, path, engine, record.is_none())?;
+        let imported = record.is_some();
+        let mut s = GmScreen::open_local(c, path, engine, !imported)?;
         match record.map(|r| r.server) {
             Some(Some(link)) => s.campaign.server = Some(link),
             Some(None) => s.campaign.server = None,
@@ -386,12 +390,17 @@ impl GmScreen {
         // A local campaign runs on the server in this app.
         if s.campaign.server.is_none() {
             let (id, name) = (s.campaign.id, s.campaign.name.clone());
-            let link = net.host(engine).and_then(|h| {
+            let (link, made) = net.host(engine).and_then(|h| {
                 let cid: chummer_net::invite::CampaignId = id.to_string().parse().map_err(|e| format!("{e}"))?;
-                h.ensure(cid, &name)?;
-                Ok(chummer_core::campaign::ServerLink { url: h.url().to_string(), public_url: String::new(), campaign: id.to_string() })
+                let made = h.ensure(cid, &name)?;
+                Ok((chummer_core::campaign::ServerLink { url: h.url().to_string(), public_url: String::new(), campaign: id.to_string() }, made))
             })?;
             s.hosted = Some(link);
+            // Noted here, but not on the server here (its folder went):
+            // the file is imported again, its characters too.
+            if made && imported {
+                s.load_sheets(path, engine);
+            }
         }
         s.go_online(net, engine, &mut [])?;
         Ok(s)
@@ -402,16 +411,24 @@ impl GmScreen {
     fn open_local(c: Campaign, path: &Path, engine: &Arc<Engine>, sheets: bool) -> Result<GmScreen, String> {
         let mut s = GmScreen::with(c, Some(path.to_owned()));
         s.rolls = s.campaign.rolls.iter().map(GmRoll::from_logged).collect();
+        if sheets {
+            s.load_sheets(path, engine);
+        }
+        Ok(s)
+    }
+
+    /// The members' characters from the campaign file at `path` (to be
+    /// imported).
+    fn load_sheets(&mut self, path: &Path, engine: &Arc<Engine>) {
         let base = path.parent().map(Path::to_owned);
-        for m in s.campaign.members.clone().into_iter().filter(|_| sheets) {
+        for m in self.campaign.members.clone() {
             match m.load_character(base.as_deref()) {
-                Ok(ch) => s.insert(m.id, ch, engine),
+                Ok(ch) => self.insert(m.id, ch, engine),
                 Err(e) => {
-                    s.errors.insert(m.id, e.to_string());
+                    self.errors.insert(m.id, e.to_string());
                 }
             }
         }
-        Ok(s)
     }
 
     fn insert(&mut self, id: MemberId, ch: Character, engine: &Arc<Engine>) {

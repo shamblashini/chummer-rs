@@ -73,6 +73,9 @@ struct Inner {
     file: Mutex<ServerFile>,
     campaigns: Mutex<BTreeMap<CampaignId, Arc<CampaignHub>>>,
     next_conn: AtomicU64,
+    /// Exports in progress: the parts as they were at part 0 (later parts
+    /// come from it, so a change meanwhile moves nothing between them).
+    exports: Mutex<BTreeMap<CampaignId, Vec<crate::archive::Files>>>,
 }
 
 fn random_setup_key() -> String {
@@ -127,7 +130,7 @@ impl Server {
             }
         }
         tracing::info!("{} campaign(s) in {}", campaigns.len(), dir.display());
-        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1) }) })
+        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1), exports: Mutex::default() }) })
     }
 
     /// Where the server keeps the GMs' settings presets.
@@ -219,15 +222,24 @@ impl Server {
 
     /// Part `part` of [`Server::export_campaign`], and whether more follow.
     fn export_part(&self, id: &CampaignId, part: u32) -> Result<(crate::archive::Files, bool), String> {
-        let hub = self.campaign(id).ok_or("no such campaign")?;
+        let mut exports = self.inner.exports.lock().unwrap_or_else(|e| e.into_inner());
         if part == 0 {
-            hub.save_now().map_err(|e| e.to_string())?;
+            // The campaign as it is now, kept until its last part is sent.
+            let all = self.export_campaign(id)?;
+            exports.insert(*id, crate::archive::parts(all));
         }
-        let all = crate::archive::read_dir(&hub::campaign_dir(&self.inner.dir.join("campaigns"), id)).map_err(|e| e.to_string())?;
-        let parts = crate::archive::parts(all);
+        let parts = exports.get_mut(id).ok_or("ask for part 0 first")?;
         let n = parts.len();
-        let mine = parts.into_iter().nth(part as usize).unwrap_or_default();
-        Ok((mine, (part as usize) + 1 < n))
+        let i = part as usize;
+        if i >= n {
+            return Err("no such part".into());
+        }
+        let mine = std::mem::take(&mut parts[i]);
+        let more = i + 1 < n;
+        if !more {
+            exports.remove(id);
+        }
+        Ok((mine, more))
     }
 
     fn import_part(&self, id: &CampaignId, part: u32, files: Vec<(String, Vec<u8>)>, done: bool) -> Result<(), String> {

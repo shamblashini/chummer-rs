@@ -1727,6 +1727,13 @@ impl GmScreen {
         let Some(mut pick) = self.put_form.clone() else { return };
         let lang = env.lang;
         let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
+        // Open (over everything) until the move is done: nothing changes
+        // here meanwhile.
+        if self.putting && !busy {
+            self.putting = false;
+            self.put_form = None;
+            return;
+        }
         let mut close = false;
         let mut go = None;
         let mut open_settings = false;
@@ -1752,20 +1759,23 @@ impl GmScreen {
                 if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online"), Look::Primary, 28.0)).inner.clicked() {
                     go = pick.clone();
                 }
-                if widgets::button(ui, None, &lang.tr("Cancel"), Look::Secondary, 28.0).clicked() {
+                if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, None, &lang.tr("Cancel"), Look::Secondary, 28.0)).inner.clicked() {
                     close = true;
                 }
                 if busy {
                     ui.spinner();
-                    ui.label(RichText::new(lang.tr("Uploading the characters…")).size(11.5).color(ws.muted));
+                    ui.label(RichText::new(lang.tr("Moving the campaign there…")).size(11.5).color(ws.muted));
                 }
             });
         });
         if let Some(t) = go {
-            if let Err(e) = self.put_online(env.net, env.engine, env.views, t) {
-                *env.status = Some((e, true));
+            match self.put_online(env.net, env.engine, env.views, t) {
+                Ok(()) => self.putting = true,
+                Err(e) => {
+                    *env.status = Some((e, true));
+                    close = true;
+                }
             }
-            close = true;
         }
         if open_settings {
             env.net.show_settings = true;
