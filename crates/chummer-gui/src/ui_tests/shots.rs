@@ -70,11 +70,16 @@ fn shots() {
 #[test]
 #[ignore = "writes screenshots; run by hand"]
 fn shots_gm() {
-    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
+    gm_shots(ThemeKind::Dark, "dark");
+    gm_shots(ThemeKind::Light, "light");
+}
+
+fn gm_shots(kind: ThemeKind, tag: &str) {
+    let (mut h, _) = gm_with_campaign(kind);
     h.size = Vec2::new(1600.0, 1000.0);
     h.app.home = Some(Home::Campaign);
     h.frames(5);
-    h.shot("dark-gm-screen");
+    h.shot(&format!("{tag}-gm-screen"));
     // The chat with rolls of every kind, and the drawer's tabs.
     for cmd in ["/r 1d6 + 10", "/r 12d6 Pistols", "/r 8 t2 limit 3 Perception", "/r 4d6kh3", "hoi chummers"] {
         h.click_text("Message, /r 2d6, /rr name roll…");
@@ -83,31 +88,31 @@ fn shots_gm() {
         h.frames(2);
     }
     h.frames(3);
-    h.shot("dark-gm-chat");
+    h.shot(&format!("{tag}-gm-chat"));
     for (page, name) in [(crate::gm_screen::drawer::GmPage::Players, "players"), (crate::gm_screen::drawer::GmPage::Activity, "activity"), (crate::gm_screen::drawer::GmPage::Notes, "notes")] {
         h.app.gm.as_mut().unwrap().page = page;
         h.frames(3);
-        h.shot(&format!("dark-gm-page-{name}"));
+        h.shot(&format!("{tag}-gm-page-{name}"));
     }
     h.app.gm.as_mut().unwrap().page = Default::default();
     // A filter on and a search: the toolbar shows both.
     h.app.gm.as_mut().unwrap().drawer.filter = crate::gm_screen::drawer::Filter::Players;
     h.app.gm.as_mut().unwrap().drawer.search = "mun".into();
     h.frames(10);
-    h.shot("dark-gm-drawer-filtered");
+    h.shot(&format!("{tag}-gm-drawer-filtered"));
     h.app.gm.as_mut().unwrap().drawer.filter = Default::default();
     h.app.gm.as_mut().unwrap().drawer.search.clear();
     h.app.gm.as_mut().unwrap().put_form = Some(None);
     h.frames(3);
-    h.shot("dark-gm-put-online");
+    h.shot(&format!("{tag}-gm-put-online"));
     h.app.gm.as_mut().unwrap().put_form = None;
     // The PACKS kit picker: the list, then a kit picked (the list folds).
     h.app.gm.as_mut().unwrap().kit = Some(crate::campaign_ui::KitForm::new(&h.app.engine));
     h.frames(30);
-    h.shot("dark-gm-kit-list");
+    h.shot(&format!("{tag}-gm-kit-list"));
     h.app.gm.as_mut().unwrap().kit.as_mut().unwrap().pick_first();
     h.frames(30);
-    h.shot("dark-gm-kit-picked");
+    h.shot(&format!("{tag}-gm-kit-picked"));
     h.app.gm.as_mut().unwrap().kit = None;
     // Every Campaign section of the sidebar.
     let labels: Vec<String> = h.texts.iter().map(|(t, _)| t.clone()).collect();
@@ -205,7 +210,12 @@ fn shots_catalog_filters() {
 #[test]
 #[ignore = "writes screenshots; run by hand"]
 fn shots_rigging() {
-    let mut h = Harness::new(ThemeKind::Dark);
+    rigging_shots(ThemeKind::Dark, "dark");
+    rigging_shots(ThemeKind::Light, "light");
+}
+
+fn rigging_shots(kind: ThemeKind, tag: &str) {
+    let mut h = Harness::new(kind);
     h.size = Vec2::new(1600.0, 1400.0);
     let i = h.open(&fixture("Serpent.chum5"));
     h.app.active = i;
@@ -213,7 +223,21 @@ fn shots_rigging() {
     super::go_special(&mut h, Section::Play);
     h.size = Vec2::new(1600.0, 1400.0);
     h.frames(6);
-    h.shot("dark-play-rigging");
+    h.shot(&format!("{tag}-play-rigging"));
+    // A vehicle's item panel: its pilot skill, a guess until picked.
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
+    h.frames(4);
+    let row = inventory_row(&h, "Saeder-Krupp LT-21 (Delivery Van)").center();
+    h.click_at(row);
+    h.click_at(row);
+    h.frames(4);
+    h.shot(&format!("{tag}-vehicle-pilot-skill"));
+    h.click_text("Pilot Ground Craft");
+    h.frames(3);
+    h.click_text("Pilot Watercraft");
+    h.frames(3);
+    h.shot(&format!("{tag}-vehicle-pilot-skill-picked"));
 }
 
 #[test]

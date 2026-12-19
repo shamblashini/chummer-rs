@@ -1258,19 +1258,13 @@ impl CharacterView {
                     st.sensor
                 );
                 ui.label(RichText::new(line).size(11.5).color(ws.muted));
-                // The skill you drive it with (a guess from its type until set).
+                // The skill you drive it with (picked on the vehicle's item
+                // panel; a guess from its type until then).
                 if mode.rigger_rolls() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(RichText::new(lang.tr("Driven with")).size(11.5).color(ws.muted));
-                        let cur = rigging::skill_of(v);
-                        crate::combo::Combo::from_id_salt(("rig_skill", &guid)).selected_text(lang.data_name("skills.xml", "", cur)).width(170.0).show_ui(ui, |ui| {
-                            for s in rigging::PILOT_SKILLS {
-                                if crate::combo::selectable_label(ui, s == cur, lang.data_name("skills.xml", "", s)).clicked() && s != cur {
-                                    changed |= self.doc.set(Command::SetItemText { guid: guid.clone(), field: rigging::SKILL_FIELD.into(), value: s.into() });
-                                }
-                            }
-                        });
+                        ui.label(RichText::new(lang.data_name("skills.xml", "", rigging::skill_of(v))).size(11.5).color(ws.text)).on_hover_text(lang.tr("Pick the pilot skill on the vehicle's item panel"));
                     });
                 }
                 ui.horizontal(|ui| {

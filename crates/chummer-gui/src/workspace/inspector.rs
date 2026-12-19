@@ -326,6 +326,39 @@ impl WsItemEditor {
                 });
                 ui.end_row();
             }
+            // A vehicle: the pilot skill it is driven with; a guess from
+            // its category until picked.
+            if tag == "vehicle" {
+                use chummer_core::play::rigging;
+                caption(ui, &lang.tr("Pilot skill"));
+                ui.vertical(|ui| {
+                    let cur = rigging::skill_of(&e);
+                    let guessed = !rigging::PILOT_SKILLS.iter().any(|s| s.eq_ignore_ascii_case(&e.get(rigging::SKILL_FIELD)));
+                    let at = rigging::PILOT_SKILLS.iter().position(|s| *s == cur).unwrap_or(0);
+                    let short = [lang.tr("Ground"), lang.tr("Air"), lang.tr("Water"), lang.tr("Walker"), lang.tr("Exotic")];
+                    let full: Vec<String> = rigging::PILOT_SKILLS.iter().map(|s| lang.data_name("skills.xml", "", s)).collect();
+                    let items: Vec<(&str, &str)> = short.iter().zip(&full).map(|(s, f)| (s.as_str(), f.as_str())).collect();
+                    let mut pick = None;
+                    if widgets::segmented_width(ui, &items, 24.0) <= ui.available_width() {
+                        pick = widgets::segmented(ui, &items, at, 24.0);
+                    } else {
+                        crate::combo::Combo::from_id_salt(("ws_item_skill", guid)).selected_text(full[at].clone()).width(ui.available_width().min(200.0)).show_ui(ui, |ui| {
+                            for (i, f) in full.iter().enumerate() {
+                                if crate::combo::selectable_label(ui, i == at, f).clicked() {
+                                    pick = Some(i);
+                                }
+                            }
+                        });
+                    }
+                    if guessed {
+                        ui.label(RichText::new(lang.tr("guessed from the category")).size(11.0).italics().color(ws.muted));
+                    }
+                    if let Some(i) = pick.filter(|i| *i != at || guessed) {
+                        res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: rigging::SKILL_FIELD.into(), value: rigging::PILOT_SKILLS[i].into() });
+                    }
+                });
+                ui.end_row();
+            }
             if let Some(field) = edit::custom_name_field(&tag) {
                 caption(ui, &if tag == "lifestyle" { lang.tr("Name") } else { lang.tr("Custom name") });
                 let mut v = e.get(field);
