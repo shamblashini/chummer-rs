@@ -265,6 +265,13 @@ impl GmScreen {
     }
 }
 
+impl GmScreen {
+    /// The campaign member whose character has item `guid`.
+    pub(crate) fn member_with_item(&self, views: &[CharacterView], guid: &str) -> Option<MemberId> {
+        self.campaign.members.iter().map(|m| m.id).find(|id| doc_ref(&self.live, views, *id).is_some_and(|d| chummer_core::items::edit::find(d, guid).is_some()))
+    }
+}
+
 fn doc_ref<'a>(live: &'a BTreeMap<MemberId, Live>, views: &'a [CharacterView], id: MemberId) -> Option<&'a Doc> {
     live.get(&id).and_then(|l| l.doc.as_ref()).or_else(|| views.iter().find(|v| v.campaign_member == Some(id)).map(CharacterView::doc))
 }

@@ -92,6 +92,31 @@ impl App {
         crate::trace::time("palette", || self.ws_palette(ctx));
         self.ws_bring_dialog(ctx);
         self.ws_pin_dialog(ctx);
+        if let Some(guid) = crate::gm_screen::boards::take_open_item(ctx) {
+            self.ws_open_item_anywhere(&guid);
+        }
+    }
+
+    /// Show item `guid` where it is: its character's tab (opening a
+    /// campaign member when needed), on its page, selected.
+    pub(crate) fn ws_open_item_anywhere(&mut self, guid: &str) {
+        let find = |app: &Self| (0..app.views.len()).find_map(|i| app.views[i].ws_items(&app.lang).into_iter().find(|it| it.guid == guid).map(|it| (i, it.section)));
+        let mut found = find(self);
+        if found.is_none() {
+            if let Some(m) = self.gm.as_ref().and_then(|g| g.member_with_item(&self.views, guid)) {
+                self.open_member(m);
+                found = find(self);
+            }
+        }
+        match found {
+            Some((i, section)) => {
+                let id = self.views[i].ws_id();
+                self.ws_select(DocKey::Character(id));
+                self.ws.special.remove(&id);
+                self.views[i].ws_show_item(section, guid);
+            }
+            None => self.status = Some((self.lang.tr("That item is not in an open character or the campaign any more."), true)),
+        }
     }
 
     /// The Dice Roller: the chat in roll-log mode (no character): the

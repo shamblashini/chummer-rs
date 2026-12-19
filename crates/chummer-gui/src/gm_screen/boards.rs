@@ -37,6 +37,17 @@ pub(crate) fn pending_pin(ctx: &egui::Context) -> Option<PinCard> {
     ctx.data(|d| d.get_temp::<Option<PinCard>>(pin_id())).flatten()
 }
 
+/// Ask to show the item `guid` a card came from (its character's tab,
+/// the item selected).
+pub(crate) fn request_open_item(ctx: &egui::Context, guid: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("open pinned item"), Some(guid.to_owned())));
+}
+
+/// The item a card asked to show, taken.
+pub(crate) fn take_open_item(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<Option<String>>(egui::Id::new("open pinned item"))).flatten()
+}
+
 /// Drop the card waiting for its board.
 pub(crate) fn clear_pin(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Option<PinCard>>(pin_id()));

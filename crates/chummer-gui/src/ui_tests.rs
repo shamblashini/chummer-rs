@@ -4278,3 +4278,20 @@ fn a_players_initiative_reaches_the_gm_tracker() {
     assert!(h.app.close_campaign(true));
     h.frames(1);
 }
+
+/// An item card's "Open the source": its character's tab, on the item's
+/// page, the item selected.
+#[test]
+fn item_card_opens_its_item() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let i = h.open(&fixture("Munin.chum5"));
+    let guid = h.app.views[i].ch().items("gears", "gear").into_iter().find(|g| g.get("name") == "Trode Patch").expect("the patch").get("guid");
+    h.app.home = Some(Home::Roster);
+    h.app.ws_select(crate::workspace::DocKey::Home);
+    h.frames(2);
+    crate::gm_screen::boards::request_open_item(&h.ctx, &guid);
+    h.frames(3);
+    assert!(h.app.home.is_none() && h.app.active == i, "its character in front");
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(guid.as_str()), "the item selected");
+}

@@ -2093,6 +2093,11 @@ impl Canvas {
                                     crate::knowledge_ui::request(ui.ctx(), crate::knowledge_ui::Request::Show(key.to_owned()));
                                 }
                                 widgets::divider(ui, Some(20.0));
+                            } else if let Some(guid) = link.strip_prefix("item:") {
+                                if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &lang.tr("Open the source"), widgets::Look::Ghost, 26.0).on_hover_text(lang.tr("The item on its character's page")).clicked() {
+                                    crate::gm_screen::boards::request_open_item(ui.ctx(), guid);
+                                }
+                                widgets::divider(ui, Some(20.0));
                             }
                         }
                     }
