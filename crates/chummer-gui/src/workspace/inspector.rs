@@ -365,7 +365,9 @@ impl WsItemEditor {
             if let Some(field) = edit::custom_name_field(&tag) {
                 caption(ui, &if tag == "lifestyle" { lang.tr("Name") } else { lang.tr("Custom name") });
                 let mut v = e.get(field);
-                if widgets::text_field(ui, &mut v, &lang.tr("Custom name"), ui.available_width().min(220.0)).changed() {
+                // The caption says what it is; the hint is the name it has now.
+                let hint = if tag == "lifestyle" { e.get("baselifestyle") } else { e.get("name") };
+                if widgets::text_field(ui, &mut v, &hint, ui.available_width().min(220.0)).changed() {
                     res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: field.to_owned(), value: v });
                 }
                 ui.end_row();
@@ -520,7 +522,7 @@ impl WsItemEditor {
         ui.add_space(2.0);
         ui.label(widgets::overline(&lang.tr("Notes"), &ws));
         let mut notes = e.get("notes");
-        if super::dialog::notes_area(ui, ("item_notes", guid), &mut notes, 3, &lang.tr("Notes")).changed() {
+        if super::dialog::notes_area(ui, ("item_notes", guid), &mut notes, 3, &lang.tr("Anything to remember about it")).changed() {
             res.changed |= ch.set(Command::SetItemText { guid: guid.to_owned(), field: "notes".into(), value: notes });
         }
 

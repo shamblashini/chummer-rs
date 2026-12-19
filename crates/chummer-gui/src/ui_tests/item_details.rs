@@ -42,8 +42,9 @@ fn item_details_in_the_dock() {
     h.frames(12);
     h.click_at(row.center());
     h.frames(3);
-    let at = h.texts.iter().filter(|(t, _)| t == "Custom name").map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
-    h.click_at(at.center());
+    // The field, right of its caption (its hint is the vehicle's name).
+    let at = h.find_text("Custom name").unwrap();
+    h.click_at(Pos2::new(at.right() + 60.0, at.center().y));
     h.frames(2);
     h.type_text("Old Faithful");
     h.key(Key::Tab, Modifiers::NONE);

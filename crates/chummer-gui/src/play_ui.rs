@@ -114,7 +114,8 @@ fn choke_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element) -> bo
     let mut changed = false;
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(lang.tr("Choke")).strong()).on_hover_text(lang.tr("Click the setting again to clear it (slugs)."));
+        let ws = crate::theme::ws(ui);
+        ui.label(widgets::overline(&lang.tr("Choke"), &ws)).on_hover_text(lang.tr("Click the setting again to clear it (slugs)."));
         let names: Vec<String> = Choke::ALL.iter().map(|c| lang.tr(c.short_label())).collect();
         let tips: Vec<String> = Choke::ALL.iter().map(|c| choke_tip(lang, *c, None)).collect();
         let items: Vec<(&str, &str)> = names.iter().zip(&tips).map(|(n, t)| (n.as_str(), t.as_str())).collect();
@@ -190,7 +191,7 @@ impl PlayPanel {
             self.for_weapon(&e.get("guid"));
             self.find_fires(ch, store, lang, &e);
             ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr("Ammunition")).strong());
+            ui.label(widgets::overline(&lang.tr("Ammunition"), &crate::theme::ws(ui)));
             ui.horizontal_wrapped(|ui| {
                 self.takes_label(ui, lang, &e);
                 self.buy_button(ui, lang, &e);
@@ -233,11 +234,14 @@ impl PlayPanel {
             })
             .collect();
 
+        // As the panel's other facts: an overline, then label and value
+        // rows (the clip picker when it has several).
+        let ws = crate::theme::ws(ui);
         ui.add_space(6.0);
-        ui.label(RichText::new(lang.tr("Ammo Remaining")).strong());
-        egui::Grid::new(("ammo", &guid)).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-            if clips.len() > 1 {
-                ui.label(lang.tr("Ammo"));
+        ui.label(widgets::overline(&lang.tr("Ammunition"), &ws));
+        if clips.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(lang.tr("Ammo")).size(12.5).color(ws.muted));
                 let text = |i: usize, c: &ammo::Clip| format!("{} · {} ({})", lang.tr_fmt("Slot {0}", &[&(i + 1)]), names[i], c.count);
                 let mut pick = slot;
                 crate::combo::Combo::from_id_salt(("clip", &guid)).selected_text(text(slot - 1, &clips[slot - 1])).show_ui(ui, |ui| {
@@ -252,19 +256,21 @@ impl PlayPanel {
                 if pick != slot {
                     changed |= ch.set(Command::SetActiveClip { weapon: guid.clone(), slot: pick as u32 });
                 }
-                ui.end_row();
-            }
-            ui.label(lang.tr("Current Ammo"));
-            ui.label(format!("{} × {}", left, loaded.unwrap_or_else(|| names[slot - 1].clone())));
-            ui.end_row();
+            });
+        }
+        // (As wide as the facts column: label and value stay together.)
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(340.0));
+            widgets::value_row(ui, &lang.tr("Current Ammo"), &format!("{} × {}", left, loaded.unwrap_or_else(|| names[slot - 1].clone())), ws.text, "");
             // What it fires: its capacity and the kind of ammunition, the
             // kinds named on hover.
             if ammo::requires_ammo(w) {
                 self.find_fires(ch, store, lang, w);
-                if self.fires.is_some() {
-                    ui.label(lang.tr("Takes"));
-                    self.takes_label(ui, lang, w);
-                    ui.end_row();
+                if let Some((what, kinds)) = self.takes_text(lang, w) {
+                    let r = ui.scope(|ui| widgets::value_row(ui, &lang.tr("Takes"), &what, ws.text, "")).response;
+                    if !kinds.is_empty() {
+                        r.on_hover_text(kinds);
+                    }
                 }
             }
         });
@@ -365,15 +371,21 @@ impl PlayPanel {
 
     /// "15(c), ammunition for Heavy Pistols"; the kinds on hover.
     fn takes_label(&self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
-        let Some(f) = &self.fires else { return };
+        let Some((what, kinds)) = self.takes_text(lang, w) else { return };
+        let r = ui.label(what);
+        if !kinds.is_empty() {
+            r.on_hover_text(kinds);
+        }
+    }
+
+    /// What it takes, and the kinds of ammunition (for a hover).
+    fn takes_text(&self, lang: &Language, w: &Element) -> Option<(String, String)> {
+        let f = self.fires.as_ref()?;
         let mut what = lang.tr_fmt("{0}, ammunition for {1}", &[&w.get("ammo"), &lang.data_name("weapons.xml", "", &f.category)]);
         if let Some((_, v)) = &f.vehicle {
             what = format!("{what}, {}", lang.tr_fmt("from the gear in {0}", &[v]));
         }
-        let r = ui.label(what);
-        if !f.names.is_empty() {
-            r.on_hover_text(f.names.join("\n"));
-        }
+        Some((what, f.names.join("\n")))
     }
 
     /// More of what it fires: the gear catalog, offering only that.

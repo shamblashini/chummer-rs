@@ -1127,3 +1127,35 @@ fn shots_readonly_contact() {
         h.shot(&format!("{tag}-contact-readonly"));
     }
 }
+
+/// The item panel of each kind in career mode (weapon, armor, ware,
+/// gear with a matrix, lifestyle): the same rows, tracks and chips.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_item_panels() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        for (section, name, file) in [
+            (Section::Gear(2), "Defiance EX Shocker", "weapon"),
+            (Section::Gear(1), "Armor Jacket", "armor"),
+            (Section::Page(Tab::Cyberware), "Perfect Eyes", "ware"),
+            (Section::Gear(0), "Nixdorf Sekretar w/ Liebesekretar", "gear"),
+            (Section::Gear(4), "Coalfield Bellevue apartment", "lifestyle"),
+        ] {
+            h.app.views[i].ws_go(section);
+            h.frames(4);
+            let row = inventory_row(&h, name).center();
+            h.click_at(row);
+            h.frames(3);
+            if h.find_where(|t| t.starts_with("Select an item")).is_some() {
+                h.click_at(row);
+            }
+            h.frames(4);
+            h.shot(&format!("{tag}-item-panel-{file}"));
+        }
+    }
+}

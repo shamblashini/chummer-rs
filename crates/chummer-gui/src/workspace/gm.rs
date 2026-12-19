@@ -1359,7 +1359,7 @@ impl GmScreen {
         ui.add_space(8.0);
         ui.label(widgets::title(&lang.tr("Notes"), &ws));
         let c = &mut self.campaign.encounters[self.encounter].combatants[i];
-        dirty |= super::dialog::notes_area(ui, ("ws_gm_cnotes", &c.id), &mut c.notes, 3, &lang.tr("Notes")).changed();
+        dirty |= super::dialog::notes_area(ui, ("ws_gm_cnotes", &c.id), &mut c.notes, 3, &lang.tr("Wounds, plans, what they know")).changed();
         self.dirty |= dirty;
     }
 
