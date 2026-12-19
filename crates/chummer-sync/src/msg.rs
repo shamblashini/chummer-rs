@@ -70,7 +70,8 @@ use serde::{Deserialize, Serialize};
 /// spent after a roll (`RollRecord::follow`); cards pinned to boards
 /// (`scene::Kind::Card`); the GM's campaign document
 /// ([`AdminRequest::PutCampaignDoc`], [`AdminRequest::CampaignDoc`],
-/// [`ServerMessage::CampaignDoc`]).
+/// [`ServerMessage::CampaignDoc`]); commlinks ([`ClientMessage::Commlink`],
+/// [`ServerMessage::Commlink`]).
 pub const SYNC_VERSION: u8 = 16;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
@@ -434,6 +435,8 @@ pub enum ClientMessage {
     Knowledge { id: u64, req: crate::knowledge::KnowledgeRequest },
     /// Changes to notes vault pages (answered with [`ServerMessage::Notes`]).
     Notes(Vec<crate::notes::NoteOp>),
+    /// Commlink changes (answered with [`ServerMessage::Commlink`]).
+    Commlink(Vec<crate::commlink::CommOp>),
 }
 
 /// What a member posts to the chat.
@@ -693,6 +696,9 @@ pub enum ServerMessage {
     /// Notes vault pages this member sees (their view), and the answer to
     /// their [`ClientMessage::Notes`].
     Notes(crate::notes::NotesReply),
+    /// The commlink threads, messages and devices this member sees, and
+    /// the answer to their [`ClientMessage::Commlink`].
+    Commlink(crate::commlink::CommReply),
 }
 
 #[derive(Debug, thiserror::Error)]

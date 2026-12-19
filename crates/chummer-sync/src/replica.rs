@@ -127,6 +127,8 @@ pub enum Event {
     Scenes,
     /// Notes vault pages changed ([`Replica::notes`]).
     Notes,
+    /// Commlink threads, messages or devices changed ([`Replica::commlink`]).
+    Commlink,
     /// Edits made on an old revision of a page, kept as these new pages.
     NoteConflicts(Vec<chummer_core::campaign::PageId>),
     /// Someone pinged a scene ([`Replica::pings`]).
@@ -191,6 +193,8 @@ pub struct Replica {
     scenes: crate::scenes::SceneCopies,
     /// The notes vault pages we see, and our changes to them.
     notes: crate::notes::NoteCopies,
+    /// Our commlink view, and our messages not answered yet.
+    commlink: crate::commlink::CommCopies,
     /// Pings received, newest last, with when (Unix ms; not saved).
     pings: VecDeque<(crate::scenes::Ping, i64)>,
     /// The campaign's knowledge base, as last sent (not saved: sent again
@@ -237,6 +241,7 @@ impl Replica {
             history: BTreeMap::new(),
             scenes: Default::default(),
             notes: Default::default(),
+            commlink: Default::default(),
             pings: VecDeque::new(),
             knowledge: None,
             knowledge_outbox: Vec::new(),
@@ -393,6 +398,15 @@ impl Replica {
     /// Change our copies (and queue the changes for the server).
     pub fn scenes_mut(&mut self) -> &mut crate::scenes::SceneCopies {
         &mut self.scenes
+    }
+
+    /// Our commlink view.
+    pub fn commlink(&self) -> &crate::commlink::CommCopies {
+        &self.commlink
+    }
+
+    pub fn commlink_mut(&mut self) -> &mut crate::commlink::CommCopies {
+        &mut self.commlink
     }
 
     /// The notes vault pages we see.
@@ -759,6 +773,13 @@ impl Replica {
                 ev.extend(self.scenes.take(&r).into_iter().map(|e| Event::Error(format!("a board change was refused: {e}"))));
                 ev
             }
+            ServerMessage::Commlink(r) => {
+                let me = self.me();
+                let refused = self.commlink.take(&r, me);
+                let mut ev = vec![Event::Commlink];
+                ev.extend(refused.into_iter().map(|e| Event::Error(format!("the commlink: {e}"))));
+                ev
+            }
             ServerMessage::Notes(r) => {
                 let (refused, conflicts) = self.notes.take(&r);
                 let mut ev = vec![Event::Notes];
@@ -1003,6 +1024,7 @@ impl Replica {
             chat_outbox: self.chat_outbox.clone(),
             scenes: self.scenes.clone(),
             notes: self.notes.clone(),
+            commlink: self.commlink.clone(),
         };
         persist::to_bytes(MAGIC, FORMAT, &file)
     }
@@ -1047,6 +1069,7 @@ impl Replica {
             history: BTreeMap::new(),
             scenes: f.scenes,
             notes: f.notes,
+            commlink: f.commlink,
             pings: VecDeque::new(),
             knowledge: None,
             knowledge_outbox: Vec::new(),
@@ -1133,6 +1156,8 @@ struct ReplicaFile {
     scenes: crate::scenes::SceneCopies,
     #[serde(default)]
     notes: crate::notes::NoteCopies,
+    #[serde(default)]
+    commlink: crate::commlink::CommCopies,
 }
 
 #[derive(Serialize, Deserialize)]

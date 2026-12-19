@@ -388,6 +388,14 @@ impl PlayerSession {
         self.inner.flush.notify_one();
     }
 
+    /// Use the commlink (queued for the server, shown at once).
+    pub fn edit_commlink<R>(&self, f: impl FnOnce(&mut crate::commlink::CommCopies) -> R) -> R {
+        let r = f(self.replica().commlink_mut());
+        self.save_soon();
+        self.inner.flush.notify_one();
+        r
+    }
+
     /// Change the notes vault (queued for the server, shown at once).
     pub fn edit_notes<R>(&self, f: impl FnOnce(&mut crate::notes::NoteCopies) -> R) -> R {
         let r = f(self.replica().notes_mut());
@@ -833,6 +841,12 @@ impl PlayerSession {
         let ops = self.replica().scenes().outbox().to_vec();
         if !ops.is_empty() {
             let reply = self.request(conn, &ClientMessage::Scenes(ops)).await?;
+            let _ = self.handle(reply);
+        }
+        // Commlink messages.
+        let ops = self.replica().commlink().outbox().to_vec();
+        if !ops.is_empty() {
+            let reply = self.request(conn, &ClientMessage::Commlink(ops)).await?;
             let _ = self.handle(reply);
         }
         // Notes vault changes.

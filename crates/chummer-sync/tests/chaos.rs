@@ -183,7 +183,7 @@ impl World {
                 Ok((taken, notify)) => (ServerMessage::RollsTaken(taken), notify),
                 Err(e) => (ServerMessage::Error(e), vec![]),
             },
-            ClientMessage::Chat(_) | ClientMessage::Admin(_) | ClientMessage::History { .. } | ClientMessage::Scenes(_) | ClientMessage::BlobToken | ClientMessage::Ping(_) | ClientMessage::Knowledge { .. } | ClientMessage::Notes(_) => (ServerMessage::Error("not in this test".into()), vec![]),
+            ClientMessage::Chat(_) | ClientMessage::Admin(_) | ClientMessage::History { .. } | ClientMessage::Scenes(_) | ClientMessage::BlobToken | ClientMessage::Ping(_) | ClientMessage::Knowledge { .. } | ClientMessage::Notes(_) | ClientMessage::Commlink(_) => (ServerMessage::Error("not in this test".into()), vec![]),
         };
         self.notify(notify);
         wire(&reply)
@@ -460,6 +460,7 @@ fn kind(m: &ServerMessage) -> String {
         ServerMessage::Ping(_) => "a ping".into(),
         ServerMessage::Knowledge(k) => format!("knowledge base rev {}", k.rev),
         ServerMessage::Notes(n) => format!("{} page(s)", n.pages.len()),
+        ServerMessage::Commlink(c) => format!("{} commlink message(s)", c.messages.len()),
         ServerMessage::CampaignDoc { version, .. } => format!("campaign document {version}"),
     }
 }

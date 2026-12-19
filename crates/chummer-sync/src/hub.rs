@@ -116,6 +116,8 @@ pub struct CampaignHub {
     knowledge: Mutex<KnowledgeStore>,
     /// The notes vault (`notes/`).
     notes: Mutex<crate::notes::NoteStore>,
+    /// The commlinks (`commlink.json`).
+    commlink: Mutex<crate::commlink::CommStore>,
 }
 
 impl std::fmt::Debug for CampaignHub {
@@ -234,6 +236,7 @@ impl CampaignHub {
             blob_tokens: Mutex::default(),
             knowledge: Mutex::new(KnowledgeStore::open(&dir.join("knowledge.json"))),
             notes: Mutex::new(crate::notes::NoteStore::open(&dir.join("notes"))),
+            commlink: Mutex::new(crate::commlink::CommStore::open(&dir.join("commlink.json"))),
         }
     }
 
@@ -416,6 +419,10 @@ impl CampaignHub {
                 if !n.is_empty() {
                     msgs.push(ServerMessage::Notes(n));
                 }
+                let c = self.comm_outgoing(peer);
+                if !c.is_empty() {
+                    msgs.push(ServerMessage::Commlink(c));
+                }
             }
             for m in msgs {
                 let payload = msg::encode(&m);
@@ -510,6 +517,7 @@ impl CampaignHub {
                 self.scenes().forget(&peer);
                 self.knowledge().forget(&peer);
                 self.notes().forget(&peer);
+                self.commlink().forget(&peer);
                 // What else it was not sent (rolls, chat, the GM's view)
                 // follows as pushes.
                 notify.push(peer);
@@ -518,10 +526,41 @@ impl CampaignHub {
             ClientMessage::Submit(batch) => {
                 let r = self.authority().submit(&self.engine, peer, batch);
                 self.touch();
+                // A device repaired or broken: held messages may go now.
+                let released = self.comm_release();
                 match r {
-                    Ok(s) => (Some(ServerMessage::Ack(s.ack)), s.notify),
+                    Ok(mut s) => {
+                        if released {
+                            s.notify.extend(self.online());
+                        }
+                        (Some(ServerMessage::Ack(s.ack)), s.notify)
+                    }
                     Err(e) => (Some(ServerMessage::Error(e)), Vec::new()),
                 }
+            }
+            ClientMessage::Commlink(ops) => {
+                let mut a = self.authority();
+                if a.role(&peer).is_none() {
+                    return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new());
+                }
+                let v = comm_viewer(&a, &peer);
+                let mut camp = HubCamp { a: &mut a, engine: &self.engine, by: peer, notify: Vec::new() };
+                let mut st = self.commlink();
+                let (mut reply, changed) = st.apply(peer, &v, ops, &mut camp, now_ms());
+                let view = st.outgoing(peer, &v, &camp);
+                drop(st);
+                let mut notify = std::mem::take(&mut camp.notify);
+                drop(a);
+                reply.threads = view.threads;
+                reply.messages = view.messages;
+                reply.npcs = view.npcs;
+                reply.read = view.read;
+                reply.devices = view.devices;
+                if changed {
+                    self.touch();
+                    notify.extend(self.online());
+                }
+                (Some(ServerMessage::Commlink(reply)), notify)
             }
             ClientMessage::Resync(req) => {
                 let jobs = self.authority().push_snapshot_work(&peer, Some(&req.character), None, true);
@@ -629,6 +668,29 @@ impl CampaignHub {
         lockwatch::lock(&self.knowledge, "knowledge")
     }
 
+    pub fn commlink(&self) -> Guard<'_, crate::commlink::CommStore> {
+        lockwatch::lock(&self.commlink, "commlink")
+    }
+
+    /// What `peer` was not sent of the commlinks.
+    fn comm_outgoing(&self, peer: EndpointId) -> crate::commlink::CommReply {
+        let mut a = self.authority();
+        if a.role(&peer).is_none() {
+            return Default::default();
+        }
+        let v = comm_viewer(&a, &peer);
+        let camp = HubCamp { a: &mut a, engine: &self.engine, by: peer, notify: Vec::new() };
+        self.commlink().outgoing(peer, &v, &camp)
+    }
+
+    /// Held commlink messages whose sender has signal again go.
+    fn comm_release(&self) -> bool {
+        let mut a = self.authority();
+        let me = a.gm();
+        let camp = HubCamp { a: &mut a, engine: &self.engine, by: me, notify: Vec::new() };
+        self.commlink().release(&camp, now_ms())
+    }
+
     pub fn notes(&self) -> Guard<'_, crate::notes::NoteStore> {
         lockwatch::lock(&self.notes, "notes")
     }
@@ -651,10 +713,17 @@ impl CampaignHub {
     /// shown in the boards they see.
     pub fn blob_get(&self, token: &str, id: &chummer_core::blob::BlobId) -> Result<Vec<u8>, BlobRefusal> {
         let (peer, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
-        if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) && !self.notes().may_fetch(&peer, role, id) {
+        if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) && !self.notes().may_fetch(&peer, role, id) && !self.comm_may_fetch(&peer, id) {
             return Err(BlobRefusal::NotFound);
         }
         self.media.get(&self.id, id).ok().flatten().ok_or(BlobRefusal::NotFound)
+    }
+
+    fn comm_may_fetch(&self, peer: &EndpointId, id: &chummer_core::blob::BlobId) -> bool {
+        let mut a = self.authority();
+        let v = comm_viewer(&a, peer);
+        let camp = HubCamp { a: &mut a, engine: &self.engine, by: *peer, notify: Vec::new() };
+        self.commlink().may_fetch(&v, id, &camp)
     }
 
     /// Whether the campaign has blob `id`.
@@ -941,4 +1010,54 @@ pub fn campaign_dir(root: &Path, id: &CampaignId) -> PathBuf {
 /// What [`wire::Frame::Reply`] carries for a campaign request.
 pub fn reply_body(bytes: Vec<u8>) -> wire::ReplyBody {
     wire::ReplyBody::Campaign(bytes)
+}
+
+/// Who `peer` is to the commlinks: the GM, or a player and their
+/// characters.
+fn comm_viewer(a: &Authority, peer: &EndpointId) -> crate::commlink::Viewer {
+    crate::commlink::Viewer { gm: a.role(peer) == Some(Role::Gm), mine: a.characters().filter(|c| a.owner(c) == Some(*peer)).cloned().collect() }
+}
+
+/// The campaign as the commlinks need it: its player characters, their
+/// devices, the ledgers.
+struct HubCamp<'a> {
+    a: &'a mut Authority,
+    engine: &'a Engine,
+    /// Who does what is done (a transfer's author).
+    by: EndpointId,
+    /// Members to tell (characters changed).
+    notify: Vec<EndpointId>,
+}
+
+impl crate::commlink::Campaign for HubCamp<'_> {
+    fn pcs(&self) -> Vec<CharacterId> {
+        self.a.characters().filter(|c| self.a.owner(c).is_some()).cloned().collect()
+    }
+
+    fn device(&self, c: &CharacterId) -> crate::commlink::Device {
+        self.a.character(c).map(crate::commlink::device_of).unwrap_or_default()
+    }
+
+    fn nuyen(&self, c: &CharacterId) -> Option<f64> {
+        self.a.character(c).map(|ch| ch.nuyen)
+    }
+
+    fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, reason: &str) -> Result<(), String> {
+        use chummer_core::command::{Command, Envelope};
+        let entry = |gain: bool| Command::ManualExpense { karma: false, gain, expense: chummer_core::career::ManualExpense { amount: amount as f64, reason: reason.to_owned(), ..Default::default() } };
+        let now = now_ms();
+        if let Some(f) = from {
+            let env = Envelope::new(entry(false), now as u64, now, "");
+            let l = self.a.apply_envelope_by(self.engine, f, env, self.by).map_err(|r| r.reason)?;
+            self.notify.extend(l.notify);
+        }
+        if let Some(t) = to {
+            let env = Envelope::new(entry(true), now as u64 + 1, now, "");
+            match self.a.apply_envelope_by(self.engine, t, env, self.by) {
+                Ok(l) => self.notify.extend(l.notify),
+                Err(r) => return Err(format!("the receiving side refused it: {}", r.reason)),
+            }
+        }
+        Ok(())
+    }
 }

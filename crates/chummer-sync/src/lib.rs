@@ -24,6 +24,7 @@
 
 pub mod archive;
 pub mod authority;
+pub mod commlink;
 pub mod feed;
 pub mod history;
 pub mod hub;
