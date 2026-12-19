@@ -1973,3 +1973,36 @@ fn pin_a_card_to_a_board() {
         h.shot(&format!("{tag}-pinned-card"));
     }
 }
+
+/// The battle map's ring: "More actions…" opens "What can I do?" for the
+/// token, on combat.
+#[test]
+fn battle_ring_more_actions() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let (mut h, members) = gm_with_campaign(kind);
+        h.size = Vec2::new(1500.0, 950.0);
+        new_scene(&mut h, SceneKind::Battle);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(2);
+        h.app.gm.as_mut().unwrap().battle.canvas.cam.zoom = 20.0;
+        h.frames(2);
+        place_member(&mut h, &members[0].1.clone());
+        let view = h.app.gm.as_ref().unwrap().battle.canvas.view;
+        h.click_at(view.center() + Vec2::new(300.0, -120.0));
+        h.frames(3);
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(2);
+        let cam = h.app.gm.as_ref().unwrap().battle.canvas.cam;
+        let me = h.app.gm.as_ref().unwrap().open_battle().objects.iter().find(|o| matches!(o.kind, chummer_core::campaign::scene::Kind::Token { .. })).cloned().unwrap();
+        h.click_at(cam.to_screen(view, [me.x, me.y]));
+        h.frames(3);
+        h.click_text(&h.app.lang.tr("More actions…"));
+        h.frames(10);
+        assert!(h.find_text(&h.app.lang.tr("What can I do?")).is_some() || h.find_where(|t| t.ends_with("What can I do?")).is_some(), "{:?}", h.on_screen());
+        assert!(h.find_where(|t| t == "Simple actions" || t == "SIMPLE ACTIONS").is_some(), "{:?}", h.on_screen());
+        assert!(h.find_text("Cast Spell (17)").is_none(), "combat only: {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-battle-more-actions"));
+        }
+    }
+}

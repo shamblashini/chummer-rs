@@ -3,6 +3,7 @@
 //! Everything is stored in the `.chum5` under Chummer5a's own
 //! element names.
 
+pub mod actions;
 pub mod ai;
 pub mod ammo;
 pub mod choke;

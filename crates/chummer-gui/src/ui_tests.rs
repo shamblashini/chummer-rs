@@ -4219,6 +4219,61 @@ fn rule_chips_hints_and_house_rules() {
     crate::rules_help::set_learning(false);
 }
 
+/// "What can I do?" at the table: the drawer opens from Initiative, finds
+/// an action, unfolds its rule and rolls it to the roll log. The rule
+/// text is invented.
+#[test]
+fn turn_helper_at_the_table() {
+    use chummer_core::knowledge::concepts::concept;
+    use chummer_core::knowledge::{Entry, Kind};
+    scratch();
+    // (A rule no other test edits: the knowledge base is shared.)
+    let c = concept("hit_the_dirt").unwrap();
+    let aim = Entry::of_record(Kind::Rule, c.file, c.record, c.title, &c.source(), "HIT THE DIRT\n\nAn invented steady breath on the floor.".into());
+    crate::knowledge_ui::with_own(|s| s.add(&aim).unwrap()).unwrap();
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.ws.chat_folded = Some(false);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        go_special(&mut h, Section::Play);
+        h.frames(3);
+        h.click_text(&h.app.lang.tr("What can I do?"));
+        h.frames(10);
+        assert!(h.find_where(|t| t == "Simple actions" || t == "SIMPLE ACTIONS").is_some(), "{:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-turn-helper"));
+        }
+        // Search, unfold the rule.
+        h.click_text(&h.app.lang.tr("Search actions"));
+        h.type_text("dirt");
+        h.frames(3);
+        h.click_text("Hit the Dirt");
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("steady breath")).is_some(), "the rule: {:?}", h.on_screen());
+        if std::env::var_os("CHUMMER_SHOTS").is_some() {
+            h.shot(&format!("{tag}-turn-helper-rule"));
+        }
+        // Roll one the app knows the pool of.
+        let before = h.app.views[i].ws_roll_count();
+        h.click_text("dirt");
+        h.key(Key::End, Modifiers::NONE);
+        for _ in 0..4 {
+            h.key(Key::Backspace, Modifiers::NONE);
+        }
+        h.type_text("throw weapon");
+        h.frames(3);
+        let row = h.find_text("Throw Weapon (2)").unwrap_or_else(|| panic!("{:?}", h.on_screen()));
+        let roll = h.texts.iter().filter(|(t, _)| t.starts_with("Roll ") && t[5..].chars().all(|c| c.is_ascii_digit())).map(|(_, r)| *r).min_by(|a, b| (a.center().y - row.center().y).abs().total_cmp(&(b.center().y - row.center().y).abs())).unwrap();
+        h.click_at(roll.center());
+        h.frames(4);
+        assert_eq!(h.app.views[i].ws_roll_count(), before + 1, "rolled: {:?}", h.on_screen());
+        assert!(h.app.views[i].ws_last_roll_label().is_some_and(|l| l.starts_with("Throw Weapon")));
+    }
+}
+
 /// The knowledge base: the palette finds an entry by its text, the
 /// Knowledge window shows it, a GM's edit shows its changes and can be
 /// taken back, and the record's book link in the Master Index shows the

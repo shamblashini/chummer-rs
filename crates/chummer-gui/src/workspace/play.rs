@@ -164,6 +164,8 @@ pub struct PlayState {
     init_kind: usize,
     /// The chat lines as last copied: (chat revision, lines, pending).
     chat_lines: (u64, Vec<chummer_sync::msg::ChatLine>, usize),
+    /// "What can I do?" (opened from Initiative).
+    pub turn: crate::turn_helper::TurnHelper,
 }
 
 /// A weapon's ammunition as its card shows it.
@@ -266,6 +268,14 @@ impl CharacterView {
             let height = l.min_rect().bottom().max(r.min_rect().bottom()) - top.y;
             ui.allocate_space(egui::vec2(total, height));
         });
+        // "What can I do?": its Roll goes where the quick rolls go.
+        let score = (self.play.init.round > 0).then_some(self.play.init.c.score);
+        let mut turn = std::mem::take(&mut self.play.turn);
+        let ask = turn.ui(ui.ctx(), lang, self.ch(), &self.sheet, score);
+        self.play.turn = turn;
+        if let Some(a) = ask {
+            self.play.roller.roll_as(&a.label, a.pool, None);
+        }
         self.report_rolls();
         changed
     }
@@ -574,6 +584,13 @@ impl CharacterView {
                 ui.label(widgets::mono("—", 28.0, ws.muted));
                 ui.label(RichText::new(lang.tr("Roll at the start of each combat turn.")).size(11.5).color(ws.muted));
                 crate::rules_help::hint(ui, lang, "initiative");
+                if widgets::button(ui, Some(icons::LIST_CHECKS), &lang.tr("What can I do?"), Look::Ghost, 24.0).on_hover_text(lang.tr("The actions of a pass, with their rules")).clicked() {
+                    if self.play.turn.is_open() {
+                        self.play.turn.close();
+                    } else {
+                        self.play.turn.show(None);
+                    }
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

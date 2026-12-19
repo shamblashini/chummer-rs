@@ -131,12 +131,16 @@ pub struct CombatUi {
     watch: follow::Watch,
     /// The metres the token ramming moved this turn (the aim bar's default).
     ram_moved: f32,
+    /// "What can I do?" from the ring's "More actions…": for which
+    /// member and token.
+    turn: crate::turn_helper::TurnHelper,
+    turn_for: Option<(String, ObjectId)>,
 }
 
 impl Default for CombatUi {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default(), ram_moved: 0.0, side_out: Out::default() }
+        CombatUi { aim: None, wheel: Wheel::Actions, wheel_for: None, seen: HashMap::new(), floats: Vec::new(), rng: Rng::seeded(seed), cards: Default::default(), console: Default::default(), focus: None, form: Default::default(), watch: Default::default(), ram_moved: 0.0, side_out: Out::default(), turn: Default::default(), turn_for: None }
     }
 }
 
@@ -278,9 +282,25 @@ impl CombatUi {
         } else {
             self.wheel(ui, cx, &mut out);
         }
+        self.turn_drawer(ui, cx, &mut out);
         out.focus = self.focus.take();
         self.follow(cx, &mut out);
         out
+    }
+
+    /// "What can I do?" for the token it was opened for: a Roll posts the
+    /// roll as the ring's rolls do.
+    fn turn_drawer(&mut self, ui: &mut egui::Ui, cx: &Ctx<'_>, out: &mut Out) {
+        let Some((member, id)) = self.turn_for.clone() else { return };
+        let (Some((ch, sheet)), Some(t)) = (cx.sheets.sheet(&member), tok(cx.scene, id)) else {
+            self.turn.close();
+            return;
+        };
+        if let Some(a) = self.turn.ui(ui.ctx(), cx.lang, ch, sheet, None) {
+            let r = chummer_core::dice::roll(&mut self.rng, a.pool, false, None);
+            let rec = RollRecord { at: chummer_core::campaign::now_ms(), label: format!("{} \u{b7} {}", a.label, t.name()), pool: a.pool, dice: r.dice, ..Default::default() };
+            out.effects.push(Effect::Roll { who: t.name(), member: Some(member), rec });
+        }
     }
 
     /// The combat tray: the cards of the attacks in progress.
@@ -444,6 +464,7 @@ impl CombatUi {
             B { glyph: icons::HAND_FIST, label: lang.tr("Squeeze"), tip: lang.tr("Strength in Stun damage, no attack roll"), on: false, state: String::new(), undo: false, right: true },
             B { glyph: icons::HAND_PALM, label: lang.tr("Let go"), tip: lang.tr("Release the grapple"), on: false, state: String::new(), undo: false, right: false },
             B { glyph: icons::ERASER, label: lang.tr("Clear marks"), tip: lang.tr_fmt("Clear its marks: {0}", &[&st.marks.iter().map(|m| m.label.clone()).collect::<Vec<_>>().join(", ")]), on: false, state: String::new(), undo: false, right: false },
+            B { glyph: icons::LIST_CHECKS, label: lang.tr("More actions…"), tip: lang.tr("Every action of a pass, with its rule"), on: self.turn.is_open(), state: String::new(), undo: false, right: false },
         ];
         let held = st.held_by(cx.scene, *id);
         let holding = st.holding.filter(|h| tok(cx.scene, *h).is_some_and(|v| v.state.held_by(cx.scene, *h).is_some_and(|(by, _)| by == *id)));
@@ -765,6 +786,14 @@ impl CombatUi {
             }
             Some(13) => out.cmds.extend(cmd(&|s| s.holding = None)),
             Some(14) => out.cmds.extend(cmd(&|s| s.marks.clear())),
+            Some(15) => {
+                if self.turn.is_open() {
+                    self.turn.close();
+                } else {
+                    self.turn.show(Some(chummer_core::play::actions::Context::Combat));
+                    self.turn_for = Some((member.to_owned(), *id));
+                }
+            }
             _ => {}
         }
     }
