@@ -684,7 +684,7 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let primary = if any_docs { lang.tr("Reopen selected") } else { lang.tr("OK") };
+                let primary = if any_docs { lang.tr("Reopen selected") } else { lang.tr("Close") };
                 let reopen = crate::workspace::widgets::button(ui, None, &primary, crate::workspace::widgets::Look::Primary, 28.0);
                 if reopen.clicked() {
                     choice = Some(Choice::Reopen);

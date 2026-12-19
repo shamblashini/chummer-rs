@@ -180,13 +180,13 @@ impl ImprovementsPanel {
                 if let Some(n) = rows.iter().copied().find(|&n| ch.improvements.list[n].source_name == src && is_head(ch, n)) {
                     ui.add_space(4.0);
                     ui.horizontal_top(|ui| {
-                        ui.label(RichText::new(lang.tr("Notes:")).size(12.0).color(ws.muted));
+                        ui.label(RichText::new(lang.tr("Notes")).size(12.0).color(ws.muted));
                         let mut text = ch.improvements.list[n].notes.clone();
                         let width = (ui.available_width() - 40.0).max(120.0);
                         if ui.allocate_ui(egui::vec2(width, 0.0), |ui| dialog::text_area(ui, &mut text, 2, ws.text)).inner.changed() {
                             changed |= ch.set(Command::SetImprovementNotes { at: at(ch, n), notes: text });
                         }
-                        if widgets::icon_button(ui, icons::CHECK, 24.0).on_hover_text(lang.tr("OK")).clicked() {
+                        if widgets::icon_button(ui, icons::CHECK, 24.0).on_hover_text(lang.tr("Done")).clicked() {
                             self.notes = None;
                         }
                     });
@@ -208,7 +208,7 @@ impl ImprovementsPanel {
                 Some((old, new)) if old == g => {
                     if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Cancel")).clicked() {
                         self.renaming = None;
-                    } else if widgets::icon_button(ui, icons::CHECK, 22.0).on_hover_text(lang.tr("OK")).clicked() {
+                    } else if widgets::icon_button(ui, icons::CHECK, 22.0).on_hover_text(lang.tr("Rename")).clicked() {
                         let (old, new) = (old.clone(), new.clone());
                         changed |= ch.set(Command::RenameImprovementGroup { old, new });
                         self.renaming = None;
@@ -313,7 +313,7 @@ impl ImprovementsPanel {
         let title = if d.edit.is_some() { lang.tr("Edit Improvement") } else { lang.tr("Create Improvement") };
         dialog::window(ctx, "create_improvement", &title, &mut open, egui::vec2(520.0, 0.0), false, |ui| {
             egui::Grid::new("create_imp").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                dialog::label(ui, &lang.tr("Improvement Type:"));
+                dialog::label(ui, &lang.tr("Improvement Type"));
                 let shown = d.current().map(|t| type_name(lang, t)).unwrap_or_default();
                 let before = d.pick;
                 crate::combo::Combo::from_id_salt("imp_type").width(320.0).selected_text(shown).height(420.0).show_ui(ui, |ui| {
@@ -329,7 +329,7 @@ impl ImprovementsPanel {
                     d.error = None;
                 }
                 ui.end_row();
-                dialog::label(ui, &lang.tr("Name:"));
+                dialog::label(ui, &lang.tr("Name"));
                 dialog::text_input(ui, &mut d.form.name, "", 320.0);
                 ui.end_row();
                 let Some(t) = d.current().cloned() else { return };
@@ -340,7 +340,7 @@ impl ImprovementsPanel {
                         d.options = Some((pick, custom::options(ch, store, settings, sel)));
                     }
                     let opts = d.options.as_ref().map(|(_, o)| o.as_slice()).unwrap_or_default();
-                    dialog::label(ui, &lang.tr("Selected Value:"));
+                    dialog::label(ui, &lang.tr("Selected Value"));
                     // Free text, with the values the selection offers as presets.
                     let presets: Vec<(String, String)> = opts.iter().map(|o| (o.clone(), o.clone())).collect();
                     crate::workspace::widgets::preset_input(ui, "imp_select", &mut d.form.select, &presets, "", 320.0);
@@ -388,7 +388,8 @@ impl ImprovementsPanel {
                 dialog::warning(ui, e.clone());
             }
             dialog::buttons(ui, |ui| {
-                if ui.add_enabled_ui(d.pick.is_some(), |ui| dialog::button(ui, &lang.tr("OK"), true)).inner.clicked() {
+                let label = if d.edit.is_some() { lang.tr("Save improvement") } else { lang.tr("Add improvement") };
+                if ui.add_enabled_ui(d.pick.is_some(), |ui| dialog::button(ui, &label, true)).inner.clicked() {
                     match ch.apply(Command::CreateImprovement { form: d.form.clone(), group: d.group.clone(), edit: d.edit.clone() }) {
                         Ok(_) => {
                             changed = true;

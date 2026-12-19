@@ -140,7 +140,8 @@ fn chips(ui: &mut egui::Ui, f: &mut Formula, editing: bool, new: (&mut String, &
 }
 
 /// The total of a formula, large.
-fn total(ui: &mut egui::Ui, f: &Formula, limit: Option<&Formula>, unit: &str) {
+fn total(ui: &mut egui::Ui, f: &Formula, limit: Option<&Formula>, lang: &chummer_core::lang::Language) {
+    let unit = lang.tr("dice");
     let ws = theme::ws(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -150,7 +151,7 @@ fn total(ui: &mut egui::Ui, f: &Formula, limit: Option<&Formula>, unit: &str) {
             ui.label(RichText::new(format!("[{}]", l.total())).size(13.0).color(ws.muted)).on_hover_text(l.line());
         }
         if f.edited() {
-            ui.label(icons::icon(icons::PENCIL_SIMPLE, 11.0, ws.accent)).on_hover_text("Changed by hand");
+            ui.label(icons::icon(icons::PENCIL_SIMPLE, 11.0, ws.accent)).on_hover_text(lang.tr("Changed by hand"));
         }
     });
 }
@@ -463,7 +464,7 @@ fn step_attack(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, 
     let mut f = edited(c, key, fresh);
     formula(c, ui, key, &mut f, lang);
     ui.horizontal(|ui| {
-        total(ui, &f, Some(&limit), &lang.tr("dice"));
+        total(ui, &f, Some(&limit), lang);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let edge = sheet.attr("EDG");
             let label = match e.attack.kind {
@@ -705,7 +706,7 @@ fn step_defense(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange,
     let mut f = edited(c, key, pool);
     formula(c, ui, key, &mut f, lang);
     ui.horizontal(|ui| {
-        total(ui, &f, limit.as_ref(), &lang.tr("dice"));
+        total(ui, &f, limit.as_ref(), lang);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let edge = sheet.map_or(0, |s| s.attr("EDG"));
             let label = if suppress { lang.tr("Test") } else if chase { lang.tr("Drive") } else { lang.tr("Defend") };
@@ -835,7 +836,7 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
     let mut f = edited(c, key, pool);
     formula(c, ui, key, &mut f, lang);
     ui.horizontal(|ui| {
-        total(ui, &f, None, &lang.tr("dice"));
+        total(ui, &f, None, lang);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let edge = sheet.map_or(0, |s| s.attr("EDG"));
             if let Some(push) = roll_button(c, ui, key, edge, &lang.tr("Resist"), lang) {
@@ -939,7 +940,7 @@ fn step_feedback(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange
     let mut f = edited(c, key, plan::feedback_pool(ch, sheet));
     formula(c, ui, key, &mut f, lang);
     ui.horizontal(|ui| {
-        total(ui, &f, None, &lang.tr("dice"));
+        total(ui, &f, None, lang);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(push) = roll_button(c, ui, key, sheet.attr("EDG"), &lang.tr("Resist"), lang) {
                 let rec = roll(&mut c.rng, &f, None, push, &format!("{} \u{b7} {}", lang.tr("Biofeedback"), e.target.name));

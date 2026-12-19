@@ -9,20 +9,34 @@ use chummer_core::data;
 use chummer_core::lang::Language;
 
 /// Every string literal passed to `.tr(`, `.tr_fmt(` or `.tr_all([` in the
-/// GUI sources.
+/// GUI sources (every folder but the UI tests), including the literals of
+/// a choice inside the call (`.tr(if a { "One" } else { "Other" })`).
 fn gui_labels() -> BTreeSet<String> {
-    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-    let mut out = BTreeSet::new();
-    let files = [src.to_owned(), format!("{src}/workspace")].into_iter().flat_map(|d| std::fs::read_dir(d).unwrap().flatten());
-    for entry in files {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") || path.ends_with("tr_coverage.rs") {
-            continue;
+    let mut files = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if !path.ends_with("ui_tests") {
+                    dirs.push(path);
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") && !path.ends_with("tr_coverage.rs") && !path.ends_with("ui_tests.rs") {
+                files.push(path);
+            }
         }
+    }
+    let mut out = BTreeSet::new();
+    for path in files {
         let src = std::fs::read_to_string(&path).unwrap();
         for pat in [".tr(\"", ".tr_fmt(\""] {
             for (i, _) in src.match_indices(pat) {
                 out.insert(literal(&src[i + pat.len()..]));
+            }
+        }
+        for pat in [".tr(if ", ".tr(match "] {
+            for (i, _) in src.match_indices(pat) {
+                out.extend(literals_in_call(&src[i + 4..]));
             }
         }
         for (i, _) in src.match_indices(".tr_all([") {
@@ -34,6 +48,43 @@ fn gui_labels() -> BTreeSet<String> {
         }
     }
     out.remove("");
+    out
+}
+
+/// The string literals of a call's argument, `s` starting right after its
+/// opening parenthesis (up to the matching closing one).
+fn literals_in_call(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 1;
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            '"' => {
+                let lit = literal(rest);
+                // Past the literal and its closing quote (escapes count).
+                let mut esc = false;
+                let end = rest
+                    .char_indices()
+                    .find(|&(_, ch)| {
+                        let close = ch == '"' && !esc;
+                        esc = ch == '\\' && !esc;
+                        close
+                    })
+                    .map_or(rest.len(), |(k, _)| k + 1);
+                rest = &rest[end..];
+                out.push(lit);
+            }
+            _ => {}
+        }
+    }
     out
 }
 
@@ -57,6 +108,8 @@ fn table_labels() -> BTreeSet<String> {
     for o in crate::settings_defs::BUDGET.iter().chain(crate::settings_defs::OPTIONS).chain(crate::settings_defs::KARMA) {
         out.extend([o.label, o.help, o.section].into_iter().filter(|t| !t.is_empty()).map(str::to_owned));
     }
+    out.extend(chummer_core::campaign::MemberKind::ALL.iter().flat_map(|k| [k.as_str().to_owned(), k.plural().to_owned()]));
+    out.extend(chummer_core::play::rigging::Mode::ALL.iter().map(|m| m.label().to_owned()));
     out.extend(chargen::issues::templates().into_iter().map(str::to_owned));
     out.extend(chargen::guide::ALL.iter().flat_map(|s| [s.title(), s.explanation("Priority"), s.explanation("Karma"), s.explanation("LifeModule"), s.explanation("SumtoTen"), s.prompt("Priority"), s.prompt("Karma")]).map(str::to_owned));
     out.remove("");

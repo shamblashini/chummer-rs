@@ -244,11 +244,7 @@ impl CharacterView {
             // says); its settings file's only when the save has none.
             let saved = self.doc.field("buildmethod");
             let method = if saved.is_empty() { self.settings.as_ref().map(|s| s.build_method()).unwrap_or_default() } else { saved };
-            let method = match method.as_str() {
-                "SumtoTen" => lang.tr("Sum-to-Ten"),
-                "" => lang.tr("Priority"),
-                m => lang.tr(m),
-            };
+            let method = crate::settings_ui::build_method_label(if method.is_empty() { "Priority" } else { &method }, lang);
             format!("{} · {}", lang.tr("Creation"), method)
         };
         Header { initials: initials(&name), name, about, mode }

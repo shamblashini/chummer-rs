@@ -399,10 +399,10 @@ impl PacksWindow {
     fn create_ui(&mut self, ui: &mut egui::Ui, ch: &Character, sheet: &Sheet, settings: Option<&CharacterSettings>, dir: Option<&std::path::Path>, lang: &Language) {
         let parts = self.parts.get_or_insert_with(KitParts::default);
         egui::Grid::new("packs_create").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(lang.tr("Kit Name:"));
+            ui.label(lang.tr("Kit Name"));
             dialog::text_input(ui, &mut self.kit_name, "", 260.0);
             ui.end_row();
-            ui.label(lang.tr("File Name:"));
+            ui.label(lang.tr("File Name"));
             dialog::text_input(ui, &mut self.file_name, "custom_mykits_packs.xml", 260.0);
             ui.end_row();
         });
@@ -532,7 +532,7 @@ impl SpellDesigner {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label(lang.tr("DV:"));
+                ui.label(lang.tr("DV"));
                 ui.strong(custom_spell::drain(d).replace('/', "÷"));
                 let desc = custom_spell::descriptors(d);
                 if !desc.is_empty() {

@@ -273,7 +273,7 @@ impl ChangeDialog {
                 dialog::warning(ui, e.clone());
             }
             dialog::buttons(ui, |ui| {
-                let ok = ui.add_enabled_ui(self.picker.ready(settings), |ui| dialog::button(ui, &lang.tr("OK"), true)).inner;
+                let ok = ui.add_enabled_ui(self.picker.ready(settings), |ui| dialog::button(ui, &lang.tr("Change"), true)).inner;
                 if ok.clicked() {
                     out = ChangeOutcome::Apply(self.picker.choice(karma));
                 }

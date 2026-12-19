@@ -235,10 +235,10 @@ impl PlayPanel {
             .collect();
 
         ui.add_space(6.0);
-        ui.label(RichText::new(lang.tr("Ammo Remaining:")).strong());
+        ui.label(RichText::new(lang.tr("Ammo Remaining")).strong());
         egui::Grid::new(("ammo", &guid)).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
             if clips.len() > 1 {
-                ui.label(lang.tr("Ammo:"));
+                ui.label(lang.tr("Ammo"));
                 let text = |i: usize, c: &ammo::Clip| format!("{} · {} ({})", lang.tr_fmt("Slot {0}", &[&(i + 1)]), names[i], c.count);
                 let mut pick = slot;
                 crate::combo::Combo::from_id_salt(("clip", &guid)).selected_text(text(slot - 1, &clips[slot - 1])).show_ui(ui, |ui| {
@@ -255,7 +255,7 @@ impl PlayPanel {
                 }
                 ui.end_row();
             }
-            ui.label(lang.tr("Current Ammo:"));
+            ui.label(lang.tr("Current Ammo"));
             ui.label(format!("{} × {}", left, loaded.unwrap_or_else(|| names[slot - 1].clone())));
             ui.end_row();
             // What it fires: its capacity and the kind of ammunition, the
@@ -263,7 +263,7 @@ impl PlayPanel {
             if ammo::requires_ammo(w) {
                 self.find_fires(ch, store, lang, w);
                 if self.fires.is_some() {
-                    ui.label(lang.tr("Takes:"));
+                    ui.label(lang.tr("Takes"));
                     self.takes_label(ui, lang, w);
                     ui.end_row();
                 }
@@ -328,13 +328,13 @@ impl PlayPanel {
         self.weapon == guid
     }
 
-    /// The "Not enough Ammunition" question: OK empties the clip.
+    /// The "Not enough Ammunition" question: "Empty the clip" empties it.
     pub(crate) fn confirm_ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, guid: &str) -> bool {
         let mut changed = false;
         if let Some(m) = self.confirm.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(crate::theme::warn(ui), lang.tr(&m));
-                if widgets::button(ui, None, &lang.tr("OK"), Look::Primary, BUTTON_H).clicked() {
+                if widgets::button(ui, None, &lang.tr("Empty the clip"), Look::Primary, BUTTON_H).clicked() {
                     changed |= ch.set(Command::SetAmmoRemaining { weapon: guid.to_owned(), count: 0 });
                     self.confirm = None;
                 }

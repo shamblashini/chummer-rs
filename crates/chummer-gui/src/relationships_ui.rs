@@ -509,7 +509,7 @@ impl RelationshipsPanel {
     }
 
     /// `EditNotes`: the notes text, shown in the notes colour, and "Select
-    /// Colour" (only while there are notes). OK saves both.
+    /// Colour" (only while there are notes). Save keeps both.
     fn notes_dialog(&mut self, ctx: &egui::Context, ch: &mut Doc, lang: &Language) -> bool {
         let Some(edit) = &mut self.notes_edit else { return false };
         let mut choice = None;
@@ -531,7 +531,7 @@ impl RelationshipsPanel {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!edit.text.is_empty(), |ui| {
-                    let select = widgets::button(ui, Some(icons::PALETTE), &lang.tr("Select Colour"), Look::Secondary, 26.0);
+                    let select = widgets::button(ui, Some(icons::PALETTE), &lang.tr("Colour"), Look::Secondary, 26.0);
                     if dialog::swatch(ui, color).clicked() | select.clicked() {
                         edit.picking = !edit.picking;
                     }
@@ -540,7 +540,7 @@ impl RelationshipsPanel {
                     if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                         choice = Some(false);
                     }
-                    if dialog::button(ui, &lang.tr("OK"), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
+                    if dialog::button(ui, &lang.tr("Save notes"), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
                         choice = Some(true);
                     }
                 });

@@ -843,30 +843,30 @@ impl Updater {
             State::UpToDate => {
                 ui.label(lang.tr("No new updates are available at this time."));
                 ui.weak(format!("chummer-rs {}", current_version()));
-                if ui.button(lang.tr("OK")).clicked() {
+                if ui.button(lang.tr("Close")).clicked() {
                     action = Some(Action::Later);
                 }
             }
             State::Available(r) => {
-                ui.strong(format!("chummer-rs {} is available", r.version));
-                ui.weak(format!("You have {}.", current_version()));
+                ui.strong(lang.tr_fmt("chummer-rs {0} is available", &[&r.version]));
+                ui.weak(lang.tr_fmt("You have {0}.", &[&current_version()]));
                 let kind = this_install();
                 if let InstallKind::Manual(reason) = kind {
                     ui.label(reason.explain());
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button("What's new").clicked() {
+                    if ui.button(lang.tr("What's new")).clicked() {
                         action = Some(Action::Notes);
                     }
                     if matches!(kind, InstallKind::Manual(_)) || select_asset(&r.assets, Os::current(), std::env::consts::ARCH).is_none() {
-                        if ui.button(strong("Open release page")).clicked() {
+                        if ui.button(strong(&lang.tr("Open release page"))).clicked() {
                             action = Some(Action::Page(r.page.clone()));
                         }
-                    } else if ui.button(strong("Update now")).clicked() {
+                    } else if ui.button(strong(&lang.tr("Update now"))).clicked() {
                         action = Some(Action::Update);
                     }
-                    if ui.button("Later").clicked() {
+                    if ui.button(lang.tr("Later")).clicked() {
                         action = Some(Action::Later);
                     }
                 });
@@ -876,38 +876,38 @@ impl Updater {
                 if *size > 0 && got >= *size {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(format!("Installing chummer-rs {}…", release.version));
+                        ui.label(lang.tr_fmt("Installing chummer-rs {0}…", &[&release.version]));
                     });
                 } else {
-                    ui.label(format!("Downloading chummer-rs {}…", release.version));
+                    ui.label(lang.tr_fmt("Downloading chummer-rs {0}…", &[&release.version]));
                     let frac = if *size > 0 { got as f32 / *size as f32 } else { 0.0 };
                     ui.add(egui::ProgressBar::new(frac.min(1.0)).show_percentage());
                 }
             }
             State::Installed { release, done } => {
-                ui.strong(format!("chummer-rs {} is installed", release.version));
+                ui.strong(lang.tr_fmt("chummer-rs {0} is installed", &[&release.version]));
                 if let Done::Restart(p) = done {
-                    ui.label("Restart chummer-rs to use it.");
+                    ui.label(lang.tr("Restart chummer-rs to use it."));
                     ui.horizontal(|ui| {
-                        if ui.button(strong("Restart now")).clicked() {
+                        if ui.button(strong(&lang.tr("Restart now"))).clicked() {
                             action = Some(Action::Restart(p.clone()));
                         }
-                        if ui.button("Later").clicked() {
+                        if ui.button(lang.tr("Later")).clicked() {
                             action = Some(Action::Later);
                         }
                     });
                 }
             }
             State::Failed { error, page } => {
-                ui.colored_label(ui.visuals().error_fg_color, "The update failed");
+                ui.colored_label(ui.visuals().error_fg_color, lang.tr("The update failed"));
                 ui.label(error);
                 ui.horizontal(|ui| {
                     if let Some(p) = page {
-                        if ui.button("Open release page").clicked() {
+                        if ui.button(lang.tr("Open release page")).clicked() {
                             action = Some(Action::Page(p.clone()));
                         }
                     }
-                    if ui.button(lang.tr("OK")).clicked() {
+                    if ui.button(lang.tr("Close")).clicked() {
                         action = Some(Action::Later);
                     }
                 });
@@ -928,10 +928,10 @@ impl Updater {
             }
         };
         let mut open = true;
-        crate::workspace::dialog::fit(ctx, egui::Window::new(format!("What's new in chummer-rs {}", release.version)).id(egui::Id::new("update_notes")).open(&mut open), egui::vec2(560.0, 420.0), egui::vec2(360.0, 220.0), false).show(ctx, |ui| {
+        crate::workspace::dialog::fit(ctx, egui::Window::new(lang.tr_fmt("What's new in chummer-rs {0}", &[&release.version])).id(egui::Id::new("update_notes")).open(&mut open), egui::vec2(560.0, 420.0), egui::vec2(360.0, 220.0), false).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 if release.notes.trim().is_empty() {
-                    ui.label("No release notes.");
+                    ui.label(lang.tr("No release notes."));
                 }
                 // GitHub's Markdown, lightly: headings bold, list bullets.
                 for line in release.notes.lines() {

@@ -249,7 +249,7 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
             } else {
                 r.on_disabled_hover_text(lang.tr_fmt(
                     "The selected build method ({0}) is different from the existing build method of the character ({1}).",
-                    &[&p.build_method(), &bm],
+                    &[&crate::settings_ui::build_method_label(&p.build_method(), lang), &crate::settings_ui::build_method_label(&bm, lang)],
                 ))
             };
             // (A disabled preset can still be the first match Enter picks.)

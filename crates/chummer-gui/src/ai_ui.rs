@@ -38,7 +38,7 @@ pub fn tab(ui: &mut egui::Ui, ch: &mut crate::doc::Doc, engine: &Engine, lang: &
     }
     let mut remove: Option<String> = None;
     egui::Grid::new("ai_programs").striped(true).num_columns(5).spacing([14.0, 4.0]).show(ui, |ui| {
-        for h in [lang.tr("Name"), lang.tr("Advanced Programs"), lang.tr("Requires:"), lang.tr("Source"), String::new()] {
+        for h in [lang.tr("Name"), lang.tr("Advanced Programs"), lang.tr("Requires"), lang.tr("Source"), String::new()] {
             ui.label(RichText::new(h).strong());
         }
         ui.end_row();

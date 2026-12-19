@@ -2933,10 +2933,10 @@ fn priority_swap_and_change_metatype() {
     sizes(&mut h, 2);
     h.size = WIDE;
     h.frames(2);
-    // Human instead of Elf (both at Heritage D), then OK.
+    // Human instead of Elf (both at Heritage D), then Change.
     h.click_where("Human", |t| t == "Human" || t.starts_with("Human "));
     h.frames(2);
-    h.click_text(&h.app.lang.tr("OK"));
+    h.click_text(&h.app.lang.tr("Change"));
     h.frames(3);
     assert_eq!(h.app.views[i].doc().field("metatype"), "Human", "{:?}; {:?}", h.app.status, h.on_screen());
     assert!(h.find_text(&title).is_none(), "the dialog closed");
