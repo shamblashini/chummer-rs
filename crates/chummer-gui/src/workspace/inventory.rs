@@ -563,7 +563,7 @@ impl Ctx<'_> {
             if !mode.is_empty() && mode != "0" {
                 parts.push(mode);
             }
-            tags.push(Tag::text(parts.join(" · "), Tone::Muted));
+            tags.push(Tag::text(parts.join(", "), Tone::Muted));
         }
         let n_kids = item_children(kids).len();
         let kids_label = if n_kids == 0 {

@@ -233,7 +233,7 @@ impl CharacterView {
                 "" => lang.tr("Priority"),
                 b => lang.tr(b),
             };
-            widgets::tag(ui, &format!("{} · {build}", if self.doc.created { lang.tr("Career") } else { lang.tr("Creation") }), ws.muted, ws.divider);
+            widgets::tag(ui, &format!("{} ({build})", if self.doc.created { lang.tr("Career") } else { lang.tr("Creation") }), ws.muted, ws.divider);
             if let Some(b) = &self.budget {
                 let nuyen = b.nuyen.0;
                 ui.add_space(6.0);
@@ -489,7 +489,7 @@ impl CharacterView {
                             match career_cost {
                                 Some(c) => {
                                     let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&long, &(v.value + 1), &c]);
-                                    raise = widgets::cost_button(ui, &format!("+1 · {}", k(c)), karma_left >= c, &tip, &lang.tr("Not enough karma")).clicked();
+                                    raise = widgets::cost_button(ui, &format!("+1 ({})", k(c)), karma_left >= c, &tip, &lang.tr("Not enough karma")).clicked();
                                 }
                                 None => {
                                     ui.label(RichText::new(lang.tr("at maximum")).size(12.0).color(ws.muted));

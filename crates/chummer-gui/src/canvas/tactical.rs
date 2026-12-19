@@ -337,7 +337,7 @@ pub fn ruler(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], grid: Opti
     if let (Some(s), [a, .., b]) = (grid.filter(|s| *s > 0.0), pts) {
         // Squares the way the table counts them (straight: the longer side).
         let n = if pts.len() == 2 { ((b[0] - a[0]).abs() / s).round().max(((b[1] - a[1]).abs() / s).round()) } else { (total / s).round() };
-        text = format!("{text} · {n} sq");
+        text = format!("{text} ({n} sq)");
     }
     let at = super::draw::keep_in(view, last + Vec2::new(10.0, -22.0), Vec2::new(text.len() as f32 * (font + 2.0) * 0.62, font + 4.0), 6.0);
     label(p, at, egui::Align2::LEFT_TOP, &text, font + 2.0, col, true);
@@ -824,7 +824,7 @@ pub fn sight(p: &Painter, cam: &Camera, view: Rect, a: [f64; 2], b: [f64; 2], bl
         }
     }
     let d = (b[0] - a[0]).hypot(b[1] - a[1]);
-    let text = if blocked.is_some() { format!("{} · blocked", metres(d)) } else { metres(d) };
+    let text = if blocked.is_some() { format!("{} (blocked)", metres(d)) } else { metres(d) };
     label(p, sb + Vec2::new(10.0, -14.0), egui::Align2::LEFT_CENTER, &text, 12.0, if blocked.is_some() { r } else { g }, true);
 }
 
@@ -921,7 +921,7 @@ pub fn move_path(p: &Painter, cam: &Camera, view: Rect, pts: &[[f64; 2]], token_
     }
     let end = *screen.last().expect("a path");
     p.circle_stroke(end, token_r + 3.0, Stroke::new(2.0_f32, col));
-    let text = if how.is_empty() { metres(total) } else { format!("{} · {how}", metres(total)) };
+    let text = if how.is_empty() { metres(total) } else { format!("{} ({how})", metres(total)) };
     label(p, end + Vec2::new(0.0, token_r + 14.0), egui::Align2::CENTER_CENTER, &text, 12.0, col, true);
 }
 

@@ -401,7 +401,7 @@ impl NotesView {
         });
         // Where it is, whose it is.
         let whose = match &page.owner {
-            Some(k) if *k != me.key => me.players.iter().find(|p| p.0 == *k).map_or_else(|| lang.tr("A player's page"), |p| lang.tr_fmt("{0}'s page · read only", &[&p.1])),
+            Some(k) if *k != me.key => me.players.iter().find(|p| p.0 == *k).map_or_else(|| lang.tr("A player's page"), |p| lang.tr_fmt("{0}'s page (read only)", &[&p.1])),
             _ => String::new(),
         };
         ui.horizontal(|ui| {
@@ -704,7 +704,7 @@ fn save_chip(ui: &mut egui::Ui, session: &PlayerSession, page: &NotePage, typing
     let (glyph, text, color) = if typing || (waiting && !offline) {
         (icons::CLOUD_ARROW_UP, lang.tr("Saving…"), ws.accent)
     } else if waiting {
-        (icons::WARNING, lang.tr("Offline · waiting"), ws.warning)
+        (icons::WARNING, lang.tr("Offline (waiting)"), ws.warning)
     } else {
         (icons::CHECK_CIRCLE, lang.tr("Saved"), ws.muted)
     };

@@ -195,7 +195,7 @@ impl CharacterView {
                     widgets::check(ui, &mut self.initiation.schooling, &lang.tr("Schooling"));
                     let cost = career::initiation_karma_cost(engine, &self.doc, self.initiation);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = format!("{} · {}", if techno { lang.tr("Submerge") } else { lang.tr("Initiate") }, k(cost));
+                        let label = format!("{} ({})", if techno { lang.tr("Submerge") } else { lang.tr("Initiate") }, k(cost));
                         let tip = lang.tr_fmt("Grade {0} for {1} karma", &[&(grade + 1), &cost]);
                         if widgets::cost_button(ui, &label, karma >= cost, &tip, &lang.tr("Not enough karma")).clicked() {
                             self.action = Some(CareerAction::Initiate(self.initiation));
@@ -324,7 +324,7 @@ impl CharacterView {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (k, (label, name)) in kinds.iter().enumerate() {
-                    let text = if label.is_empty() { lang.tr(name) } else { format!("{}  ·  {}", lang.tr(name), lang.tr(label)) };
+                    let text = if label.is_empty() { lang.tr(name) } else { format!("{} ({})", lang.tr(name), lang.tr(label)) };
                     if widgets::toggle_pill(ui, st.kind == k, &text).clicked() {
                         st.kind = k;
                     }

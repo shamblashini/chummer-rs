@@ -185,7 +185,7 @@ pub fn entry_line(e: &Element) -> String {
         if let Some(w) = e.child_text("allowedweapons") {
             v.push(format!("{} {w}", field_label("allowedweapons")));
         }
-        return v.join("  ·  ");
+        return v.join(", ");
     }
     for c in e.elements().filter(|c| c.name != "name") {
         if c.elements().next().is_none() {
@@ -195,7 +195,7 @@ pub fn entry_line(e: &Element) -> String {
             parts.push(format!("{}: {}", field_label(&c.name), inner.join(", ")));
         }
     }
-    parts.join("  ·  ")
+    parts.join("; ")
 }
 
 /// A data field's name for people: Chummer's tags ("modslots",

@@ -72,7 +72,7 @@ impl CharacterView {
                 parts.push(lang.tr_fmt("{0} of them for knowledge skills over their allowance", &[&overflow]));
             }
             parts.push(lang.tr_fmt("{0} karma spent on skills", &[&self.sheet.skill_karma_spent]));
-            parts.join(" · ")
+            parts.join("; ")
         };
         widgets::heading(ui, &lang.tr("Active Skills"), &note, 13.0, |_| {});
         let rows: Vec<SkillValues> = self.sheet.skills.iter().filter(|s| crate::view::skill_matches(&self.skill_filter, self.only_rated, &s.name, s.rating)).cloned().collect();
@@ -181,7 +181,7 @@ impl CharacterView {
                         }
                         let r = ui.label(RichText::new(&s.name).size(12.5).color(ink));
                         if let Some(src) = SourceRef::new(&s.source, &s.page) {
-                            r.on_hover_text(format!("{src} · {}", s.group));
+                            r.on_hover_text(if s.group.is_empty() { src.to_string() } else { format!("{src} ({})", s.group) });
                         }
                         if let Some(c) = self.spec_line(ui, lang, s) {
                             edits.push(Edit::Run(c));
@@ -230,7 +230,7 @@ impl CharacterView {
                         widgets::cell(ui, next(), ROW, |ui| match cost {
                             Some(c) => {
                                 let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&s.name, &(s.rating + 1), &c]);
-                                if widgets::cost_button(ui, &format!("+1 · {}", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                                if widgets::cost_button(ui, &format!("+1 ({})", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                                     edits.push(Edit::Action(CareerAction::RaiseSkill(s.guid.clone())));
                                 }
                             }
@@ -280,8 +280,8 @@ impl CharacterView {
                 list.into_iter()
                     .map(|x| {
                         let label = match x.source {
-                            SpecSource::MartialArt => format!("{} · {}", x.name, lang.tr("Martial Art")),
-                            SpecSource::OwnWeapon => format!("{} · {}", x.name, lang.tr("Weapon")),
+                            SpecSource::MartialArt => format!("{} ({})", x.name, lang.tr("Martial Art")),
+                            SpecSource::OwnWeapon => format!("{} ({})", x.name, lang.tr("Weapon")),
                             SpecSource::Data | SpecSource::Granted | SpecSource::Weapon => x.name.clone(),
                         };
                         (x.name, label)
@@ -409,7 +409,7 @@ impl CharacterView {
                         widgets::cell(ui, next(), ROW, |ui| {
                             if let Some(c) = cost {
                                 let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&g.name, &(g.rating() + 1), &c]);
-                                if widgets::cost_button(ui, &format!("+1 · {}", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                                if widgets::cost_button(ui, &format!("+1 ({})", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                                     edits.push(Edit::Action(CareerAction::RaiseGroup(g.name.clone())));
                                 }
                             }

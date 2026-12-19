@@ -67,7 +67,7 @@ pub fn lasts_text(a: &InitAdjust, lang: &Language) -> String {
 
 /// A chip's text: "Adrenaline Boost 2 +4 · this turn".
 pub fn chip_text(a: &InitAdjust, lang: &Language) -> String {
-    format!("{} {} · {}", a.label, a.effect(), lasts_text(a, lang))
+    format!("{} {} ({})", a.label, a.effect(), lasts_text(a, lang))
 }
 
 /// The chips of `adjust`; returns the one whose × was clicked.
@@ -182,7 +182,7 @@ mod tests {
         let mut f = AdjustForm { label: " Jazz ".into(), score: 1, dice: 2, lasts: Lasts::Turns(0), turns: 3, ..Default::default() };
         let a = f.adjust(&lang);
         assert_eq!((a.label.as_str(), a.score, a.dice, a.lasts, a.roll_now), ("Jazz", 1, 2, Lasts::Turns(3), true));
-        assert_eq!(chip_text(&a, &lang), "Jazz +1 +2d6 · 3 turns");
+        assert_eq!(chip_text(&a, &lang), "Jazz +1 +2d6 (3 turns)");
         f.take(&InitAdjust::new("Increase Reflexes", 0, 1, Lasts::Removed).from_source("spell:x"));
         assert_eq!((f.dice, f.lasts, f.source.as_str()), (1, Lasts::Removed, "spell:x"));
     }

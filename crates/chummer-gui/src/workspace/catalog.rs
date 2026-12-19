@@ -639,7 +639,7 @@ fn owned_line(list: Option<&Vec<(i32, String)>>, lang: &Language) -> Option<Stri
     let (r, g) = &list[0];
     let mut s = if *r > 0 { lang.tr_fmt("Installed R{0}", &[r]) } else { lang.tr("Installed") };
     if !g.is_empty() && g != "Standard" && g != "None" {
-        s = format!("{s} · {g}");
+        s = format!("{s} ({g})");
     }
     Some(s)
 }
@@ -922,7 +922,7 @@ impl CharacterView {
                 let sub = if several && same {
                     kind_label.clone()
                 } else if several {
-                    [kind_label.clone(), shown_category].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+                    if shown_category.is_empty() { kind_label.clone() } else { format!("{kind_label} ({shown_category})") }
                 } else {
                     shown_category
                 };
@@ -1475,12 +1475,12 @@ impl CharacterView {
                 let ware = c.ware();
                 let mut fits_tip = vec![lang.tr("Fits this build: hide what this character cannot take now")];
                 if let Some(m) = max_avail {
-                    fits_tip.push(lang.tr_fmt("· availability {0} or less", &[&m]));
+                    fits_tip.push(lang.tr_fmt("Availability {0} or less", &[&m]));
                 }
                 if ware {
-                    fits_tip.push(lang.tr_fmt("· Essence {0} or less", &[&essence]));
+                    fits_tip.push(lang.tr_fmt("Essence {0} or less", &[&essence]));
                 }
-                fits_tip.push(lang.tr("· its requirements met"));
+                fits_tip.push(lang.tr("Its requirements met"));
                 // Affordable: only for what costs nuyen.
                 let priced = c.slots.iter().any(|s| s.on && goods(s.kind.tag));
                 let mut parts = vec![widgets::InbuiltSwitch { on: &mut c.filters.fits, glyph: icons::USER_CHECK, tip: fits_tip.join("\n"), usable: true }];
@@ -2273,7 +2273,7 @@ fn pool_lines(ui: &mut egui::Ui, lines: &[pool_diff::Line], lang: &Language) {
                 let name = lang.data_name("weapons.xml", "", name);
                 let title = if *new { format!("{name} ({})", lang.tr("New")) } else { name };
                 for p in &l.parts {
-                    let label = if p.field == pool_diff::Field::Pool && l.parts.len() == 1 { title.clone() } else { format!("{title} · {}", lang.tr(p.field.label())) };
+                    let label = if p.field == pool_diff::Field::Pool && l.parts.len() == 1 { title.clone() } else { format!("{title} ({})", lang.tr(p.field.label())) };
                     all.push((label, p.before.clone().unwrap_or_default(), p.after.clone()));
                 }
             }

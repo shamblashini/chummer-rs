@@ -89,7 +89,7 @@ impl Wizard {
                 ui.end_row();
             });
             dialog::note(ui, lang.tr_fmt(
-                "Build: {0} · {1} karma · availability {2}",
+                "Build: {0}, {1} karma, availability {2}",
                 &[
                     &if karma_build {
                         if settings.build_method() == "LifeModule" { lang.tr("Life modules (karma)") } else { lang.tr("Point buy (karma)") }

@@ -221,7 +221,7 @@ impl CharacterView {
         let mut title = lang.tr(if created { "Character" } else { "Build" });
         if let Some((done, total)) = self.guide_progress() {
             build.push(NavItem { check: Some(self.review_clear()), ..item(Section::Review, None) });
-            title = format!("{title} · {done}/{total}");
+            title = format!("{title} ({done}/{total})");
         }
         groups.push(NavGroup { title, items: build });
         let story: Vec<NavItem> = [Tab::CharacterInfo, Tab::Notes, Tab::Calendar].into_iter().filter(|t| self.visible(*t)).map(page).collect();
@@ -238,14 +238,14 @@ impl CharacterView {
         let metatype = self.doc.field("metatype");
         let about = [metatype, self.doc.field("concept")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let mode = if self.doc.created {
-            format!("{} · {}", lang.tr("Career"), lang.tr_fmt("{0} karma", &[&career::career_karma(&self.doc)]))
+            format!("{} ({})", lang.tr("Career"), lang.tr_fmt("{0} karma", &[&career::career_karma(&self.doc)]))
         } else {
             // The character's own build method (as the Attributes page
             // says); its settings file's only when the save has none.
             let saved = self.doc.field("buildmethod");
             let method = if saved.is_empty() { self.settings.as_ref().map(|s| s.build_method()).unwrap_or_default() } else { saved };
             let method = crate::settings_ui::build_method_label(if method.is_empty() { "Priority" } else { &method }, lang);
-            format!("{} · {}", lang.tr("Creation"), method)
+            format!("{} ({})", lang.tr("Creation"), method)
         };
         Header { initials: initials(&name), name, about, mode }
     }

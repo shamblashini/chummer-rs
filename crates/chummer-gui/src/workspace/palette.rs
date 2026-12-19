@@ -360,8 +360,7 @@ pub fn record_entries(store: &DataStore, lang: &Language) -> Vec<Entry> {
             let cat = r.category();
             let mut detail = kind_label.clone();
             if !cat.is_empty() {
-                detail.push_str(" · ");
-                detail.push_str(&lang.data_name(file, "", &cat));
+                detail = format!("{detail} ({})", lang.data_name(file, "", &cat));
             }
             let source = r.source();
             out.push(Entry {
@@ -609,7 +608,7 @@ impl Palette {
                         let e = match marked {
                             Some((who, book)) => {
                                 let mut m = e.clone();
-                                m.detail = format!("{} · {}", m.detail, lang.tr_fmt("not in {0}'s books ({1})", &[&who, &book]));
+                                m.detail = format!("{}; {}", m.detail, lang.tr_fmt("not in {0}'s books ({1})", &[&who, &book]));
                                 shown = m;
                                 &shown
                             }

@@ -126,7 +126,7 @@ impl LifestyleEditor {
             }
             ui.label(RichText::new(lang.tr("Cost")).size(12.0).color(muted));
             let monthly = lifestyle::monthly_cost(ch, l);
-            ui.strong(lang.tr_fmt("{0} per {1} · {2} total", &[&format::nuyen(monthly), &per, &format::nuyen(lifestyle::total_cost(ch, l))]));
+            ui.strong(lang.tr_fmt("{0} per {1}, {2} in all", &[&format::nuyen(monthly), &per, &format::nuyen(lifestyle::total_cost(ch, l))]));
             ui.end_row();
         });
         let mut changed = false;
@@ -205,7 +205,7 @@ impl LifestyleEditor {
                 if r.get("allowed").split(',').any(|a| a == base) {
                     parts.push(lang.tr("free here"));
                 }
-                parts.join(" · ")
+                parts.join(", ")
             };
             match picker.show(ui.ctx(), store, lang, None, &choices, &note) {
                 Pick::None => {}

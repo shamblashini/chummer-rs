@@ -628,7 +628,7 @@ impl CityMap {
                     .iter()
                     .filter(|d| d.name.to_lowercase().contains(&q) || self.district_name(&d.id).to_lowercase().contains(&q))
                     .take(8)
-                    .map(|d| chummer_map::Hit { layer: Layer::Districts, name: self.district_name(&d.id), detail: format!("{} · {}", d.zone, d.sr.archetype), at: d.label_point_2180 })
+                    .map(|d| chummer_map::Hit { layer: Layer::Districts, name: self.district_name(&d.id), detail: format!("{} ({})", d.zone, d.sr.archetype), at: d.label_point_2180 })
                     .collect();
                 hits.extend(r.search(&self.search, 30).unwrap_or_default());
                 hits
@@ -820,7 +820,7 @@ impl CityMap {
             let col = if ok { th.accent } else { th.sem(Color32::from_rgb(255, 51, 85)) };
             painter.rect_filled(r, 0.0, col.gamma_multiply(0.1));
             let cell = chummer_map::battle::CELL;
-            crate::canvas::tactical::label(&painter, r.center_top() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, &format!("{w:.0} × {h:.0} m · {:.0} × {:.0} squares", (w / cell).round(), (h / cell).round()), 12.0, col, true);
+            crate::canvas::tactical::label(&painter, r.center_top() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, &format!("{w:.0} × {h:.0} m ({:.0} × {:.0} squares)", (w / cell).round(), (h / cell).round()), 12.0, col, true);
         }
         if !out.applied.is_empty() {
             self.dirty = true;

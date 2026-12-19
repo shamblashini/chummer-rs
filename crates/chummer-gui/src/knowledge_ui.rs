@@ -579,10 +579,13 @@ fn origin(lang: &Language, f: &Found) -> Option<String> {
 }
 
 fn source_line(lang: &Language, v: &View, own: bool) -> String {
-    let mut parts = vec![lang.tr(if v.entry.kind == Kind::Rule { "Rule" } else { "Item" })];
-    if let Some(s) = v.entry.source() {
-        parts.push(s.to_string());
-    }
+    // "Rule (SR5 p. 168): changed by the GM, from the campaign".
+    let kind = lang.tr(if v.entry.kind == Kind::Rule { "Rule" } else { "Item" });
+    let head = match v.entry.source() {
+        Some(s) => format!("{kind} ({s})"),
+        None => kind,
+    };
+    let mut parts: Vec<String> = Vec::new();
     if !v.tags().is_empty() {
         parts.push(v.tags().join(", "));
     }
@@ -594,7 +597,11 @@ fn source_line(lang: &Language, v: &View, own: bool) -> String {
     if !own {
         parts.push(lang.tr("from the campaign"));
     }
-    parts.join(" · ")
+    if parts.is_empty() {
+        head
+    } else {
+        format!("{head}: {}", parts.join(", "))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -634,7 +641,7 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
         seen.push(same);
         let what = lang.tr(if h.kind == Kind::Rule { "Rule" } else { "Definition" });
         let where_ = match SourceRef::new(&h.book, &h.page.to_string()) {
-            Some(s) => format!("{what} · {s}"),
+            Some(s) => format!("{what} ({s})"),
             None => what,
         };
         // (Not the title again: the text starts with the book's heading.
@@ -644,7 +651,7 @@ pub fn palette_entries(query: &str, lang: &Language) -> Vec<crate::workspace::pa
             Some(head) if head.eq_ignore_ascii_case(&h.title) => h.snippet[h.title.len()..].trim_start(),
             _ => h.snippet.as_str(),
         };
-        out.push(PEntry { kind: PKind::Knowledge, icon: if h.kind == Kind::Rule { icons::SCALES } else { icons::BOOK_BOOKMARK }, title: h.title.clone(), detail: format!("{where_} · {snippet}"), hint: String::new(), keywords: query.to_owned(), enabled: true, target: Target::Knowledge(h.key.clone()) });
+        out.push(PEntry { kind: PKind::Knowledge, icon: if h.kind == Kind::Rule { icons::SCALES } else { icons::BOOK_BOOKMARK }, title: h.title.clone(), detail: format!("{where_}: {snippet}"), hint: String::new(), keywords: query.to_owned(), enabled: true, target: Target::Knowledge(h.key.clone()) });
     }
     out
 }
@@ -860,7 +867,7 @@ impl KnowledgeWindow {
         let yours = widgets::count(lang, own as i64, "{0} entry of yours", "{0} entries of yours");
         let theirs = widgets::count(lang, theirs as i64, "{0} from a campaign", "{0} from campaigns");
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{yours} · {theirs}")).size(11.5).color(ws.muted));
+            ui.label(RichText::new(format!("{yours}, {theirs}")).size(11.5).color(ws.muted));
             // The GM's campaigns online: share the base with their players.
             for (key, name) in gm_campaigns {
                 let mut on = is_shared(key);
@@ -886,7 +893,7 @@ impl KnowledgeWindow {
             // Entries, or the records still without text.
             let n_gaps = self.gaps.as_ref().map(|(_, g)| g.iter().filter(|t| self.gap_shown(lang, pdfs, t)).count());
             let gaps_label = match n_gaps {
-                Some(n) => lang.tr_fmt("Gaps · {0}", &[&n]),
+                Some(n) => lang.tr_fmt("Gaps ({0})", &[&n]),
                 None => lang.tr("Gaps"),
             };
             let (entries_tip, gaps_tip) = (lang.tr("The definitions and rules you have"), lang.tr("Records of your books with no text yet: fill them in by hand"));
@@ -920,7 +927,7 @@ impl KnowledgeWindow {
                     for (hit, own) in &self.list[range] {
                         let extra = match SourceRef::new(&hit.book, &hit.page.to_string()) {
                             Some(s) if *own => s.to_string(),
-                            Some(s) => format!("{s} · {}", lang.tr("campaign")),
+                            Some(s) => format!("{s} ({})", lang.tr("campaign")),
                             None => String::new(),
                         };
                         if dialog::list_row(ui, self.selected.as_deref() == Some(hit.key.as_str()), &hit.title, &extra, false).clicked() {
@@ -1031,8 +1038,8 @@ impl KnowledgeWindow {
                 if g.source.book != book {
                     book = &g.source.book;
                     ui.add_space(4.0);
-                    let linked = if pdfs.is_linked(book) { String::new() } else { format!(" · {}", lang.tr("no PDF linked")) };
-                    ui.label(RichText::new(format!("{book} · {}{linked}", lang.tr_fmt("{0} left", &[&left[book]]))).size(11.0).color(ws.muted));
+                    let linked = if pdfs.is_linked(book) { String::new() } else { format!(", {}", lang.tr("no PDF linked")) };
+                    ui.label(RichText::new(format!("{book} ({}{linked})", lang.tr_fmt("{0} left", &[&left[book]]))).size(11.0).color(ws.muted));
                 }
                 if dialog::list_row(ui, self.gap == Some(i), &g.name, &format!("p. {}", g.source.page), false).clicked() {
                     pick = Some(i);
@@ -1060,7 +1067,7 @@ impl KnowledgeWindow {
         let mut open = None;
         dialog::heading(ui, &t.name);
         let left = self.gaps.as_ref().map_or(0, |(_, g)| g.iter().filter(|g| g.source.book == t.source.book).count());
-        ui.label(RichText::new(format!("{} · {} · {}", record_kind(lang, &t), t.source, lang.tr("no text yet"))).size(11.5).color(ws.muted));
+        ui.label(RichText::new(lang.tr_fmt("{0} in {1}, no text yet", &[&record_kind(lang, &t), &t.source])).size(11.5).color(ws.muted));
         ui.label(RichText::new(lang.tr_fmt("{0} left in {1}", &[&left, &t.source.book])).size(11.5).color(ws.accent));
         ui.add_space(4.0);
         if pdfs.is_linked(&t.source.book) && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr_fmt("Open p. {0}", &[&t.source.page]), Look::Secondary, 24.0).clicked() {

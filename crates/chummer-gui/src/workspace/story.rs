@@ -79,7 +79,7 @@ impl<'a> Guids<'a> {
     /// Where an improvement comes from: "Quality · Hawk Eye".
     fn source(&self, i: &chummer_core::improvement::Improvement) -> String {
         match self.name(&i.source_name) {
-            Some(n) => format!("{} · {n}", crate::workspace::widgets::humanize(&i.source)),
+            Some(n) => format!("{} ({n})", crate::workspace::widgets::humanize(&i.source)),
             None => crate::workspace::widgets::humanize(&i.source),
         }
     }

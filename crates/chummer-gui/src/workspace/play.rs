@@ -352,9 +352,9 @@ impl CharacterView {
             Panel::Initiative => (self.play.init.round > 0).then(|| lang.tr_fmt("Pass {0}", &[&self.play.init.pass])),
             Panel::Rolls => Some(match (s.wound_modifier, s.sustain_modifier) {
                 (0, 0) => lang.tr("click to roll"),
-                (w, 0) => format!("{} · {} {}", lang.tr("click to roll"), lang.tr("CM Penalty:"), w),
-                (0, sus) => format!("{} · {}", lang.tr("click to roll"), lang.tr_fmt("Sustaining {0}", &[&sus])),
-                (w, sus) => format!("{} · {} {} · {}", lang.tr("click to roll"), lang.tr("CM Penalty:"), w, lang.tr_fmt("Sustaining {0}", &[&sus])),
+                (w, 0) => lang.tr_fmt("click to roll ({0} for wounds)", &[&w]),
+                (0, sus) => lang.tr_fmt("click to roll ({0} for sustaining)", &[&sus]),
+                (w, sus) => lang.tr_fmt("click to roll ({0} for wounds, {1} for sustaining)", &[&w, &sus]),
             }),
             Panel::Sustaining => (s.sustain_modifier != 0).then(|| lang.tr_fmt("{0} dice on all tests", &[&s.sustain_modifier])),
             _ => None,
@@ -542,7 +542,7 @@ impl CharacterView {
         let (base, dice) = (kind.2, kind.3.max(1) as u32);
         let i = &mut self.play.init;
         let (bonus, n) = i.start_turn(base, dice);
-        let what = if kind.0 == 0 { lang.tr("Initiative") } else { format!("{} · {}", lang.tr("Initiative"), kind.1) };
+        let what = if kind.0 == 0 { lang.tr("Initiative") } else { format!("{} ({})", lang.tr("Initiative"), kind.1) };
         let label = if i.c.adjust.is_empty() { what } else { format!("{what} ({})", i.c.adjust.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(", ")) };
         // One roll for the log (and the GM): every die, every bonus.
         let (_, rolled) = self.play.roller.initiative(&label, base.saturating_add(bonus), n);
@@ -682,7 +682,7 @@ impl CharacterView {
                         if r.clicked() {
                             let with_spec = ui.input(|i| i.modifiers.shift);
                             let n = if with_spec { spec.unwrap_or(*pool) } else { *pool };
-                            let label = if with_spec && spec.is_some() { format!("{label} · {}", lang.tr("Specialization")) } else { label.clone() };
+                            let label = if with_spec && spec.is_some() { format!("{label} ({})", lang.tr("Specialization")) } else { label.clone() };
                             roll = Some((label, n, *limit));
                         }
                     }
@@ -773,7 +773,7 @@ impl CharacterView {
                         if widgets::button(ui, Some(icons::DICE_FIVE), &label, look, 24.0).on_hover_text(tip.join("\n")).clicked() {
                             let mut what = d.label.clone();
                             if let Some(n) = &note {
-                                what = format!("{what} · {n}");
+                                what = format!("{what}, {n}");
                             }
                             self.play.roller.roll_as(&what, d.dice.max(0) as u32, Some(limit.max(0) as u32));
                             self.play.weapon = Some(guid.clone());
@@ -786,10 +786,10 @@ impl CharacterView {
                         tip = format!("{tip}\n{}", lang.tr_fmt("With the specialization {0}", &[spec]));
                     }
                     if widgets::button(ui, Some(icons::DICE_FIVE), &label, look, 24.0).on_hover_text(tip).clicked() {
-                        let mut what = if st.skill.is_empty() { name.clone() } else { format!("{} · {name}", lang.data_name("skills.xml", "", &st.skill)) };
+                        let mut what = if st.skill.is_empty() { name.clone() } else { format!("{name} ({})", lang.data_name("skills.xml", "", &st.skill)) };
                         // The choke's note goes with the roll to the GM.
                         if let Some(n) = &note {
-                            what = format!("{what} · {n}");
+                            what = format!("{what}, {n}");
                         }
                         self.play.roller.roll_as(&what, st.dice_pool.max(0) as u32, Some(accuracy.max(0) as u32));
                         self.play.weapon = Some(guid.clone());
@@ -810,7 +810,7 @@ impl CharacterView {
                 }
                 parts.push(format!("{} {}", lang.tr("RC"), st.rc));
             }
-            ui.label(RichText::new(parts.join(" · ")).size(11.5).color(ws.muted));
+            widgets::facts(ui, &parts, 11.5, ws.muted);
             if has_choke {
                 changed |= self.play_choke(ui, lang, status, w, &st, set, band);
             }
@@ -932,7 +932,7 @@ impl CharacterView {
         if loose > 0.0 {
             line.push(lang.tr_fmt("{0} rounds to reload", &[&chummer_core::improvement::fmt_num(loose)]));
         }
-        ui.label(RichText::new(line.join(" · ")).size(11.0).color(ws.muted));
+        widgets::facts(ui, &line, 11.0, ws.muted);
         if self.play.reloading.as_deref() == Some(guid.as_str()) {
             self.play.ammo.for_weapon(&guid);
             let w = w.clone();
@@ -1187,7 +1187,7 @@ impl CharacterView {
                 let small = |ui: &mut egui::Ui, t: String| ui.add(egui::Label::new(RichText::new(t).size(11.5).color(ws.muted)).truncate());
                 ui.add(egui::Label::new(RichText::new(super::display_name(&sections::GEAR, &dev, lang)).size(12.5).color(ws.text)).truncate());
                 let attr = |l: &str| matrix::total(&dev, l);
-                small(ui, format!("{} {} · A{} S{} D{} F{}", lang.tr("Device Rating"), attr("Device Rating"), attr("Attack"), attr("Sleaze"), attr("Data Processing"), attr("Firewall")));
+                small(ui, format!("{} {} (A{} S{} D{} F{})", lang.tr("Device Rating"), attr("Device Rating"), attr("Attack"), attr("Sleaze"), attr("Data Processing"), attr("Firewall")));
                 small(ui, format!("{} {} + {}d6", lang.tr("Matrix cold-sim"), s.matrix_cold_initiative, s.matrix_cold_dice));
                 small(ui, format!("{} {} + {}d6", lang.tr("Matrix hot-sim"), s.matrix_hot_initiative, s.matrix_hot_dice));
                 ui.horizontal_wrapped(|ui| {
@@ -1236,7 +1236,7 @@ impl CharacterView {
                 ui.label(RichText::new(rig_text).size(12.0).color(if rig.control_rig > 0 { ws.text } else { ws.muted })).on_hover_text(lang.tr("Jumped in, the rig adds its rating to the vehicle's limits and lowers Vehicle Test thresholds (SR5 p. 199, 266)."));
                 match &rig.rcc {
                     Some(r) => {
-                        let t = format!("{} · DP {} · FW {} · {}", r.name, r.data_processing, r.firewall, lang.tr_fmt("{0}/{1} slaved", &[&slaved_n, &r.max_slaved()]));
+                        let t = format!("{} (DP {}, FW {}): {}", r.name, r.data_processing, r.firewall, lang.tr_fmt("{0}/{1} slaved", &[&slaved_n, &r.max_slaved()]));
                         let tip = if r.autosofts.is_empty() { lang.tr("No autosofts running on it.") } else { r.autosofts.iter().map(|a| if a.target.is_empty() { format!("{} {}", a.kind.label(), a.rating) } else { format!("{} {} ({})", a.kind.label(), a.rating, a.target) }).collect::<Vec<_>>().join("\n") };
                         let color = if slaved_n as i32 > r.max_slaved() { ws.warning } else { ws.text };
                         ui.label(RichText::new(t).size(12.0).color(color)).on_hover_text(format!("{}\n{tip}", lang.tr("Shared autosofts (slaved drones that run none of their own use these):")));
@@ -1266,7 +1266,7 @@ impl CharacterView {
                 widgets::icon_line(ui, icons::LIGHTNING, &lang.tr_fmt("Biofeedback from {0}: resist {1}{2} with Willpower + Firewall ({3} dice).", &[&name, &dv, &kind, &dice]), ws.warning, ws.text);
                 ui.horizontal(|ui| {
                     if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr_fmt("Roll {0}", &[&dice]), Look::Primary, 24.0).clicked() {
-                        self.play.roller.roll_as(&format!("{} · {}{} {}", lang.tr("Biofeedback"), dv, kind, name), dice.max(0) as u32, None);
+                        self.play.roller.roll_as(&lang.tr_fmt("Biofeedback from {0} ({1}{2})", &[&name, &dv, &kind]), dice.max(0) as u32, None);
                         self.play.biofeedback = None;
                     }
                     if widgets::button(ui, None, &lang.tr("Dismiss"), Look::Ghost, 24.0).clicked() {
@@ -1337,24 +1337,16 @@ impl CharacterView {
                     }
                 });
                 let dm = rigging::damage_modifier(v);
-                let line = format!(
-                    "{} {} · {} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
-                    lang.tr("Handling"),
-                    st.handling_text,
-                    lang.tr("Speed"),
-                    st.speed_text,
-                    lang.tr("Accel"),
-                    st.accel_text,
-                    lang.tr("Body"),
-                    st.body,
-                    lang.tr("Armor"),
-                    st.armor,
-                    lang.tr("Pilot"),
-                    st.pilot,
-                    lang.tr("Sensor"),
-                    st.sensor
-                );
-                ui.label(RichText::new(line).size(11.5).color(ws.muted));
+                let line = [
+                    format!("{} {}", lang.tr("Handling"), st.handling_text),
+                    format!("{} {}", lang.tr("Speed"), st.speed_text),
+                    format!("{} {}", lang.tr("Accel"), st.accel_text),
+                    format!("{} {}", lang.tr("Body"), st.body),
+                    format!("{} {}", lang.tr("Armor"), st.armor),
+                    format!("{} {}", lang.tr("Pilot"), st.pilot),
+                    format!("{} {}", lang.tr("Sensor"), st.sensor),
+                ];
+                widgets::facts(ui, &line, 11.5, ws.muted);
                 // The skill you drive it with (picked on the vehicle's item
                 // panel; a guess from its type until then).
                 if mode.rigger_rolls() {
@@ -1535,7 +1527,7 @@ impl CharacterView {
                 let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
+                let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
                 self.play.next_private = Some(private);
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
@@ -1682,7 +1674,7 @@ impl CharacterView {
                 let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                let text = if roll.note.is_empty() { label } else { format!("{label} · {}", roll.note) };
+                let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
             Some(ChatDo::Emote(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Emote(t) }),
@@ -1711,8 +1703,8 @@ pub(crate) fn sustain_tag(ui: &mut egui::Ui, s: &chummer_core::calc::Sheet, lang
             let name = if x.note.is_empty() { lang.data_name("spells.xml", "", &x.name) } else { format!("{} → {}", lang.data_name("spells.xml", "", &x.name), x.note) };
             let force = lang.tr_fmt("Force {0}", &[&x.force]);
             match &x.focus {
-                Some(_) => format!("{name} ({force}) · {}", lang.tr("on a focus")),
-                None if x.concentration => format!("{name} ({force}) · {}", lang.tr(chummer_core::play::sustain::CONCENTRATION)),
+                Some(_) => format!("{name} ({force}, {})", lang.tr("on a focus")),
+                None if x.concentration => format!("{name} ({force}, {})", lang.tr(chummer_core::play::sustain::CONCENTRATION)),
                 None => format!("{name} ({force}) {}", -chummer_core::play::sustain::PENALTY),
             }
         })

@@ -670,7 +670,7 @@ fn track_column(ui: &mut Ui, t: &Track, overflow: Option<(i32, &str)>) -> Option
                 let on = n <= t.filled;
                 let marker = (t.threshold > 0 && n % t.threshold == 0).then(|| format!("−{}", n / t.threshold));
                 let tip = match &marker {
-                    Some(m) => format!("{label} {n} · {m}"),
+                    Some(m) => format!("{label} {n} ({m})"),
                     None => format!("{label} {n}"),
                 };
                 (on, marker, false, tip)
@@ -780,6 +780,17 @@ pub fn labeled_track(ui: &mut Ui, id: impl std::hash::Hash, overline_text: &str,
 
 /// A small rounded chip of text ("Firewall 4"), its own size, so a
 /// wrapped row breaks between chips.
+/// Peer facts on one line without separators: each its own slot, with
+/// room between them (R5). Wraps when narrow.
+pub fn facts(ui: &mut Ui, parts: &[String], size: f32, color: Color32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(12.0, 2.0);
+        for p in parts.iter().filter(|p| !p.is_empty()) {
+            ui.label(RichText::new(p).size(size).color(color));
+        }
+    });
+}
+
 pub fn small_chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let ws = theme::ws(ui);
     let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.5), color);

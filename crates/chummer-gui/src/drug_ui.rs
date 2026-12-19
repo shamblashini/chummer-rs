@@ -315,6 +315,7 @@ fn effect_lines(fx: &drug::Effects, lang: &Language) -> Vec<String> {
     if !fx.qualities.is_empty() {
         out.push(format!("{} {}", lang.tr("Qualities:"), fx.qualities.join(", ")));
     }
-    out.push(format!("{} {} · {} {}", lang.tr("Speed"), fx.speed, lang.tr("Crash damage"), fx.crash_damage));
+    out.push(format!("{} {}", lang.tr("Speed"), fx.speed));
+    out.push(format!("{} {}", lang.tr("Crash damage"), fx.crash_damage));
     out
 }

@@ -296,7 +296,7 @@ pub fn spec_tip(lang: &Language, spec: &str) -> String {
 /// adds to it when that is not just the weapon's name.
 pub fn weapon_roll_label(name: &str, spec: Option<&str>) -> String {
     match spec {
-        Some(s) if s != name => format!("{name} · {s}"),
+        Some(s) if s != name => format!("{name} ({s})"),
         _ => name.to_owned(),
     }
 }
@@ -305,8 +305,8 @@ pub fn weapon_roll_label(name: &str, spec: Option<&str>) -> String {
 pub fn roll_line(lang: &Language, who: &str, label: &str, pool: i32, r: &dice::Roll) -> String {
     let glitch = match r.glitch {
         dice::Glitch::None => String::new(),
-        dice::Glitch::Glitch => format!(" · {}", lang.tr("Glitch")),
-        dice::Glitch::Critical => format!(" · {}", lang.tr("Critical glitch")),
+        dice::Glitch::Glitch => format!(", {}", lang.tr("Glitch").to_lowercase()),
+        dice::Glitch::Critical => format!(", {}", lang.tr("Critical glitch").to_lowercase()),
     };
     let dice: Vec<String> = r.dice.iter().map(u8::to_string).collect();
     format!("{who}: {label} {pool}d6 → {}{glitch}  [{}]", crate::workspace::widgets::count(lang, i64::from(r.hits), "{0} hit", "{0} hits"), dice.join(" "))
@@ -393,6 +393,6 @@ mod tests {
         let r = dice::evaluate(vec![6, 5, 1, 2], 5);
         assert_eq!(roll_line(&lang, "Apex", "Pistols", 4, &r), "Apex: Pistols 4d6 → 2 hits  [6 5 1 2]");
         let r = dice::evaluate(vec![1, 1, 3], 5);
-        assert_eq!(roll_line(&lang, "Apex", "Soak", 3, &r), "Apex: Soak 3d6 → 0 hits · Critical glitch  [1 1 3]");
+        assert_eq!(roll_line(&lang, "Apex", "Soak", 3, &r), "Apex: Soak 3d6 → 0 hits, critical glitch  [1 1 3]");
     }
 }

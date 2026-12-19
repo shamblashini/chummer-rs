@@ -475,8 +475,8 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
         }
         let limit = (!limit_parts.is_empty()).then(|| sum(&limit_parts).max(0));
         let label = match &weapon {
-            Some((_, w)) => format!("{vname} · {} ({w})", test.label()),
-            None => format!("{vname} · {}", test.label()),
+            Some((_, w)) => format!("{}: {vname} ({w})", test.label()),
+            None => format!("{}: {vname}", test.label()),
         };
         let key = match &weapon {
             Some((g, _)) => format!("drone:{guid}:{}:{g}", test.key()),

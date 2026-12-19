@@ -195,7 +195,7 @@ impl GmScreen {
                 let (color, text) = if view.local {
                     (ws.accent, lang.tr("On this computer"))
                 } else if view.connected {
-                    (ws.primary, lang.tr_fmt("Online · {0} of {1} players here", &[&connected, &view.players.len()]))
+                    (ws.primary, lang.tr_fmt("Online: {0} of {1} players here", &[&connected, &view.players.len()]))
                 } else if view.online {
                     (ws.warning, view.error.clone().unwrap_or_else(|| lang.tr("Connecting to the campaign's server…")))
                 } else {
@@ -359,7 +359,7 @@ impl GmScreen {
                     let t = Some(chummer_core::roll_targets::resolve_any(&live.sheet, &key));
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                     let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                    let text = if roll.note.is_empty() { label.clone() } else { format!("{label} · {}", roll.note) };
+                    let text = if roll.note.is_empty() { label.clone() } else { format!("{label} ({})", roll.note) };
                     self.free_roll(&m.1, Some(m.0), &chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge, private);
                 }
             }
@@ -1020,7 +1020,7 @@ impl GmScreen {
                     roll = widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), Look::Secondary, 24.0).on_hover_text(lang.tr("Start the next combat round: everyone rolls")).clicked();
                     if round > 0 {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("· {}", lang.tr_fmt("Pass {0}", &[&pass]))).size(12.0).color(ws.muted));
+                            ui.label(RichText::new(lang.tr_fmt("Pass {0}", &[&pass])).size(12.0).color(ws.muted));
                         });
                     }
                 }
@@ -1291,7 +1291,7 @@ impl GmScreen {
                 if !drones.is_empty() {
                     ui.label(widgets::overline(&lang.tr("Drones on autopilot"), &ws));
                     for (n, score, dice, _) in drones {
-                        if crate::combo::selectable_label(ui, false, format!("{n}  ·  {score} + {dice}d6")).clicked() {
+                        if crate::combo::selectable_label(ui, false, format!("{n} ({score} + {dice}d6)")).clicked() {
                             self.adhoc = (n, score, dice.max(1) as u32);
                             adhoc = true;
                             ui.close();
@@ -1463,7 +1463,7 @@ impl GmScreen {
         let gear = more(gear.into_iter().take(6).collect(), gear_n, 6);
         let all_q = doc.items("qualities", "quality");
         let qualities: Vec<(String, String)> = more(all_q.iter().take(6).map(|q| (q.get("name"), String::new())).collect(), all_q.len(), 6);
-        let tag = [lang.tr(m.kind.as_str()), m.group.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let tag = if m.group.is_empty() { lang.tr(m.kind.as_str()) } else { format!("{} ({})", lang.tr(m.kind.as_str()), m.group) };
         let mut rename = self.renaming.as_ref().filter(|(a, _)| *a == RenameAt::Card(id)).map(|(_, t)| t.clone());
         let mut title = TitleOut::default();
         if !header {
@@ -1563,7 +1563,7 @@ impl GmScreen {
                             let vname = { let n = v.get("vehiclename"); if n.is_empty() { v.get("name") } else { n } };
                             let pools: Vec<String> = sheet.drones.iter().filter(|p| p.vehicle == v.get("guid") && p.test != rigging::Test::Initiative).map(|p| match p.limit { Some(l) => format!("{} {} [{l}]", lang.tr(p.test.label()), p.dice), None => format!("{} {}", lang.tr(p.test.label()), p.dice) }).collect();
                             let color = if mode.jumped_in() { ws.accent } else { ws.muted };
-                            ui.label(RichText::new(format!("{} · {}", vname.to_uppercase(), lang.tr(mode.label()))).size(10.5).color(color)).on_hover_text(pools.join("\n"));
+                            ui.label(RichText::new(format!("{} ({})", vname.to_uppercase(), lang.tr(mode.label()))).size(10.5).color(color)).on_hover_text(pools.join("\n"));
                             let boxes = vehicle::condition_monitor(v, &sheet.vehicle_rules);
                             if let Some(f) = widgets::small_track(ui, ("ws_gm_vcm", v.get("guid")), boxes, vehicle::filled(v), 12, 14.0, ws.physical, &lang.tr("Damage")) {
                                 todo.push(CardDo::Vehicle(v.get("guid"), f));
@@ -1621,7 +1621,7 @@ impl GmScreen {
                 if r.clicked() {
                     // The specialization and the choke's note go with the roll.
                     let base = crate::campaign_ui::weapon_roll_label(name, st.spec.as_deref());
-                    let label = note.as_ref().map_or_else(|| base.clone(), |n| format!("{base} · {n}"));
+                    let label = note.as_ref().map_or_else(|| base.clone(), |n| format!("{base} ({n})"));
                     todo.push(CardDo::Attack(label, st.dice_pool));
                 }
                 if *has_choke {
@@ -1634,7 +1634,7 @@ impl GmScreen {
                     }
                 }
                 let ap = if st.ap.is_empty() { "-".to_owned() } else { st.ap.clone() };
-                row.label(RichText::new(format!("{} · {} {ap}", st.damage, lang.tr("AP"))).size(11.5).color(ws.muted));
+                row.label(RichText::new(format!("{} ({} {ap})", st.damage, lang.tr("AP"))).size(11.5).color(ws.muted));
                 row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(RichText::new(name).size(12.5).color(ws.text)).truncate());
                 });

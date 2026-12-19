@@ -112,7 +112,7 @@ impl CharacterView {
                 match self.career_costs(engine).attribute(&self.doc, name) {
                     Some(c) => {
                         let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&long, &(v.value + 1), &c]);
-                        if widgets::cost_button(ui, &format!("{} · {}", lang.tr_fmt("Raise to {0}", &[&(v.value + 1)]), k(c)), self.doc.karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                        if widgets::cost_button(ui, &format!("{} ({})", lang.tr_fmt("Raise to {0}", &[&(v.value + 1)]), k(c)), self.doc.karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                             self.action = Some(CareerAction::RaiseAttribute(name.to_owned()));
                         }
                     }
@@ -128,13 +128,13 @@ impl CharacterView {
                 let special_left = self.budget.as_ref().map_or(0, |b| b.special_points.0 - b.special_points.1);
                 let left = if special { special_left } else { points_left };
                 let can_point = priority && left > 0 && base < crate::view::attribute_base_max(&v, base, karma) && v.value < v.total_max;
-                if can_point && widgets::button(ui, Some(icons::ARROW_UP), &format!("{} · 1 {}", lang.tr_fmt("Raise to {0}", &[&(v.value + 1)]), lang.tr("pt")), Look::Secondary, 26.0).clicked() {
+                if can_point && widgets::button(ui, Some(icons::ARROW_UP), &format!("{} (1 {})", lang.tr_fmt("Raise to {0}", &[&(v.value + 1)]), lang.tr("pt")), Look::Secondary, 26.0).clicked() {
                     changed |= self.doc.set(Command::SetAttributeBase { attribute: name.to_owned(), value: base + 1 });
                 }
                 match calc::attribute_upgrade_cost(&v, &self.rules) {
                     Some(c) if karma < crate::view::attribute_karma_max(&v, karma) && v.value < v.total_max => {
                         let look = if can_point { Look::Ghost } else { Look::Secondary };
-                        if widgets::button(ui, Some(icons::ARROW_UP), &format!("{} · {}", lang.tr_fmt("Raise to {0}", &[&(v.value + 1)]), k(c)), look, 26.0).clicked() {
+                        if widgets::button(ui, Some(icons::ARROW_UP), &format!("{} ({})", lang.tr_fmt("Raise to {0}", &[&(v.value + 1)]), k(c)), look, 26.0).clicked() {
                             changed |= self.doc.set(Command::SetAttributeKarma { attribute: name.to_owned(), value: karma + 1 });
                         }
                     }
@@ -155,7 +155,7 @@ impl CharacterView {
             return false;
         };
         ui.horizontal(|ui| {
-            let kind = if s.knowledge { lang.data_name("skills.xml", "", &s.category) } else { format!("{} · {}", s.attribute, lang.data_name("skills.xml", "", &s.category)) };
+            let kind = if s.knowledge { lang.data_name("skills.xml", "", &s.category) } else { format!("{} ({})", lang.data_name("skills.xml", "", &s.category), s.attribute) };
             ui.label(RichText::new(kind).size(11.5).color(ws.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(widgets::mono(if s.native { "N".to_owned() } else { s.rating.to_string() }, 17.0, ws.accent));
@@ -205,7 +205,7 @@ impl CharacterView {
                 match self.career_costs(engine).skill(&self.doc, &s.guid) {
                     Some(c) => {
                         let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&s.name, &(s.rating + 1), &c]);
-                        if widgets::cost_button(ui, &format!("{} · {}", lang.tr_fmt("Raise to {0}", &[&(s.rating + 1)]), k(c)), self.doc.karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                        if widgets::cost_button(ui, &format!("{} ({})", lang.tr_fmt("Raise to {0}", &[&(s.rating + 1)]), k(c)), self.doc.karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                             self.action = Some(CareerAction::RaiseSkill(s.guid.clone()));
                         }
                     }
@@ -243,13 +243,13 @@ impl CharacterView {
         ui.add_space(2.0);
         ui.label(widgets::overline(&lang.tr("Skills"), &ws));
         for s in self.sheet.skills.iter().filter(|s| s.group == name) {
-            widgets::stat_row(ui, &s.name, &format!("{} · {}", s.rating, s.pool), false);
+            widgets::stat_row(ui, &s.name, &lang.tr_fmt("{0} (pool {1})", &[&s.rating, &s.pool]), false);
         }
         if self.doc.created {
             ui.add_space(4.0);
             if let Some(c) = self.career_costs(engine).group(&self.doc, name) {
                 let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&name, &(g.rating() + 1), &c]);
-                if widgets::cost_button(ui, &format!("{} · {}", lang.tr_fmt("Raise to {0}", &[&(g.rating() + 1)]), k(c)), self.doc.karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                if widgets::cost_button(ui, &format!("{} ({})", lang.tr_fmt("Raise to {0}", &[&(g.rating() + 1)]), k(c)), self.doc.karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                     self.action = Some(CareerAction::RaiseGroup(name.to_owned()));
                 }
             }

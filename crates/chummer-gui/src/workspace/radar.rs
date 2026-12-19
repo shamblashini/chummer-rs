@@ -205,7 +205,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, axes: &[Axis], size: f32, lab
             painter.circle(p, if active { 6.0 } else { 3.5 }, if ax.drag.is_some() { ws.primary } else { ws.muted }, Stroke::new(1.5_f32, ws.ground));
         }
         if labels && r.hovered() && !r.dragged() {
-            let mut tip = format!("{}\n{} natural · {} augmented · {} maximum", ax.long, ax.natural, ax.augmented, ax.max);
+            let mut tip = format!("{}\n{} natural, {} augmented, {} maximum", ax.long, ax.natural, ax.augmented, ax.max);
             if !ax.next.is_empty() {
                 tip.push_str(&format!("\nNext point: {}", ax.next));
             }

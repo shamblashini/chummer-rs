@@ -113,13 +113,13 @@ fn about(e: &Entry) -> String {
 /// "Career · 14 karma" or "Creation · Priority".
 fn mode(lang: &Language, e: &Entry) -> String {
     if e.career {
-        format!("{} · {}", lang.tr("Career"), lang.tr_fmt("{0} karma", &[&e.karma]))
+        format!("{} ({})", lang.tr("Career"), lang.tr_fmt("{0} karma", &[&e.karma]))
     } else if e.build_method.is_empty() {
         lang.tr("Creation")
     } else {
         // The build method as the app names it ("Sum-to-Ten", not the
         // file's "SumtoTen").
-        format!("{} · {}", lang.tr("Creation"), crate::settings_ui::build_method_label(&e.build_method, lang))
+        format!("{} ({})", lang.tr("Creation"), crate::settings_ui::build_method_label(&e.build_method, lang))
     }
 }
 
@@ -254,7 +254,7 @@ impl App {
                     drop(r);
                     let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(c.session.label().map(|l| lang.tr_fmt("you joined as {0}", &[&l]))).collect();
                     if !who.is_empty() {
-                        ui.label(RichText::new(who.join(" · ")).size(12.0).color(ws.muted));
+                        ui.label(RichText::new(who.join(", ")).size(12.0).color(ws.muted));
                     }
                     // The GM's rules: what characters here are made with.
                     if let Some(r) = &rules {
@@ -433,7 +433,7 @@ impl App {
                     let t = Some(chummer_core::roll_targets::resolve_any(sheet, &key));
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + tail.modifier).max(0) as u32;
                     let limit = tail.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                    let text = if tail.note.is_empty() { label } else { format!("{label} · {}", tail.note) };
+                    let text = if tail.note.is_empty() { label } else { format!("{label} ({})", tail.note) };
                     session.roll_as(Some(id.clone()), None, roll(&mut rng, chummer_core::dice::label_with_threshold(&text, tail.threshold), pool, limit, tail.edge), private, None);
                 }
                 _ => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("You have no character in this campaign yet: bring one (right) or ask the GM for one.")) }),
@@ -570,7 +570,7 @@ impl App {
             }
             seen.push(e.path.clone());
             let name = if e.alias.is_empty() { e.name.clone() } else { e.alias.clone() };
-            offers.push((Offer::File(e.path.clone()), name, format!("{} · {}", e.metatype, e.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())));
+            offers.push((Offer::File(e.path.clone()), name, format!("{} ({})", e.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), e.metatype)));
         }
         offers.retain(|(_, n, d)| q.is_empty() || n.to_lowercase().contains(&q) || d.to_lowercase().contains(&q));
         let lang = &self.lang;
@@ -731,7 +731,8 @@ impl App {
                             ui.label(icons::icon(glyph, 11.0, color));
                             ui.label(RichText::new(text).size(11.5).color(color));
                             if let Some(Some(t)) = h.modified.get(&e.path) {
-                                ui.label(RichText::new(format!("· {}", ago(lang, *t, now))).size(11.5).color(ws.muted));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(ago(lang, *t, now)).size(11.5).color(ws.muted));
                             }
                         });
                     });
@@ -798,7 +799,7 @@ impl App {
             let width = ui.available_width();
             let cols: [(String, f32); 6] = [
                 (lang.tr("Name"), 0.22),
-                (lang.tr("Metatype · concept"), 0.32),
+                (lang.tr("Metatype and concept"), 0.32),
                 (lang.tr("Status"), 0.14),
                 (lang.tr("Karma"), 0.08),
                 (lang.tr("Essence"), 0.1),
@@ -944,13 +945,13 @@ impl App {
             state = lang.tr(&d.to_string());
             color = ws.error;
         } else if refused > 0 {
-            state = format!("{state} · {}", lang.tr_fmt("{0} refused", &[&refused]));
+            state = format!("{state} ({})", lang.tr_fmt("{0} refused", &[&refused]));
             color = ws.error;
         } else if pending > 0 {
-            state = format!("{state} · {}", lang.tr_fmt("{0} pending", &[&pending]));
+            state = format!("{state} ({})", lang.tr_fmt("{0} pending", &[&pending]));
             color = ws.warning;
         } else if c.session.last_mode() == Some(SyncMode::Online) {
-            state = format!("{state} · {}", lang.tr("all synced"));
+            state = format!("{state} ({})", lang.tr("all synced"));
         }
         card(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -963,7 +964,7 @@ impl App {
             });
             let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(label.as_ref().map(|l| lang.tr_fmt("you joined as {0}", &[l]))).collect();
             if !who.is_empty() {
-                ui.label(RichText::new(who.join(" · ")).size(11.5).color(ws.muted));
+                ui.label(RichText::new(who.join(", ")).size(11.5).color(ws.muted));
             }
             let glyph = if denied.is_some() { icons::PROHIBIT } else { glyph };
             widgets::icon_line(ui, glyph, &state, color, color);
@@ -1093,7 +1094,7 @@ impl App {
             ui.painter().circle_filled(rect.center(), 3.5, if on { ws.primary } else { ws.muted });
             let text = if on { lang.tr_fmt("Online as {0}", &[&self.online.display_name()]) } else { {
                 let name = self.online.display_name();
-                if name.trim().is_empty() { lang.tr("Offline") } else { lang.tr_fmt("Offline · {0}", &[&name]) }
+                if name.trim().is_empty() { lang.tr("Offline") } else { lang.tr_fmt("Offline as {0}", &[&name]) }
             } };
             ui.label(RichText::new(text).size(12.0).color(ws.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1164,7 +1165,7 @@ mod tests {
         assert_eq!(initials("Davis Jones"), "DJ");
         let e = Entry { metatype: "Elf".into(), concept: "Street samurai".into(), career: true, karma: "14".into(), ..Default::default() };
         assert_eq!(about(&e), "Elf · Street samurai");
-        assert_eq!(mode(&Language::default(), &e), "Career · 14 karma");
+        assert_eq!(mode(&Language::default(), &e), "Career (14 karma)");
     }
 }
 

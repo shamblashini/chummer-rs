@@ -47,7 +47,7 @@ impl CharacterView {
                 }
             });
         }
-        ui.label(RichText::new(format!("{} {} · {} {}", lang.tr("Notoriety"), rep.notoriety, lang.tr("Public Awareness"), rep.public_awareness)).size(11.5).color(ws.muted));
+        ui.label(RichText::new(format!("{} {}, {} {}", lang.tr("Notoriety"), rep.notoriety, lang.tr("Public Awareness"), rep.public_awareness)).size(11.5).color(ws.muted));
     }
 
     /// The manual karma or nuyen entry: kind, amount, reason, Gain or
@@ -257,8 +257,8 @@ impl CharacterView {
         let mut out = Vec::new();
         let mut push = |icon: &'static str, title: String, kind: String, what: String, cost: i32, raise: Raise| {
             let ok = karma >= cost;
-            let detail = if ok { format!("{kind} · {}", lang.tr_fmt("{0} karma", &[&cost])) } else { format!("{kind} · {} · {}", lang.tr_fmt("{0} karma", &[&cost]), lang.tr_fmt("not affordable ({0} karma)", &[&karma])) };
-            let preview = format!("{what} · {} {karma} → {}", lang.tr("karma"), karma - cost);
+            let detail = if ok { format!("{kind} ({})", lang.tr_fmt("{0} karma", &[&cost])) } else { format!("{kind} ({}); {}", lang.tr_fmt("{0} karma", &[&cost]), lang.tr_fmt("not affordable ({0} karma)", &[&karma])) };
+            let preview = format!("{what}: {} {karma} → {}", lang.tr("karma"), karma - cost);
             out.push(Entry { kind: Kind::Advance, icon, title, detail, hint: k(cost), keywords: lang.tr("raise advance karma"), enabled: ok, target: Target::Raise { raise, preview } });
         };
         for a in self.shown_attributes() {

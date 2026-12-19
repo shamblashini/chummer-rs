@@ -106,7 +106,7 @@ impl Tracker {
                 self.boosts.clear();
             }
             if self.enc.pass > 0 {
-                ui.label(RichText::new(format!("{}  ·  {}", lang.tr_fmt("Round {0}", &[&self.enc.round]), lang.tr_fmt("Pass {0}", &[&self.enc.pass]))).strong());
+                ui.label(RichText::new(lang.tr_fmt("Round {0}, pass {1}", &[&self.enc.round, &self.enc.pass])).strong());
             }
         });
         let mut remove = None;

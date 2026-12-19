@@ -136,7 +136,7 @@ impl CritterWizard {
                     return;
                 };
                 ui.heading(RichText::new(&o.name).color(crate::theme::accent(ui)));
-                ui.weak(format!("{} · {} {}", o.category, o.source, o.page));
+                ui.weak(format!("{} ({} {})", o.category, o.source, o.page));
                 if !o.metavariants.is_empty() {
                     let shown = o.metavariants.iter().find(|(id, _)| *id == self.metavariant).map_or_else(|| lang.tr("None"), |(_, n)| n.clone());
                     crate::combo::Combo::from_id_salt("critter_variant").selected_text(shown).show_ui(ui, |ui| {

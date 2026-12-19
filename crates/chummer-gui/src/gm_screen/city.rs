@@ -129,7 +129,7 @@ impl GmScreen {
                     widgets::card(&ws, None).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(map.district_name(&id)).font(widgets::bold(14.0)).color(ws.text));
-                        ui.label(RichText::new(format!("{} · {} · {:.2} km²", d.name, d.zone, d.area_km2)).size(11.5).color(ws.muted));
+                        ui.label(RichText::new(format!("{} ({}, {:.2} km²)", d.name, d.zone, d.area_km2)).size(11.5).color(ws.muted));
                         let mut edit = map.overrides.districts.get(&id).cloned().unwrap_or_else(|| DistrictEdit { name: d.sr.name.clone().unwrap_or_default(), archetype: d.sr.archetype.clone(), security: d.sr.security.clone(), notes: d.sr.notes.clone() });
                         let before = edit.clone();
                         ui.add_space(4.0);
@@ -177,7 +177,7 @@ impl GmScreen {
             let r = ui.max_rect();
             let mut text = "© OpenStreetMap contributors".to_owned();
             if map.busy() {
-                text = format!("{}  ·  {text}", lang.tr("Drawing the map…"));
+                text = format!("{}  {text}", lang.tr("Drawing the map…"));
             }
             let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(10.5), ws.muted);
             let at = r.right_bottom() - g.size() - egui::vec2(8.0, 6.0);

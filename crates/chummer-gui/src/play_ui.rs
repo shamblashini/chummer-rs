@@ -242,7 +242,7 @@ impl PlayPanel {
         if clips.len() > 1 {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(lang.tr("Ammo")).size(12.5).color(ws.muted));
-                let text = |i: usize, c: &ammo::Clip| format!("{} · {} ({})", lang.tr_fmt("Slot {0}", &[&(i + 1)]), names[i], c.count);
+                let text = |i: usize, c: &ammo::Clip| format!("{}: {} ({})", lang.tr_fmt("Slot {0}", &[&(i + 1)]), names[i], c.count);
                 let mut pick = slot;
                 crate::combo::Combo::from_id_salt(("clip", &guid)).selected_text(text(slot - 1, &clips[slot - 1])).show_ui(ui, |ui| {
                     for (i, c) in clips.iter().enumerate() {

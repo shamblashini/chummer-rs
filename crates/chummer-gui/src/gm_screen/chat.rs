@@ -672,7 +672,7 @@ fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx, members: &[(chummer_n
     match &l.body {
         ChatBody::System(t) => {
             ui.vertical_centered(|ui| {
-                ui.label(widgets::text(format!("{t} · {}", clock(l.at)), widgets::Role::Caption, ws.muted));
+                ui.label(widgets::text(format!("{t}, {}", clock(l.at)), widgets::Role::Caption, ws.muted));
             });
         }
         ChatBody::Text(t) => bubble(ui, None, |ui| {
@@ -703,7 +703,7 @@ fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx, members: &[(chummer_n
 /// An emote: "Anna waves", in italics, centred like the system lines.
 fn emote_ui(ui: &mut egui::Ui, who: &str, text: &str, at: i64) {
     let ws = theme::ws(ui);
-    ui.add(egui::Label::new(widgets::text(format!("{who} {text} · {}", clock(at)), widgets::Role::Body, ws.text).italics()).wrap());
+    ui.add(egui::Label::new(widgets::text(format!("{who} {text} ({})", clock(at)), widgets::Role::Body, ws.text).italics()).wrap());
 }
 
 /// A free roll (`/r 1d6 + 10`) as a card, laid out like a pool's: the
@@ -781,7 +781,7 @@ fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, ctx: &ChatCtx) -> Option<ChatDo> {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
             ui.add_space(8.0);
             ui.label(icons::icon(icons::LIGHTNING, 13.0, ws.accent)).on_hover_text(&tip);
-            ui.label(widgets::text(format!("{what} · {}", lang.tr("1 Edge")), widgets::Role::Caption, ws.accent)).on_hover_text(&tip);
+            ui.label(widgets::text(format!("{what} ({})", lang.tr("1 Edge")), widgets::Role::Caption, ws.accent)).on_hover_text(&tip);
             crate::dice_anim::sr_dice(ui, ("edge-after", f.rec.at, f.rec.dice.len()), &f.rec.dice, 16.0, f.at(), true);
             let hits = if now == 1 { lang.tr("hit") } else { lang.tr("hits") };
             ui.label(RichText::new(format!("{before} \u{2192} {now} {hits}")).font(widgets::bold(12.5)).color(ws.text));
@@ -964,7 +964,7 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
                     ui.memory_mut(|m| m.request_focus(egui::Id::new("chat_composer")));
                 }
             }
-            ui.label(RichText::new(lang.tr("Tab completes · ↑↓ choose")).size(10.0).color(ws.muted));
+            ui.label(RichText::new(lang.tr("Tab completes, ↑↓ chooses")).size(10.0).color(ws.muted));
         });
     }
     let id = egui::Id::new("chat_composer");

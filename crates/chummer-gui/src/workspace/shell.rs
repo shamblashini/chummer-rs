@@ -432,8 +432,13 @@ impl App {
         let ws = theme::ws(ui);
         ui.set_min_width(240.0);
         let item = |ui: &mut egui::Ui, on: bool, glyph: &str, text: &str, note: &str| {
-            let label = if note.is_empty() { format!("{glyph}  {text}") } else { format!("{glyph}  {text}   ·  {note}") };
-            ui.add(egui::Button::selectable(on, RichText::new(label).size(12.5)).min_size(egui::vec2(ui.available_width(), 24.0)))
+            // (The note in a muted slot of its own, at the right.)
+            let label = format!("{glyph}  {text}");
+            let r = ui.add(egui::Button::selectable(on, RichText::new(label).size(12.5)).min_size(egui::vec2(ui.available_width(), 24.0)));
+            if !note.is_empty() {
+                ui.painter().text(egui::pos2(r.rect.right() - 8.0, r.rect.center().y), egui::Align2::RIGHT_CENTER, note, egui::FontId::proportional(11.5), ws.muted);
+            }
+            r
         };
         if item(ui, *now == Space::Library, icons::BOOKS, &self.lang.tr("Library"), "").clicked() {
             out = Some(SpaceDo::Go(Space::Library));
@@ -631,7 +636,7 @@ impl App {
                 // title has it): the library or a campaign.
                 let space = self.ws_space_of(doc);
                 let (glyph, title) = self.ws_space_title(&space);
-                let r = space_button(ui, glyph, &title).on_hover_text(format!("{} · {}", chummer_brand::DISPLAY, self.lang.tr("Switch between your library and your campaigns")));
+                let r = space_button(ui, glyph, &title).on_hover_text(format!("{}: {}", chummer_brand::DISPLAY, self.lang.tr("Switch between your library and your campaigns")));
                 egui::Popup::menu(&r).show(|ui| space_do = self.ws_space_menu(ui, &space));
                 // The tabs start over the page, past the sidebar.
                 let sidebar = if doc == DocKey::Campaign && self.ws_gm_out(crate::gm_screen::workspace::Panel::Chat) {
@@ -925,7 +930,7 @@ impl App {
                 let Some(v) = self.ws_index(id).map(|i| &self.views[i]) else { return (icons::FILE, String::new(), ws.muted) };
                 match v.doc().sync_state() {
                     Some(s) if s.refused > 0 => (icons::WARNING, self.lang.tr("Refused"), ws.warning),
-                    Some(s) if matches!(s.mode, Some(chummer_sync::SyncMode::Offline) | None) && s.pending > 0 => (icons::WARNING, self.lang.tr_fmt("Offline · {0} waiting", &[&s.pending]), ws.warning),
+                    Some(s) if matches!(s.mode, Some(chummer_sync::SyncMode::Offline) | None) && s.pending > 0 => (icons::WARNING, self.lang.tr_fmt("Offline ({0} waiting)", &[&s.pending]), ws.warning),
                     Some(s) if s.pending > 0 => (icons::CLOUD_ARROW_UP, self.lang.tr_fmt("Sending {0}", &[&s.pending]), ws.accent),
                     Some(s) if matches!(s.mode, Some(chummer_sync::SyncMode::Offline) | None) => (icons::CLOUD_SLASH, self.lang.tr("Offline"), ws.muted),
                     Some(_) => (icons::CLOUD_CHECK, self.lang.tr("Synced"), ws.accent),
@@ -944,8 +949,8 @@ impl App {
                 Some(g) if g.doc_error().is_some() => (icons::WARNING, self.lang.tr("Couldn't save"), ws.warning),
                 // Where it lives: this computer, or its server.
                 Some(g) => match g.campaign.server.as_ref() {
-                    Some(s) => (icons::CLOUD, format!("{} · {}", g.title(&self.views), s.url.parse::<chummer_net::invite::ServerUrl>().map(|u| u.host().to_owned()).unwrap_or_else(|_| s.url.clone())), ws.muted),
-                    None => (icons::DESKTOP, format!("{} · {}", g.title(&self.views), self.lang.tr("this computer")), ws.muted),
+                    Some(s) => (icons::CLOUD, self.lang.tr_fmt("{0} on {1}", &[&g.title(&self.views), &s.url.parse::<chummer_net::invite::ServerUrl>().map(|u| u.host().to_owned()).unwrap_or_else(|_| s.url.clone())]), ws.muted),
+                    None => (icons::DESKTOP, self.lang.tr_fmt("{0} on this computer", &[&g.title(&self.views)]), ws.muted),
                 },
                 None => (icons::USERS_THREE, String::new(), ws.muted),
             },
@@ -1007,7 +1012,7 @@ impl App {
                 frame(ui, ws.divider, &mut |ui: &mut egui::Ui| {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(widgets::text(running.join(" · "), widgets::Role::Caption, ws.text));
+                        ui.label(widgets::text(running.join("\n"), widgets::Role::Caption, ws.text));
                     });
                 });
             }
@@ -1706,7 +1711,7 @@ impl App {
             DocKey::Home | DocKey::Joined(_) => None,
         };
         match doc {
-            Some(d) if !d.is_empty() => format!("{d} · {panel}"),
+            Some(d) if !d.is_empty() => format!("{panel} ({d})"),
             _ => panel,
         }
     }
@@ -1997,7 +2002,7 @@ impl App {
         let mut out = vec![Entry { hint: String::new(), ..entry(Kind::Command, Cmd::OpenFile.icon(), lang.tr("From a file…"), lang.tr("A character file: .chumrs, .chum5, .chum5lz"), Target::Command(Cmd::OpenFile)) }];
         if let Some(gm) = &self.gm {
             let open_now = |p: GmPage| self.ws.gm_tabs.0.contains(&p);
-            let note = |p: GmPage, what: String| if open_now(p) { format!("{what} · {}", lang.tr("open")) } else { what };
+            let note = |p: GmPage, what: String| if open_now(p) { format!("{what} ({})", lang.tr("open")) } else { what };
             // Shown lately first.
             let mut scenes = gm.scene_names();
             scenes.sort_by_key(|(k, id, _)| self.ws.gm_recent.iter().position(|p| *p == GmPage::Scene(*k, *id)).unwrap_or(usize::MAX));
@@ -2082,7 +2087,7 @@ impl App {
                 _ => lang.tr(c.label()),
             };
             let (detail, keywords) = match c {
-                Cmd::Dark | Cmd::Light => (format!("{} · {}", lang.tr("View"), lang.tr("Appearance")), "theme workspace"),
+                Cmd::Dark | Cmd::Light => (lang.tr("Appearance"), "theme workspace view"),
                 _ => (lang.tr(c.menu()), ""),
             };
             out.push(Entry { kind: Kind::Command, icon: c.icon(), title, detail, hint: c.shortcut().to_owned(), keywords: keywords.to_owned(), enabled, target: Target::Command(c) });
@@ -2106,7 +2111,7 @@ impl App {
                     kind: Kind::Item,
                     icon: it.section.icon(),
                     title: it.name,
-                    detail: format!("{} · {}", it.list, lang.tr(it.section.label())),
+                    detail: format!("{} ({})", it.list, lang.tr(it.section.label())),
                     hint: String::new(),
                     keywords: String::new(),
                     enabled: true,
@@ -2118,7 +2123,7 @@ impl App {
         // The campaign's notes pages.
         if let Some(s) = self.ws_notes_session() {
             for p in crate::notes_ui::pages(&s) {
-                let detail = if p.folder.is_empty() { lang.tr("Note") } else { format!("{} · {}", lang.tr("Note"), p.folder) };
+                let detail = if p.folder.is_empty() { lang.tr("Note") } else { lang.tr_fmt("Note in {0}", &[&p.folder]) };
                 let keywords: String = p.body.chars().take(300).collect();
                 out.push(Entry { kind: Kind::Note, icon: icons::NOTEBOOK, title: p.title.clone(), detail, hint: String::new(), keywords, enabled: true, target: Target::NotePage(p.path()) });
             }

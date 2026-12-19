@@ -416,7 +416,7 @@ impl CharacterView {
         let color = if errors { ink.error } else if todo.is_empty() { ink.muted } else { ink.text };
         let text = match step {
             Some(h) if todo.is_empty() => format!("{}  {}", lang.tr(h.status.step.title()), icons::CHECK),
-            Some(h) => format!("{} · {}", lang.tr(h.status.step.title()), lang.tr_fmt("{0} left", &[&todo.len()])),
+            Some(h) => format!("{} ({})", lang.tr(h.status.step.title()), lang.tr_fmt("{0} left", &[&todo.len()])),
             None => lang.tr_fmt("{0} to fix here", &[&todo.len()]),
         };
         Some((text, color))
@@ -470,7 +470,7 @@ impl CharacterView {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         // Right: ✕, then Next or Finish creation.
                         if step.is_some() {
-                            c.hide = ink.icon(ui, icons::X).on_hover_text(format!("{} · {}", lang.tr("Hide guide"), lang.tr("Settings → Appearance & language turns it back on"))).clicked();
+                            c.hide = ink.icon(ui, icons::X).on_hover_text(format!("{}. {}", lang.tr("Hide guide"), lang.tr("Settings → Appearance & language turns it back on"))).clicked();
                         } else {
                             c.dismiss = ink.icon(ui, icons::X).on_hover_text(lang.tr("Hide until something changes")).clicked();
                         }
@@ -498,7 +498,7 @@ impl CharacterView {
                                     let (book, page) = h.status.step.source(&method);
                                     crate::pdf_ui::source_link(ui, pdfs, lang, SourceRef::new(book, page), &Default::default(), status);
                                 });
-                                ui.label(RichText::new("·").color(ink.muted));
+                                ui.add_space(8.0);
                             }
                             if review {
                                 // The list below has them all.

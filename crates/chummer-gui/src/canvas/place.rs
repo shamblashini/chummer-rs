@@ -430,16 +430,16 @@ impl PlaceMenu {
                                 let p = &all[f.which];
                                 let filled: Vec<String> = p.slots.iter().filter_map(|s| f.get(*s).map(|v| lang.tr(s.options()[v].1))).collect();
                                 let open: Vec<String> = p.slots.iter().filter(|s| f.get(**s).is_none()).map(|s| lang.tr(s.title()).to_lowercase()).collect();
-                                let mut d = filled.join(" · ");
+                                let mut d = filled.join(", ");
                                 if !open.is_empty() {
-                                    d = if d.is_empty() { format!("{}…", open.join(", ")) } else { format!("{d} · {}…", open.join(", ")) };
+                                    d = if d.is_empty() { format!("{}…", open.join(", ")) } else { format!("{d}; {}…", open.join(", ")) };
                                 }
                                 (p.icon, lang.tr(p.name), d)
                             }
-                            Row::Member(m) => (icons::USER_CIRCLE, members[*m].name.clone(), lang.tr_fmt("Token · {0}", &[&lang.tr(members[*m].side.noun())])),
+                            Row::Member(m) => (icons::USER_CIRCLE, members[*m].name.clone(), lang.tr_fmt("Token ({0})", &[&lang.tr(members[*m].side.noun())])),
                             Row::Asset(a) => match &library[*a].kind {
-                                AssetKind::Token { side, size, .. } => (icons::BOOKMARK_SIMPLE, library[*a].name.clone(), format!("{} · {} · {}×{}", lang.tr("Library"), lang.tr(side.noun()), size[0], size[1])),
-                                AssetKind::Picture { .. } => (icons::BOOKMARK_SIMPLE, library[*a].name.clone(), format!("{} · {}", lang.tr("Library"), lang.tr("Picture"))),
+                                AssetKind::Token { side, size, .. } => (icons::BOOKMARK_SIMPLE, library[*a].name.clone(), format!("{} ({}, {}×{})", lang.tr("Library token"), lang.tr(side.noun()), size[0], size[1])),
+                                AssetKind::Picture { .. } => (icons::BOOKMARK_SIMPLE, library[*a].name.clone(), lang.tr("Library picture")),
                             },
                             Row::Option(s, v) => (icons::CARET_RIGHT, lang.tr(s.options()[*v].1), String::new()),
                             Row::SearchApp => (icons::MAGNIFYING_GLASS, lang.tr("Search the app…"), lang.tr("Commands, characters, items, rules")),
@@ -482,7 +482,7 @@ impl PlaceMenu {
                     }
                 });
                 ui.add_space(2.0);
-                ui.label(RichText::new(lang.tr("Enter: pick · Backspace: back · Esc: close")).size(11.0).color(ws.muted));
+                ui.label(RichText::new(lang.tr("Enter picks, Backspace goes back, Esc closes")).size(11.0).color(ws.muted));
             });
         });
         if let Some(id) = drop_asset {

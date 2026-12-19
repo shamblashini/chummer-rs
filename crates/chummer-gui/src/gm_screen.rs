@@ -561,7 +561,11 @@ impl GmScreen {
                         RosterRow {
                             id: m.id,
                             name: m.name.clone(),
-                            who: [m.player.as_str(), m.group.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+                            who: match (m.player.is_empty(), m.group.is_empty()) {
+                                (false, false) => format!("{} ({})", m.player, m.group),
+                                (false, true) => m.player.clone(),
+                                _ => m.group.clone(),
+                            },
                             physical: tracks.map(|t| t.0),
                             stun: tracks.map(|t| t.1),
                             error: self.errors.get(&m.id).cloned(),

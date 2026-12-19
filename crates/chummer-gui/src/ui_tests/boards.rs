@@ -234,12 +234,12 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     h.key(Key::M, Modifiers::NONE);
     // Dragged: a quick look, gone on release.
     drag(&mut h, cam.to_screen(view, [moved.x, moved.y]), cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]));
-    assert!(h.find_where(|t| t.contains(" m · 3 sq")).is_none(), "a dragged measurement goes: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains(" m (3 sq)")).is_none(), "a dragged measurement goes: {:?}", h.on_screen());
     // Clicked, then clicked again: it stays on the map, as an object.
     h.click_at(cam.to_screen(view, [moved.x, moved.y]));
     h.frame(vec![Event::PointerMoved(cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]))]);
     h.frames(1);
-    assert!(h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "measuring to the pointer: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains(" m (3 sq)")).is_some(), "measuring to the pointer: {:?}", h.on_screen());
     h.click_at(cam.to_screen(view, [moved.x - 4.5, moved.y + 3.0]));
     h.frames(2);
     let measures = |h: &Harness| battle(h).objects.iter().filter(|o| matches!(o.kind, Kind::Measure { .. })).map(|o| o.id).collect::<Vec<_>>();
@@ -253,7 +253,7 @@ fn gm_battle_map_tokens_measure_blast_fog() {
     assert_eq!(measures(&h).len(), 2);
     h.frame(vec![Event::PointerMoved(view.center() + Vec2::new(0.0, 200.0))]);
     h.frames(2);
-    assert!(h.find_where(|t| t.contains("6 m · 4 sq")).is_some() && h.find_where(|t| t.contains(" m · 3 sq")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("6 m (4 sq)")).is_some() && h.find_where(|t| t.contains(" m (3 sq)")).is_some(), "{:?}", h.on_screen());
     // Selected and deleted: gone.
     h.key(Key::V, Modifiers::NONE);
     h.click_at(cam.to_screen(view, [moved.x + 3.0, moved.y - 3.0]));
@@ -943,7 +943,7 @@ fn battle_place_menu() {
     h.frames(1);
     h.type_text("token ground decker hostlie");
     h.frames(1);
-    assert!(h.find_where(|t| t.contains("Hostile · Ground · Decker")).is_some(), "the row shows what it filled: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("Hostile, Ground, Decker")).is_some(), "the row shows what it filled: {:?}", h.on_screen());
     h.shot("dark-place-menu");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
@@ -1071,7 +1071,7 @@ fn battle_token_move_path_and_picture_look() {
     for i in 1..=4 {
         h.frame(vec![Event::PointerMoved(corner + (to - corner) * (i as f32 / 4.0))]);
     }
-    assert!(h.find_where(|t| t.contains(" m · WALK") || t.contains(" m · RUN") || t.contains(" m · TOO FAR")).is_some(), "how far, and how: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains(" m (WALK)") || t.contains(" m (RUN)") || t.contains(" m (TOO FAR)")).is_some(), "how far, and how: {:?}", h.on_screen());
     assert!(h.find_where(|t| t.starts_with("12 m") || t.starts_with("12.")).is_some(), "6 m across and 6 m down, by the corner: {:?}", h.on_screen());
     h.shot("dark-battle-move-path");
     h.frame(vec![button(to, false)]);

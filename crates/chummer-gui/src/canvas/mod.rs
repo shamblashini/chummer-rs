@@ -2008,7 +2008,7 @@ impl Canvas {
                 ui.set_max_width(view.width() - 140.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let head = if t.round == 0 { lang.tr("Not rolled yet") } else if t.pass > 1 { lang.tr_fmt("Turn {0} · pass {1}", &[&t.round, &t.pass]) } else { lang.tr_fmt("Turn {0}", &[&t.round]) };
+                    let head = if t.round == 0 { lang.tr("Not rolled yet") } else if t.pass > 1 { lang.tr_fmt("Turn {0}, pass {1}", &[&t.round, &t.pass]) } else { lang.tr_fmt("Turn {0}", &[&t.round]) };
                     ui.label(RichText::new(head).size(11.5).color(ws.muted));
                     ui.add_space(4.0);
                     for r in &t.rows {

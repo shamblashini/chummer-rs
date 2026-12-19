@@ -205,8 +205,8 @@ impl DiceRoller {
 pub fn hits_text(lang: &Language, hits: u32, g: Glitch) -> String {
     let glitch = match g {
         Glitch::None => String::new(),
-        Glitch::Glitch => format!(" · {}", lang.tr("Glitch")),
-        Glitch::Critical => format!(" · {}", lang.tr("Critical glitch")),
+        Glitch::Glitch => format!(", {}", lang.tr("Glitch").to_lowercase()),
+        Glitch::Critical => format!(", {}", lang.tr("Critical glitch").to_lowercase()),
     };
     format!("{}{glitch}", crate::workspace::widgets::count(lang, i64::from(hits), "{0} hit", "{0} hits"))
 }

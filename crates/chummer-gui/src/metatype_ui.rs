@@ -119,7 +119,7 @@ impl ChoicePicker {
                         let extra = if karma_build {
                             lang.tr_fmt("{0} karma", &[&h.karma])
                         } else if h.karma > 0 {
-                            format!("{} · {}", lang.tr_fmt("{0} special", &[&h.special]), lang.tr_fmt("{0} karma", &[&h.karma]))
+                            format!("{}, {}", lang.tr_fmt("{0} special", &[&h.special]), lang.tr_fmt("{0} karma", &[&h.karma]))
                         } else {
                             lang.tr_fmt("{0} special", &[&h.special])
                         };
@@ -138,7 +138,7 @@ impl ChoicePicker {
                         .show_ui(ui, |ui| {
                             crate::combo::selectable_value(ui, &mut self.metavariant, String::new(), lang.tr("No metavariant"));
                             for (n, sp, k) in &h.metavariants {
-                                crate::combo::selectable_value(ui, &mut self.metavariant, n.clone(), format!("{n} · {} · {}", lang.tr_fmt("{0} special", &[sp]), lang.tr_fmt("{0} karma", &[k])));
+                                crate::combo::selectable_value(ui, &mut self.metavariant, n.clone(), format!("{n} ({}, {})", lang.tr_fmt("{0} special", &[sp]), lang.tr_fmt("{0} karma", &[k])));
                             }
                         });
                 }
@@ -364,7 +364,7 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
         }
         for (k, l) in LETTERS.iter().enumerate() {
             let (r, _) = ui.allocate_exact_size(egui::vec2(cell_w, 18.0), Sense::hover());
-            let note = if sum_to_ten { format!("{l}  ·  {}", Priorities::sum_to_ten_value(*l)) } else { l.to_string() };
+            let note = if sum_to_ten { format!("{l} ({})", Priorities::sum_to_ten_value(*l)) } else { l.to_string() };
             let offered = sum_to_ten || array.contains(l);
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, note, widgets::bold(12.5), if offered { ws.text } else { ws.muted.gamma_multiply(0.6) });
             if k < 4 {

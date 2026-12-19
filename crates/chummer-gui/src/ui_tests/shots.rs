@@ -1293,7 +1293,7 @@ fn chat_card_edge_after_the_roll() {
         h.click_text("Push the Limit");
         h.frames(4);
         assert_eq!(used(&h), before + 1, "1 Edge spent");
-        assert!(h.find_where(|t| t.starts_with("Push the Limit · 1 Edge")).is_some(), "the follow-up on the card: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.starts_with("Push the Limit (1 Edge)")).is_some(), "the follow-up on the card: {:?}", h.on_screen());
         assert!(h.find_text("Second Chance").is_none(), "one Edge per test");
         h.shot(&format!("{tag}-chat-edge-after"));
     }

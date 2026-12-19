@@ -177,7 +177,7 @@ fn rule_panel(ui: &mut egui::Ui, lang: &Language, c: &Concept, id: egui::Id) {
         ui.set_width(ui.available_width());
         match found(c) {
             Some(f) => {
-                ui.label(RichText::new(format!("{} · {}", f.view.title(), c.source())).size(11.0).color(ws.muted));
+                ui.label(RichText::new(format!("{} ({})", f.view.title(), c.source())).size(11.0).color(ws.muted));
                 egui::ScrollArea::vertical().id_salt(id.with("text")).max_height(240.0).show(ui, |ui| rule_body(ui, lang, &f, 12.0));
             }
             None => missing(ui, lang, c),

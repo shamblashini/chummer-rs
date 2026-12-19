@@ -1116,7 +1116,7 @@ impl GmScreen {
             } else if let Some(a) = &row.assign {
                 facts.push(lang.tr_fmt("gets {0} on joining", &[a]));
             }
-            ui.label(small(facts.join(" · "), muted));
+            ui.label(small(facts.join(", "), muted));
             let here = |c: Confirm| confirm == Some(c);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;

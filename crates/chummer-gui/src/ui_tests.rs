@@ -1243,7 +1243,7 @@ fn gm_board_initiative_adjustments() {
     let c = &h.app.gm.as_ref().unwrap().campaign.encounters[0].combatants[0];
     assert_eq!(c.adjust.len(), 1);
     assert_eq!(c.score, before + boost.adjust.score, "{kind:?}: the score goes up at once");
-    let chip = format!("{} {} · this turn", boost.adjust.label, boost.adjust.effect());
+    let chip = format!("{} {} (this turn)", boost.adjust.label, boost.adjust.effect());
     let at = h.find_text(&chip).unwrap_or_else(|| panic!("{kind:?}: the chip {chip:?}: {:?}", h.on_screen()));
     // Its × is just right of it.
     let x = h.texts.iter().filter(|(t, r)| t == icons::X && (r.center().y - at.center().y).abs() < 8.0 && r.left() >= at.right() - 1.0).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("the chip's ×: {:?}", h.on_screen()));
@@ -1279,7 +1279,7 @@ fn tracker_suggests_adrenaline_boost() {
     let offer = h.find_where(|t| t.starts_with("Adrenaline Boost ") && t.ends_with(" this turn")).unwrap_or_else(|| panic!("the suggestion: {:?}", h.on_screen()));
     h.click_at(offer.center());
     h.frames(2);
-    assert!(h.find_where(|t| t.starts_with("Adrenaline Boost ") && t.ends_with("· this turn")).is_some(), "the chip: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("Adrenaline Boost ") && t.ends_with("(this turn)")).is_some(), "the chip: {:?}", h.on_screen());
 }
 
 /// The tool windows and dialogs over a character.
@@ -3415,21 +3415,21 @@ fn workspace_play_shotgun_choke() {
     let card = h.find_text("Remington 990").unwrap();
     let narrow = h.find_text("Narrow").expect("Narrow");
     assert!(narrow.top() > card.top() && narrow.top() - card.top() < 80.0, "on the shotgun's card");
-    assert!(h.find_where(|t| t.starts_with("11P · ")).is_some(), "no choke: the weapon's own DV");
+    assert!(h.find_where(|t| t.starts_with("11P")).is_some(), "no choke: the weapon's own DV");
 
     // Medium spread: saved, the DV drops at short range, the note.
     h.click_text("Medium");
     h.frames(2);
     let get = |h: &Harness| choke::choke(chummer_core::items::edit::find(h.app.views[i].ch(), &shotgun).unwrap());
     assert_eq!(get(&h), Some(Choke::Medium));
-    assert!(h.find_where(|t| t.starts_with("10P · ")).is_some(), "DV −1 at short range: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("10P")).is_some(), "DV −1 at short range: {:?}", h.on_screen());
     let note = "Medium spread, Short: DV −1, up to 2 targets within 2 m; defender −3";
     assert!(h.find_text(note).is_some(), "the note: {:?}", h.on_screen());
     // Long range: DV −5 and Accuracy −1.
     h.click_text("L");
     h.frames(2);
     assert!(h.find_text("Medium spread, Long: DV −5, Accuracy −1, up to 4 targets within 6 m; defender −3").is_some(), "{:?}", h.on_screen());
-    assert!(h.find_where(|t| t.starts_with("6P · ")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t.starts_with("6P")).is_some(), "{:?}", h.on_screen());
 
     // Roll the shotgun: the note goes with the roll.
     let card = h.find_text("Remington 990").unwrap();
@@ -3438,7 +3438,7 @@ fn workspace_play_shotgun_choke() {
     h.frames(2);
     let label = h.app.views[i].ws_last_roll_label().unwrap_or_default();
     assert!(label.contains("Remington 990") && label.ends_with("Medium spread, Long: DV −5, Accuracy −1, up to 4 targets within 6 m; defender −3"), "{label}");
-    assert!(h.find_where(|t| t.contains("Remington 990 · Medium spread, Long")).is_some(), "the roll card: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.contains("Remington 990 (Longarms), Medium spread, Long")).is_some(), "the roll card: {:?}", h.on_screen());
 
     // The tooltip of Wide: the defender's modifier and each band.
     let wide = h.find_text("Wide").unwrap();
@@ -3497,7 +3497,7 @@ fn workspace_gm_shotgun_choke() {
     h.frames(2);
     let gm = h.app.gm.as_ref().unwrap();
     let label = gm.rolls().first().map(|r| r.rec.label.clone()).unwrap_or_default();
-    assert_eq!(label, format!("Remington 990 · {note}"));
+    assert_eq!(label, format!("Remington 990 ({note})"));
     assert!(h.app.close_campaign(true));
 }
 
@@ -4097,7 +4097,7 @@ fn knowledge_rule_comes_first_in_the_palette() {
         let first = |name: &str| h.texts.iter().find(|(t, _)| t == name).map(|(_, r)| *r);
         let (rule_at, item_at) = (first("Full Defense"), first("Invented Wall"));
         assert!(rule_at.zip(item_at).is_some_and(|(r, i)| r.top() < i.top()), "the rule first: {:?}", h.on_screen());
-        assert!(h.find_where(|t| t.starts_with("Rule · SR5 p. 168")).is_some(), "labelled a rule: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.starts_with("Rule (SR5 p. 168)")).is_some(), "labelled a rule: {:?}", h.on_screen());
         let tag = if theme == ThemeKind::Dark { "dark" } else { "light" };
         if std::env::var_os("CHUMMER_SHOTS").is_some() {
             h.shot(&format!("{tag}-rule-palette"));
@@ -4443,10 +4443,10 @@ fn knowledge_fallback_and_gaps() {
         h.click_text(&h.app.lang.tr("Gaps"));
         h.frames(3);
         // (No PDF is linked here: the books without one are hidden at first.)
-        assert!(h.find_text("Gaps · 0").is_some(), "{:?}", h.on_screen());
+        assert!(h.find_text("Gaps (0)").is_some(), "{:?}", h.on_screen());
         h.click_text(&h.app.lang.tr("Include books without a PDF"));
         h.frames(3);
-        assert!(h.find_where(|t| t.starts_with("Gaps · ")).is_some(), "counted: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.starts_with("Gaps (")).is_some(), "counted: {:?}", h.on_screen());
         let first = h.app.knowledge.first_gap().expect("a gap");
         h.app.knowledge.pick_gap(0);
         h.frames(2);
@@ -5451,8 +5451,8 @@ fn a_players_chip_offline_with_changes_waiting() {
         let i = hp.app.active;
         hp.app.views[i].doc_mut().apply(Command::SetField { key: "alias".into(), value: "Offline".into() }).unwrap();
         anna.sync_soon();
-        frames_until(&mut hp, "the waiting chip", |h| h.find_where(|t| t.ends_with("Offline · 1 waiting")).is_some());
-        hp.click_where("the chip", |t| t.ends_with("Offline · 1 waiting"));
+        frames_until(&mut hp, "the waiting chip", |h| h.find_where(|t| t.ends_with("Offline (1 waiting)")).is_some());
+        hp.click_where("the chip", |t| t.ends_with("Offline (1 waiting)"));
         hp.frames(2);
         assert!(hp.find_where(|t| t.contains("wait here and go once it is back")).is_some(), "{:?}", hp.on_screen());
         assert!(hp.find_where(|t| t.ends_with("Try again")).is_some());
@@ -5592,7 +5592,7 @@ fn an_older_file_opens_its_campaign_where_it_runs() {
     h2.app.home = Some(Home::Campaign);
     h2.frames(3);
     let host = url.host().to_owned();
-    assert!(h2.find_where(|t| t.ends_with(&format!("· {host}"))).is_some(), "where it lives: {:?}", h2.on_screen());
+    assert!(h2.find_where(|t| t.ends_with(&format!(" on {host}"))).is_some(), "where it lives: {:?}", h2.on_screen());
     assert!(h2.app.close_campaign(false));
     // A file naming a server that does not have its campaign: imported here.
     let other = scratch().join(format!("older-2-{}.chummercampaign", std::process::id()));
@@ -5602,7 +5602,7 @@ fn an_older_file_opens_its_campaign_where_it_runs() {
     h2.app.open_campaign(&other);
     frames_until(&mut h2, "imported here", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_none() && g.hosted.is_some() && g.doc_mode()));
     h2.frames(3);
-    assert!(h2.find_where(|t| t.ends_with("· this computer")).is_some(), "where it lives: {:?}", h2.on_screen());
+    assert!(h2.find_where(|t| t.ends_with(" on this computer")).is_some(), "where it lives: {:?}", h2.on_screen());
     // A device that is not one of the server's admins: asked; a local copy
     // of its own when the GM says so.
     let mut h3 = Harness::new(ThemeKind::Dark);
