@@ -11,6 +11,9 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Resp
 use super::icons;
 use crate::theme::{self, Badge, WsPalette};
 
+/// Who sees an item: the one chip (see [`super::share`]).
+pub use super::share::{visibility_chip, Share, Words};
+
 /// The semibold face at `size`.
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(theme::BOLD.into()))

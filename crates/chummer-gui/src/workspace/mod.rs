@@ -51,6 +51,7 @@ pub mod palette;
 pub mod pool_diff;
 pub mod radar;
 pub mod popout;
+pub mod share;
 mod shell;
 pub mod table;
 pub mod widgets;
