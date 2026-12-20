@@ -5614,6 +5614,8 @@ fn an_older_file_opens_its_campaign_where_it_runs() {
     if std::env::var_os("CHUMMER_SHOTS").is_some() {
         h3.shot("dark-campaign-not-admin");
     }
+    // (The dialog settles first: it slides in.)
+    h3.frames(10);
     h3.click_text("Import a local copy");
     frames_until(&mut h3, "a local copy", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_none() && g.doc_mode()));
 }
@@ -5722,14 +5724,19 @@ fn commlink_drawer_of_a_player() {
         anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Photo { picture, caption: "The van".into() }, game_date: None }));
         anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 2500, to: Ident::Pc(b.clone()), note: "Half the van".into() }, game_date: None }));
         anna.sync_soon();
-        hp.click_where("Bob's thread", |t| t == "Got the van?");
-        frames_until(&mut hp, "the transfer card", |h| h.find_text("¥2,500").is_some());
+        // (The list settles first: Bob's thread on top, its last message the
+        // transfer.)
+        frames_until(&mut hp, "Bob's thread with the transfer", |h| h.find_text("¥2,500").is_some());
+        hp.frames(5);
+        hp.click_where("Bob's thread", |t| t == "¥2,500");
+        frames_until(&mut hp, "the transfer card", |h| h.find_text("Half the van").is_some());
         frames_until(&mut hp, "the photo", |h| h.find_text("Photo on its way…").is_none());
         if shots {
             hp.shot(&format!("{tag}-commlink-thread"));
         }
         // Switched off: no signal; a message waits, queued.
-        hp.click_where("the switch", |t| t == crate::workspace::icons::POWER);
+        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).last().expect("the drawer's switch");
+        hp.click_at(switch.center());
         frames_until(&mut hp, "no signal", |h| h.find_where(|t| t.starts_with("No signal")).is_some());
         hp.click_text("Message (sent once there is signal)");
         hp.type_text("On my way");
@@ -5739,7 +5746,8 @@ fn commlink_drawer_of_a_player() {
             hp.shot(&format!("{tag}-commlink-no-signal"));
         }
         assert!(!bob.replica().commlink().messages.values().any(|m| m.body == Body::Text("On my way".into())), "held");
-        hp.click_where("the switch", |t| t == crate::workspace::icons::POWER);
+        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).last().expect("the drawer's switch");
+        hp.click_at(switch.center());
         frames_until(&mut hp, "sent once back", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("On my way".into()))));
         hp.app.online.joined.pop().unwrap().session.close();
         bob.close();
