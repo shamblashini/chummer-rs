@@ -107,6 +107,8 @@ pub struct NotesView {
     confirm_undo: Option<PageId>,
     /// The pages the AI deleted, listed to bring back.
     ai_deleted: bool,
+    /// A page about to be shown to more players: waiting for a yes.
+    reveal: Option<(PageId, widgets::Share)>,
 }
 
 /// A folder's pages read for an import.
@@ -145,6 +147,11 @@ struct Me {
 }
 
 impl Me {
+    /// The players one may share with: the others.
+    fn share_players(&self) -> Vec<(String, String)> {
+        self.players.iter().filter(|p| p.0 != self.key).cloned().collect()
+    }
+
     fn reader(&self) -> Reader<'_> {
         if self.gm {
             Reader::Gm
@@ -410,6 +417,7 @@ impl NotesView {
         }
         self.import_dialog(ui.ctx(), session, lang);
         self.ai_deleted_dialog(ui.ctx(), session, lang);
+        self.reveal_dialog(ui.ctx(), session, &me, &pages, lang);
         if let Some(Some(path)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_PICTURE) {
             self.picking = false;
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
@@ -564,12 +572,21 @@ impl NotesView {
                             ui.painter().rect_filled(rect, CornerRadius::same(4), if on { ws.selection } else { ws.hover });
                         }
                         let x = rect.left() + 8.0 + depth as f32 * 14.0;
-                        let glyph = if p.owner.is_some() && me.gm { icons::USER } else if p.share != NoteShare::Private { icons::USERS_THREE } else { icons::FILE_TEXT };
+                        let glyph = if p.owner.is_some() && me.gm { icons::USER } else { icons::FILE_TEXT };
                         ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, glyph, egui::FontId::proportional(12.0), if on { ws.accent } else { ws.muted });
+                        // Shared pages: an amber dot on the right (R45).
+                        if p.share != NoteShare::Private {
+                            ui.painter().circle_filled(egui::pos2(rect.right() - 9.0, rect.center().y), 3.5, ws.warning);
+                        }
                         let g = ui.painter().layout_no_wrap(p.title.clone(), egui::FontId::proportional(12.5), if on { ws.accent } else { ws.text });
-                        ui.painter().with_clip_rect(rect.shrink(2.0)).galley(egui::pos2(x + 18.0, rect.center().y - g.size().y / 2.0), g, ws.text);
+                        let mut clip = rect.shrink(2.0);
+                        if p.share != NoteShare::Private {
+                            clip.max.x -= 14.0;
+                        }
+                        ui.painter().with_clip_rect(clip).galley(egui::pos2(x + 18.0, rect.center().y - g.size().y / 2.0), g, ws.text);
                         // (Cut titles show whole on hover, R30.)
-                        if resp.on_hover_text(p.path()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                        let tip = if p.share != NoteShare::Private { format!("{} ({})", p.path(), lang.tr("players read it")) } else { p.path() };
+                        if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
                             self.flush(session);
                             self.show(p.id);
                         }
@@ -879,6 +896,46 @@ impl NotesView {
         }
     }
 
+    /// Save a page's new share (and the draft's, if it is open).
+    fn set_share(&mut self, session: &PlayerSession, page: &NotePage, share: NoteShare) {
+        let mut p = page.clone();
+        p.share = share;
+        if let Some(d) = self.draft.as_mut().filter(|d| d.page.id == p.id) {
+            d.page.share = p.share.clone();
+        }
+        session.edit_notes(|n| n.put(p));
+    }
+
+    /// The confirm before a page is shown to more players (R45), with the
+    /// page as they will read it.
+    fn reveal_dialog(&mut self, ctx: &egui::Context, session: &PlayerSession, me: &Me, pages: &[NotePage], lang: &Language) {
+        let Some((id, new)) = self.reveal.clone() else { return };
+        let page = self.draft.as_ref().filter(|d| d.page.id == id).map(|d| d.page.clone()).or_else(|| pages.iter().find(|p| p.id == id).cloned());
+        let Some(page) = page else {
+            self.reveal = None;
+            return;
+        };
+        let players = me.share_players();
+        let after = if page.gm_owned() && page.body.contains(":::") { lang.tr("Secret blocks stay hidden.") } else { String::new() };
+        let text = widgets::share::reveal_text(lang, &widgets::Share::from(&page.share), &new, &players, &page.title, &after);
+        let mut seen = page.clone();
+        if page.gm_owned() {
+            seen.body = notes::strip_gm(&page.body);
+        }
+        let mut preview = |ui: &mut egui::Ui| {
+            let ws = theme::ws(ui);
+            render(ui, &seen, pages, false, &ws, lang, &mut |_| {}, &mut None);
+        };
+        match widgets::share::reveal_dialog(ctx, ("note", id), &text, lang, Some(&mut preview)) {
+            Some(widgets::share::RevealDo::Show) => {
+                self.reveal = None;
+                self.set_share(session, &page, new.into());
+            }
+            Some(_) => self.reveal = None,
+            None => {}
+        }
+    }
+
     fn side(&mut self, ui: &mut egui::Ui, session: &PlayerSession, me: &Me, pages: &[NotePage], lang: &Language, ws: &WsPalette) {
         if self.side_folded {
             ui.vertical_centered(|ui| {
@@ -902,61 +959,27 @@ impl NotesView {
                     }
                 });
             });
-            // The one Share control: the owner sets it.
+            // The one Share control (R45): the owner sets it.
             if page.writable_by(me.reader()) {
-                let sel = match page.share {
-                    NoteShare::Private => 0,
-                    NoteShare::Everyone => 1,
-                    NoteShare::Members(_) => 2,
+                let now = widgets::Share::from(&page.share);
+                let players = me.share_players();
+                let tips = if me.gm {
+                    [lang.tr("Only you read it"), lang.tr("Every player reads it. Secret blocks stay hidden."), lang.tr("The players you tick read it. Secret blocks stay hidden.")]
+                } else {
+                    [lang.tr("Only you and the GM read it"), lang.tr("Every player reads it"), lang.tr("The players you tick read it")]
                 };
-                let items = [(lang.tr("Only me"), String::new()), (lang.tr("Everyone"), String::new()), (lang.tr("Choose…"), String::new())];
-                let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-                let mut new_share = None;
-                if let Some(k) = widgets::segmented(ui, &refs, sel, 24.0) {
-                    new_share = Some(match k {
-                        0 => NoteShare::Private,
-                        1 => NoteShare::Everyone,
-                        _ => NoteShare::Members(match &page.share {
-                            NoteShare::Members(m) => m.clone(),
-                            _ => Vec::new(),
-                        }),
-                    });
-                }
-                if let NoteShare::Members(chosen) = &page.share {
-                    let others: Vec<&(String, String)> = me.players.iter().filter(|p| p.0 != me.key).collect();
-                    if others.is_empty() {
-                        ui.label(RichText::new(lang.tr("No other players yet.")).size(11.5).color(ws.muted));
+                let words = if me.gm { widgets::Words::Item } else { widgets::Words::Own };
+                if let Some(new) = widgets::visibility_chip(ui, ("note_share", page.id), &now, words, &players, [&tips[0], &tips[1], &tips[2]], lang) {
+                    if now.reveals(&new, &players) {
+                        self.reveal = Some((page.id, new));
+                    } else {
+                        self.set_share(session, &page, new.into());
                     }
-                    for (key, name) in others {
-                        let mut on = chosen.contains(key);
-                        if widgets::check(ui, &mut on, name).changed() {
-                            let mut m = chosen.clone();
-                            if on {
-                                m.push(key.clone());
-                            } else {
-                                m.retain(|k| k != key);
-                            }
-                            new_share = Some(NoteShare::Members(m));
-                        }
-                    }
-                }
-                let note = if me.gm { lang.tr("Secret blocks stay yours whoever reads it.") } else { lang.tr("The GM can always read your pages.") };
-                ui.label(RichText::new(note).size(11.0).color(ws.muted));
-                if let Some(s) = new_share {
-                    let mut p = page.clone();
-                    p.share = s;
-                    if let Some(d) = self.draft.as_mut().filter(|d| d.page.id == p.id) {
-                        d.page.share = p.share.clone();
-                    }
-                    session.edit_notes(|n| n.put(p));
                 }
             } else {
-                let t = match &page.share {
-                    NoteShare::Private => lang.tr("Its owner and the GM"),
-                    NoteShare::Everyone => lang.tr("Everyone"),
-                    NoteShare::Members(m) => lang.tr_fmt("{0} chosen players", &[&m.len()]),
-                };
-                ui.label(RichText::new(t).size(12.0).color(ws.text));
+                let (glyph, t) = widgets::share::chip_text(ui, lang, &widgets::Share::from(&page.share), widgets::Words::Own, &me.players, 200.0);
+                let t = if page.share == NoteShare::Private { lang.tr("Its owner and the GM") } else { t };
+                ui.label(RichText::new(format!("{glyph} {t}")).size(12.0).color(ws.text));
             }
             let tags = notes::tags(&page.body);
             if !tags.is_empty() {

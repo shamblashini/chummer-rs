@@ -2116,8 +2116,10 @@ fn notes_vault_gm_and_player() {
         h.click_text("Done");
         h.frames(3);
         assert!(h.app.gm.as_ref().unwrap().notes.draft.is_none(), "reading again");
-        // Shared with everyone: the one control.
-        h.click_text("Everyone");
+        // Shared with everyone: the one chip, then the confirm.
+        h.click_text("GM only");
+        h.click_text("All players");
+        h.click_text("Show to them");
         frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Mama Z")));
         h.frames(5);
         // The title once: the body's own "# Mama Z" is not shown again.
