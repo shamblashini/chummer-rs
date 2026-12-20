@@ -229,6 +229,9 @@ async fn main() -> Result<()> {
                 Server::open_with_media(&dir, engine(&dir)?, setup_key, Arc::new(media))
             }
             .with_context(|| format!("could not open {}", dir.display()))?;
+            // AI assistants reach the notes vault here (`/mcp`), with the
+            // keys GMs make in the app.
+            server.enable_ai();
             let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("could not listen on {listen}"))?;
             tracing::info!("chummer-rs authority server {} listening on {listen} (data in {})", env!("CARGO_PKG_VERSION"), dir.display());
             if server.admins().is_empty() {

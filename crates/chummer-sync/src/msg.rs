@@ -573,6 +573,12 @@ pub enum AdminRequest {
     /// The GM suggests the member's "Learning the rules" switch (`None`:
     /// no suggestion). It reaches them with the membership.
     SetLearning { member: EndpointId, on: Option<bool> },
+    /// A new key for an AI assistant to reach the campaign's notes vault
+    /// (an authority server's `/mcp`), answered with
+    /// [`AdminReply::AiKey`]. Refused by the server inside the app.
+    CreateAiKey { label: String },
+    /// Takes an AI key back at once (its id).
+    RevokeAiKey(String),
 }
 
 /// The most a campaign document may hold.
@@ -595,6 +601,29 @@ pub enum AdminReply {
     /// A [`AdminRequest::PutCampaignDoc`] made from an older version: not
     /// taken. The current one, to make the change again on.
     CampaignDocStale { version: u64, doc: Vec<u8> },
+    /// A new AI key: its id, and the key itself (shown once; the server
+    /// keeps only its hash).
+    AiKey { id: String, secret: AiSecret },
+}
+
+/// An AI key as its holder pastes it. Not shown in logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSecret(pub String);
+
+impl std::fmt::Debug for AiSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AiSecret(..)")
+    }
+}
+
+/// An AI key as the GM's app lists it (never the key itself).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiKeyInfo {
+    pub id: String,
+    pub label: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub last_used: Option<u64>,
 }
 
 /// An invite as the GM's app lists it.
@@ -633,6 +662,8 @@ pub struct GmState {
     pub roll_settings: chummer_core::campaign::RollSettings,
     /// Versions that can still be reverted, per character (the oldest).
     pub revertible_from: Vec<(CharacterId, u64)>,
+    /// The campaign's AI keys (an authority server's).
+    pub ai_keys: Vec<AiKeyInfo>,
 }
 
 /// One page of a character's history.

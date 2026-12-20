@@ -905,7 +905,7 @@ pub fn pages(session: &PlayerSession) -> Vec<NotePage> {
 fn save_chip(ui: &mut egui::Ui, session: &PlayerSession, page: &NotePage, typing: bool, lang: &Language, ws: &WsPalette) {
     let waiting = Some(session.replica()).is_some_and(|r| r.notes().outbox().iter().any(|o| match &o.change {
         chummer_sync::notes::NoteChange::Put { page: p, .. } => p.id == page.id,
-        chummer_sync::notes::NoteChange::Delete(id) => *id == page.id,
+        chummer_sync::notes::NoteChange::Delete(id) | chummer_sync::notes::NoteChange::Undo(id) => *id == page.id,
     }));
     let offline = !matches!(session.last_mode(), Some(chummer_sync::SyncMode::Online));
     let (glyph, text, color) = if typing || (waiting && !offline) {

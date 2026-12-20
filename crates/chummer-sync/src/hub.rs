@@ -118,6 +118,9 @@ pub struct CampaignHub {
     notes: Mutex<crate::notes::NoteStore>,
     /// The commlinks (`commlink.json`).
     commlink: Mutex<crate::commlink::CommStore>,
+    /// The server's AI keys, when it serves AI assistants (an authority
+    /// server; not the app's own).
+    ai: std::sync::OnceLock<Arc<crate::mcp::AiKeys>>,
 }
 
 impl std::fmt::Debug for CampaignHub {
@@ -237,6 +240,7 @@ impl CampaignHub {
             knowledge: Mutex::new(KnowledgeStore::open(&dir.join("knowledge.json"))),
             notes: Mutex::new(crate::notes::NoteStore::open(&dir.join("notes"))),
             commlink: Mutex::new(crate::commlink::CommStore::open(&dir.join("commlink.json"))),
+            ai: std::sync::OnceLock::new(),
         }
     }
 
@@ -395,7 +399,9 @@ impl CampaignHub {
             let mut a = self.authority();
             let mut msgs = a.outgoing_for(&peer);
             if a.gm_state_stale(&peer) {
-                msgs.push(ServerMessage::GmState(a.gm_state(&online)));
+                let mut st = a.gm_state(&online);
+                st.ai_keys = self.ai.get().map(|k| k.list(self.id)).unwrap_or_default();
+                msgs.push(ServerMessage::GmState(st));
             }
             msgs.extend(a.campaign_doc_for(&peer));
             for m in &msgs {
@@ -612,6 +618,9 @@ impl CampaignHub {
                 drop(st);
                 reply.pages = views.pages;
                 reply.gone = views.gone;
+                reply.ai = views.ai;
+                reply.ai_gone = views.ai_gone;
+                reply.full = views.full;
                 let notify = if changed { self.online() } else { Vec::new() };
                 (Some(ServerMessage::Notes(reply)), notify)
             }
@@ -693,6 +702,29 @@ impl CampaignHub {
 
     pub fn notes(&self) -> Guard<'_, crate::notes::NoteStore> {
         lockwatch::lock(&self.notes, "notes")
+    }
+
+    /// Lets the GM make AI keys (the server serves AI assistants).
+    pub fn allow_ai(&self, keys: Arc<crate::mcp::AiKeys>) {
+        let _ = self.ai.set(keys);
+    }
+
+    /// A change to the notes vault by the AI assistant (key `key`,
+    /// labelled `label`), as the GM's: the members connected are sent
+    /// their views. See [`crate::notes::NoteStore::apply_ai`].
+    pub fn ai_change(&self, key: &str, label: &str, change: crate::notes::NoteChange) -> Result<(chummer_core::campaign::PageId, bool), String> {
+        let r = self.notes().apply_ai(key, label, change)?;
+        self.touch();
+        let all = self.online();
+        self.sweep(&all);
+        Ok(r)
+    }
+
+    /// An AI key's "last used" changed: the GM's devices are told.
+    pub fn ai_keys_changed(&self) {
+        self.authority().gm_changed();
+        let gms = self.gm_devices();
+        self.sweep(&gms);
     }
 
     pub fn scenes(&self) -> Guard<'_, SceneStore> {
@@ -969,6 +1001,19 @@ impl CampaignHub {
                         }
                     }
                 }
+                AdminRequest::CreateAiKey { label } => {
+                    drop(a);
+                    let keys = self.ai.get().ok_or(NO_AI)?;
+                    let (id, secret) = keys.create(self.id, &label)?;
+                    tracing::info!("{}: AI key {id} made by {}", self.id, peer.fmt_short());
+                    (AdminReply::AiKey { id, secret: msg::AiSecret(secret) }, Vec::new())
+                }
+                AdminRequest::RevokeAiKey(id) => {
+                    drop(a);
+                    self.ai.get().ok_or(NO_AI)?.revoke(self.id, &id)?;
+                    tracing::info!("{}: AI key {id} revoked by {}", self.id, peer.fmt_short());
+                    (AdminReply::Done, Vec::new())
+                }
                 AdminRequest::SetRules(rules) => {
                     if let Some(r) = rules.as_ref().filter(|r| !r.preset.trim().is_empty() && !a.knows_preset(&r.preset)) {
                         return Err(format!("the campaign has no settings {}: send them first", r.preset));
@@ -1001,6 +1046,9 @@ impl CampaignHub {
         a.apply_envelope_by(&self.engine, id, env, by).map(|l| l.notify).map_err(|r| r.reason)
     }
 }
+
+/// The refusal of AI keys by a server that does not serve AI assistants.
+pub const NO_AI: &str = "AI access needs the campaign on an authority server: put it online first";
 
 /// Checks a campaign folder's name.
 pub fn campaign_dir(root: &Path, id: &CampaignId) -> PathBuf {

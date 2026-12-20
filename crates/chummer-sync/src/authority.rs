@@ -1692,7 +1692,7 @@ impl Authority {
             .map(|(p, m)| MemberState { id: *p, role: m.role, name: if m.name.is_empty() { feed::short_name(p) } else { m.name.clone() }, invite: m.invite, last_seen: m.last_seen, online: online.contains(p) })
             .collect();
         let revertible_from = self.chars.iter().map(|(id, c)| (id.clone(), c.window_base() + 1)).collect();
-        GmState { invites, members, feed: self.feed.iter().rev().take(300).rev().cloned().collect(), roll_settings: self.roll_settings, revertible_from }
+        GmState { invites, members, feed: self.feed.iter().rev().take(300).rev().cloned().collect(), roll_settings: self.roll_settings, revertible_from, ai_keys: Vec::new() }
     }
 
     // ----- what members are sent -----

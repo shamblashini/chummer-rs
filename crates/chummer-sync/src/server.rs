@@ -17,7 +17,9 @@
 //! `GET /blob/<campaign>/<hash>` and `PUT /blob/<campaign>` fetch and
 //! store the pictures boards show, with a token from the WebSocket
 //! (`Authorization: Bearer`); a picture never changes under its hash, so
-//! it may be cached for good.
+//! it may be cached for good. `POST /mcp` serves AI assistants the notes
+//! vault ([`crate::mcp`]), on an authority server only
+//! ([`Server::enable_ai`]).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -30,7 +32,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::Router;
 use chummer_core::engine::Engine;
 use chummer_net::invite::CampaignId;
@@ -79,6 +81,8 @@ struct Inner {
     exports: Mutex<BTreeMap<CampaignId, Export>>,
     /// Where the campaigns' blobs are kept.
     media: Arc<dyn crate::media::MediaStore>,
+    /// The AI keys, when the server serves AI assistants (`/mcp`).
+    ai: std::sync::OnceLock<Arc<crate::mcp::AiKeys>>,
 }
 
 fn random_setup_key() -> String {
@@ -140,7 +144,28 @@ impl Server {
             }
         }
         tracing::info!("{} campaign(s) in {}", campaigns.len(), dir.display());
-        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1), exports: Mutex::default(), media }) })
+        Ok(Server { inner: Arc::new(Inner { dir: dir.to_owned(), engine, key, setup_key, file: Mutex::new(file), campaigns: Mutex::new(campaigns), next_conn: AtomicU64::new(1), exports: Mutex::default(), media, ai: std::sync::OnceLock::new() }) })
+    }
+
+    /// Serves AI assistants: `POST /mcp`, and AI keys for the GMs
+    /// ([`crate::mcp`]; `ai-keys.json`). An authority server's, not the
+    /// app's own. Call it before [`Server::serve`].
+    pub fn enable_ai(&self) {
+        let keys = self.inner.ai.get_or_init(|| Arc::new(crate::mcp::AiKeys::open(&self.inner.dir.join("ai-keys.json")))).clone();
+        for c in self.campaigns() {
+            c.allow_ai(keys.clone());
+        }
+    }
+
+    /// The AI keys, when the server serves AI assistants.
+    pub fn ai_keys(&self) -> Option<Arc<crate::mcp::AiKeys>> {
+        self.inner.ai.get().cloned()
+    }
+
+    fn adopt(&self, hub: &CampaignHub) {
+        if let Some(k) = self.inner.ai.get() {
+            hub.allow_ai(k.clone());
+        }
     }
 
     /// Where the server keeps the GMs' settings presets.
@@ -206,6 +231,7 @@ impl Server {
             return Err(ALREADY_ON_SERVER.into());
         }
         let hub = CampaignHub::create_in(&hub::campaign_dir(&self.inner.dir.join("campaigns"), &id), self.inner.engine.clone(), id, self.id(), name, self.inner.media.clone()).map_err(|e| e.to_string())?;
+        self.adopt(&hub);
         list.insert(id, Arc::new(hub));
         Ok(())
     }
@@ -363,6 +389,7 @@ impl Server {
             let _ = std::fs::remove_dir_all(to.join("blobs"));
         }
         let hub = CampaignHub::open_in(&to, self.inner.engine.clone(), self.inner.media.clone())?;
+        self.adopt(&hub);
         list.insert(*id, Arc::new(hub));
         Ok(())
     }
@@ -378,7 +405,11 @@ impl Server {
 
     /// The HTTP routes.
     pub fn router(&self) -> Router {
-        Router::new()
+        let mut r = Router::new();
+        if self.inner.ai.get().is_some() {
+            r = r.route("/mcp", post(crate::mcp::post).layer(DefaultBodyLimit::max(crate::mcp::MAX_BODY)));
+        }
+        r
             .route("/", get(index))
             .route("/health", get(|| async { "ok" }))
             .route("/join/{*rest}", get(join_page))
@@ -429,6 +460,9 @@ impl Server {
             }
             ServerRequest::DeleteCampaign { id } => {
                 let to = self.delete_campaign(&id)?;
+                if let Some(k) = self.ai_keys() {
+                    k.forget_campaign(id);
+                }
                 tracing::info!("campaign {id} deleted by {} (kept in {})", device.fmt_short(), to.display());
                 Ok(ServerReply::Done)
             }

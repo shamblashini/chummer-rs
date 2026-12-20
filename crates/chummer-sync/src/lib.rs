@@ -32,6 +32,7 @@ pub mod invites;
 pub mod joined;
 pub mod journal;
 pub mod lockwatch;
+pub mod mcp;
 pub mod media;
 pub mod knowledge;
 pub mod msg;

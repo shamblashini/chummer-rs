@@ -43,7 +43,35 @@ pub enum NoteChange {
     Put { page: Box<NotePage>, base: u64 },
     /// A page taken out (its owner's).
     Delete(PageId),
+    /// The GM takes back what the AI assistant did to a page: it is as
+    /// it was before (a new revision), out again (the AI made it), or back
+    /// (the AI deleted it). The GM only.
+    Undo(PageId),
 }
+
+/// A page as it was before the AI assistant first changed it (made,
+/// edited or deleted it), kept until the GM undoes the change or a member
+/// changes the page. Only the GM's devices are sent it (it can hold
+/// `::: gm` text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiBefore {
+    pub page: PageId,
+    /// The page as it was (`None`: the AI made it).
+    pub before: Option<NotePage>,
+    /// The key the assistant used, and its label ("Claude").
+    pub key: String,
+    pub label: String,
+    /// When the AI first changed it (Unix ms).
+    pub at: i64,
+}
+
+/// The `updated_by` of a page the AI assistant changed with key `key`.
+pub fn ai_author(key: &str) -> String {
+    format!("{AI_PREFIX}{key}")
+}
+
+/// What `updated_by` starts with for the AI assistant.
+pub const AI_PREFIX: &str = "ai:";
 
 /// The server's answer, or a push.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,11 +86,18 @@ pub struct NotesReply {
     pub refused: Vec<(u64, String)>,
     /// Ops made on an old revision: kept as this new page.
     pub conflicts: Vec<(u64, PageId)>,
+    /// To the GM's devices: before copies of what the AI assistant
+    /// changed, new or changed, and those no longer kept.
+    pub ai: Vec<AiBefore>,
+    pub ai_gone: Vec<PageId>,
+    /// This holds every page and before copy the device sees (it joined
+    /// again): drop any others.
+    pub full: bool,
 }
 
 impl NotesReply {
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty() && self.gone.is_empty() && self.acked.is_empty() && self.refused.is_empty() && self.conflicts.is_empty()
+        self.pages.is_empty() && self.gone.is_empty() && self.acked.is_empty() && self.refused.is_empty() && self.conflicts.is_empty() && self.ai.is_empty() && self.ai_gone.is_empty() && !self.full
     }
 }
 
@@ -84,33 +119,84 @@ fn reader(role: Role, key: &str) -> Reader<'_> {
 pub struct NoteStore {
     dir: PathBuf,
     pages: BTreeMap<PageId, NotePage>,
+    /// Before copies of what the AI assistant changed
+    /// (`notes/before/<id>.json`).
+    befores: BTreeMap<PageId, AiBefore>,
     /// The view each device was last sent of each page it sees.
     sent: BTreeMap<(EndpointId, PageId), NotePage>,
+    /// The before copies each GM device was last sent.
+    sent_ai: BTreeMap<(EndpointId, PageId), AiBefore>,
+    /// Devices that joined again: their next answer holds everything.
+    fresh: BTreeSet<EndpointId>,
     seen: VecDeque<(EndpointId, u64)>,
     seen_set: HashSet<(EndpointId, u64)>,
+}
+
+/// Where the before copies are kept, in the notes folder (not `*.json`
+/// beside the pages: those are pages).
+const BEFORE_DIR: &str = "before";
+
+fn read_json<T: serde::de::DeserializeOwned>(dir: &Path, mut each: impl FnMut(T)) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<T>(&b).map_err(|e| e.to_string())) {
+            Ok(n) => each(n),
+            Err(e) => tracing::warn!("{}: {e}", p.display()),
+        }
+    }
 }
 
 impl NoteStore {
     /// The pages saved in `dir` (unreadable files are skipped, and said).
     pub fn open(dir: &Path) -> NoteStore {
         let mut pages = BTreeMap::new();
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json") {
-                continue;
-            }
-            match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<NotePage>(&b).map_err(|e| e.to_string())) {
-                Ok(n) => {
-                    pages.insert(n.id, n);
-                }
-                Err(e) => tracing::warn!("{}: {e}", p.display()),
-            }
-        }
-        NoteStore { dir: dir.to_owned(), pages, sent: BTreeMap::new(), seen: VecDeque::new(), seen_set: HashSet::new() }
+        read_json(dir, |n: NotePage| {
+            pages.insert(n.id, n);
+        });
+        let mut befores = BTreeMap::new();
+        read_json(&dir.join(BEFORE_DIR), |b: AiBefore| {
+            befores.insert(b.page, b);
+        });
+        NoteStore { dir: dir.to_owned(), pages, befores, sent: BTreeMap::new(), sent_ai: BTreeMap::new(), fresh: BTreeSet::new(), seen: VecDeque::new(), seen_set: HashSet::new() }
     }
 
     pub fn pages(&self) -> impl Iterator<Item = &NotePage> {
         self.pages.values()
+    }
+
+    pub fn page(&self, id: &PageId) -> Option<&NotePage> {
+        self.pages.get(id)
+    }
+
+    /// The before copies of what the AI assistant changed.
+    pub fn befores(&self) -> impl Iterator<Item = &AiBefore> {
+        self.befores.values()
+    }
+
+    fn save_before(&self, id: &PageId) {
+        let dir = self.dir.join(BEFORE_DIR);
+        let path = dir.join(format!("{id}.json"));
+        let r = match self.befores.get(id) {
+            Some(b) => std::fs::create_dir_all(&dir).and_then(|_| crate::persist::write_atomic(&path, &serde_json::to_vec_pretty(b).expect("before copies serialise"))),
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = r {
+            tracing::warn!("could not save the before copy of page {id}: {e}");
+        }
+    }
+
+    /// A member changed page `id` (or the GM undid the AI's change): its
+    /// before copy goes.
+    fn clear_before(&mut self, id: &PageId) {
+        if self.befores.remove(id).is_some() {
+            self.save_before(id);
+        }
     }
 
     fn save(&self, id: &PageId) -> std::io::Result<()> {
@@ -146,6 +232,8 @@ impl NoteStore {
                     }
                     if conflict {
                         reply.conflicts.push((op.op, id));
+                    } else {
+                        self.clear_before(&id);
                     }
                     reply.acked.push(op.op);
                     changed = true;
@@ -200,12 +288,68 @@ impl NoteStore {
                 self.pages.remove(&id);
                 Ok((id, false))
             }
+            NoteChange::Undo(id) => {
+                if role != Role::Gm {
+                    return Err("only the GM can undo the AI assistant's changes".into());
+                }
+                let b = self.befores.get(&id).cloned().ok_or("the AI assistant's change is no longer there to undo")?;
+                let cur = self.pages.get(&id);
+                match b.before {
+                    // It made the page: out again.
+                    None => {
+                        self.pages.remove(&id);
+                    }
+                    // As it was, as a new revision (or back, deleted).
+                    Some(mut old) => {
+                        if cur.is_none() && self.pages.len() >= MAX_PAGES {
+                            return Err("too many pages".into());
+                        }
+                        old.rev = cur.map_or(old.rev, |c| c.rev.max(old.rev)) + 1;
+                        old.updated_by = key.to_owned();
+                        old.updated_at = crate::hub::now_ms();
+                        self.pages.insert(id, old);
+                    }
+                }
+                Ok((id, false))
+            }
         }
+    }
+
+    /// A change by the AI assistant (key `key`, labelled `label`), made as
+    /// the GM's would be (revisions, conflict copies), keeping the page as
+    /// it was the first time. Returns the page changed, or the conflict
+    /// copy made (`true`). A player's page is refused.
+    pub fn apply_ai(&mut self, key: &str, label: &str, change: NoteChange) -> Result<(PageId, bool), String> {
+        let target = match &change {
+            NoteChange::Put { page, .. } => page.id,
+            NoteChange::Delete(id) => *id,
+            NoteChange::Undo(_) => return Err("only the GM undoes".into()),
+        };
+        let before = self.pages.get(&target).cloned();
+        if before.as_ref().is_some_and(|p| !p.gm_owned()) {
+            return Err("this page is a player's: the AI assistant may read it but never change it".into());
+        }
+        let author = ai_author(key);
+        let (id, conflict) = self.apply_one(Role::Gm, &author, label, change)?;
+        if let Err(e) = self.save(&id) {
+            tracing::warn!("could not save page {id}: {e}");
+        }
+        let at = crate::hub::now_ms();
+        let first = AiBefore { page: id, before: if conflict { None } else { before }, key: key.to_owned(), label: label.to_owned(), at };
+        self.befores.entry(id).or_insert(first);
+        // Made and taken out again by the AI: nothing to undo.
+        if !self.pages.contains_key(&id) && self.befores.get(&id).is_some_and(|b| b.before.is_none()) {
+            self.befores.remove(&id);
+        }
+        self.save_before(&id);
+        Ok((id, conflict))
     }
 
     /// Forget what `peer` was sent (it joined again: it gets every page).
     pub fn forget(&mut self, peer: &EndpointId) {
         self.sent.retain(|(p, _), _| p != peer);
+        self.sent_ai.retain(|(p, _), _| p != peer);
+        self.fresh.insert(*peer);
     }
 
     /// What `peer` (a `role`) has not been sent yet; marks it sent.
@@ -227,6 +371,21 @@ impl NoteStore {
             self.sent.remove(&(peer, id));
             out.gone.push(id);
         }
+        // The before copies: the GM's devices only.
+        if role == Role::Gm {
+            for (id, b) in &self.befores {
+                if self.sent_ai.get(&(peer, *id)) != Some(b) {
+                    out.ai.push(b.clone());
+                    self.sent_ai.insert((peer, *id), b.clone());
+                }
+            }
+            let gone: Vec<PageId> = self.sent_ai.keys().filter(|(p, id)| *p == peer && !self.befores.contains_key(id)).map(|(_, id)| *id).collect();
+            for id in gone {
+                self.sent_ai.remove(&(peer, id));
+                out.ai_gone.push(id);
+            }
+        }
+        out.full = self.fresh.remove(&peer);
         out
     }
 
@@ -240,7 +399,7 @@ impl NoteStore {
 }
 
 /// "2026-12-19" for a conflict copy's title.
-fn date_of(ms: i64) -> String {
+pub(crate) fn date_of(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000);
     // Civil date from days since 1970 (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -267,6 +426,8 @@ pub struct NoteCopies {
     next_op: u64,
     /// Counts changes to what is shown.
     rev: u64,
+    /// The GM's: before copies of what the AI assistant changed.
+    ai: BTreeMap<PageId, AiBefore>,
 }
 
 impl NoteCopies {
@@ -312,9 +473,49 @@ impl NoteCopies {
         self.queue(NoteChange::Delete(id));
     }
 
+    /// The GM's: what the AI assistant changed (before copies), less
+    /// those being undone.
+    pub fn ai(&self) -> impl Iterator<Item = &AiBefore> {
+        self.ai.values().filter(|b| !self.undoing(&b.page))
+    }
+
+    /// The AI's change to page `id`, if it is still to undo.
+    pub fn ai_change(&self, id: &PageId) -> Option<&AiBefore> {
+        self.ai.get(id).filter(|b| !self.undoing(&b.page))
+    }
+
+    fn undoing(&self, id: &PageId) -> bool {
+        self.pending.iter().any(|o| o.change == NoteChange::Undo(*id))
+    }
+
+    /// The GM undoes the AI's change to page `id`: shown at once, sent.
+    pub fn undo(&mut self, id: PageId) {
+        let Some(b) = self.ai.get(&id).cloned() else { return };
+        match b.before {
+            Some(p) => {
+                self.shown.insert(id, p);
+            }
+            None => {
+                self.shown.remove(&id);
+            }
+        }
+        self.pending.retain(|o| !matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == id));
+        self.queue(NoteChange::Undo(id));
+    }
+
     /// The server's answer or push. Returns the refusals and conflict
     /// copies made (to say).
     pub fn take(&mut self, reply: &NotesReply) -> (Vec<String>, Vec<PageId>) {
+        if reply.full {
+            self.confirmed.clear();
+            self.ai.clear();
+        }
+        for b in &reply.ai {
+            self.ai.insert(b.page, b.clone());
+        }
+        for id in &reply.ai_gone {
+            self.ai.remove(id);
+        }
         for p in &reply.pages {
             self.confirmed.insert(p.id, p.clone());
         }
@@ -334,6 +535,15 @@ impl NoteCopies {
                 NoteChange::Delete(id) => {
                     self.shown.remove(id);
                 }
+                NoteChange::Undo(id) => match self.ai.get(id).map(|b| b.before.clone()) {
+                    Some(Some(p)) => {
+                        self.shown.insert(*id, p);
+                    }
+                    Some(None) => {
+                        self.shown.remove(id);
+                    }
+                    None => {}
+                },
             }
         }
         self.rev += 1;
