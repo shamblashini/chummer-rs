@@ -37,6 +37,38 @@ struct Draft {
 
 /// The file dialog of the editor's picture button (`bg`).
 const PICK_PICTURE: &str = "dialog:notes-picture";
+/// The folder dialogs of the vault's export and import (`bg`).
+const PICK_EXPORT: &str = "dialog:notes-export";
+const PICK_IMPORT: &str = "dialog:notes-import";
+
+/// A folder's Markdown files and pictures (path inside it, bytes), at
+/// most a few thousand files and 200 MB.
+fn read_folder(dir: &std::path::Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>, bytes: &mut usize) -> Result<(), String> {
+        for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                walk(root, &p, out, bytes)?;
+            } else if name.to_lowercase().ends_with(".md") || crate::canvas::images::is_picture(&p) {
+                let b = std::fs::read(&p).map_err(|e| e.to_string())?;
+                *bytes += b.len();
+                if out.len() > 5000 || *bytes > 200 << 20 {
+                    return Err("The folder is too large to import (over 5,000 files or 200 MB).".into());
+                }
+                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                out.push((rel, b));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out, &mut 0)?;
+    Ok(out)
+}
 
 /// Save this long after the last key.
 const SAVE_AFTER: f64 = 0.8;
@@ -67,6 +99,8 @@ pub struct NotesView {
     problem: Option<String>,
     /// Where a picture goes in the text (bytes).
     insert_at: Option<usize>,
+    /// Something done to say (an export, an import).
+    notice: Option<String>,
 }
 
 /// A page asked for from elsewhere (a board sticky's link, Ctrl+K): by
@@ -155,6 +189,71 @@ impl NotesView {
         self.problem.take().or_else(|| self.pictures.problem())
     }
 
+    /// What was done since the last call (for the app's toast).
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
+    /// The GM's pages as a folder of Markdown files in `dir`, pictures
+    /// beside them (Obsidian opens it as a vault).
+    pub fn export_to(&mut self, session: &PlayerSession, dir: &std::path::Path, lang: &Language) {
+        let pages: Vec<NotePage> = pages(session).into_iter().filter(|p| p.owner.is_none()).collect();
+        let store = chummer_core::blob::Store::user();
+        let mut missing = 0;
+        let files = notes::export(&pages, |h| {
+            let b = store.as_ref().and_then(|s| s.get(&chummer_core::blob::BlobId(h.to_owned())));
+            if b.is_none() {
+                missing += 1;
+            }
+            b
+        });
+        let r = chummer_sync::archive::write_files(dir, &files);
+        match r {
+            Ok(()) if missing == 0 => self.notice = Some(lang.tr_fmt("{0} pages written to {1}", &[&pages.len(), &dir.display()])),
+            Ok(()) => self.notice = Some(lang.tr_fmt("{0} pages written to {1}; {2} pictures not on this computer yet stay links", &[&pages.len(), &dir.display(), &missing])),
+            Err(e) => self.problem = Some(e),
+        }
+    }
+
+    /// Pages from a folder of Markdown files (an export, an Obsidian
+    /// vault): a page whose folder and title the GM has already is
+    /// updated, the rest are new; pictures go to the blob store.
+    pub fn import_from(&mut self, session: &PlayerSession, dir: &std::path::Path, lang: &Language) {
+        let files = match read_folder(dir) {
+            Ok(f) => f,
+            Err(e) => {
+                self.problem = Some(e);
+                return;
+            }
+        };
+        let mut mine = Vec::new();
+        let new = notes::import(&files, None, |bytes| {
+            let r = crate::canvas::images::import_file(bytes).ok()?;
+            mine.push(r.id.clone());
+            Some(r.id.0)
+        });
+        for id in mine {
+            if !self.mine.contains(&id) {
+                self.mine.push(id);
+            }
+        }
+        let have = pages(session);
+        let (mut added, mut updated) = (0, 0);
+        session.edit_notes(|n| {
+            for mut p in new {
+                match have.iter().find(|h| h.owner.is_none() && h.path().eq_ignore_ascii_case(&p.path())) {
+                    Some(h) => {
+                        p.id = h.id;
+                        updated += 1;
+                    }
+                    None => added += 1,
+                }
+                n.put(p);
+            }
+        });
+        self.notice = Some(lang.tr_fmt("{0} pages added and {1} updated from {2}", &[&added, &updated, &dir.display()]));
+    }
+
     fn show(&mut self, id: PageId) {
         self.open = Some(id);
         self.draft = None;
@@ -191,6 +290,12 @@ impl NotesView {
             .map(|b| notes::links(&b).into_iter().filter_map(|l| if let NoteLink::Picture { hash, .. } = l { Some(chummer_core::blob::BlobId(hash)) } else { None }).collect())
             .unwrap_or_default();
         self.pictures.tick(ui.ctx(), session, &want, &self.mine);
+        if let Some(Some(dir)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_EXPORT) {
+            self.export_to(session, &dir, lang);
+        }
+        if let Some(Some(dir)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_IMPORT) {
+            self.import_from(session, &dir, lang);
+        }
         if let Some(Some(path)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_PICTURE) {
             self.picking = false;
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
@@ -248,6 +353,21 @@ impl NotesView {
             ui.horizontal(|ui| {
                 ui.label(widgets::overline(&lang.tr("Notes"), ws));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The vault's rare actions (the GM's): a folder of
+                    // Markdown files out and in.
+                    if me.gm {
+                        let more = widgets::icon_button(ui, icons::DOTS_THREE, 24.0).on_hover_text(lang.tr("More"));
+                        egui::Popup::menu(&more).show(|ui| {
+                            if ui.button(lang.tr("Export the notes as a folder…")).on_hover_text(lang.tr("Markdown files and their pictures: Obsidian opens it as a vault")).clicked() {
+                                crate::bg::dialog(ui.ctx(), PICK_EXPORT, || rfd::FileDialog::new().pick_folder());
+                                ui.close();
+                            }
+                            if ui.button(lang.tr("Import a folder of notes…")).on_hover_text(lang.tr("Markdown files (an export, an Obsidian vault): pages of the same folder and title are updated")).clicked() {
+                                crate::bg::dialog(ui.ctx(), PICK_IMPORT, || rfd::FileDialog::new().pick_folder());
+                                ui.close();
+                            }
+                        });
+                    }
                     if widgets::button(ui, Some(icons::PLUS), &lang.tr("New page"), Look::Ghost, 24.0).clicked() {
                         self.flush(session);
                         let mut p = NotePage::new(lang.tr("Untitled"), if me.gm { None } else { Some(me.key.clone()) });

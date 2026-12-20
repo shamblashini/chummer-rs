@@ -834,6 +834,9 @@ impl GmScreen {
         if let Some(p) = self.notes.take_problem() {
             *env.status = Some((p, true));
         }
+        if let Some(p) = self.notes.take_notice() {
+            *env.status = Some((p, false));
+        }
         self.take_picked(env.engine, env.status);
         if self.campaign.encounters.is_empty() {
             self.campaign.encounters.push(chummer_core::campaign::Encounter::new("Encounter 1"));

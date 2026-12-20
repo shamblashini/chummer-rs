@@ -2168,3 +2168,84 @@ fn notes_vault_gm_and_player() {
         h.frames(1);
     }
 }
+
+/// The vault's embeds and links: a member chip shows their card, a board
+/// chip opens the board, a rule chip its knowledge entry; a board sticky's
+/// page link opens the page; the vault out as a folder of Markdown files
+/// and back in (a page updated, one added). The texts are invented.
+#[test]
+fn notes_vault_embeds_stickies_and_folders() {
+    use chummer_core::knowledge::{Entry, Kind as KKind};
+    use chummer_core::sources::SourceRef;
+    let dir = scratch();
+    let rule = Entry::of_record(KKind::Rule, "actions.xml", "invented-statue-stance", "Statue Stance", &SourceRef { book: "SR5".into(), page: 3 }, "STATUE STANCE\n\nAn invented ruling: stand very still.".into());
+    crate::knowledge_ui::with_own(|s| s.add(&rule).unwrap()).unwrap();
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let gm = gm_session(&h);
+    let member = h.app.gm.as_ref().unwrap().campaign.members[0].clone();
+    // A board to embed.
+    h.frames(3);
+    new_scene(&mut h, SceneKind::Board);
+    h.type_text("Docks");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    let board = h.app.gm.as_ref().unwrap().campaign.scenes.iter().find(|s| s.name == "Docks").map(|s| s.id).expect("the board");
+    // A sticky on it that links to a page.
+    let c = Pos2::new(h.size.x * 0.55, h.size.y * 0.5);
+    h.click_at(c);
+    h.key(Key::N, Modifiers::NONE);
+    h.click_at(c);
+    h.frames(2);
+    h.type_text("See [[Mama Z]]");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(3);
+    // The page, with its embeds.
+    let mut page = chummer_core::campaign::notes::NotePage::new("Mama Z", None);
+    page.folder = "NPCs".into();
+    page.body = format!("Meet [[npc:{}]] at [[board:Docks]]; mind [[rule:Statue Stance]].\n", member.name);
+    gm.edit_notes(|n| n.put(page.clone()));
+    frames_until(&mut h, "the page", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().shown().contains_key(&page.id)));
+    // The sticky's link: selected, its bar offers the page.
+    h.click_at(c);
+    h.frames(3);
+    h.click_text("Mama Z");
+    h.frames(4);
+    assert_eq!(h.app.gm.as_ref().unwrap().page, crate::gm_screen::drawer::GmPage::Notes, "the notes, at the page");
+    let chip = format!(" {}", member.name);
+    assert!(h.find_where(|t| t.ends_with(&chip)).is_some(), "{:?}", h.on_screen());
+    // The chips.
+    h.click_where("the member chip", |t| t.ends_with(&chip));
+    h.frames(3);
+    let g = h.app.gm.as_ref().unwrap();
+    assert_eq!((g.page, g.selected), (crate::gm_screen::drawer::GmPage::Table, Some(member.id)), "the member's card");
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
+    h.frames(3);
+    h.click_where("the board chip", |t| t.ends_with(" Docks") && t.len() < 12);
+    h.frames(3);
+    assert!(matches!(h.app.gm.as_ref().unwrap().page, crate::gm_screen::drawer::GmPage::Scene(_, id) if id == board), "the board");
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
+    h.frames(3);
+    h.click_where("the rule chip", |t| t.ends_with(" Statue Stance"));
+    h.frames(4);
+    assert!(h.app.show_knowledge && h.find_where(|t| t.contains("stand very still")).is_some(), "the rule: {:?}", h.on_screen());
+    h.app.show_knowledge = false;
+    h.frames(3);
+    // Out as a folder, then back in: the page updated, a new one added.
+    let out = dir.join("vault-export");
+    let _ = std::fs::remove_dir_all(&out);
+    h.app.gm.as_mut().unwrap().notes.export_to(&gm, &out, &h.app.lang.clone());
+    let md = std::fs::read_to_string(out.join("NPCs").join("Mama Z.md")).expect("the page as a file");
+    assert!(md.contains("[[board:Docks]]"));
+    std::fs::write(out.join("NPCs").join("Mama Z.md"), md.replace("mind", "beware"))
+        .unwrap();
+    std::fs::write(out.join("Rico.md"), "A fixer too. See [[Mama Z]].").unwrap();
+    h.app.gm.as_mut().unwrap().notes.import_from(&gm, &out, &h.app.lang.clone());
+    frames_until(&mut h, "the import on the server", |_| {
+        gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().shown().values().any(|p| p.title == "Rico") && r.notes().shown().get(&page.id).is_some_and(|p| p.body.contains("beware")))
+    });
+    assert_eq!(gm.replica().notes().shown().len(), 2, "updated in place, not doubled");
+    crate::knowledge_ui::with_own(|s| s.delete(&rule.key).unwrap()).unwrap();
+    assert!(h.app.close_campaign(true));
+}
