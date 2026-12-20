@@ -642,10 +642,12 @@ impl PlayerSession {
             let made = work.into_iter().map(|(id, at, ch)| (id, at, chummer_core::command::snapshot(&ch))).collect();
             self.replica().put_snapshots(made);
         }
-        let (bytes, seq, roll_seq) = {
+        // Taken under the lock (quick), encoded and written outside it.
+        let (copy, seq, roll_seq) = {
             let r = self.replica();
-            (r.to_bytes(), r.last_seq(), r.last_roll_seq())
+            (r.save_copy(), r.last_seq(), r.last_roll_seq())
         };
+        let bytes = copy.encode();
         crate::persist::write_atomic(p, &bytes)?;
         trim_log(&self.inner.outbox_log, &outbox_log_path(p), seq);
         trim_log(&self.inner.roll_log, &roll_log_path(p), roll_seq);

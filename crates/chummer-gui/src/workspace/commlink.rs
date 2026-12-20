@@ -206,25 +206,25 @@ impl App {
                             }
                         });
                     });
-                    // Jammed: static runs over the screen's top.
-                    if device.network == Some(chummer_sync::commlink::Network::Jammed) {
-                        let r = ui.max_rect();
-                        let top = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 40.0));
-                        let t = (now * 12.0) as u64;
-                        for k in 0..14u64 {
-                            let h = (t.wrapping_mul(6364136223846793005).wrapping_add(k.wrapping_mul(1442695040888963407)) >> 33) as f32;
-                            let y = top.top() + (h % 40.0);
-                            let x0 = top.left() + (h * 1.7) % top.width();
-                            ui.painter().line_segment([egui::pos2(x0, y), egui::pos2((x0 + 30.0 + h % 60.0).min(top.right()), y)], egui::Stroke::new(1.0_f32, ws.warning.gamma_multiply(0.5)));
-                        }
-                        ctx.request_repaint_after(std::time::Duration::from_millis(80));
-                    }
                     // No signal: its own line, with why.
                     if !device.signal {
                         egui::Frame::new().fill(ws.warning.gamma_multiply(0.15)).corner_radius(8).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(RichText::new(lang.tr_fmt("No signal ({0})", &[&lang.tr(&device.why)])).size(11.5).color(ws.warning));
                         });
+                    }
+                    // Jammed: static in a band of its own under the status
+                    // (never over text), faint.
+                    if device.network == Some(chummer_sync::commlink::Network::Jammed) {
+                        let (band, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+                        let t = (now * 12.0) as u64;
+                        for k in 0..10u64 {
+                            let h = (t.wrapping_mul(6364136223846793005).wrapping_add(k.wrapping_mul(1442695040888963407)) >> 33) as f32;
+                            let y = band.top() + 1.0 + (h % 8.0);
+                            let x0 = band.left() + (h * 1.7) % band.width();
+                            ui.painter().line_segment([egui::pos2(x0, y), egui::pos2((x0 + 20.0 + h % 50.0).min(band.right()), y)], egui::Stroke::new(1.0_f32, ws.warning.gamma_multiply(0.3)));
+                        }
+                        ctx.request_repaint_after(std::time::Duration::from_millis(80));
                     }
                     ui.add_space(4.0);
                     match st.screen.clone() {

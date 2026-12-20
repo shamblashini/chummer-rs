@@ -1002,14 +1002,34 @@ impl Replica {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.save_copy().encode()
+    }
+
+    /// What a save writes, taken quickly (under the session's lock): the
+    /// characters' snapshots made since come along as copies, encoded
+    /// with the rest by [`SaveCopy::encode`] (outside the lock: a UI that
+    /// waits for the replica never waits for a save).
+    pub fn save_copy(&self) -> SaveCopy {
+        let mut pending = Vec::new();
+        let characters = self
+            .copies
+            .iter()
+            .enumerate()
+            .map(|(i, (id, c))| {
+                let snapshot = match c.snapshot.get() {
+                    Some(s) => s.clone(),
+                    None => {
+                        pending.push((i, c.confirmed.clone()));
+                        Vec::new()
+                    }
+                };
+                StoredCopy { id: id.clone(), name: c.name.clone(), snapshot, version: c.version, hash: c.hash, outbox: c.outbox.clone(), needs_resync: c.needs_resync }
+            })
+            .collect();
         let file = ReplicaFile {
             origin: self.origin,
             next_seq: self.next_seq,
-            characters: self
-                .copies
-                .iter()
-                .map(|(id, c)| StoredCopy { id: id.clone(), name: c.name.clone(), snapshot: c.snapshot.get_or_init(|| command::snapshot(&c.confirmed)).clone(), version: c.version, hash: c.hash, outbox: c.outbox.clone(), needs_resync: c.needs_resync })
-                .collect(),
+            characters,
             membership: self.membership.clone(),
             refused: self.refused.clone(),
             feed: self.feed.iter().cloned().collect(),
@@ -1026,7 +1046,7 @@ impl Replica {
             notes: self.notes.clone(),
             commlink: self.commlink.clone(),
         };
-        persist::to_bytes(MAGIC, FORMAT, &file)
+        SaveCopy { file, pending }
     }
 
     /// Loads a saved replica; the outbox is applied again on the confirmed
@@ -1169,4 +1189,20 @@ struct StoredCopy {
     hash: Hash,
     outbox: Vec<Pending>,
     needs_resync: bool,
+}
+
+/// A replica as a save writes it, taken under the lock; encoded outside.
+pub struct SaveCopy {
+    file: ReplicaFile,
+    /// Characters whose snapshot is still to make: (place, state).
+    pending: Vec<(usize, Character)>,
+}
+
+impl SaveCopy {
+    pub fn encode(mut self) -> Vec<u8> {
+        for (i, ch) in std::mem::take(&mut self.pending) {
+            self.file.characters[i].snapshot = command::snapshot(&ch);
+        }
+        persist::to_bytes(MAGIC, FORMAT, &self.file)
+    }
 }
