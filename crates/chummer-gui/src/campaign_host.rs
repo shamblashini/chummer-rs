@@ -113,9 +113,26 @@ impl Drop for CampaignHost {
     }
 }
 
-/// When a campaign's file last changed.
+/// When a campaign's file last changed, at any depth (the notes and
+/// boards are in folders of their own).
 fn newest_change(dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::read_dir(dir.join("campaigns")).into_iter().flatten().flatten().flat_map(|c| std::fs::read_dir(c.path()).into_iter().flatten().flatten()).filter_map(|f| f.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())).max()
+    fn walk(dir: &Path, depth: usize, newest: &mut Option<std::time::SystemTime>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if depth < 4 {
+                    walk(&e.path(), depth + 1, newest);
+                }
+            } else if let Ok(t) = m.modified() {
+                if newest.is_none_or(|n| t > n) {
+                    *newest = Some(t);
+                }
+            }
+        }
+    }
+    let mut newest = None;
+    walk(&dir.join("campaigns"), 0, &mut newest);
+    newest
 }
 
 /// A backup of every campaign here (`.chummerbackup`, as Export the

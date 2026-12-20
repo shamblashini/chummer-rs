@@ -395,12 +395,32 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     gm.edit_now(&pc, gain(3.0, "moving day"))?;
     let k = karma(&gm, &pc);
     admin(&gm, AdminRequest::PutCampaignDoc { base: 0, doc: b"the GM's notes".to_vec() }).await?;
-    // A notes page with a secret block.
+    // Pictures in the campaign's media: one for a notes page, one sent as a
+    // commlink photo.
+    let hub_a = a.server.campaign(&campaign).unwrap();
+    let (token, _) = gm.blob_token().await.map_err(anyhow::Error::msg)?;
+    let page_pic = hub_a.blob_put(&token, b"an invented picture for a page").map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let photo = hub_a.blob_put(&token, b"an invented photo for the commlink").map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    // A notes page with a secret block, shared, with its picture.
     let mut page = chummer_core::campaign::notes::NotePage::new("Mama Z", None);
-    page.body = "Sells guns.\n::: gm\nWorks for Lone Star.\n:::\n".into();
+    page.body = format!("Sells guns.\n::: gm\nWorks for Lone Star.\n:::\n![](blob:{})\n", page_pic.0);
+    page.share = chummer_core::campaign::notes::NoteShare::Everyone;
     gm.edit_notes(|n| n.put(page.clone()));
+    // A commlink photo between two NPCs (the GM writes as them).
+    use chummer_sync::commlink::{Body, CommChange, Ident};
+    gm.edit_commlink(|c| {
+        c.queue(CommChange::Npc { name: "Mr. Johnson".into() });
+        c.queue(CommChange::Npc { name: "Ms. Smith".into() })
+    });
+    gm.sync_soon();
+    until("the NPCs", || gm.replica().commlink().npcs.len() >= 2).await?;
+    let npc = |name: &str| gm.replica().commlink().npcs.values().find(|n| n.name == name).map(|n| n.id).unwrap();
+    let (johnson, smith) = (npc("Mr. Johnson"), npc("Ms. Smith"));
+    gm.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Npc(smith)), from: Ident::Npc(johnson), body: Body::Photo { picture: chummer_core::blob::BlobRef { id: photo.clone(), width: 1, height: 1 }, caption: "The van".into() } }));
     gm.sync_soon();
     until("the page on the server", || a.server.campaign(&campaign).is_some_and(|h| h.notes().pages().any(|p| p.id == page.id))).await?;
+    until("the photo on the server", || hub_a.commlink().messages().any(|m| matches!(&m.body, Body::Photo { picture, .. } if picture.id == photo))).await?;
+    drop(hub_a);
     gm.post(None, false, ChatBody::Text("before the move".into()));
     until("the edit and the line on the server", || {
         a.server.campaign(&campaign).is_some_and(|h| {
@@ -447,7 +467,11 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
         assert!(auth.chat_for(&auth.gm()).iter().any(|l| l.body == ChatBody::Text("before the move".into())));
     }
     assert!(!hub.history().entries(&pc).is_empty(), "the history came along");
-    assert!(hub.notes().pages().any(|p| p.id == page.id && p.body == page.body), "the page came along, its secret too");
+    assert!(hub.notes().pages().any(|p| p.id == page.id && p.body == page.body && p.share == page.share), "the page came along, its secret and share too");
+    assert!(hub.commlink().messages().any(|m| matches!(&m.body, Body::Photo { picture, .. } if picture.id == photo)), "the commlink came along");
+    // The pictures are there under the same ids: the links stay good.
+    assert_eq!(hub.blob_bytes(&page_pic)?.as_deref(), Some(&b"an invented picture for a page"[..]));
+    assert_eq!(hub.blob_bytes(&photo)?.as_deref(), Some(&b"an invented photo for the commlink"[..]));
     assert_eq!(std::fs::read(b_dir.join("campaigns").join(campaign.to_string()).join("blobs").join("picture"))?, picture, "the picture came along");
     assert!(cb.server_request(ServerRequest::ImportCampaign { id: campaign, part: 0, files: files.clone(), done: true, replace: false }).await.is_err(), "here already");
     // In its place (a backup put back): checked, then swapped.
