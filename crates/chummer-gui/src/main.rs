@@ -956,7 +956,7 @@ impl App {
         let mut open = self.show_knowledge;
         if open {
             let engine = self.engine.clone();
-            let gm_campaigns: Vec<(String, String)> = self.online.joined.iter().filter(|j| j.gm).map(|j| (j.key.clone(), j.name())).collect();
+            let gm_campaigns: Vec<knowledge_ui::GmCampaign> = self.online.joined.iter().filter(|j| j.gm).map(|j| (j.key.clone(), j.name(), workspace::share::players_of(Some(&j.session)))).collect();
             let mut pdf = None;
             workspace::dialog::window(ctx, "knowledge", &self.lang.tr("Knowledge base"), &mut open, egui::vec2(980.0, 640.0), true, |ui| {
                 pdf = self.knowledge.ui(ui, &self.lang, &engine, &self.pdfs, &gm_campaigns);

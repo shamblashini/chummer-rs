@@ -32,6 +32,9 @@ struct Campaign {
     asked: Option<BlobId>,
     /// Operations sent since the server took our pack.
     sent_ops: usize,
+    /// Who the server was told the base is for (`None` inside: every
+    /// player), this run.
+    audience: Option<Option<Vec<String>>>,
     // ----- a player's side -----
     /// The server revision loaded into the app.
     loaded: Option<u64>,
@@ -81,7 +84,18 @@ fn gm_tick(ctx: &egui::Context, j: &JoinedCampaign, c: &mut Campaign, state: &Kn
     }
     // Nothing is sent unless the GM shares the base with this campaign.
     if !crate::knowledge_ui::is_shared(&j.key) {
+        c.audience = None;
         return;
+    }
+    // Who gets it, before anything else goes (the server sends it to
+    // them only).
+    let want = match crate::knowledge_ui::share_of(&j.key).normal() {
+        crate::workspace::widgets::Share::Chosen(k) => Some(k),
+        _ => None,
+    };
+    if c.audience.as_ref() != Some(&want) {
+        session.share_knowledge(KnowledgeRequest::Audience(want.clone()));
+        c.audience = Some(want);
     }
     // The pack, once it is built.
     if let Some(built) = crate::bg::take::<Option<(BlobId, usize, u64)>>(&job("pack", &j.key)) {

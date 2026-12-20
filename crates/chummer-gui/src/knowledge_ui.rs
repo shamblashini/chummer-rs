@@ -17,7 +17,7 @@ use chummer_core::lang::Language;
 use chummer_core::sources::{SourceRef, SourcebookLibrary};
 use eframe::egui::{self, RichText};
 
-use crate::workspace::widgets::{self, Look};
+use crate::workspace::widgets::{self, Look, Share};
 use crate::workspace::{dialog, icons};
 
 // ---------------------------------------------------------------------------
@@ -28,9 +28,10 @@ use crate::workspace::{dialog, icons};
 // Sharing with campaigns
 // ---------------------------------------------------------------------------
 
-/// The campaigns (by key) the GM shares the own base with, kept in
-/// `knowledge-sharing.json` in the config folder. Sharing is the GM's
-/// choice per campaign; nothing is sent before it.
+/// The campaigns (by key) the GM shares the own base with, and with whom
+/// (every player, or the ones chosen), kept in `knowledge-sharing.json`
+/// in the config folder. Sharing is the GM's choice per campaign; nothing
+/// is sent before it.
 fn sharing_path() -> Option<std::path::PathBuf> {
     chummer_core::paths::config_root().map(|d| d.join("knowledge-sharing.json"))
 }
@@ -38,9 +39,15 @@ fn sharing_path() -> Option<std::path::PathBuf> {
 #[derive(Default)]
 struct Sharing {
     loaded: bool,
-    campaigns: std::collections::BTreeSet<String>,
+    campaigns: std::collections::BTreeMap<String, Share>,
     /// Campaigns whose server copy is to be cleared.
     clear: Vec<String>,
+}
+
+/// The file: a map of campaign to share; an old one is a list of the
+/// campaigns shared with every player.
+fn read_sharing(bytes: &[u8]) -> std::collections::BTreeMap<String, Share> {
+    serde_json::from_slice(bytes).ok().or_else(|| serde_json::from_slice::<Vec<String>>(bytes).ok().map(|v| v.into_iter().map(|k| (k, Share::All)).collect())).unwrap_or_default()
 }
 
 fn sharing() -> MutexGuard<'static, Sharing> {
@@ -48,30 +55,40 @@ fn sharing() -> MutexGuard<'static, Sharing> {
     let mut g = S.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if !g.loaded {
         g.loaded = true;
-        g.campaigns = sharing_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        g.campaigns = sharing_path().and_then(|p| std::fs::read(p).ok()).map(|b| read_sharing(&b)).unwrap_or_default();
     }
     g
 }
 
 /// Whether the own base is shared with `campaign`.
 pub fn is_shared(campaign: &str) -> bool {
-    sharing().campaigns.contains(campaign)
+    sharing().campaigns.get(campaign).is_some_and(Share::shared)
 }
 
-/// Share the own base with `campaign`, or stop (its players then have
-/// none from this GM).
-pub fn set_shared(campaign: &str, on: bool) {
+/// Who of `campaign`'s players the own base is shared with.
+pub fn share_of(campaign: &str) -> Share {
+    sharing().campaigns.get(campaign).cloned().unwrap_or_default()
+}
+
+/// Share the own base with `campaign`'s players (all, or chosen ones), or
+/// stop (its players then have none from this GM).
+pub fn set_share(campaign: &str, share: Share) {
     let mut g = sharing();
-    if on {
-        g.campaigns.insert(campaign.to_owned());
+    if share.shared() {
+        g.campaigns.insert(campaign.to_owned(), share.normal());
         g.clear.retain(|c| c != campaign);
-    } else if g.campaigns.remove(campaign) {
+    } else if g.campaigns.remove(campaign).is_some() {
         g.clear.push(campaign.to_owned());
     }
     if let Some(p) = sharing_path() {
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
         let _ = std::fs::write(p, serde_json::to_vec(&g.campaigns).unwrap_or_default());
     }
+}
+
+/// Share with every player of `campaign`, or stop.
+pub fn set_shared(campaign: &str, on: bool) {
+    set_share(campaign, if on { Share::All } else { Share::Gm });
 }
 
 /// Whether the server's copy for `campaign` is to be cleared (sharing was
@@ -692,8 +709,14 @@ pub struct ImportReport {
 
 const IMPORT_JOB: &str = "knowledge-import";
 
+/// A GM's campaign online: its key, its name, and its players (member
+/// key, name).
+pub type GmCampaign = (String, String, Vec<(String, String)>);
+
 #[derive(Default)]
 pub struct KnowledgeWindow {
+    /// Sharing with more players of a campaign: waiting for a yes.
+    reveal: Option<(String, Share)>,
     search: String,
     selected: Option<String>,
     draft: Option<Draft>,
@@ -835,7 +858,9 @@ impl KnowledgeWindow {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary, gm_campaigns: &[(String, String)]) -> Option<SourceRef> {
+    /// `gm_campaigns`: the GM's campaigns online (key, name, their players
+    /// as key and name).
+    pub fn ui(&mut self, ui: &mut egui::Ui, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary, gm_campaigns: &[GmCampaign]) -> Option<SourceRef> {
         self.poll(lang);
         let mut open_pdf = None;
         let ws = crate::theme::ws(ui);
@@ -868,15 +893,38 @@ impl KnowledgeWindow {
         let theirs = widgets::count(lang, theirs as i64, "{0} from a campaign", "{0} from campaigns");
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{yours}, {theirs}")).size(11.5).color(ws.muted));
-            // The GM's campaigns online: share the base with their players.
-            for (key, name) in gm_campaigns {
-                let mut on = is_shared(key);
-                let tip = lang.tr("Its players can read your entries (not change them). They are sent through the campaign's server to its members only.");
-                if widgets::check(ui, &mut on, &lang.tr_fmt("Share with {0}", &[name])).on_hover_text(tip).changed() {
-                    set_shared(key, on);
+            // The GM's campaigns online: who of their players gets the base (R45).
+            for (key, name, players) in gm_campaigns {
+                ui.label(RichText::new(name).size(11.5).color(ws.muted));
+                let now = share_of(key);
+                let tips = [lang.tr("Its players get none of your entries"), lang.tr("Every player can read your entries (not change them). They go through the campaign's server to them only."), lang.tr("The players you tick can read your entries (not change them)")];
+                if let Some(new) = widgets::visibility_chip(ui, ("kb_share", key), &now, widgets::Words::Item, players, [&tips[0], &tips[1], &tips[2]], lang) {
+                    if now.reveals(&new, players) {
+                        self.reveal = Some((key.clone(), new));
+                    } else {
+                        set_share(key, new);
+                    }
                 }
             }
         });
+        if let Some((key, new)) = self.reveal.clone() {
+            let players = gm_campaigns.iter().find(|c| c.0 == key).map(|c| c.2.clone()).unwrap_or_default();
+            let text = widgets::share::reveal_text(lang, &share_of(&key), &new, &players, &lang.tr("your knowledge base"), &lang.tr("They can read your entries, not change them."));
+            let mut preview = |ui: &mut egui::Ui| {
+                ui.label(RichText::new(widgets::count(lang, own as i64, "{0} entry of yours", "{0} entries of yours")).size(12.0));
+                for t in all_titles(40).iter().filter(|h| h.1).take(12).map(|h| h.0.title.clone()) {
+                    ui.label(RichText::new(t).size(12.0).color(ws.muted));
+                }
+            };
+            match widgets::share::reveal_dialog(ui.ctx(), ("knowledge", &key), &text, lang, Some(&mut preview)) {
+                Some(widgets::share::RevealDo::Show) => {
+                    self.reveal = None;
+                    set_share(&key, new);
+                }
+                Some(_) => self.reveal = None,
+                None => {}
+            }
+        }
         dialog::rule(ui);
 
         // The list (search hits, or everything by title) and the entry.
