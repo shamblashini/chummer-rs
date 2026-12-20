@@ -1935,7 +1935,17 @@ fn chat_whisper_emote_and_completion() {
         h.type_text("/me counts the nuyen");
         h.key(Key::Enter, Modifiers::NONE);
         frames_until(&mut h, "both on the server", |_| gm.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Whisper { .. })) && r.chat().iter().any(|l| matches!(l.body, ChatBody::Emote(_)))));
-        frames_until(&mut h, "both shown", |h| h.find_where(|t| t.starts_with("Whisper to Anna")).is_some() && h.find_where(|t| t.contains("counts the nuyen")).is_some());
+        frames_until(&mut h, "both shown", |h| h.find_where(|t| t.starts_with("To Anna")).is_some() && h.find_where(|t| t.contains("counts the nuyen")).is_some());
+        // The chip: to chosen players.
+        h.click_text("To everyone");
+        h.click_text("Choose players");
+        h.click_text("Anna");
+        h.key(Key::Escape, Modifiers::NONE);
+        frames_until(&mut h, "the chip names her", |h| h.find_text("To Anna").is_some());
+        h.click_text("Message, /r 2d6, /rr name roll…");
+        h.type_text("only for you");
+        h.key(Key::Enter, Modifiers::NONE);
+        frames_until(&mut h, "the chosen line on the server", |_| gm.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(&l.body, ChatBody::Text(t) if t == "only for you") && matches!(&l.audience, chummer_sync::msg::Audience::Members(m) if m.len() == 1))));
         h.type_text("/");
         h.frames(2);
         assert!(h.find_text("/w").is_some() && h.find_text("/init").is_some(), "the commands: {:?}", h.on_screen());
@@ -2357,5 +2367,109 @@ fn ai_access_and_undo() {
         drop(hub);
         assert!(h.app.close_campaign(true));
         h.frames(1);
+    }
+}
+
+/// Sharing (R45): the chip and its popover on a notes page and on a
+/// board; showing either to more players asks first, with a look at the
+/// player's view; narrowing does not ask. Shots in both themes; the text
+/// is invented.
+#[test]
+fn sharing_chip_popover_and_reveal_confirm() {
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let (_file, _server) = online_campaign(&mut h);
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: None, expires: None })).unwrap() else { panic!("an invite") };
+        let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+        let anna = {
+            let _g = rt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+        };
+        assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        frames_until(&mut h, "Anna in the membership", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna"))));
+
+        // A notes page with a secret block.
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
+        h.frames(3);
+        h.click_text("New page");
+        h.frames(3);
+        h.type_text("Pier 9");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(2);
+        h.type_text("The crates arrive at midnight.\n");
+        h.click_text("GM secret");
+        h.frames(2);
+        h.type_text("The buyer is a decoy.");
+        h.frames(3);
+        frames_until(&mut h, "the page on the server", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().shown().values().any(|p| p.body.contains("decoy"))));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(3);
+        // The chip opens the popover; Choose players shows the ticks.
+        h.click_text("GM only");
+        h.frames(2);
+        assert!(h.find_text("All players").is_some() && h.find_text("Choose players").is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-share-note-popover"));
+        h.click_text("Choose players");
+        h.frames(2);
+        h.shot(&format!("{tag}-share-note-choose"));
+        h.click_text("Anna");
+        h.frames(3);
+        // Ticking Anna asks first, naming her and the page.
+        assert!(h.find_text("Show to them").is_some(), "the confirm: {:?}", h.on_screen());
+        assert!(h.find_where(|t| t.starts_with("Anna will see \"Pier 9\" now.")).is_some(), "{:?}", h.on_screen());
+        assert!(anna.replica().notes().shown().values().all(|p| p.title != "Pier 9"), "nothing sent before the yes");
+        h.click_where("View as player", |t| t.ends_with("View as player"));
+        h.frames(3);
+        assert!(h.find_where(|t| t.ends_with("Hide the player's view")).is_some(), "the preview: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-share-note-confirm"));
+        h.click_text("Show to them");
+        frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Pier 9")));
+        let seen = anna.replica().notes().shown().values().find(|p| p.title == "Pier 9").unwrap().body.clone();
+        assert!(!seen.contains("decoy"), "the secret stays: {seen:?}");
+        h.frames(5);
+        assert!(h.find_text("Anna").is_some(), "the chip names her: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-share-note-shared"));
+
+        // A board: All players asks; "View as player" shows the player view.
+        new_scene(&mut h, SceneKind::Board);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(3);
+        let board = |h: &Harness| -> chummer_core::campaign::scene::Scene {
+            let g = h.app.gm.as_ref().unwrap();
+            let id = match g.page {
+                crate::gm_screen::drawer::GmPage::Scene(_, id) => id,
+                _ => panic!("a board"),
+            };
+            gm.replica().scenes().shown()[&id].clone()
+        };
+        h.click_text("GM only");
+        h.click_text("All players");
+        h.frames(3);
+        assert!(h.find_where(|t| t.starts_with("All players will see")).is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-share-board-confirm"));
+        h.click_where("View as player", |t| t.ends_with("View as player"));
+        h.frames(3);
+        assert!(h.app.gm.as_ref().unwrap().view_players, "the board's player view");
+        assert_eq!(board(&h).visibility, Visibility::Gm, "not shared by a look");
+        h.app.gm.as_mut().unwrap().view_players = false;
+        h.frames(2);
+        h.click_text("GM only");
+        h.click_text("All players");
+        h.click_text("Show to them");
+        frames_until(&mut h, "Anna's board", |_| anna.try_replica().is_some_and(|r| !r.scenes().shown().is_empty()));
+        h.frames(3);
+        h.shot(&format!("{tag}-share-board-shared"));
+        // Narrowing to Anna does not ask.
+        h.click_text("All players");
+        h.click_text("Choose players");
+        h.click_text("Anna");
+        h.frames(3);
+        assert!(h.find_text("Show to them").is_none(), "narrowing never asks");
+        h.key(Key::Escape, Modifiers::NONE);
+        frames_until(&mut h, "the board for Anna alone", |h| matches!(board(h).visibility, Visibility::Members(ref m) if m.len() == 1));
     }
 }

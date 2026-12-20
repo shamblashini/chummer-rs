@@ -178,7 +178,7 @@ pub struct Object {
     /// Cannot be moved or changed until unlocked.
     #[serde(default)]
     pub locked: bool,
-    /// Seen by the GM only, wherever it is.
+    /// Hidden from players: the GM's alone, wherever it is.
     #[serde(default)]
     pub hidden: bool,
     /// The step of a plan it belongs to (0: not part of one, always shown).

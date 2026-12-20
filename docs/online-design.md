@@ -300,9 +300,9 @@ log.
 - Settings (`campaign::RollSettings`, in the `.chummercampaign` file and
   copied into the authority by `reconcile`): `show_gm_rolls` (off by
   default) and `players_see_each_other` (on). The GM screen has both
-  (the tray's "Who sees rolls")
-  and "Roll openly" next to the card's dice pools, which flips the
-  setting for the next roll only.
+  (the Players page's "Who sees rolls")
+  and the "Roll for everyone" / "Roll for the GM" chip next to the
+  card's dice pools, which flips the setting for the next roll only.
 - The GM screen shows the players' rolls like its own (card, tray rows
   with the filter by person, the chip on the encounter row, the
   activity), marked with the player's name. The campaign file keeps the

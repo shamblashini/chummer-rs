@@ -2468,7 +2468,6 @@ impl Canvas {
                                 o
                             }).collect();
                         }
-                        // Seen by the players or not, said in words.
                         // (The chip's words and colours, R45: amber when players see it.)
                         let hidden = objs.iter().all(|o| o.hidden);
                         let (glyph, label, color) = if hidden { (icons::EYE_SLASH, lang.tr("Hidden from players"), ws.muted) } else { (icons::USERS, lang.tr("Players see it"), if scene.visibility.shared() { ws.warning } else { ws.text }) };

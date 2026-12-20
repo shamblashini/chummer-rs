@@ -510,7 +510,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R44)
+## 6. Screens, tables and actions (R15 to R45)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -877,3 +877,38 @@ palette too.
 Special, View, Window, Help): a second home for most actions, and five
 settings windows (Preferences, Character Settings, Sourcebooks, Online
 Settings, About) that each opened on top of the page.
+
+### R45. Who sees a thing: one chip, and a confirm before more people see it
+
+Every item that players may or may not see has one chip that says who
+sees it (`widgets::visibility_chip`): "GM only" (eye-slash, muted),
+"All players" (amber), or the chosen players' names ("Anna, Bob", or
+"3 players" when the names do not fit). On a player's own item, "GM only"
+is "You and the GM". The chip is amber whenever players see the item; the
+colours are the theme's. A click opens one popover, the same everywhere:
+GM only, All players, Choose players (a tick per player). Each choice has
+hover text that says what it means for this kind of item ("Secret blocks
+stay hidden").
+
+- Showing a whole item (a notes page, a board, the knowledge base) to more
+  people asks first, in a small dialog that names who will see what, with
+  a "View as player" link, then "Show to them" and Cancel. Hiding it, or
+  narrowing who sees it, never asks.
+- What is explicit already does not ask: a chat message (the chip, "To
+  everyone", "To the GM" or "To Anna", shows its audience before you send),
+  a single roll ("Roll for everyone", "Roll for the GM"), and hiding or
+  showing an object on a board that is already shared ("Hidden from
+  players", "Players see it", with Ctrl+H).
+- One way to hide a thing: an object is hidden or not; there is no
+  separate GM layer.
+- A list marks what players see (an amber dot on a shared notes page, a
+  "Shared" tab note on a board).
+- Use these words only. Not "Only me", "Everyone", "Seen by", "Share with
+  the players", or a bare globe or lock icon.
+
+*Mistake:* a notes page said "Only me / Everyone / Choose…", a board
+"Seen by: GM only / Players" (and again in the canvas menu), the chat a
+globe and a lock, a roll an eye checkbox, the knowledge base a "Share
+with" checkbox, and the roster had a "Visible to players" box that did
+nothing. A click shared a page or a board at once, without a look at what
+the players would get.

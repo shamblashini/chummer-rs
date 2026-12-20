@@ -1027,9 +1027,11 @@ checks on every connection.
     skills, Defense, Soak, Composure...);
   - `/help`. ↑ brings back what you sent.
 
-  The lock next to the field sends to the GM only. A roll request goes
-  only to the players asked: they get a card with **Roll** and
-  **Private** (only the GM sees the result); the GM's card fills in with
+  The chip next to the field says who gets what you send: "To
+  everyone", "To the GM", or chosen players ("To Anna"). A roll request
+  goes only to the players asked: they get a card with **Roll** (for
+  everyone) and an eye button (for the GM: only the GM sees the
+  result); the GM's card fills in with
   each answer. When an NPC attacks (a weapon's Roll on the card), the
   chat offers to ask the players for a Defense roll.
 - **Party** (top): each player character's Physical and Stun, Edge, its
@@ -1213,8 +1215,7 @@ against budgets and the previous run. See
   - Typing in an online character's text box sends each keystroke as a
     change (the feed shows a burst as one line, and Revert takes the
     burst back together).
-  - NPCs marked "Visible to players" are not shown to players yet, and
-    players see only their own characters' activity.
+  - Players see only their own characters' activity.
   - Shared settings files do not bring their custom data folders: a
     player whose GM's preset enables custom data they lack sees which
     folders are missing and has to get them from the GM.
@@ -1224,8 +1225,8 @@ against budgets and the previous run. See
       to a character) and the GM's soak rolls from the GM
       screen's damage entry.
     - The GM's rolls made on a member's own tab follow the "Show my
-      rolls to players" setting; there is no per-roll "Roll openly"
-      there.
+      rolls to players" setting; there is no per-roll "Roll for
+      everyone" chip there.
     - A co-GM's rolls are logged as hidden and never shown to players.
     - Rolling does not mark the campaign unsaved. A campaign that was
       never hosted loses its rolls on close unless it is saved; a hosted
