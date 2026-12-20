@@ -106,8 +106,10 @@ fn gm_board_notes_drag_undo_and_share() {
     h.key(Key::Z, Modifiers::COMMAND);
     assert!(board(&h).get(id).is_some());
 
-    // Share it with the players.
-    h.click_text("Players");
+    // Share it with the players: the chip, then the confirm.
+    h.click_text("GM only");
+    h.click_text("All players");
+    h.click_text("Show to them");
     h.frames(2);
     assert_eq!(board(&h).visibility, Visibility::Players);
     assert!(h.app.gm.as_ref().unwrap().campaign.scenes.iter().any(|s| s.visibility.shared()));
@@ -176,7 +178,9 @@ fn gm_shares_a_board_with_an_online_player() {
     assert!(anna.replica().scenes().shown().is_empty(), "not shared yet");
 
     // Shared: Anna's app gets it.
-    h.click_text("Players");
+    h.click_text("GM only");
+    h.click_text("All players");
+    h.click_text("Show to them");
     frames_until(&mut h, "the share on the server", |_| gm.try_replica().is_some_and(|r| r.scenes().outbox().is_empty() && r.scenes().confirmed().values().any(|s| s.visibility == Visibility::Players)));
     frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.scenes().shown().values().any(|s| s.objects.iter().any(|o| o.kind.text() == Some("Find the courier")))));
 
@@ -456,14 +460,14 @@ fn gm_battle_hides_and_shows_tokens() {
     h.key(Key::H, Modifiers::COMMAND);
     h.frames(2);
     assert!(hidden(&h), "Ctrl+H hides it");
-    assert!(h.find_where(|t| t.ends_with("Hidden")).is_some(), "the switch says so: {:?}", h.on_screen());
+    assert!(h.find_where(|t| t.ends_with("Hidden from players")).is_some(), "the switch says so: {:?}", h.on_screen());
     let mut shared = battle(&h);
     shared.visibility = Visibility::Players;
     let seen = shared.player_view();
     assert!(seen.get(id).is_none() && seen.get(tokens[1].id).is_some(), "the hidden one is not sent to the players");
     h.shot("light-battle-hidden-token");
     // The switch shows it again; undo hides it again.
-    h.click_where("Hidden", |t| t.ends_with("Hidden"));
+    h.click_where("Hidden from players", |t| t.ends_with("Hidden from players"));
     h.frames(2);
     assert!(!hidden(&h));
     h.frame(vec![Event::PointerMoved(view.center() + Vec2::new(0.0, 150.0))]);

@@ -104,6 +104,14 @@ impl From<Share> for Visibility {
     }
 }
 
+/// The players of an online campaign (member key, name), for the chip;
+/// none offline or before the membership came.
+pub fn players_of(session: Option<&chummer_sync::PlayerSession>) -> Vec<(String, String)> {
+    let Some(r) = session.map(|s| s.replica()) else { return Vec::new() };
+    let Some(m) = r.membership() else { return Vec::new() };
+    m.members.iter().filter(|x| x.role != chummer_net::invite::Role::Gm).map(|x| (chummer_sync::notes::member_key(&x.id), x.name.clone())).collect()
+}
+
 /// How the chip words its choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Words {

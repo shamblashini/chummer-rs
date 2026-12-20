@@ -235,6 +235,8 @@ pub struct GmScreen {
     pub(crate) side_open: bool,
     /// Boards and battle maps shown as the players see them (to look only).
     pub(crate) view_players: bool,
+    /// A board about to be shown to more players: waiting for a yes.
+    pub(crate) board_reveal: Option<(chummer_core::campaign::SceneId, crate::workspace::widgets::Share)>,
     /// A page to go to (and open as a tab): a board just duplicated.
     pub(crate) go_page: Option<crate::gm_screen::drawer::GmPage>,
     /// The City map tab: the city, once its folder is known.
@@ -365,6 +367,7 @@ impl GmScreen {
             battle: Default::default(),
             side_open: true,
             view_players: false,
+            board_reveal: None,
             go_page: None,
             city: None,
             city_error: None,

@@ -13,7 +13,7 @@ pub mod remote;
 pub mod place;
 pub mod tactical;
 
-use chummer_core::campaign::scene::{Author, Kind, Layer, Meta, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind, Visibility};
+use chummer_core::campaign::scene::{Author, Kind, Layer, Object, ObjectId, Rgba, Scene, SceneCmd, SceneKind, ShapeKind};
 use chummer_core::lang::Language;
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
@@ -1577,12 +1577,10 @@ impl Canvas {
                         o.x += dx;
                         o.y += dy;
                         stamp(o, who);
+                        o.migrate();
                         if who.is_player() {
                             o.hidden = false;
                             o.locked = false;
-                            if o.layer == Layer::Gm {
-                                o.layer = Layer::Objects;
-                            }
                         }
                         if let Ok(undo) = scene.apply(&SceneCmd::Add { object: o.clone(), index: None }, who) {
                             step.extend(undo);
@@ -2471,8 +2469,9 @@ impl Canvas {
                             }).collect();
                         }
                         // Seen by the players or not, said in words.
+                        // (The chip's words and colours, R45: amber when players see it.)
                         let hidden = objs.iter().all(|o| o.hidden);
-                        let (glyph, label, color) = if hidden { (icons::EYE_SLASH, lang.tr("Hidden"), ws.warning) } else { (icons::EYE, lang.tr("Visible"), ws.text) };
+                        let (glyph, label, color) = if hidden { (icons::EYE_SLASH, lang.tr("Hidden from players"), ws.muted) } else { (icons::USERS, lang.tr("Players see it"), if scene.visibility.shared() { ws.warning } else { ws.text }) };
                         let b = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).size(12.5).color(color)).selected(hidden).min_size(egui::vec2(0.0, 26.0));
                         let tip = format!("{} (Ctrl+H)", lang.tr(if hidden { "Hidden from the players: click to show it to them" } else { "The players see it: click to hide it from them" }));
                         if ui.add(b).on_hover_text(tip).clicked() {
@@ -2565,8 +2564,8 @@ impl Canvas {
             if who == Author::Gm {
                 ui.separator();
                 let hidden = self.selection.iter().filter_map(|id| scene.get(*id)).all(|o| o.hidden);
-                let label = if hidden { "Show to players" } else { "Hide from players" };
-                if ui.add(egui::Button::new(lang.tr(label)).shortcut_text("Ctrl+H")).clicked() {
+                // On when hidden (the toolbar's words, R45).
+                if ui.add(egui::Button::new(lang.tr("Hidden from players")).selected(hidden).shortcut_text("Ctrl+H")).clicked() {
                     ui.close();
                     self.set_hidden(scene, !hidden, who, out);
                 }
@@ -2597,15 +2596,6 @@ impl Canvas {
         if ui.button(lang.tr("Show everything")).clicked() {
             ui.close();
             self.fit(scene, view);
-        }
-        if who == Author::Gm {
-            let shared = scene.visibility == Visibility::Players;
-            let label = if shared { "Keep for the GM only" } else { "Share with the players" };
-            if ui.button(lang.tr(label)).clicked() {
-                ui.close();
-                let v = if shared { Visibility::Gm } else { Visibility::Players };
-                self.exec(scene, SceneCmd::SetMeta(Meta { visibility: Some(v), ..Default::default() }), who, out);
-            }
         }
     }
 }

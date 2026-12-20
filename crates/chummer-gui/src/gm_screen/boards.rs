@@ -181,6 +181,14 @@ impl GmScreen {
         self.board_cmds(id, vec![cmd], Some(&shown));
     }
 
+    /// The boards and maps players see (for their tabs).
+    pub(crate) fn shared_scenes(&self) -> Vec<SceneId> {
+        match self.online.as_ref().and_then(|o| o.session.try_replica()) {
+            Some(r) => r.scenes().shown().values().filter(|s| s.visibility.shared()).map(|s| s.id).collect(),
+            None => self.campaign.scenes.iter().filter(|s| s.visibility.shared()).map(|s| s.id).collect(),
+        }
+    }
+
     /// The boards' and maps' kinds, ids and names (cheap: for the tabs).
     pub(crate) fn scene_names(&self) -> Vec<(SceneKind, SceneId, String)> {
         let list = |v: &mut dyn Iterator<Item = &Scene>| v.map(|s| (s.kind, s.id, s.name.clone())).collect();
@@ -787,13 +795,33 @@ impl GmScreen {
                     ui.label(RichText::new(lang.tr("on the campaign's server")).size(11.5).color(ws.muted));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let items = [(lang.tr("GM only"), lang.tr("Only you see this board")), (lang.tr("Players"), lang.tr("Every player of the campaign sees it (hidden objects stay yours)"))];
-                    let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-                    let at = if vis == Visibility::Players { 1 } else { 0 };
-                    if let Some(n) = widgets::segmented(ui, &refs, at, 24.0) {
-                        self.board_meta(id, Meta { visibility: Some(if n == 1 { Visibility::Players } else { Visibility::Gm }), ..Default::default() });
+                    // Who sees the board: the one chip (R45).
+                    let players = widgets::share::players_of(self.online.as_ref().map(|o| &o.session));
+                    let now = widgets::Share::from(&vis);
+                    let tips = [lang.tr("Only you see this board"), lang.tr("Every player sees it. Hidden objects stay yours."), lang.tr("The players you tick see it. Hidden objects stay yours.")];
+                    if let Some(new) = widgets::visibility_chip(ui, ("board_share", id), &now, widgets::Words::Item, &players, [&tips[0], &tips[1], &tips[2]], lang) {
+                        if now.reveals(&new, &players) {
+                            self.board_reveal = Some((id, new));
+                        } else {
+                            self.board_meta(id, Meta { visibility: Some(new.into()), ..Default::default() });
+                        }
                     }
-                    ui.label(RichText::new(lang.tr("Seen by")).size(11.5).color(ws.muted));
+                    if let Some((rid, new)) = self.board_reveal.clone().filter(|(r, _)| *r == id) {
+                        let after = if s.objects.iter().any(|o| o.hidden) { lang.tr("Hidden objects stay hidden.") } else { String::new() };
+                        let text = widgets::share::reveal_text(lang, &now, &new, &players, &s.name, &after);
+                        match widgets::share::reveal_dialog(ui.ctx(), ("board", rid), &text, lang, None) {
+                            Some(widgets::share::RevealDo::Show) => {
+                                self.board_reveal = None;
+                                self.board_meta(id, Meta { visibility: Some(new.into()), ..Default::default() });
+                            }
+                            Some(widgets::share::RevealDo::Preview) => {
+                                self.board_reveal = None;
+                                self.view_players = true;
+                            }
+                            Some(widgets::share::RevealDo::Cancel) => self.board_reveal = None,
+                            None => {}
+                        }
+                    }
                     ui.add_space(8.0);
                     let items = [(lang.tr("GM"), lang.tr("Everything, as you edit it")), (lang.tr("Player"), lang.tr("As the players see it: hidden things and the dark left out (to look only)"))];
                     let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
@@ -801,10 +829,10 @@ impl GmScreen {
                         self.view_players = n == 1;
                     }
                     ui.label(RichText::new(lang.tr("View as")).size(11.5).color(ws.muted));
-                    // Players' boards only: left of the switches, so those
-                    // stay put when "Seen by" changes.
+                    // Shared boards only: left of the switches, so those
+                    // stay put when the chip changes.
                     ui.add_space(8.0);
-                    if vis == Visibility::Players {
+                    if vis.shared() {
                         let cam = self.state(s.kind).canvas.cam;
                         if let Some(o) = &self.online {
                             if widgets::button(ui, Some(icons::CROSSHAIR), &lang.tr("Pull players here"), Look::Ghost, 24.0).on_hover_text(lang.tr("Every player's view jumps to what you see now (Alt+click pings a spot)")).clicked() {

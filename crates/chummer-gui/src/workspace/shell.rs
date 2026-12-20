@@ -358,6 +358,7 @@ impl App {
                 if self.gm.is_some() {
                     use crate::gm_screen::drawer::GmPage;
                     let scenes = self.gm.as_ref().map(|g| g.scene_names()).unwrap_or_default();
+                    let shared = self.gm.as_ref().map(|g| g.shared_scenes()).unwrap_or_default();
                     for &p in &self.ws.gm_tabs.0 {
                         // A page in its own window is not a tab.
                         if p.pops_out() && self.ws.pops.is_out(PopKey::new(DocKey::Campaign, PanelId::Gm(crate::gm_screen::workspace::Panel::Page(p)))) {
@@ -373,7 +374,9 @@ impl App {
                             _ => self.lang.tr(p.label()),
                         };
                         let section = if p == GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
-                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name, note: String::new(), closable: p != GmPage::Table });
+                        // A board players see says so (R45).
+                        let note = if matches!(p, GmPage::Scene(_, id) if shared.contains(&id)) { self.lang.tr("Shared") } else { String::new() };
+                        out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name, note, closable: p != GmPage::Table });
                     }
                 }
             }
