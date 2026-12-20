@@ -181,8 +181,7 @@ impl GmScreen {
                             ui.label(RichText::new(p.display().to_string()).size(11.0).color(ws.muted));
                         }
                         ui.separator();
-                        self.roll_settings_ui(ui, lang);
-                        ui.separator();
+                        // (Who sees rolls lives on the Players page, R15.)
                         // (A remote campaign's: the server serves the
                         // assistant.)
                         let remote = view.online && !view.local;
