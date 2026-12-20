@@ -449,12 +449,24 @@ impl Workspace {
     }
 }
 
+/// The logo as PNG bytes, 256px or 64px: red in dev builds, so they
+/// are easy to tell from an installed app.
+pub fn logo_png(big: bool) -> &'static [u8] {
+    let dev = chummer_brand::CHANNEL == chummer_brand::Channel::Dev;
+    match (big, dev) {
+        (true, false) => include_bytes!("../../assets/logo/chummer-rs-256.png"),
+        (true, true) => include_bytes!("../../assets/logo/chummer-rs-dev-256.png"),
+        (false, false) => include_bytes!("../../assets/logo/chummer-rs-64.png"),
+        (false, true) => include_bytes!("../../assets/logo/chummer-rs-dev-64.png"),
+    }
+}
+
 /// The app icon (the logo at 256px), for the window and the pop-outs.
 pub fn app_icon() -> Option<std::sync::Arc<egui::IconData>> {
     use std::sync::OnceLock;
     static ICON: OnceLock<Option<std::sync::Arc<egui::IconData>>> = OnceLock::new();
     ICON.get_or_init(|| {
-        let img = image::load_from_memory(include_bytes!("../../assets/logo/chummer-rs-256.png")).ok()?.into_rgba8();
+        let img = image::load_from_memory(logo_png(true)).ok()?.into_rgba8();
         let (width, height) = img.dimensions();
         Some(std::sync::Arc::new(egui::IconData { rgba: img.into_raw(), width, height }))
     })

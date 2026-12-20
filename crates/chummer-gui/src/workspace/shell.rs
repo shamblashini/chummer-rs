@@ -517,7 +517,7 @@ impl App {
         if self.ws.logo.is_some() {
             return;
         }
-        if let Ok(img) = image::load_from_memory(include_bytes!("../../assets/logo/chummer-rs-64.png")) {
+        if let Ok(img) = image::load_from_memory(super::logo_png(false)) {
             let img = img.into_rgba8();
             let size = [img.width() as usize, img.height() as usize];
             let image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());

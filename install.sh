@@ -68,6 +68,11 @@ if [ "$CHANNEL" != stable ]; then
 fi
 install -Dm644 packaging/chummer-rs-mime.xml "$PREFIX/share/mime/packages/chummer-rs.xml"
 install -Dm644 packaging/chummer-rs.svg "$PREFIX/share/icons/hicolor/scalable/apps/chummer-rs.svg"
+if [ "$CHANNEL" = dev ]; then
+    # Dev builds wear a red logo, to tell them apart.
+    install -Dm644 packaging/chummer-rs-dev.svg "$PREFIX/share/icons/hicolor/scalable/apps/chummer-rs-dev.svg"
+    sed -i -e "s|^Icon=.*|Icon=chummer-rs-dev|" "$desktop"
+fi
 command -v update-mime-database >/dev/null && update-mime-database "$PREFIX/share/mime" || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$PREFIX/share/applications" || true
 if [ "$CHANNEL" = stable ]; then
