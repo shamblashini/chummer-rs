@@ -17,7 +17,7 @@
 //! put on an old revision is kept as a conflict copy, never lost
 //! ([`put`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,10 @@ pub struct NotePage {
     /// Who made the last change (member key, hex) and when (Unix ms).
     pub updated_by: String,
     pub updated_at: i64,
+    /// Its place among the folders and pages of its folder (low first;
+    /// the server sets it: [`Vault`]).
+    #[serde(default)]
+    pub order: i64,
 }
 
 /// Who is looking: the GM, or a player by member key (hex).
@@ -403,6 +407,426 @@ pub fn pictures_for(page: &NotePage, v: Reader) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Folders and the order of the tree
+// ---------------------------------------------------------------------------
+
+/// A folder of the vault, kept even when empty. Its path ("NPCs/Fixers")
+/// is what names it; pages name theirs the same way ([`NotePage::folder`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteFolder {
+    pub path: String,
+    /// Its place among the folders and pages of its parent (low first).
+    pub order: i64,
+    /// The player who made it (member key, hex); `None`: the GM's.
+    pub owner: Option<String>,
+}
+
+/// A thing in the tree: a page or a folder (by path).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NoteItem {
+    Page(PageId),
+    Folder(String),
+}
+
+/// The gap left between neighbours: a move takes the middle, so it
+/// changes only the item moved (until a gap runs out).
+pub const ORDER_STEP: i64 = 1 << 16;
+
+/// "NPCs / Fixers/" as "NPCs/Fixers".
+pub fn clean_folder(f: &str) -> String {
+    f.split('/').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
+}
+
+/// The folder a folder is in ("NPCs" of "NPCs/Fixers"; "" at the top).
+pub fn parent_folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |x| x.0)
+}
+
+/// A folder's own name ("Fixers" of "NPCs/Fixers").
+pub fn folder_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |x| x.1)
+}
+
+/// Whether `path` is `folder` or inside it (every path is in "").
+pub fn in_folder(path: &str, folder: &str) -> bool {
+    folder.is_empty() || path == folder || path.strip_prefix(folder).is_some_and(|r| r.starts_with('/'))
+}
+
+fn join_folder(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// The folders and their ancestors, each once.
+fn with_ancestors<'a>(paths: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for p in paths {
+        let mut p = p;
+        while !p.is_empty() && out.insert(p.to_owned()) {
+            p = parent_folder(p);
+        }
+    }
+    out
+}
+
+/// The children of `parent` in their order: (item, order). Ties (pages
+/// and folders from before there was an order) go folders first, then
+/// by name.
+fn children<'a>(pages: impl Iterator<Item = &'a NotePage>, folders: &[NoteFolder], parent: &str) -> Vec<(NoteItem, i64)> {
+    let mut v: Vec<(i64, u8, String, NoteItem)> = Vec::new();
+    for f in folders.iter().filter(|f| !f.path.is_empty() && parent_folder(&f.path) == parent) {
+        v.push((f.order, 0, folder_name(&f.path).to_lowercase(), NoteItem::Folder(f.path.clone())));
+    }
+    for p in pages.filter(|p| p.folder == parent) {
+        v.push((p.order, 1, format!("{}\u{0}{}", p.title.to_lowercase(), p.id), NoteItem::Page(p.id)));
+    }
+    v.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    v.into_iter().map(|(o, _, _, i)| (i, o)).collect()
+}
+
+/// A row of the tree as shown: an item and how deep it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeRow {
+    pub item: NoteItem,
+    pub depth: usize,
+}
+
+/// The vault as a tree, in order, folders before what they hold. A page
+/// in a folder with no record of its own still shows (in that folder).
+pub fn tree(pages: &[NotePage], folders: &[NoteFolder]) -> Vec<TreeRow> {
+    let mut all: Vec<NoteFolder> = folders.to_vec();
+    let known: BTreeSet<String> = folders.iter().map(|f| f.path.clone()).collect();
+    for p in with_ancestors(pages.iter().map(|p| p.folder.as_str())) {
+        if !known.contains(&p) {
+            all.push(NoteFolder { path: p, ..Default::default() });
+        }
+    }
+    let mut out = Vec::new();
+    fn walk(pages: &[NotePage], folders: &[NoteFolder], parent: &str, depth: usize, out: &mut Vec<TreeRow>) {
+        for (item, _) in children(pages.iter(), folders, parent) {
+            let sub = if let NoteItem::Folder(f) = &item { Some(f.clone()) } else { None };
+            out.push(TreeRow { item, depth });
+            if let Some(f) = sub {
+                walk(pages, folders, &f, depth + 1, out);
+            }
+        }
+    }
+    walk(pages, &all, "", 0, &mut out);
+    out
+}
+
+/// The folders `v` sees: the GM all; a player those that hold (at any
+/// depth) a page they read, and their own, with the folders around them.
+/// A folder's name can be a secret, so no other.
+pub fn folders_for<'a>(pages: impl Iterator<Item = &'a NotePage>, folders: &[NoteFolder], v: Reader) -> Vec<NoteFolder> {
+    let Reader::Player(me) = v else { return folders.to_vec() };
+    let seen: Vec<&str> = pages.filter(|p| p.readable_by(v)).map(|p| p.folder.as_str()).chain(folders.iter().filter(|f| f.owner.as_deref() == Some(me)).map(|f| f.path.as_str())).collect();
+    let keep = with_ancestors(seen.into_iter());
+    folders.iter().filter(|f| keep.contains(&f.path)).cloned().collect()
+}
+
+/// The pages and folders of a vault, to arrange: the server's whole
+/// vault, or an app's copy of what it sees.
+pub struct Vault<'a> {
+    pub pages: &'a mut BTreeMap<PageId, NotePage>,
+    pub folders: &'a mut Vec<NoteFolder>,
+}
+
+impl Vault<'_> {
+    fn children(&self, parent: &str) -> Vec<(NoteItem, i64)> {
+        children(self.pages.values(), self.folders, parent)
+    }
+
+    pub fn folder(&self, path: &str) -> Option<&NoteFolder> {
+        self.folders.iter().find(|f| f.path == path)
+    }
+
+    /// The order after the last child of `parent`.
+    fn last(&self, parent: &str) -> i64 {
+        self.children(parent).iter().map(|c| c.1).max().map_or(ORDER_STEP, |m| m.saturating_add(ORDER_STEP))
+    }
+
+    /// Records for the folders pages name that have none (pages from
+    /// before folders were kept), in place by name.
+    pub fn ensure_all(&mut self) -> bool {
+        let known: BTreeSet<String> = self.folders.iter().map(|f| f.path.clone()).collect();
+        let owners: BTreeMap<String, Option<String>> = self.pages.values().map(|p| (p.folder.clone(), p.owner.clone())).collect();
+        let missing: Vec<String> = with_ancestors(self.pages.values().map(|p| p.folder.as_str())).into_iter().filter(|p| !known.contains(p)).collect();
+        for path in &missing {
+            let owner = owners.get(path).cloned().flatten();
+            self.folders.push(NoteFolder { path: path.clone(), order: 0, owner });
+        }
+        !missing.is_empty()
+    }
+
+    /// The folder `path` and those around it, made (last in their
+    /// parents) where missing, as `owner`'s. True: one was made.
+    pub fn ensure(&mut self, path: &str, owner: Option<&str>) -> bool {
+        let path = clean_folder(path);
+        let mut made = false;
+        let mut at = String::new();
+        for seg in path.split('/').filter(|s| !s.is_empty()) {
+            let parent = std::mem::take(&mut at);
+            at = join_folder(&parent, seg);
+            if self.folder(&at).is_none() {
+                let order = self.last(&parent);
+                self.folders.push(NoteFolder { path: at.clone(), order, owner: owner.map(str::to_owned) });
+                made = true;
+            }
+        }
+        made
+    }
+
+    /// A new page (not in the vault yet) goes last in its folder, which
+    /// is made if missing.
+    pub fn place_new(&mut self, page: &mut NotePage) {
+        page.folder = clean_folder(&page.folder);
+        self.ensure(&page.folder.clone(), page.owner.as_deref());
+        page.order = self.last(&page.folder);
+    }
+
+    fn set_order(&mut self, item: &NoteItem, order: i64) {
+        match item {
+            NoteItem::Page(id) => {
+                if let Some(p) = self.pages.get_mut(id) {
+                    p.order = order;
+                }
+            }
+            NoteItem::Folder(path) => {
+                if let Some(f) = self.folders.iter_mut().find(|f| f.path == *path) {
+                    f.order = order;
+                }
+            }
+        }
+    }
+
+    /// Put `item` (already in `parent`) before `before` there, or last.
+    fn position(&mut self, item: &NoteItem, parent: &str, before: Option<&NoteItem>) {
+        let sibs: Vec<(NoteItem, i64)> = self.children(parent).into_iter().filter(|(i, _)| i != item).collect();
+        let at = before.and_then(|b| sibs.iter().position(|(i, _)| i == b)).unwrap_or(sibs.len());
+        let prev = at.checked_sub(1).map(|i| sibs[i].1);
+        let next = sibs.get(at).map(|s| s.1);
+        let order = match (prev, next) {
+            (None, None) => Some(ORDER_STEP),
+            (Some(p), None) => p.checked_add(ORDER_STEP),
+            (None, Some(n)) => n.checked_sub(ORDER_STEP),
+            (Some(p), Some(n)) => (n.checked_sub(p).is_some_and(|d| d >= 2)).then(|| p + (n - p) / 2),
+        };
+        match order {
+            Some(o) => self.set_order(item, o),
+            // No room left between them: the whole folder numbered again.
+            None => {
+                let mut list: Vec<NoteItem> = sibs.into_iter().map(|s| s.0).collect();
+                list.insert(at, item.clone());
+                for (k, it) in list.iter().enumerate() {
+                    self.set_order(it, (k as i64 + 1) * ORDER_STEP);
+                }
+            }
+        }
+    }
+
+    /// Move `item` into the folder `into` ("": the top), before `before`
+    /// (one of that folder's items) or last. A folder takes what it holds.
+    pub fn move_item(&mut self, item: &NoteItem, into: &str, before: Option<&NoteItem>) -> Result<(), NoteError> {
+        let into = clean_folder(into);
+        match item {
+            NoteItem::Page(id) => {
+                let owner = self.pages.get(id).ok_or(NoteError::Missing)?.owner.clone();
+                self.ensure(&into, owner.as_deref());
+                if let Some(p) = self.pages.get_mut(id) {
+                    p.folder = into.clone();
+                }
+                self.position(item, &into, before);
+            }
+            NoteItem::Folder(path) => {
+                let owner = self.folder(path).ok_or(NoteError::Missing)?.owner.clone();
+                if in_folder(&into, path) {
+                    return Err(NoteError::IntoItself);
+                }
+                let new = join_folder(&into, folder_name(path));
+                if new != *path {
+                    self.ensure(&into, owner.as_deref());
+                    self.rename_folder(path, &new)?;
+                }
+                self.position(&NoteItem::Folder(new), &into, before);
+            }
+        }
+        Ok(())
+    }
+
+    /// A new folder, last in its parent. False: it was there already.
+    pub fn new_folder(&mut self, path: &str, owner: Option<&str>) -> Result<bool, NoteError> {
+        let path = clean_folder(path);
+        if path.is_empty() {
+            return Err(NoteError::NoFolderName);
+        }
+        Ok(self.ensure(&path, owner))
+    }
+
+    /// The folder `from` (and all it holds) is `to` now; in the same
+    /// place when only its name changed, else last in its new parent.
+    pub fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), NoteError> {
+        let to = clean_folder(to);
+        let owner = self.folder(from).ok_or(NoteError::Missing)?.owner.clone();
+        if to.is_empty() {
+            return Err(NoteError::NoFolderName);
+        }
+        if to == from {
+            return Ok(());
+        }
+        if in_folder(&to, from) {
+            return Err(NoteError::IntoItself);
+        }
+        if self.folders.iter().any(|f| f.path != from && f.path.eq_ignore_ascii_case(&to)) {
+            return Err(NoteError::FolderExists);
+        }
+        let moved = parent_folder(&to) != parent_folder(from);
+        let new_parent = parent_folder(&to).to_owned();
+        self.ensure(&new_parent, owner.as_deref());
+        let order = self.last(&new_parent);
+        let re = |p: &str| format!("{to}{}", &p[from.len()..]);
+        for f in self.folders.iter_mut().filter(|f| in_folder(&f.path, from)) {
+            f.path = re(&f.path);
+        }
+        for p in self.pages.values_mut().filter(|p| in_folder(&p.folder, from)) {
+            p.folder = re(&p.folder);
+        }
+        if moved {
+            self.set_order(&NoteItem::Folder(to), order);
+        }
+        Ok(())
+    }
+
+    /// The pages in folder `path`, at any depth.
+    pub fn pages_in(&self, path: &str) -> Vec<PageId> {
+        self.pages.values().filter(|p| in_folder(&p.folder, path)).map(|p| p.id).collect()
+    }
+
+    /// The folder `path` out, with what it holds: the pages `can_delete`
+    /// allows are deleted (returned), the others go up to its parent.
+    pub fn delete_folder(&mut self, path: &str, can_delete: impl Fn(&NotePage) -> bool) -> Vec<PageId> {
+        if path.is_empty() {
+            return Vec::new();
+        }
+        let up = parent_folder(path).to_owned();
+        let mut gone = Vec::new();
+        for id in self.pages_in(path) {
+            if self.pages.get(&id).is_some_and(&can_delete) {
+                self.pages.remove(&id);
+                gone.push(id);
+            } else if let Some(p) = self.pages.get_mut(&id) {
+                p.folder = up.clone();
+                let mut p = p.clone();
+                self.place_new(&mut p);
+                if let Some(q) = self.pages.get_mut(&id) {
+                    q.order = p.order;
+                }
+            }
+        }
+        self.folders.retain(|f| !in_folder(&f.path, path));
+        gone
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Links after a rename or a move
+// ---------------------------------------------------------------------------
+
+/// `body` with each page link's target replaced where `to` gives a new
+/// one (given the target as written, trimmed), its `|label` kept; `None`
+/// when nothing changed. Code is left as it is.
+pub fn retarget_links(body: &str, mut to: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::with_capacity(body.len());
+    let mut at = 0;
+    let mut changed = false;
+    for l in links(body) {
+        let NoteLink::Page { target, at: r, .. } = l else { continue };
+        let Some(new) = to(&target) else { continue };
+        let inner = &body[r.start + 2..r.end - 2];
+        let label = inner.split_once('|').map(|(_, l)| l);
+        out.push_str(&body[at..r.start]);
+        out.push_str("[[");
+        out.push_str(&new);
+        if let Some(l) = label {
+            out.push('|');
+            out.push_str(l);
+        }
+        out.push_str("]]");
+        at = r.end;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&body[at..]);
+    Some(out)
+}
+
+fn reader_of(owner: &Option<String>) -> Reader<'_> {
+    match owner {
+        None => Reader::Gm,
+        Some(k) => Reader::Player(k),
+    }
+}
+
+/// After pages were renamed or moved (`before`: every page as it was;
+/// their bodies are not needed), the links that named a moved page by its
+/// old title or path name it by the new one, as [`resolve`] finds them:
+/// the same form (a title, or a path), or the path where the new title
+/// would find another page. A link changes only in a page whose owner
+/// reads the moved page (a private title never reaches a player's page).
+/// Returns the pages whose text changed (the caller counts revisions).
+pub fn fix_links(before: &[NotePage], pages: &mut BTreeMap<PageId, NotePage>) -> Vec<PageId> {
+    let old: BTreeMap<PageId, &NotePage> = before.iter().map(|p| (p.id, p)).collect();
+    let moved: BTreeSet<PageId> = pages.values().filter(|p| old.get(&p.id).is_some_and(|o| o.folder != p.folder || o.title != p.title)).map(|p| p.id).collect();
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    let shell = |p: &NotePage| NotePage { body: String::new(), ..p.clone() };
+    let after: Vec<NotePage> = pages.values().map(shell).collect();
+    // What each owner reads, before and after (once per owner).
+    let mut seen: BTreeMap<Option<String>, (Vec<NotePage>, Vec<NotePage>)> = BTreeMap::new();
+    let mut changed = Vec::new();
+    let ids: Vec<PageId> = pages.keys().copied().collect();
+    for id in ids {
+        let (owner, from_before, from_now, body) = {
+            let q = &pages[&id];
+            if !links(&q.body).iter().any(|l| matches!(l, NoteLink::Page { .. })) {
+                continue;
+            }
+            (q.owner.clone(), old.get(&id).map_or(q.folder.clone(), |o| o.folder.clone()), q.folder.clone(), q.body.clone())
+        };
+        let (vis_before, vis_after) = seen.entry(owner.clone()).or_insert_with(|| {
+            let r = reader_of(&owner);
+            (before.iter().filter(|p| p.readable_by(r)).map(shell).collect(), after.iter().filter(|p| p.readable_by(r)).cloned().collect())
+        });
+        let new = retarget_links(&body, |target| {
+            let was = resolve(vis_before, target, &from_before)?;
+            if !moved.contains(&was.id) {
+                return None;
+            }
+            let now = vis_after.iter().find(|p| p.id == was.id)?;
+            let mut name = if target.contains('/') { now.path() } else { now.title.clone() };
+            if resolve(vis_after, &name, &from_now).map(|p| p.id) != Some(now.id) {
+                name = now.path();
+            }
+            (name != target).then_some(name)
+        });
+        if let Some(b) = new {
+            if let Some(q) = pages.get_mut(&id) {
+                q.body = b;
+                changed.push(id);
+            }
+        }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------
 // Puts
 // ---------------------------------------------------------------------------
 
@@ -414,6 +838,12 @@ pub enum NoteError {
     Missing,
     #[error("A page needs a title")]
     NoTitle,
+    #[error("A folder of that name is there already")]
+    FolderExists,
+    #[error("A folder cannot go inside itself")]
+    IntoItself,
+    #[error("A folder needs a name")]
+    NoFolderName,
 }
 
 /// What a put did.
@@ -461,9 +891,12 @@ pub fn put(stored: Option<&NotePage>, mut page: NotePage, base: u64, by: PutBy) 
             if !s.writable_by(v) {
                 return Err(NoteError::NotOwner);
             }
-            // (Owner and id never change by a put.)
+            // (Owner and id never change by a put, nor its place: a move
+            // does that, so a draft saved late never undoes a drag.)
             page.owner = s.owner.clone();
             page.id = s.id;
+            page.folder = s.folder.clone();
+            page.order = s.order;
             if s.rev == base {
                 page.rev = s.rev + 1;
                 Ok(NotePut::Taken(page))
@@ -814,5 +1247,124 @@ mod tests {
         assert_eq!((copy.title.as_str(), copy.body.as_str()), ("Diary (conflict, Anna, 12-19)", "offline"));
         assert_ne!(copy.id, v2.id);
         assert_eq!(put(None, NotePage::new(" ", None), 0, gm(1)), Err(NoteError::NoTitle));
+    }
+
+    /// A vault of pages (title, folder) and no folder records yet.
+    fn vault_of(list: &[(&str, &str)]) -> (BTreeMap<PageId, NotePage>, Vec<NoteFolder>) {
+        let pages = list.iter().map(|(t, f)| NotePage { folder: (*f).into(), ..NotePage::new(*t, None) }).map(|p| (p.id, p)).collect();
+        (pages, Vec::new())
+    }
+
+    fn id_of(pages: &BTreeMap<PageId, NotePage>, title: &str) -> PageId {
+        pages.values().find(|p| p.title == title).unwrap().id
+    }
+
+    fn shown(pages: &BTreeMap<PageId, NotePage>, folders: &[NoteFolder]) -> Vec<String> {
+        let list: Vec<NotePage> = pages.values().cloned().collect();
+        tree(&list, folders)
+            .into_iter()
+            .map(|r| {
+                let name = match r.item {
+                    NoteItem::Folder(f) => format!("{}/", folder_name(&f)),
+                    NoteItem::Page(id) => pages[&id].title.clone(),
+                };
+                format!("{}{name}", "  ".repeat(r.depth))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_free_order_of_pages_and_folders() {
+        let (mut pages, mut folders) = vault_of(&[("Rico", "NPCs/Fixers"), ("Mama Z", "NPCs/Fixers"), ("Docks", "Places"), ("Plan", "")]);
+        let mut v = Vault { pages: &mut pages, folders: &mut folders };
+        // Folders from the pages, by name, before the top's pages.
+        assert!(v.ensure_all());
+        assert_eq!(shown(&pages, &folders), ["NPCs/", "  Fixers/", "    Mama Z", "    Rico", "Places/", "  Docks", "Plan"]);
+        let mut v = Vault { pages: &mut pages, folders: &mut folders };
+        // Plan above NPCs; Rico above Mama Z; Places into NPCs.
+        let (plan, rico, mama) = (id_of(v.pages, "Plan"), id_of(v.pages, "Rico"), id_of(v.pages, "Mama Z"));
+        v.move_item(&NoteItem::Page(plan), "", Some(&NoteItem::Folder("NPCs".into()))).unwrap();
+        v.move_item(&NoteItem::Page(rico), "NPCs/Fixers", Some(&NoteItem::Page(mama))).unwrap();
+        v.move_item(&NoteItem::Folder("Places".into()), "NPCs", None).unwrap();
+        assert_eq!(shown(&pages, &folders), ["Plan", "NPCs/", "  Fixers/", "    Rico", "    Mama Z", "  Places/", "    Docks"]);
+        assert_eq!(pages[&id_of(&pages, "Docks")].folder, "NPCs/Places", "a folder takes its pages along");
+        let mut v = Vault { pages: &mut pages, folders: &mut folders };
+        // Never into itself; empty folders kept; a new page goes last.
+        assert_eq!(v.move_item(&NoteItem::Folder("NPCs".into()), "NPCs/Fixers", None), Err(NoteError::IntoItself));
+        v.new_folder("Runs", None).unwrap();
+        let mut run = NotePage { folder: "NPCs/Fixers".into(), ..NotePage::new("Johnson", None) };
+        v.place_new(&mut run);
+        v.pages.insert(run.id, run);
+        assert_eq!(shown(&pages, &folders), ["Plan", "NPCs/", "  Fixers/", "    Rico", "    Mama Z", "    Johnson", "  Places/", "    Docks", "Runs/"]);
+        // Many moves to one spot: the gap runs out, the folder is numbered again.
+        let mut v = Vault { pages: &mut pages, folders: &mut folders };
+        for _ in 0..40 {
+            let (m, j) = (id_of(v.pages, "Mama Z"), id_of(v.pages, "Johnson"));
+            v.move_item(&NoteItem::Page(j), "NPCs/Fixers", Some(&NoteItem::Page(m))).unwrap();
+            v.move_item(&NoteItem::Page(m), "NPCs/Fixers", Some(&NoteItem::Page(j))).unwrap();
+        }
+        assert_eq!(shown(&pages, &folders)[2..6], ["  Fixers/", "    Rico", "    Mama Z", "    Johnson"]);
+        // A folder deleted: what may go goes, the rest moves up.
+        let mut v = Vault { pages: &mut pages, folders: &mut folders };
+        let rico = id_of(v.pages, "Rico");
+        let gone = v.delete_folder("NPCs/Fixers", |p| p.id != rico);
+        assert_eq!(gone.len(), 2);
+        assert_eq!(pages[&rico].folder, "NPCs");
+        assert!(!folders.iter().any(|f| f.path.starts_with("NPCs/Fixers")));
+    }
+
+    #[test]
+    fn players_see_only_folders_with_pages_they_read() {
+        let mut pages = vec![NotePage { folder: "Secret/Plot".into(), ..NotePage::new("Twist", None) }, NotePage { folder: "Places/Docks".into(), share: NoteShare::Everyone, ..NotePage::new("Pier 4", None) }];
+        let mut map: BTreeMap<PageId, NotePage> = pages.iter().map(|p| (p.id, p.clone())).collect();
+        let mut folders = Vec::new();
+        let mut v = Vault { pages: &mut map, folders: &mut folders };
+        v.ensure_all();
+        v.new_folder("Anna's", Some(ANNA)).unwrap();
+        v.new_folder("Empty", None).unwrap();
+        let names = |v: Vec<NoteFolder>| v.into_iter().map(|f| f.path).collect::<Vec<_>>();
+        assert_eq!(names(folders_for(pages.iter(), &folders, Reader::Gm)).len(), 6);
+        assert_eq!(names(folders_for(pages.iter(), &folders, Reader::Player(ANNA))), ["Places", "Places/Docks", "Anna's"]);
+        assert_eq!(names(folders_for(pages.iter(), &folders, Reader::Player(BOB))), ["Places", "Places/Docks"]);
+        // The last page Bob reads there is unshared: the folders go too.
+        pages[1].share = NoteShare::Private;
+        assert!(folders_for(pages.iter(), &folders, Reader::Player(BOB)).is_empty());
+    }
+
+    #[test]
+    fn links_follow_a_rename_or_a_move() {
+        let (mut pages, mut folders) = vault_of(&[("Mama Z", "NPCs"), ("Docks", "Places"), ("Rico", ""), ("Run 3", "")]);
+        Vault { pages: &mut pages, folders: &mut folders }.ensure_all();
+        let mama = pages.values().find(|p| p.title == "Mama Z" && p.folder == "NPCs").unwrap().id;
+        let run = id_of(&pages, "Run 3");
+        let docks = id_of(&pages, "Docks");
+        pages.get_mut(&run).unwrap().body = "Meet [[Mama Z]], [[NPCs/Mama Z|the fixer]] and [[npc:Mama Z]] at the [[Docks]]. `[[Mama Z]]`".into();
+        pages.get_mut(&docks).unwrap().body = "[[Old/Mama Z]] is no page.".into();
+        // A player's page that links her, though she is not shared with Anna.
+        let mut diary = NotePage { body: "[[NPCs/Mama Z]]".into(), ..NotePage::new("Diary", Some(ANNA.into())) };
+        diary.folder = "NPCs".into();
+        pages.insert(diary.id, diary.clone());
+        let before: Vec<NotePage> = pages.values().cloned().collect();
+        pages.get_mut(&mama).unwrap().title = "Mama Zed".into();
+        let mut fixed = fix_links(&before, &mut pages);
+        fixed.sort();
+        let mut want = vec![run];
+        want.sort();
+        assert_eq!(fixed, want, "not Docks: its link names no page; not Anna's diary: she does not read the page");
+        assert_eq!(pages[&run].body, "Meet [[Mama Zed]], [[NPCs/Mama Zed|the fixer]] and [[npc:Mama Z]] at the [[Docks]]. `[[Mama Z]]`");
+        assert_eq!(pages[&diary.id].body, "[[NPCs/Mama Z]]");
+        // Shared with her: her link follows too. A folder renamed: path links follow.
+        pages.get_mut(&mama).unwrap().share = NoteShare::Members(vec![ANNA.into()]);
+        pages.get_mut(&diary.id).unwrap().body = "[[NPCs/Mama Zed]]".into();
+        let before: Vec<NotePage> = pages.values().cloned().collect();
+        Vault { pages: &mut pages, folders: &mut folders }.rename_folder("NPCs", "People").unwrap();
+        fix_links(&before, &mut pages);
+        assert_eq!(pages[&diary.id].body, "[[People/Mama Zed]]");
+        assert!(pages[&run].body.contains("[[People/Mama Zed|the fixer]]") && pages[&run].body.contains("[[Mama Zed]]"));
+        // A rename to a title another page has: the link takes the path.
+        let before: Vec<NotePage> = pages.values().cloned().collect();
+        pages.get_mut(&mama).unwrap().title = "Rico".into();
+        fix_links(&before, &mut pages);
+        assert!(pages[&run].body.starts_with("Meet [[People/Rico]]"), "{}", pages[&run].body);
     }
 }

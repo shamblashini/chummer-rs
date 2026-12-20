@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use chummer_core::blob::BlobId;
-use chummer_core::campaign::notes::{self, put, view_for, NotePage, NotePut, PutBy, Reader};
+use chummer_core::campaign::notes::{self, put, view_for, NoteFolder, NoteItem, NotePage, NotePut, PutBy, Reader, Vault};
 use chummer_core::campaign::PageId;
 use chummer_net::invite::Role;
 use chummer_net::EndpointId;
@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 /// The most pages one campaign holds, and the longest a page may be.
 pub const MAX_PAGES: usize = 5000;
 pub const MAX_PAGE_BYTES: usize = 512 << 10;
+/// The most folders, the longest folder path and the deepest one.
+pub const MAX_FOLDERS: usize = 2000;
+const MAX_FOLDER_BYTES: usize = 400;
+const MAX_FOLDER_DEPTH: usize = 12;
 /// Op ids remembered so a resent op is taken once.
 const SEEN_OPS: usize = 4096;
 
@@ -47,6 +51,17 @@ pub enum NoteChange {
     /// it was before (a new revision), out again (the AI made it), or back
     /// (the AI deleted it). The GM only.
     Undo(PageId),
+    /// A page or a folder moved into `folder` ("": the top), before
+    /// `before` (one of that folder's items) or last. The order is the
+    /// same for everyone; a page's revision stays.
+    Move { item: NoteItem, folder: String, before: Option<NoteItem> },
+    /// A new folder (kept when empty), last in its parent.
+    NewFolder(String),
+    /// A folder renamed (or moved): what it holds goes with it.
+    RenameFolder { from: String, to: String },
+    /// A folder out: the pages in it its sender may delete go with it,
+    /// the others up to its parent.
+    DeleteFolder(String),
 }
 
 /// A page as it was before the AI assistant first changed it (made,
@@ -93,11 +108,14 @@ pub struct NotesReply {
     /// This holds every page and before copy the device sees (it joined
     /// again): drop any others.
     pub full: bool,
+    /// The folders this member sees, all of them, when they changed.
+    #[serde(default)]
+    pub folders: Option<Vec<NoteFolder>>,
 }
 
 impl NotesReply {
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty() && self.gone.is_empty() && self.acked.is_empty() && self.refused.is_empty() && self.conflicts.is_empty() && self.ai.is_empty() && self.ai_gone.is_empty() && !self.full
+        self.pages.is_empty() && self.gone.is_empty() && self.acked.is_empty() && self.refused.is_empty() && self.conflicts.is_empty() && self.ai.is_empty() && self.ai_gone.is_empty() && !self.full && self.folders.is_none()
     }
 }
 
@@ -126,6 +144,10 @@ pub struct NoteStore {
     sent: BTreeMap<(EndpointId, PageId), NotePage>,
     /// The before copies each GM device was last sent.
     sent_ai: BTreeMap<(EndpointId, PageId), AiBefore>,
+    /// The folders, kept when empty (`notes/tree/folders.json`), and the
+    /// list each device was last sent.
+    folders: Vec<NoteFolder>,
+    sent_folders: BTreeMap<EndpointId, Vec<NoteFolder>>,
     /// Devices that joined again: their next answer holds everything.
     fresh: BTreeSet<EndpointId>,
     seen: VecDeque<(EndpointId, u64)>,
@@ -135,6 +157,14 @@ pub struct NoteStore {
 /// Where the before copies are kept, in the notes folder (not `*.json`
 /// beside the pages: those are pages).
 const BEFORE_DIR: &str = "before";
+/// Where the folders are kept, in the notes folder.
+const TREE_DIR: &str = "tree";
+const FOLDERS_FILE: &str = "folders.json";
+
+/// A page without its text: enough to see what an op moved or renamed.
+fn shell(p: &NotePage) -> NotePage {
+    NotePage { id: p.id, folder: p.folder.clone(), title: p.title.clone(), body: String::new(), owner: p.owner.clone(), share: p.share.clone(), rev: p.rev, updated_by: String::new(), updated_at: 0, order: p.order }
+}
 
 fn read_json<T: serde::de::DeserializeOwned>(dir: &Path, mut each: impl FnMut(T)) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -153,14 +183,83 @@ impl NoteStore {
     /// The pages saved in `dir` (unreadable files are skipped, and said).
     pub fn open(dir: &Path) -> NoteStore {
         let mut pages = BTreeMap::new();
-        read_json(dir, |n: NotePage| {
+        read_json(dir, |mut n: NotePage| {
+            n.folder = notes::clean_folder(&n.folder);
             pages.insert(n.id, n);
         });
         let mut befores = BTreeMap::new();
         read_json(&dir.join(BEFORE_DIR), |b: AiBefore| {
             befores.insert(b.page, b);
         });
-        NoteStore { dir: dir.to_owned(), pages, befores, sent: BTreeMap::new(), sent_ai: BTreeMap::new(), fresh: BTreeSet::new(), seen: VecDeque::new(), seen_set: HashSet::new() }
+        let path = dir.join(TREE_DIR).join(FOLDERS_FILE);
+        let mut folders: Vec<NoteFolder> = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                tracing::warn!("{}: {e}", path.display());
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        };
+        // Folders from before they were kept: made from the pages'.
+        let made = Vault { pages: &mut pages, folders: &mut folders }.ensure_all();
+        let st = NoteStore { dir: dir.to_owned(), pages, befores, sent: BTreeMap::new(), sent_ai: BTreeMap::new(), folders, sent_folders: BTreeMap::new(), fresh: BTreeSet::new(), seen: VecDeque::new(), seen_set: HashSet::new() };
+        if made {
+            st.save_folders();
+        }
+        st
+    }
+
+    /// The folders, kept when empty.
+    pub fn folders(&self) -> &[NoteFolder] {
+        &self.folders
+    }
+
+    fn save_folders(&self) {
+        let dir = self.dir.join(TREE_DIR);
+        let r = std::fs::create_dir_all(&dir).and_then(|_| crate::persist::write_atomic(&dir.join(FOLDERS_FILE), &serde_json::to_vec_pretty(&self.folders).expect("folders serialise")));
+        if let Err(e) = r {
+            tracing::warn!("could not save the notes' folders: {e}");
+        }
+    }
+
+    fn vault(&mut self) -> Vault<'_> {
+        Vault { pages: &mut self.pages, folders: &mut self.folders }
+    }
+
+    /// Whether folder `path` may be made (with those around it).
+    fn room_for(&self, path: &str) -> Result<(), String> {
+        let path = notes::clean_folder(path);
+        if path.len() > MAX_FOLDER_BYTES || path.split('/').count() > MAX_FOLDER_DEPTH {
+            return Err("the folder's path is too long".into());
+        }
+        let mut new = 0;
+        let mut p = path.as_str();
+        while !p.is_empty() {
+            if !self.folders.iter().any(|f| f.path == p) {
+                new += 1;
+            }
+            p = notes::parent_folder(p);
+        }
+        if new > 0 && self.folders.len() + new > MAX_FOLDERS {
+            return Err("too many folders".into());
+        }
+        Ok(())
+    }
+
+    /// Whether `role` (`key`) may rename, move or delete folder `path`:
+    /// the GM any; a player one of theirs that holds only theirs.
+    fn may_change_folder(&self, role: Role, key: &str, path: &str) -> Result<(), String> {
+        if !self.folders.iter().any(|f| f.path == path) {
+            return Err("the folder is no longer there".into());
+        }
+        if role == Role::Gm {
+            return Ok(());
+        }
+        let theirs = self.folders.iter().filter(|f| notes::in_folder(&f.path, path)).all(|f| f.owner.as_deref() == Some(key)) && self.pages.values().filter(|p| notes::in_folder(&p.folder, path)).all(|p| p.owner.as_deref() == Some(key));
+        if theirs {
+            Ok(())
+        } else {
+            Err("only the folder's owner can change it".into())
+        }
     }
 
     pub fn pages(&self) -> impl Iterator<Item = &NotePage> {
@@ -225,15 +324,17 @@ impl NoteStore {
                 reply.acked.push(op.op);
                 continue;
             }
-            match self.apply_one(role, &key, name, op.change) {
-                Ok((id, conflict)) => {
-                    if let Err(e) = self.save(&id) {
-                        tracing::warn!("could not save page {id}: {e}");
+            match self.run(role, &key, name, op.change) {
+                Ok((id, conflict, gone)) => {
+                    // A member's change: the AI's before copies of what it
+                    // took out go (the change is theirs now).
+                    for g in gone {
+                        self.clear_before(&g);
                     }
-                    if conflict {
-                        reply.conflicts.push((op.op, id));
-                    } else {
-                        self.clear_before(&id);
+                    match id {
+                        Some(id) if conflict => reply.conflicts.push((op.op, id)),
+                        Some(id) => self.clear_before(&id),
+                        None => {}
                     }
                     reply.acked.push(op.op);
                     changed = true;
@@ -251,7 +352,48 @@ impl NoteStore {
         (reply, changed)
     }
 
-    fn apply_one(&mut self, role: Role, key: &str, name: &str, change: NoteChange) -> Result<(PageId, bool), String> {
+    /// One op, then what it means elsewhere: the links that named a page
+    /// renamed or moved follow it (those pages get new revisions), and
+    /// every page and folder changed is saved. Returns the page put,
+    /// deleted or undone (with whether it is a conflict copy) and the
+    /// pages taken out.
+    fn run(&mut self, role: Role, key: &str, name: &str, change: NoteChange) -> Result<(Option<PageId>, bool, Vec<PageId>), String> {
+        let before: Vec<NotePage> = self.pages.values().map(shell).collect();
+        let folders = self.folders.clone();
+        let (id, conflict) = self.apply_one(role, key, name, change)?;
+        let fixed = if conflict { Vec::new() } else { notes::fix_links(&before, &mut self.pages) };
+        let now = crate::hub::now_ms();
+        for f in &fixed {
+            if let Some(p) = self.pages.get_mut(f) {
+                p.rev += 1;
+                p.updated_by = key.to_owned();
+                p.updated_at = now;
+            }
+        }
+        let mut gone = Vec::new();
+        for b in &before {
+            match self.pages.get(&b.id) {
+                Some(p) if shell(p) == *b => continue,
+                Some(_) => {}
+                None => gone.push(b.id),
+            }
+            if let Err(e) = self.save(&b.id) {
+                tracing::warn!("could not save page {}: {e}", b.id);
+            }
+        }
+        // (A new page, or a conflict copy.)
+        if let Some(id) = id.filter(|id| !before.iter().any(|b| b.id == *id)) {
+            if let Err(e) = self.save(&id) {
+                tracing::warn!("could not save page {id}: {e}");
+            }
+        }
+        if self.folders != folders {
+            self.save_folders();
+        }
+        Ok((id, conflict, gone))
+    }
+
+    fn apply_one(&mut self, role: Role, key: &str, name: &str, change: NoteChange) -> Result<(Option<PageId>, bool), String> {
         let r = reader(role, key);
         match change {
             NoteChange::Put { page, base } => {
@@ -262,21 +404,29 @@ impl NoteStore {
                 if stored.is_none() && self.pages.len() >= MAX_PAGES {
                     return Err("too many pages".into());
                 }
+                if stored.is_none() {
+                    self.room_for(&page.folder)?;
+                }
                 // A player's view of a GM page is not theirs to write
                 // (and would lose its secret blocks).
                 let now = crate::hub::now_ms();
                 let date = date_of(now);
                 let by = PutBy { reader: r, key, name, now, date: &date };
                 match put(stored, *page, base, by).map_err(|e| e.to_string())? {
-                    NotePut::Taken(p) => {
+                    NotePut::Taken(mut p) => {
                         let id = p.id;
+                        // A new page: last in its folder (made if missing).
+                        if !self.pages.contains_key(&id) {
+                            self.vault().place_new(&mut p);
+                        }
                         self.pages.insert(id, p);
-                        Ok((id, false))
+                        Ok((Some(id), false))
                     }
-                    NotePut::Conflict(p) => {
+                    NotePut::Conflict(mut p) => {
                         let id = p.id;
+                        self.vault().place_new(&mut p);
                         self.pages.insert(id, p);
-                        Ok((id, true))
+                        Ok((Some(id), true))
                     }
                 }
             }
@@ -286,7 +436,7 @@ impl NoteStore {
                     return Err("only the page's owner can delete it".into());
                 }
                 self.pages.remove(&id);
-                Ok((id, false))
+                Ok((Some(id), false))
             }
             NoteChange::Undo(id) => {
                 if role != Role::Gm {
@@ -307,10 +457,43 @@ impl NoteStore {
                         old.rev = cur.map_or(old.rev, |c| c.rev.max(old.rev)) + 1;
                         old.updated_by = key.to_owned();
                         old.updated_at = crate::hub::now_ms();
+                        let owner = old.owner.clone();
+                        self.vault().ensure(&old.folder, owner.as_deref());
                         self.pages.insert(id, old);
                     }
                 }
-                Ok((id, false))
+                Ok((Some(id), false))
+            }
+            NoteChange::Move { item, folder, before } => {
+                match &item {
+                    NoteItem::Page(id) => {
+                        let p = self.pages.get(id).ok_or("the page is no longer there")?;
+                        if role != Role::Gm && !p.writable_by(r) {
+                            return Err("only the page's owner can move it".into());
+                        }
+                    }
+                    NoteItem::Folder(path) => self.may_change_folder(role, key, path)?,
+                }
+                self.room_for(&folder)?;
+                self.vault().move_item(&item, &folder, before.as_ref()).map_err(|e| e.to_string())?;
+                Ok((None, false))
+            }
+            NoteChange::NewFolder(path) => {
+                self.room_for(&path)?;
+                let owner = (role != Role::Gm).then_some(key);
+                self.vault().new_folder(&path, owner).map_err(|e| e.to_string())?;
+                Ok((None, false))
+            }
+            NoteChange::RenameFolder { from, to } => {
+                self.may_change_folder(role, key, &from)?;
+                self.room_for(&to)?;
+                self.vault().rename_folder(&from, &to).map_err(|e| e.to_string())?;
+                Ok((None, false))
+            }
+            NoteChange::DeleteFolder(path) => {
+                self.may_change_folder(role, key, &path)?;
+                self.vault().delete_folder(&path, |p| p.writable_by(r));
+                Ok((None, false))
             }
         }
     }
@@ -322,18 +505,17 @@ impl NoteStore {
     pub fn apply_ai(&mut self, key: &str, label: &str, change: NoteChange) -> Result<(PageId, bool), String> {
         let target = match &change {
             NoteChange::Put { page, .. } => page.id,
-            NoteChange::Delete(id) => *id,
+            NoteChange::Delete(id) | NoteChange::Move { item: NoteItem::Page(id), .. } => *id,
             NoteChange::Undo(_) => return Err("only the GM undoes".into()),
+            NoteChange::Move { .. } | NoteChange::NewFolder(_) | NoteChange::RenameFolder { .. } | NoteChange::DeleteFolder(_) => return Err("the AI assistant arranges pages, not folders".into()),
         };
         let before = self.pages.get(&target).cloned();
         if before.as_ref().is_some_and(|p| !p.gm_owned()) {
             return Err("this page is a player's: the AI assistant may read it but never change it".into());
         }
         let author = ai_author(key);
-        let (id, conflict) = self.apply_one(Role::Gm, &author, label, change)?;
-        if let Err(e) = self.save(&id) {
-            tracing::warn!("could not save page {id}: {e}");
-        }
+        let (id, conflict, _) = self.run(Role::Gm, &author, label, change)?;
+        let id = id.unwrap_or(target);
         let at = crate::hub::now_ms();
         let first = AiBefore { page: id, before: if conflict { None } else { before }, key: key.to_owned(), label: label.to_owned(), at };
         self.befores.entry(id).or_insert(first);
@@ -349,6 +531,7 @@ impl NoteStore {
     pub fn forget(&mut self, peer: &EndpointId) {
         self.sent.retain(|(p, _), _| p != peer);
         self.sent_ai.retain(|(p, _), _| p != peer);
+        self.sent_folders.remove(peer);
         self.fresh.insert(*peer);
     }
 
@@ -384,6 +567,11 @@ impl NoteStore {
                 self.sent_ai.remove(&(peer, id));
                 out.ai_gone.push(id);
             }
+        }
+        let folders = notes::folders_for(self.pages.values(), &self.folders, r);
+        if self.sent_folders.get(&peer) != Some(&folders) {
+            self.sent_folders.insert(peer, folders.clone());
+            out.folders = Some(folders);
         }
         out.full = self.fresh.remove(&peer);
         out
@@ -428,12 +616,48 @@ pub struct NoteCopies {
     rev: u64,
     /// The GM's: before copies of what the AI assistant changed.
     ai: BTreeMap<PageId, AiBefore>,
+    /// The folders: the server's, and as shown.
+    confirmed_folders: Vec<NoteFolder>,
+    folders: Vec<NoteFolder>,
+}
+
+/// A page put, as shown before the answer: a page it has keeps its place
+/// (only a move changes that); a new one goes last in its folder.
+fn show_put(shown: &mut BTreeMap<PageId, NotePage>, folders: &mut Vec<NoteFolder>, mut page: NotePage) {
+    match shown.get(&page.id) {
+        Some(had) => {
+            page.folder = had.folder.clone();
+            page.order = had.order;
+        }
+        None => Vault { pages: shown, folders }.place_new(&mut page),
+    }
+    shown.insert(page.id, page);
+}
+
+/// An op that arranges the tree, as shown before the answer.
+fn show_arrange(shown: &mut BTreeMap<PageId, NotePage>, folders: &mut Vec<NoteFolder>, change: &NoteChange) {
+    let mut v = Vault { pages: shown, folders };
+    let _ = match change {
+        NoteChange::Move { item, folder, before } => v.move_item(item, folder, before.as_ref()),
+        NoteChange::NewFolder(path) => v.new_folder(path, None).map(|_| ()),
+        NoteChange::RenameFolder { from, to } => v.rename_folder(from, to),
+        NoteChange::DeleteFolder(path) => {
+            v.delete_folder(path, |_| true);
+            Ok(())
+        }
+        _ => Ok(()),
+    };
 }
 
 impl NoteCopies {
     /// The pages as shown.
     pub fn shown(&self) -> &BTreeMap<PageId, NotePage> {
         &self.shown
+    }
+
+    /// The folders as shown (kept when empty).
+    pub fn folders(&self) -> &[NoteFolder] {
+        &self.folders
     }
 
     pub fn rev(&self) -> u64 {
@@ -460,7 +684,8 @@ impl NoteCopies {
     pub fn put(&mut self, page: NotePage) {
         // Made on the revision this app has of it.
         let base = self.confirmed.get(&page.id).map_or(0, |p| p.rev);
-        self.shown.insert(page.id, page.clone());
+        show_put(&mut self.shown, &mut self.folders, page.clone());
+        let page = self.shown[&page.id].clone();
         // Several saves of a page before the answer: the base is the same
         // for all, so they would conflict with each other; the last wins.
         self.pending.retain(|o| !matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == page.id));
@@ -471,6 +696,30 @@ impl NoteCopies {
         self.shown.remove(&id);
         self.pending.retain(|o| !matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == id));
         self.queue(NoteChange::Delete(id));
+    }
+
+    /// Move a page or a folder into `folder`, before `before` or last:
+    /// shown at once, sent.
+    pub fn move_item(&mut self, item: NoteItem, folder: String, before: Option<NoteItem>) {
+        self.arrange(NoteChange::Move { item, folder, before });
+    }
+
+    pub fn new_folder(&mut self, path: String) {
+        self.arrange(NoteChange::NewFolder(path));
+    }
+
+    pub fn rename_folder(&mut self, from: String, to: String) {
+        self.arrange(NoteChange::RenameFolder { from, to });
+    }
+
+    /// A folder out, with the pages in it its owner may delete.
+    pub fn delete_folder(&mut self, path: String) {
+        self.arrange(NoteChange::DeleteFolder(path));
+    }
+
+    fn arrange(&mut self, change: NoteChange) {
+        show_arrange(&mut self.shown, &mut self.folders, &change);
+        self.queue(change);
     }
 
     /// The GM's: what the AI assistant changed (before copies), less
@@ -522,16 +771,18 @@ impl NoteCopies {
         for id in &reply.gone {
             self.confirmed.remove(id);
         }
+        if let Some(f) = &reply.folders {
+            self.confirmed_folders = f.clone();
+        }
         let answered: HashSet<u64> = reply.acked.iter().copied().chain(reply.refused.iter().map(|r| r.0)).collect();
         self.pending.retain(|p| !answered.contains(&p.op));
         // What is shown: the server's copies with the ops still waiting on
         // top.
         self.shown = self.confirmed.clone();
+        self.folders = self.confirmed_folders.clone();
         for p in &self.pending {
             match &p.change {
-                NoteChange::Put { page, .. } => {
-                    self.shown.insert(page.id, (**page).clone());
-                }
+                NoteChange::Put { page, .. } => show_put(&mut self.shown, &mut self.folders, (**page).clone()),
                 NoteChange::Delete(id) => {
                     self.shown.remove(id);
                 }
@@ -544,6 +795,7 @@ impl NoteCopies {
                     }
                     None => {}
                 },
+                arrange => show_arrange(&mut self.shown, &mut self.folders, arrange),
             }
         }
         self.rev += 1;
@@ -639,6 +891,44 @@ mod tests {
         st.apply(gm, Role::Gm, "GM", vec![put_op(1, &page, 0)]);
         assert!(st.may_fetch(&anna, Role::Player, &BlobId("aa11".into())));
         assert!(!st.may_fetch(&anna, Role::Player, &BlobId("bb22".into())), "a secret picture");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn renames_fix_links_and_folders_are_kept_and_filtered() {
+        let (gm, anna) = (id(1), id(2));
+        let (mut st, dir) = store();
+        let mama = NotePage { folder: "NPCs".into(), ..NotePage::new("Mama Z", None) };
+        let run = NotePage { body: "Ask [[Mama Z|her]].".into(), share: NoteShare::Everyone, ..NotePage::new("Run 3", None) };
+        st.apply(gm, Role::Gm, "GM", vec![put_op(1, &mama, 0), put_op(2, &run, 0), NoteOp { op: 3, change: NoteChange::NewFolder("Empty".into()) }]);
+        assert_eq!(st.folders().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["NPCs", "Empty"]);
+        // Renamed: the link follows in one step, with a new revision.
+        let mut renamed = st.page(&mama.id).unwrap().clone();
+        renamed.title = "Mama Zed".into();
+        let (r, _) = st.apply(gm, Role::Gm, "GM", vec![put_op(4, &renamed, 1)]);
+        assert!(r.refused.is_empty(), "{r:?}");
+        let r3 = st.page(&run.id).unwrap();
+        assert_eq!((r3.body.as_str(), r3.rev), ("Ask [[Mama Zed|her]].", 2));
+        // Moved: the revision stays; a late save of the old draft does not move it back.
+        let (r, _) = st.apply(gm, Role::Gm, "GM", vec![NoteOp { op: 5, change: NoteChange::Move { item: NoteItem::Page(run.id), folder: "Empty".into(), before: None } }]);
+        assert!(r.refused.is_empty(), "{r:?}");
+        let moved = st.page(&run.id).unwrap().clone();
+        assert_eq!((moved.folder.as_str(), moved.rev), ("Empty", 2));
+        let mut late = moved.clone();
+        late.folder = String::new();
+        late.body = "Ask [[Mama Zed|her]] again.".into();
+        st.apply(gm, Role::Gm, "GM", vec![put_op(6, &late, 2)]);
+        assert_eq!(st.page(&run.id).unwrap().folder, "Empty");
+        // Anna sees the folder of the page she reads, not NPCs; a player
+        // does not rename the GM's folder.
+        let seen = st.outgoing(anna, Role::Player);
+        assert_eq!(seen.folders.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Empty"]);
+        let (r, _) = st.apply(anna, Role::Player, "Anna", vec![NoteOp { op: 1, change: NoteChange::RenameFolder { from: "Empty".into(), to: "Mine".into() } }]);
+        assert_eq!(r.refused.len(), 1);
+        // Kept on disk.
+        let again = NoteStore::open(&dir);
+        assert_eq!(again.folders(), st.folders());
+        assert_eq!(again.page(&run.id).unwrap().folder, "Empty");
         std::fs::remove_dir_all(&dir).ok();
     }
 

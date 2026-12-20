@@ -621,6 +621,7 @@ impl CampaignHub {
                 reply.ai = views.ai;
                 reply.ai_gone = views.ai_gone;
                 reply.full = views.full;
+                reply.folders = views.folders;
                 let notify = if changed { self.online() } else { Vec::new() };
                 (Some(ServerMessage::Notes(reply)), notify)
             }
