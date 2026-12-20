@@ -1458,7 +1458,15 @@ impl Authority {
                 (None, Some(w)) if role == Role::Gm && !w.is_empty() => w.to_owned(),
                 _ => who,
             };
-            self.log_roll(TableRoll { seq: 0, id: rep.id, author: peer, author_name: author_name.clone(), author_role: role, character: rep.character, who, open: !rep.private, roll: rep.roll, request: rep.request });
+            // To chosen players: members only, each once.
+            let mut to = if rep.private { Vec::new() } else { rep.to };
+            to.sort();
+            to.dedup();
+            if to.len() > 100 || to.iter().any(|m| self.role(m).is_none()) {
+                tracing::warn!("{}: dropped a roll for someone not in the campaign", peer.fmt_short());
+                continue;
+            }
+            self.log_roll(TableRoll { seq: 0, id: rep.id, author: peer, author_name: author_name.clone(), author_role: role, character: rep.character, who, open: !rep.private, roll: rep.roll, request: rep.request, to });
             any = true;
         }
         let notify = if any { self.members.keys().copied().filter(|p| *p != peer && *p != self.me).collect() } else { Vec::new() };
@@ -1474,7 +1482,7 @@ impl Authority {
         let id = RollId { origin: self.origin, seq: self.next_roll };
         let (author_name, _) = feed::member_label(&self.member_infos(), &self.me);
         let character = character.filter(|c| self.chars.contains_key(c));
-        let r = self.log_roll(TableRoll { seq: 0, id, author: self.me, author_name, author_role: Role::Gm, character, who: who.to_owned(), open, roll, request: None });
+        let r = self.log_roll(TableRoll { seq: 0, id, author: self.me, author_name, author_role: Role::Gm, character, who: who.to_owned(), open, roll, request: None, to: Vec::new() });
         let notify = if open { self.members.keys().copied().filter(|p| *p != self.me).collect() } else { Vec::new() };
         (r, notify)
     }
@@ -1485,6 +1493,10 @@ impl Authority {
     fn sees_roll(&self, peer: &EndpointId, role: Role, r: &TableRoll) -> bool {
         if r.author == *peer {
             return false;
+        }
+        // To chosen players: they (and the GM) see it, whatever the settings.
+        if r.open && !r.to.is_empty() {
+            return role == Role::Gm || r.to.contains(peer);
         }
         match (role, r.author_role) {
             (Role::Gm, _) => true,

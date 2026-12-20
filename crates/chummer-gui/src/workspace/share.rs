@@ -158,22 +158,32 @@ pub fn chip_text(ui: &Ui, lang: &Language, share: &Share, words: Words, players:
         Share::Gm => (icons::EYE_SLASH, gm),
         Share::All => (icons::USERS, all),
         Share::Chosen(k) => {
-            let known: Vec<&str> = players.iter().filter(|p| k.contains(&p.0)).map(|p| p.1.as_str()).collect();
-            let list = known.join(", ");
-            let wide = ui.painter().layout_no_wrap(list.clone(), FontId::proportional(12.0), Color32::PLACEHOLDER).size().x;
-            let text = if known.len() == k.len() && wide <= room {
-                list
-            } else {
-                widgets::count(lang, k.len() as i64, "{0} player", "{0} players")
-            };
+            let text = chosen_names(ui, lang, &k, players, room);
             let text = if words == Words::Chat { lang.tr_fmt("To {0}", &[&text]) } else { text };
             (if k.len() == 1 { icons::USER } else { icons::USERS }, text)
         }
     }
 }
 
-/// The width [`visibility_chip`] takes: reserve it before laying out the rest.
-pub fn chip_width(ui: &Ui, lang: &Language, share: &Share, words: Words, players: &[(String, String)]) -> f32 {
+/// The chosen players' names ("Anna, Bob"), or their number ("3 players")
+/// when the names do not fit `room` points.
+fn chosen_names(ui: &Ui, lang: &Language, keys: &[String], players: &[(String, String)], room: f32) -> String {
+    let known: Vec<&str> = players.iter().filter(|p| keys.contains(&p.0)).map(|p| p.1.as_str()).collect();
+    let list = known.join(", ");
+    let wide = ui.painter().layout_no_wrap(list.clone(), FontId::proportional(12.0), Color32::PLACEHOLDER).size().x;
+    if known.len() == keys.len() && wide <= room {
+        list
+    } else {
+        widgets::count(lang, keys.len() as i64, "{0} player", "{0} players")
+    }
+}
+
+/// The width [`visibility_chip`] takes (`compact`: [`visibility_chip_compact`]):
+/// reserve it before laying out the rest.
+pub fn chip_width(ui: &Ui, lang: &Language, share: &Share, words: Words, players: &[(String, String)], compact: bool) -> f32 {
+    if compact {
+        return CHIP_COMPACT;
+    }
     let (_, text) = chip_text(ui, lang, share, words, players, CHIP_ROOM);
     ui.painter().layout_no_wrap(text, FontId::proportional(12.0), Color32::PLACEHOLDER).size().x + CHIP_EXTRA
 }
@@ -182,6 +192,14 @@ pub fn chip_width(ui: &Ui, lang: &Language, share: &Share, words: Words, players
 const CHIP_ROOM: f32 = 170.0;
 /// The chip's icons and margins around its text.
 const CHIP_EXTRA: f32 = 50.0;
+/// The compact chip's width: its icon and caret.
+const CHIP_COMPACT: f32 = 44.0;
+
+/// [`visibility_chip`] as its icon and caret only, for a narrow place (the
+/// chat composer): the words show on hover and in the popover.
+pub fn visibility_chip_compact(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, words: Words, players: &[(String, String)], tips: [&str; 3], lang: &Language) -> Option<Share> {
+    chip(ui, id, share, words, players, tips, lang, true)
+}
 
 /// The chip: who sees the item, amber when players do. A click opens the
 /// popover; returns the new choice when one was made. `tips` say what
@@ -189,34 +207,49 @@ const CHIP_EXTRA: f32 = 50.0;
 /// players); `players` (key, name) are those one may choose, and with
 /// none "Choose players" says there are none yet.
 pub fn visibility_chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, words: Words, players: &[(String, String)], tips: [&str; 3], lang: &Language) -> Option<Share> {
+    chip(ui, id, share, words, players, tips, lang, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, words: Words, players: &[(String, String)], tips: [&str; 3], lang: &Language, compact: bool) -> Option<Share> {
     let ws = theme::ws(ui);
     let (glyph, text) = chip_text(ui, lang, share, words, players, CHIP_ROOM);
     let shared = share.shared();
     let ink = if shared { ws.warning } else { ws.muted };
     let font = FontId::proportional(12.0);
-    let g = ui.painter().layout_no_wrap(text.clone(), font, ink);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + CHIP_EXTRA, 24.0), Sense::click());
+    let g = (!compact).then(|| ui.painter().layout_no_wrap(text.clone(), font, ink));
+    let w = g.as_ref().map_or(CHIP_COMPACT, |g| g.size().x + CHIP_EXTRA);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let fill = if shared { ws.warning.gamma_multiply(0.14) } else if resp.hovered() { ws.hover } else { Color32::TRANSPARENT };
         let border = if shared { ws.warning.gamma_multiply(0.7) } else { ws.control };
         ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
         icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 7.0), egui::vec2(14.0, 14.0)), glyph, 13.0, ink);
-        ui.painter().galley(egui::pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+        if let Some(g) = g {
+            ui.painter().galley(egui::pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+        }
         icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.right() - 20.0, rect.center().y - 6.0), egui::vec2(12.0, 12.0)), icons::CARET_DOWN, 10.0, ink);
     }
-    let resp = resp.on_hover_text(match share.normal() {
+    let tip = match share.normal() {
         Share::Gm => tips[0],
         Share::All => tips[1],
         Share::Chosen(_) => tips[2],
-    });
+    };
+    // Compact: the words are on hover.
+    let resp = if compact { resp.on_hover_text(format!("{text}: {tip}")) } else { resp.on_hover_text(tip) };
     let mut out = None;
     let choose = words != Words::Roll;
     let id = egui::Id::new(("visibility_chip", id));
     // "Choose players" picked while no one is chosen yet: the ticks show.
     let choosing_id = id.with("choosing");
+    // The ticks, staged until the button at the bottom takes them.
+    let staged_id = id.with("staged");
     if !egui::Popup::is_id_open(ui.ctx(), id) {
-        ui.ctx().data_mut(|d| d.remove::<bool>(choosing_id));
+        ui.ctx().data_mut(|d| {
+            d.remove::<bool>(choosing_id);
+            d.remove::<Vec<String>>(staged_id);
+        });
     }
     let choosing = ui.ctx().data(|d| d.get_temp::<bool>(choosing_id).unwrap_or(false));
     egui::Popup::menu(&resp).id(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -261,28 +294,44 @@ pub fn visibility_chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, wor
             }
         }
         if choose && current == 2 {
-            let keys = match &now {
+            let mut staged = ui.ctx().data(|d| d.get_temp::<Vec<String>>(staged_id)).unwrap_or_else(|| match &now {
                 Share::Chosen(k) => k.clone(),
                 _ => Vec::new(),
-            };
+            });
             ui.add_space(2.0);
             if players.is_empty() {
                 ui.label(widgets::text(lang.tr("No players yet: invite them on the Players page."), widgets::Role::Caption, ws.muted));
             }
             egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 4, top: 0, bottom: 2 }).show(ui, |ui| {
                 for (key, name) in players {
-                    let mut on = keys.contains(key);
+                    let mut on = staged.contains(key);
                     if widgets::check(ui, &mut on, name).changed() {
-                        let mut k = keys.clone();
                         if on {
-                            k.push(key.clone());
+                            staged.push(key.clone());
                         } else {
-                            k.retain(|x| x != key);
+                            staged.retain(|x| x != key);
                         }
-                        out = Some(Share::Chosen(k));
                     }
                 }
             });
+            ui.ctx().data_mut(|d| d.insert_temp(staged_id, staged.clone()));
+            // One button takes the ticks: one confirm, not one per tick.
+            let new = Share::Chosen(staged.clone());
+            if !staged.is_empty() && new.normal() != now {
+                let names = chosen_names(ui, lang, &staged, players, CHIP_ROOM);
+                let label = if words == Words::Chat {
+                    lang.tr_fmt("To {0}", &[&names])
+                } else if now.reveals(&new, players) {
+                    lang.tr_fmt("Show to {0}", &[&names])
+                } else {
+                    lang.tr("Save")
+                };
+                ui.add_space(4.0);
+                if widgets::button(ui, None, &label, widgets::Look::Primary, 24.0).clicked() {
+                    out = Some(new);
+                    ui.close();
+                }
+            }
         }
     });
     out

@@ -342,8 +342,6 @@ impl GmScreen {
         use super::chat::{ChatDo, LocalLine};
         use chummer_sync::msg::{ChatBody, RollAsk};
         let (private, to) = (self.chat.private, self.chat.to.clone());
-        // A roll for chosen players goes to the GM only (rolls have no chosen players).
-        let roll_private = self.chat.roll_private();
         let me = env.net.display_name();
         let me = if me.is_empty() { "GM".to_owned() } else { me };
         let now = chummer_core::campaign::now_ms();
@@ -360,7 +358,7 @@ impl GmScreen {
                 }
                 None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Dice(r) }),
             },
-            ChatDo::Pool { pool, limit, edge, label, threshold } => self.free_roll(&me, None, &chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge, roll_private),
+            ChatDo::Pool { pool, limit, edge, label, threshold } => self.free_roll(&me, None, &chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge, private, to.clone()),
             ChatDo::NpcRoll { npcs, key, label, roll } => {
                 for n in npcs {
                     let Some(m) = self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(&n)).map(|m| (m.id, m.name.clone())) else { continue };
@@ -372,7 +370,7 @@ impl GmScreen {
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                     let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                     let text = if roll.note.is_empty() { label.clone() } else { format!("{label} ({})", roll.note) };
-                    self.free_roll(&m.1, Some(m.0), &chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge, roll_private);
+                    self.free_roll(&m.1, Some(m.0), &chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge, private, to.clone());
                 }
             }
             ChatDo::SkillRoll { .. } => {}

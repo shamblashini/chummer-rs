@@ -159,6 +159,10 @@ pub struct RollReport {
     /// The GM's roll for someone not in the campaign's characters (an
     /// NPC of an encounter): their name.
     pub who: Option<String>,
+    /// Not private: only these members see it (and the GM); empty:
+    /// everyone it may go to.
+    #[serde(default)]
+    pub to: Vec<EndpointId>,
 }
 
 /// A roll in the campaign's roll log, as the authority keeps it and
@@ -184,6 +188,9 @@ pub struct TableRoll {
     pub roll: RollRecord,
     /// The chat line of the roll request it answers.
     pub request: Option<u64>,
+    /// Shown to these players only (and the GM); empty: as `open` says.
+    #[serde(default)]
+    pub to: Vec<EndpointId>,
 }
 
 /// A command as submitted: its id and its envelope.

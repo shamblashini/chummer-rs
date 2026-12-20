@@ -413,7 +413,6 @@ impl App {
         }
         let st = self.ws.joined_chat.entry(k).or_default();
         let (private, to) = (st.private, st.to.clone());
-        let roll_private = st.roll_private();
         let mut rng = chummer_core::dice::Rng::from_time();
         let roll = |rng: &mut chummer_core::dice::Rng, label: String, pool: u32, limit: Option<u32>, edge: bool| {
             let r = chummer_core::dice::roll(rng, pool, edge, None);
@@ -427,7 +426,7 @@ impl App {
                 session.post_to(None, private, to, ChatBody::Dice(r));
             }
             Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                session.roll_as(None, None, roll(&mut rng, chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge), roll_private, None);
+                session.roll_to(None, None, roll(&mut rng, chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge), private, to.clone(), None);
             }
             Some(ChatDo::SkillRoll { key, label, roll: tail }) => match (mine.first(), sheet.as_ref()) {
                 (Some((id, _)), Some(sheet)) => {
@@ -435,7 +434,7 @@ impl App {
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + tail.modifier).max(0) as u32;
                     let limit = tail.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                     let text = if tail.note.is_empty() { label } else { format!("{label} ({})", tail.note) };
-                    session.roll_as(Some(id.clone()), None, roll(&mut rng, chummer_core::dice::label_with_threshold(&text, tail.threshold), pool, limit, tail.edge), roll_private, None);
+                    session.roll_to(Some(id.clone()), None, roll(&mut rng, chummer_core::dice::label_with_threshold(&text, tail.threshold), pool, limit, tail.edge), private, to.clone(), None);
                 }
                 _ => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("You have no character in this campaign yet: bring one (right) or ask the GM for one.")) }),
             },

@@ -319,8 +319,10 @@ impl CharacterView {
                 // The GM rolling on a member's own tab: shown to the
                 // players only when the campaign shows the GM's rolls.
                 let private = b.is_gm() && !b.session().try_replica().and_then(|r| r.gm_state().map(|g| g.roll_settings.show_gm_rolls)).unwrap_or(false);
-                let private = private || self.play.next_private.take().unwrap_or(self.play.chat.roll_private() || self.play.roll_private);
-                b.session().roll_as(Some(b.id().clone()), None, rec, private, self.play.answering.take());
+                let private = private || self.play.next_private.take().unwrap_or(self.play.chat.private || self.play.roll_private);
+                // To the chat's chosen players too (not an answer to a request).
+                let to = if private || self.play.answering.is_some() { Vec::new() } else { self.play.chat.to.clone() };
+                b.session().roll_to(Some(b.id().clone()), None, rec, private, to, self.play.answering.take());
             }
         }
     }
@@ -1513,7 +1515,6 @@ impl CharacterView {
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let (private, to) = (self.play.chat.private, self.play.chat.to.clone());
-        let roll_private = self.play.chat.roll_private();
         match todo {
             Some(ChatDo::Text(t)) => {
                 session.post_to(Some(me_char), private, to, ChatBody::Text(t));
@@ -1529,7 +1530,7 @@ impl CharacterView {
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
-                self.play.next_private = Some(roll_private);
+                self.play.next_private = Some(private);
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
             Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {

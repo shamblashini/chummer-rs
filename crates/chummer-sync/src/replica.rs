@@ -351,9 +351,16 @@ impl Replica {
     /// named `who`; `private` shows it to the GM only; `request` is the
     /// chat line of the GM's request it answers.
     pub fn roll_as(&mut self, character: Option<CharacterId>, who: Option<String>, roll: RollRecord, private: bool, request: Option<u64>) -> RollReport {
+        self.roll_to(character, who, roll, private, Vec::new(), request)
+    }
+
+    /// [`Self::roll_as`], shown to members `to` only (and the GM) when not
+    /// private and `to` is not empty.
+    pub fn roll_to(&mut self, character: Option<CharacterId>, who: Option<String>, roll: RollRecord, private: bool, to: Vec<chummer_net::EndpointId>, request: Option<u64>) -> RollReport {
         let character = character.filter(|c| self.copies.contains_key(c));
         self.next_roll += 1;
-        let report = RollReport { id: RollId { origin: self.origin, seq: self.next_roll }, character, roll, private, request, who };
+        let to = if private { Vec::new() } else { to };
+        let report = RollReport { id: RollId { origin: self.origin, seq: self.next_roll }, character, roll, private, request, who, to };
         self.roll_outbox.push(PendingRoll { report: report.clone(), mailed: false });
         self.rolls_rev += 1;
         report
@@ -585,7 +592,7 @@ impl Replica {
             let Some(author) = me else { continue };
             let who = p.report.character.as_ref().and_then(|c| self.name(c)).map(str::to_owned).or_else(|| p.report.who.clone()).unwrap_or_else(|| my_name.clone());
             let r = p.report;
-            self.add_table_roll(TableRoll { seq: 0, id: r.id, author, author_name: my_name.clone(), author_role: role, character: r.character, who, open: !r.private, roll: r.roll, request: r.request });
+            self.add_table_roll(TableRoll { seq: 0, id: r.id, author, author_name: my_name.clone(), author_role: role, character: r.character, who, open: !r.private, roll: r.roll, request: r.request, to: r.to });
         }
         self.rolls_rev += 1;
         vec![Event::Rolls]

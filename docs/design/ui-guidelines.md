@@ -886,7 +886,12 @@ sees it (`widgets::visibility_chip`): "GM only" (eye-slash, muted),
 "3 players" when the names do not fit). On a player's own item, "GM only"
 is "You and the GM". The chip is amber whenever players see the item; the
 colours are the theme's. A click opens one popover, the same everywhere:
-GM only, All players, Choose players (a tick per player). Each choice has
+GM only, All players, Choose players (a tick per player). Ticks are
+staged in the popover; one primary button at the bottom takes them ("Show
+to Anna, Bob", or "Save" when it only narrows), so choosing three players
+asks once. Closing the popover without it changes nothing. Where room is
+short (the chat composer under about 320 px), the chip is its icon and
+caret, with the words on hover and in the popover. Each choice has
 hover text that says what it means for this kind of item ("Secret blocks
 stay hidden").
 

@@ -1936,12 +1936,17 @@ fn chat_whisper_emote_and_completion() {
         h.key(Key::Enter, Modifiers::NONE);
         frames_until(&mut h, "both on the server", |_| gm.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Whisper { .. })) && r.chat().iter().any(|l| matches!(l.body, ChatBody::Emote(_)))));
         frames_until(&mut h, "both shown", |h| h.find_where(|t| t.starts_with("To Anna")).is_some() && h.find_where(|t| t.contains("counts the nuyen")).is_some());
-        // The chip: to chosen players.
-        h.click_text("To everyone");
+        // The chip (an icon in the narrow composer): to chosen players.
+        let field = h.find_text("Message, /r 2d6, /rr name roll…").expect("the field");
+        assert!(h.find_text("To everyone").is_none(), "the narrow composer's chip is its icon");
+        let caret = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && (r.center().y - field.center().y).abs() < 12.0 && r.left() > field.left()).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("the chip: {:?}", h.on_screen()));
+        h.click_at(caret.center());
+        h.frames(2);
+        h.shot(&format!("{tag}-share-chat-popover"));
         h.click_text("Choose players");
         h.click_text("Anna");
-        h.key(Key::Escape, Modifiers::NONE);
-        frames_until(&mut h, "the chip names her", |h| h.find_text("To Anna").is_some());
+        h.click_text("To Anna");
+        h.frames(2);
         h.click_text("Message, /r 2d6, /rr name roll…");
         h.type_text("only for you");
         h.key(Key::Enter, Modifiers::NONE);
@@ -2415,10 +2420,13 @@ fn sharing_chip_popover_and_reveal_confirm() {
         h.shot(&format!("{tag}-share-note-popover"));
         h.click_text("Choose players");
         h.frames(2);
-        h.shot(&format!("{tag}-share-note-choose"));
         h.click_text("Anna");
+        h.frames(2);
+        assert!(h.find_text("Show to them").is_none(), "a tick alone asks nothing");
+        h.shot(&format!("{tag}-share-note-choose"));
+        h.click_text("Show to Anna");
         h.frames(3);
-        // Ticking Anna asks first, naming her and the page.
+        // The button asks once, naming her and the page.
         assert!(h.find_text("Show to them").is_some(), "the confirm: {:?}", h.on_screen());
         assert!(h.find_where(|t| t.starts_with("Anna will see \"Pier 9\" now.")).is_some(), "{:?}", h.on_screen());
         assert!(anna.replica().notes().shown().values().all(|p| p.title != "Pier 9"), "nothing sent before the yes");
@@ -2467,9 +2475,9 @@ fn sharing_chip_popover_and_reveal_confirm() {
         h.click_text("All players");
         h.click_text("Choose players");
         h.click_text("Anna");
+        h.click_text("Save");
         h.frames(3);
         assert!(h.find_text("Show to them").is_none(), "narrowing never asks");
-        h.key(Key::Escape, Modifiers::NONE);
         frames_until(&mut h, "the board for Anna alone", |h| matches!(board(h).visibility, Visibility::Members(ref m) if m.len() == 1));
     }
 }

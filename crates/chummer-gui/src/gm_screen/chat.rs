@@ -114,12 +114,6 @@ pub(crate) fn load_folds(text: &str) {
 }
 
 impl ChatState {
-    /// Rolls go to the GM only when the chat does, or to chosen players
-    /// (rolls have no chosen players).
-    pub(crate) fn roll_private(&self) -> bool {
-        self.private || !self.to.is_empty()
-    }
-
     /// Who the composer sends to, as the chip has it.
     fn share(&self) -> widgets::Share {
         if self.private {
@@ -1089,7 +1083,9 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         let players: Vec<(String, String)> = st.members.iter().filter(|(id, _)| st.players.contains(id)).map(|(id, n)| (chummer_sync::notes::member_key(id), n.clone())).collect();
         let share = st.share();
         // Exactly what the chip takes: the row never outgrows its panel.
-        let right = if audience { widgets::share::chip_width(ui, lang, &share, widgets::Words::Chat, &players) } else { 28.0 };
+        // A narrow composer: the chip as its icon, so the field keeps its width.
+        let compact = ui.available_width() < 320.0;
+        let right = if audience { widgets::share::chip_width(ui, lang, &share, widgets::Words::Chat, &players, compact) } else { 28.0 };
         // The pool builder's button, left of the field.
         if widgets::icon_toggle(ui, icons::DICE_FIVE, st.builder.open, 26.0).on_hover_text(lang.tr("Roll a pool: dice, limit, Edge")).clicked() {
             st.builder.open = !st.builder.open;
@@ -1108,8 +1104,10 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         }
         send |= enter && r.lost_focus() && !complete;
         if audience {
-            let tips = [lang.tr("Only the GM sees what you send"), lang.tr("The whole table sees what you send"), lang.tr("Only the players you tick (and the GM) see it. Rolls go to the GM.")];
-            if let Some(new) = widgets::visibility_chip(ui, ("chat_to", ctx.gm), &share, widgets::Words::Chat, &players, [&tips[0], &tips[1], &tips[2]], lang) {
+            let tips = [lang.tr("Only the GM sees what you send"), lang.tr("The whole table sees what you send"), lang.tr("Only the players you tick (and the GM) see it. Rolls too.")];
+            let tips = [tips[0].as_str(), tips[1].as_str(), tips[2].as_str()];
+            let picked = if compact { widgets::share::visibility_chip_compact(ui, ("chat_to", ctx.gm), &share, widgets::Words::Chat, &players, tips, lang) } else { widgets::visibility_chip(ui, ("chat_to", ctx.gm), &share, widgets::Words::Chat, &players, tips, lang) };
+            if let Some(new) = picked {
                 let members = st.members.clone();
                 st.set_share(new, &members);
             }

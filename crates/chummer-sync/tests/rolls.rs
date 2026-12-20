@@ -294,4 +294,10 @@ fn whispers_reach_only_their_member_and_the_gm() {
     let has = |auth: &Authority, p: &EndpointId| auth.chat_for(p).iter().any(|l| matches!(&l.body, ChatBody::Text(t) if t == "chosen"));
     assert!(has(&t.auth, &t.p2) && has(&t.auth, &gm) && !has(&t.auth, &carol));
     assert!(t.auth.post_chat(t.p1, to(5, vec![id()]), 9).is_err());
+    // A roll to chosen players goes the same way.
+    let mut r = t.r1.roll(&t.c1, pistols(vec![6, 2])).unwrap();
+    r.to = vec![t.p2];
+    t.auth.submit_rolls(t.p1, vec![r.clone()]).unwrap();
+    let got = |auth: &Authority, p: &EndpointId| auth.rolls_for(p).iter().any(|x| x.id == r.id);
+    assert!(got(&t.auth, &t.p2) && got(&t.auth, &gm) && !got(&t.auth, &carol), "a roll to one player");
 }

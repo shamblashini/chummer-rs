@@ -359,7 +359,12 @@ impl PlayerSession {
     /// `private` shows it to the GM only; `request` is the GM's roll
     /// request it answers.
     pub fn roll_as(&self, character: Option<CharacterId>, who: Option<String>, roll: RollRecord, private: bool, request: Option<u64>) -> RollReport {
-        let report = self.replica().roll_as(character, who, roll, private, request);
+        self.roll_to(character, who, roll, private, Vec::new(), request)
+    }
+
+    /// [`Self::roll_as`], shown to members `to` only (and the GM).
+    pub fn roll_to(&self, character: Option<CharacterId>, who: Option<String>, roll: RollRecord, private: bool, to: Vec<chummer_net::EndpointId>, request: Option<u64>) -> RollReport {
+        let report = self.replica().roll_to(character, who, roll, private, to, request);
         self.after_roll(&report);
         report
     }

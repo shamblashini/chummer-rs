@@ -246,14 +246,16 @@ impl GmScreen {
     /// limit, Edge (Rule of Six) and a label; `private` keeps it from the
     /// players.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn free_roll(&mut self, who: &str, member: Option<MemberId>, label: &str, pool: u32, limit: Option<u32>, edge: bool, private: bool) {
+    /// `to`: not private, shown to these players only (and the GM).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn free_roll(&mut self, who: &str, member: Option<MemberId>, label: &str, pool: u32, limit: Option<u32>, edge: bool, private: bool, to: Vec<chummer_net::EndpointId>) {
         let r = dice::roll(&mut self.rng, pool, edge, None);
         let rec = RollRecord { at: chummer_core::campaign::now_ms(), label: label.to_owned(), pool, edge: None, rule_of_six: edge, limit, dice: r.dice, ..Default::default() };
         let mut roll = GmRoll::new(who, member, rec);
         roll.open = !private;
         roll.private = private;
         if let Some(o) = &self.online {
-            let t = o.session.roll_as(member.map(super::online::character_id), Some(who.to_owned()), roll.rec.clone(), private, None);
+            let t = o.session.roll_to(member.map(super::online::character_id), Some(who.to_owned()), roll.rec.clone(), private, to, None);
             roll.id = t.id.to_string();
         }
         self.add_roll(roll);
