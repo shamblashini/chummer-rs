@@ -5735,7 +5735,7 @@ fn commlink_drawer_of_a_player() {
             hp.shot(&format!("{tag}-commlink-thread"));
         }
         // Switched off: no signal; a message waits, queued.
-        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).last().expect("the drawer's switch");
+        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).next_back().expect("the drawer's switch");
         hp.click_at(switch.center());
         frames_until(&mut hp, "no signal", |h| h.find_where(|t| t.starts_with("No signal")).is_some());
         hp.click_text("Message (sent once there is signal)");
@@ -5746,7 +5746,7 @@ fn commlink_drawer_of_a_player() {
             hp.shot(&format!("{tag}-commlink-no-signal"));
         }
         assert!(!bob.replica().commlink().messages.values().any(|m| m.body == Body::Text("On my way".into())), "held");
-        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).last().expect("the drawer's switch");
+        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).next_back().expect("the drawer's switch");
         hp.click_at(switch.center());
         frames_until(&mut hp, "sent once back", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("On my way".into()))));
         hp.app.online.joined.pop().unwrap().session.close();
