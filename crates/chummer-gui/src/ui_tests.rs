@@ -5769,6 +5769,39 @@ fn commlink_drawer_of_a_player() {
         frames_until(&mut hp, "sent once back", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("On my way".into()))));
         // Her device is told at once: queued no more.
         frames_until(&mut hp, "the queued mark gone", |h| h.find_text("queued").is_none());
+        // The GM's inbox: every thread; a new NPC; as it, a conversation
+        // with Anna; the network panel jams her.
+        h.size = WIDE;
+        h.app.home = Some(Home::Campaign);
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Commlink;
+        frames_until(&mut h, "the inbox", |h| h.find_text("NETWORK").is_some());
+        h.click_text("A new NPC's name");
+        h.type_text("Mr. Johnson");
+        h.click_text("Add");
+        frames_until(&mut h, "the NPC", |h| h.find_text("Mr. Johnson").is_some());
+        let gs = gm_session(&h);
+        let johnson = gs.replica().commlink().npcs.values().find(|n| n.name == "Mr. Johnson").unwrap().id;
+        gs.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(a.clone())), from: Ident::Npc(johnson), body: Body::Text("I have a job for you.".into()) }));
+        frames_until(&mut h, "his thread", |h| h.find_text("I have a job for you.").is_some());
+        h.click_text("I have a job for you.");
+        frames_until(&mut h, "speaking as him", |h| h.find_text("Mr. Johnson").is_some() && h.find_text("Message").is_some());
+        gs.edit_commlink(|c| c.queue(CommChange::SetNetwork { character: a.clone(), state: Some(chummer_sync::commlink::Network::Jammed) }));
+        frames_until(&mut h, "jammed", |h| h.find_where(|t| t.contains("jammed")).is_some());
+        if shots {
+            h.shot(&format!("{tag}-commlink-gm-inbox"));
+        }
+        // Anna's device: jammed (no signal, static); his next message waits.
+        frames_until(&mut hp, "jammed here", |h| h.find_where(|t| t.contains("No signal (jammed)")).is_some());
+        let thread = gs.replica().commlink().messages.values().find(|m| m.body == Body::Text("I have a job for you.".into())).unwrap().thread;
+        gs.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Npc(johnson), body: Body::Text("Still there?".into()) }));
+        frames_until(&mut h, "sent", |_| gs.try_replica().is_some_and(|r| r.commlink().outbox().is_empty()));
+        hp.frames(10);
+        assert!(!anna.replica().commlink().messages.values().any(|m| m.body == Body::Text("Still there?".into())), "waits for her signal");
+        if shots {
+            hp.shot(&format!("{tag}-commlink-jammed"));
+        }
+        gs.edit_commlink(|c| c.queue(CommChange::SetNetwork { character: a.clone(), state: None }));
+        frames_until(&mut hp, "his message arrives", |_| anna.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("Still there?".into()))));
         hp.app.online.joined.pop().unwrap().session.close();
         bob.close();
     }

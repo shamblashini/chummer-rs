@@ -21,11 +21,14 @@ pub enum GmPage {
     Scene(chummer_core::campaign::scene::SceneKind, chummer_core::campaign::SceneId),
     /// The city map (the GM's).
     City,
+    /// The commlinks: every thread, the NPCs the GM speaks as, the
+    /// characters' network.
+    Commlink,
 }
 
 impl GmPage {
     /// The fixed pages (boards and battle maps come and go).
-    pub const ALL: [GmPage; 6] = [GmPage::Table, GmPage::Encounter, GmPage::City, GmPage::Players, GmPage::Activity, GmPage::Notes];
+    pub const ALL: [GmPage; 7] = [GmPage::Table, GmPage::Encounter, GmPage::City, GmPage::Players, GmPage::Activity, GmPage::Notes, GmPage::Commlink];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
@@ -38,6 +41,7 @@ impl GmPage {
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Board, _) => "Board",
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _) => "Battle map",
             GmPage::City => "City map",
+            GmPage::Commlink => "Commlink",
         }
     }
 
@@ -52,6 +56,7 @@ impl GmPage {
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Board, _) => icons::CHALKBOARD_SIMPLE,
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _) => icons::GRID_FOUR,
             GmPage::City => icons::MAP_TRIFOLD,
+            GmPage::Commlink => icons::DEVICE_MOBILE,
         }
     }
 

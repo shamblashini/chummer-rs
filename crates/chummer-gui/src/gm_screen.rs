@@ -22,6 +22,7 @@ pub(crate) mod boards;
 pub(crate) mod campaign_doc;
 pub(crate) mod chat;
 pub(crate) mod city;
+pub(crate) mod comm_inbox;
 pub(crate) mod drawer;
 pub(crate) mod online;
 pub(crate) mod rolls;
@@ -206,6 +207,8 @@ pub struct GmScreen {
     pub(crate) put_form: Option<Option<chummer_net::invite::ServerUrl>>,
     /// The Put online dialog stays until the move is done.
     pub(crate) putting: bool,
+    /// The commlink inbox's state.
+    pub(crate) inbox: comm_inbox::Inbox,
     /// The chat's composer and its state.
     pub(crate) chat: crate::gm_screen::chat::ChatState,
     /// The right drawer's tab and filters.
@@ -347,6 +350,7 @@ impl GmScreen {
             notice: None,
             put_form: None,
             putting: false,
+            inbox: Default::default(),
             chat: Default::default(),
             drawer: Default::default(),
             page: Default::default(),

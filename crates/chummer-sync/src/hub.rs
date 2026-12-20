@@ -1042,6 +1042,10 @@ impl crate::commlink::Campaign for HubCamp<'_> {
         self.a.characters().filter(|c| self.a.owner(c).is_some()).cloned().collect()
     }
 
+    fn has_character(&self, c: &CharacterId) -> bool {
+        self.a.character(c).is_some()
+    }
+
     fn device(&self, c: &CharacterId) -> crate::commlink::Device {
         self.a.character(c).map(crate::commlink::device_of).unwrap_or_default()
     }

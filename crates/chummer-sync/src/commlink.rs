@@ -202,6 +202,9 @@ pub struct Viewer {
 pub trait Campaign {
     /// The player characters (the Party).
     fn pcs(&self) -> Vec<CharacterId>;
+    /// Whether the campaign has character `c` (a player's, or one the GM
+    /// holds: a message may go to it; the GM's devices read it).
+    fn has_character(&self, c: &CharacterId) -> bool;
     /// A character's device as its sheet says (signal from it alone).
     fn device(&self, c: &CharacterId) -> Device;
     /// A character's nuyen.
@@ -412,7 +415,7 @@ impl CommStore {
 
     fn known(&self, i: &Ident, camp: &dyn Campaign) -> bool {
         match i {
-            Ident::Pc(c) => camp.pcs().contains(c),
+            Ident::Pc(c) => camp.has_character(c),
             Ident::Npc(n) => self.npcs.contains_key(n),
         }
     }
@@ -744,6 +747,13 @@ impl CommCopies {
 
     /// Queue `change` for the server (shown at once where it can be).
     pub fn queue(&mut self, change: CommChange) -> u64 {
+        // Read marks only move forward: one already there sends nothing
+        // (a view drawn from an older copy asks again; it is not resent).
+        if let CommChange::Read { thread, seq } = &change {
+            if self.read.get(thread).is_some_and(|r| r >= seq) {
+                return 0;
+            }
+        }
         if self.next_op == 0 {
             self.next_op = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(1) as u64) << 8;
         }

@@ -30,11 +30,16 @@ struct Fake {
     refuses_gain: BTreeSet<CharacterId>,
     closed: BTreeSet<CharacterId>,
     dates: BTreeMap<CharacterId, String>,
+    /// Characters the GM holds (no player).
+    held: BTreeSet<CharacterId>,
 }
 
 impl Campaign for Fake {
     fn pcs(&self) -> Vec<CharacterId> {
         self.pcs.clone()
+    }
+    fn has_character(&self, c: &CharacterId) -> bool {
+        self.pcs.contains(c) || self.held.contains(c)
     }
     fn device(&self, c: &CharacterId) -> Device {
         let b = self.bricked.contains(c);
@@ -115,6 +120,12 @@ fn threads_signal_wallet_and_read_state() {
     camp.dates.insert(a.clone(), "2080-W11".into());
     st.apply(anna, &va, op(30, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&a), body: text("Dated") }), &mut camp, 13);
     assert!(st.messages().any(|m| m.body == text("Dated") && m.game_date.as_deref() == Some("2080-W11")));
+    // A character the GM holds (no player's): a message may go to it.
+    let held = CharacterId::new("held");
+    camp.held.insert(held.clone());
+    let (r, _) = st.apply(anna, &va, op(31, CommChange::Send { thread: None, to: Some(Ident::Pc(held.clone())), from: pc(&a), body: text("To the GM's runner") }), &mut camp, 13);
+    assert!(r.refused.is_empty(), "{r:?}");
+    assert!(st.outgoing(gm, &vg, &camp).messages.iter().any(|m| m.body == text("To the GM's runner")), "the GM reads it");
     // The Party thread: everyone.
     st.apply(bob, &vb, op(6, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&b), body: text("Party line") }), &mut camp, 14);
     for (p, v) in [(anna, &va), (carol, &vc)] {

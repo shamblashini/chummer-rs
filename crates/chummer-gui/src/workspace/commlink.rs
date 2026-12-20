@@ -47,10 +47,14 @@ pub struct CommUi {
     blobs: crate::canvas::remote::BlobSync,
     /// Opened at (app time), for the slide.
     opened: f64,
+    /// The view last read (a frame where the session is busy shows it).
+    seen: Option<(Option<chummer_net::EndpointId>, chummer_sync::commlink::CommCopies)>,
+    /// Read marks asked for, per thread (each once).
+    asked_read: std::collections::BTreeMap<ThreadId, u64>,
 }
 
 /// What the drawer asks of the app this frame.
-enum Do {
+pub(crate) enum Do {
     Queue(CommChange),
     Screen(Screen),
     Close,
@@ -60,17 +64,29 @@ enum Do {
 }
 
 /// The skin of a device: its frame colour, by its rating.
-fn skin(ws: &theme::WsPalette, rating: i32) -> Color32 {
+/// The skin of a device, by its rating (its tier): the frame's colour
+/// (from the app's theme), how thick and how round it is, and its tier's
+/// name on the frame. A cheap one is chunky and plain; an elite one thin,
+/// with a trim.
+pub(crate) struct Skin {
+    pub frame: Color32,
+    pub bezel: i8,
+    pub radius: u8,
+    pub trim: Option<Color32>,
+    pub tier: &'static str,
+}
+
+pub(crate) fn skin(ws: &theme::WsPalette, rating: i32) -> Skin {
     match rating {
-        r if r >= 6 => ws.warning.gamma_multiply(0.75),
-        r if r >= 4 => ws.primary.gamma_multiply(0.8),
-        r if r >= 2 => ws.accent.gamma_multiply(0.6),
-        _ => ws.muted.gamma_multiply(0.7),
+        r if r >= 6 => Skin { frame: ws.ground, bezel: 6, radius: 26, trim: Some(ws.warning), tier: "Elite" },
+        r if r >= 4 => Skin { frame: ws.primary.gamma_multiply(0.8), bezel: 8, radius: 30, trim: Some(ws.on_primary.gamma_multiply(0.5)), tier: "Premium" },
+        r if r >= 2 => Skin { frame: ws.accent.gamma_multiply(0.6), bezel: 10, radius: 30, trim: None, tier: "Mid-range" },
+        _ => Skin { frame: ws.muted.gamma_multiply(0.7), bezel: 13, radius: 22, trim: None, tier: "Basic" },
     }
 }
 
 /// "¥2,500".
-fn nuyen(n: u64) -> String {
+pub(crate) fn nuyen(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -138,10 +154,14 @@ impl App {
         let lang = self.lang.clone();
         let names: std::collections::BTreeMap<CharacterId, String> = session.try_replica().map(|r| r.characters().filter_map(|c| r.character(c).map(|ch| (c.clone(), ch.display_name()))).collect()).unwrap_or_default();
         let contacts: Vec<(String, String)> = self.views.iter().find(|v| v.ws_id() == view).map(|v| v.ch().items("contacts", "contact").into_iter().filter(|c| chummer_core::contacts::ContactType::of(c) == chummer_core::contacts::ContactType::Contact).map(|c| (c.get("name"), c.get("role"))).filter(|(n, _)| !n.trim().is_empty()).collect()).unwrap_or_default();
-        let Some(r) = session.try_replica() else { return };
-        let me = r.me();
-        let copies = r.commlink().clone();
-        drop(r);
+        if let Some(r) = session.try_replica() {
+            let seen = (r.me(), r.commlink().clone());
+            drop(r);
+            if let Some(st) = self.ws.comm.as_mut() {
+                st.seen = Some(seen);
+            }
+        }
+        let Some((me, copies)) = self.ws.comm.as_ref().and_then(|s| s.seen.clone()) else { return };
         let device = copies.devices.get(&me_char).cloned().unwrap_or_default();
         let st = self.ws.comm.as_mut().expect("open");
         let now = ctx.input(|i| i.time);
@@ -158,17 +178,19 @@ impl App {
         let name_of = |i: &Ident| copies.name(i, |c| names.get(c).cloned());
         let mine = Ident::Pc(me_char.clone());
         let mut todo: Vec<Do> = Vec::new();
-        let frame_col = skin(&ws, device.rating);
+        let sk = skin(&ws, device.rating);
         egui::Area::new(egui::Id::new("commlink_drawer")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             // The device: a bezel, then the screen.
-            egui::Frame::new().fill(frame_col).corner_radius(30).inner_margin(egui::Margin::same(9)).shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(90) }).show(ui, |ui| {
-                ui.set_min_size(size - egui::vec2(18.0, 18.0));
-                ui.set_max_size(size - egui::vec2(18.0, 18.0));
+            let inner = size - egui::vec2(2.0 * sk.bezel as f32, 2.0 * sk.bezel as f32);
+            let frame = egui::Frame::new().fill(sk.frame).corner_radius(sk.radius).inner_margin(egui::Margin::same(sk.bezel)).stroke(sk.trim.map_or(egui::Stroke::NONE, |c| egui::Stroke::new(1.5_f32, c))).shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(90) });
+            frame.show(ui, |ui| {
+                ui.set_min_size(inner);
+                ui.set_max_size(inner);
                 egui::Frame::new().fill(ws.ground).corner_radius(22).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     // Status bar: the device, the signal, the switch.
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(if device.name.is_empty() { lang.tr("No commlink") } else { device.name.clone() }).size(11.0).color(ws.muted));
+                        ui.add(egui::Label::new(RichText::new(if device.name.is_empty() { lang.tr("No commlink") } else { device.name.clone() }).size(11.0).color(ws.muted)).truncate()).on_hover_text(lang.tr_fmt("{0} device (rating {1})", &[&lang.tr(sk.tier), &device.rating]));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Put it away")).clicked() {
                                 todo.push(Do::Close);
@@ -184,6 +206,19 @@ impl App {
                             }
                         });
                     });
+                    // Jammed: static runs over the screen's top.
+                    if device.network == Some(chummer_sync::commlink::Network::Jammed) {
+                        let r = ui.max_rect();
+                        let top = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 40.0));
+                        let t = (now * 12.0) as u64;
+                        for k in 0..14u64 {
+                            let h = (t.wrapping_mul(6364136223846793005).wrapping_add(k.wrapping_mul(1442695040888963407)) >> 33) as f32;
+                            let y = top.top() + (h % 40.0);
+                            let x0 = top.left() + (h * 1.7) % top.width();
+                            ui.painter().line_segment([egui::pos2(x0, y), egui::pos2((x0 + 30.0 + h % 60.0).min(top.right()), y)], egui::Stroke::new(1.0_f32, ws.warning.gamma_multiply(0.5)));
+                        }
+                        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                    }
                     // No signal: its own line, with why.
                     if !device.signal {
                         egui::Frame::new().fill(ws.warning.gamma_multiply(0.15)).corner_radius(8).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
@@ -348,7 +383,7 @@ fn threads_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core:
     });
 }
 
-fn preview(lang: &chummer_core::lang::Language, m: &Message) -> String {
+pub(crate) fn preview(lang: &chummer_core::lang::Language, m: &Message) -> String {
     match &m.body {
         Body::Text(t) => t.lines().next().unwrap_or_default().to_owned(),
         Body::Photo { .. } => lang.tr("Photo"),
@@ -463,7 +498,8 @@ fn thread_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::
     let msgs = c.thread_messages(id);
     // Read up to the newest shown.
     if let Some(top) = msgs.iter().filter(|m| !m.queued).map(|m| m.seq).max() {
-        if c.read.get(&id).copied().unwrap_or(0) < top {
+        if c.read.get(&id).copied().unwrap_or(0) < top && st.asked_read.get(&id).is_none_or(|a| *a < top) {
+            st.asked_read.insert(id, top);
             todo.push(Do::Queue(CommChange::Read { thread: id, seq: top }));
         }
     }
@@ -546,7 +582,7 @@ fn thread_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::
     });
 }
 
-fn bubble(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::lang::Language, m: &Message, mine: bool, name_of: &dyn Fn(&Ident) -> String, todo: &mut Vec<Do>) {
+pub(crate) fn bubble(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::lang::Language, m: &Message, mine: bool, name_of: &dyn Fn(&Ident) -> String, todo: &mut Vec<Do>) {
     let layout = if mine { egui::Layout::top_down(egui::Align::Max) } else { egui::Layout::top_down(egui::Align::Min) };
     ui.with_layout(layout, |ui| {
         let max = ui.available_width() * 0.8;

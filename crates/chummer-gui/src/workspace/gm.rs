@@ -643,8 +643,9 @@ impl GmScreen {
     fn ws_page(&mut self, ctx: &egui::Context, env: &mut Env) {
         let ws = theme::current(ctx).ws;
         let lang = env.lang;
-        // The notes take the whole page (their own columns scroll).
-        if self.page == super::drawer::GmPage::Notes {
+        // The notes and the commlinks take the whole page (their own
+        // columns scroll).
+        if matches!(self.page, super::drawer::GmPage::Notes | super::drawer::GmPage::Commlink) {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 16, right: 8, top: 12, bottom: 4 })).show(ctx, |ui| {
                 ui.label(RichText::new(lang.tr(self.page.label())).font(widgets::bold(17.0)).color(ws.text));
                 ui.add_space(6.0);
@@ -679,6 +680,7 @@ impl GmScreen {
                 self.ws_players(ui, env);
             }
             GmPage::Activity => self.ws_activity(ui, env),
+            GmPage::Commlink => self.ws_commlink(ui, env),
             GmPage::Notes => {
                 // The award folds away above the vault.
                 egui::CollapsingHeader::new(widgets::overline(&lang.tr("GM award"), &ws)).id_salt("ws_gm_award").default_open(false).show(ui, |ui| self.ws_award(ui, env));
