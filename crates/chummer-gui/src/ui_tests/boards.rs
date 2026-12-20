@@ -2110,6 +2110,12 @@ fn notes_vault_gm_and_player() {
         h.shot(&format!("{tag}-notes-gm-edit"));
         h.key(Key::Escape, Modifiers::NONE);
         h.frames(3);
+        // Edit, then Done (it used to crash: the draft gone mid-frame).
+        h.click_text("Edit");
+        h.frames(3);
+        h.click_text("Done");
+        h.frames(3);
+        assert!(h.app.gm.as_ref().unwrap().notes.draft.is_none(), "reading again");
         // Shared with everyone: the one control.
         h.click_text("Everyone");
         frames_until(&mut h, "Anna's copy", |_| anna.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Mama Z")));

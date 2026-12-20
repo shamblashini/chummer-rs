@@ -29,7 +29,7 @@ pub enum NotesAction {
 
 /// The page being written: its text as typed, and since when unsaved.
 #[derive(Debug, Clone)]
-struct Draft {
+pub(crate) struct Draft {
     page: NotePage,
     /// When it last changed (unsaved), in the UI's time.
     dirty: Option<f64>,
@@ -76,7 +76,7 @@ const SAVE_AFTER: f64 = 0.8;
 #[derive(Default)]
 pub struct NotesView {
     open: Option<PageId>,
-    draft: Option<Draft>,
+    pub(crate) draft: Option<Draft>,
     search: String,
     tag: Option<String>,
     /// Folders folded in the tree.
@@ -649,6 +649,8 @@ impl NotesView {
                 save_chip(ui, session, &page, self.draft.as_ref().and_then(|d| d.dirty).is_some(), lang, ws);
             });
         });
+        // (Done in the header ends the editing this frame.)
+        let editing = editing && self.draft.is_some();
         // The AI assistant's change to it, still to undo (the GM's).
         let ai = if me.gm && !editing { session.replica().notes().ai_change(&page.id).cloned() } else { None };
         // Where it is, whose it is.
@@ -730,7 +732,8 @@ impl NotesView {
             }
         }
         ui.add_space(4.0);
-        if editing {
+        // (A delete above ends the editing too.)
+        if editing && self.draft.is_some() {
             // Esc: read again (saved).
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.flush(session);
