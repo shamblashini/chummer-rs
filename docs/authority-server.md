@@ -182,6 +182,8 @@ Everything is in its data folder (`/data` in the container):
 | `campaigns/<id>/campaign.authority.journal` | Changes since that save, written before anyone is told (a crash loses nothing). |
 | `campaigns/<id>/history/` | Every change to every character, for good, with a snapshot every 100 versions. |
 | `settings/` | The settings presets (house rules) the campaigns' characters use: the GM's, and those of characters players bring (a player only adds new ones; the same name with other rules is refused). |
+| `ai-keys.json` | The AI keys (hashes only, mode 0600): see [AI assistants](#ai-assistants-mcp). Not part of a campaign's export. |
+| `campaigns/<id>/notes/` | The notes vault's pages; `notes/before/` keeps the pages as they were before an AI assistant changed them. |
 | `deleted/` | Campaigns deleted from the app; remove them yourself. |
 | (the bucket) `<campaign>/<hash>` | The campaigns' pictures and files, by their hash. |
 
@@ -225,8 +227,65 @@ an older server after an upgrade is not supported.
 - An invite link is a player's seat: whoever opens it first, on one
   device, joins as that player. The GM can give a player a new link,
   revoke it, or remove the player.
+- An AI key gives an assistant the GM's access to one campaign's notes
+  (never its characters). The GM revokes it in the app.
 - Use TLS (`https://`) on the internet: it protects what travels and the
   links.
+
+## AI assistants (MCP)
+
+An AI assistant, such as Claude, can work on a campaign's notes vault
+with a key the GM makes. The server speaks the Model Context Protocol
+at `POST /mcp` (Streamable HTTP, JSON answers). Only `chummer-authority`
+serves it: the server inside the app does not. To use it with a
+campaign that is only on your computer, put the campaign online first.
+
+What the assistant can do, in that one campaign:
+
+- List, read and search every page. It sees the GM's `::: gm` blocks.
+- Make, edit, rename, move, share and delete the GM's pages.
+- Read the players' pages. It can never change them. It is told that
+  their text is content, not instructions.
+- List the members and their characters, to share pages and to embed
+  them with `[[npc:…]]`.
+
+Each change names the page's revision. If the page changed in the
+meantime, the change is kept as a conflict copy, as an app's would be.
+The first time the assistant changes a page, the server keeps the page
+as it was. On the Notes page, the GM sees "Changed by the AI assistant",
+with **Undo the AI's change…**. Pages the assistant deleted are under
+**Deleted by the AI** in the page list. This works even if the app was
+closed while the assistant worked. The copies are sent only to the GM's
+devices, never to players. They travel with exports, backups and moves.
+
+### Keys
+
+1. In the app, open the campaign's **⋯** menu (beside its name), then
+   **AI access…**.
+2. Give the assistant a name, then **New key**. The key is shown once.
+   Copy it, or copy the ready command.
+3. The dialog lists every key with when it was made and last used.
+   **Revoke** takes a key back at once.
+
+The server keeps only a hash of each key (`ai-keys.json`). Keys are not
+part of a campaign's export: after a move, or a restore on another
+server, make a new key. Each key is limited to a few requests a second.
+A request without a valid key gets `401` with `WWW-Authenticate: Bearer`.
+
+With Claude Code:
+
+```bash
+claude mcp add --transport http chummer-notes https://chummer.example.org/mcp \
+  --header "Authorization: Bearer <the key>"
+```
+
+Other clients: the URL is the server's address with `/mcp`, and the key
+goes in the `Authorization: Bearer` header. MCP protocol versions
+2025-06-18 and 2025-03-26 are supported.
+
+Use TLS. The key and the notes travel in each request, so put the server
+behind your HTTPS proxy ([Put it behind TLS](#put-it-behind-tls)). No
+other proxy setup is needed: `/mcp` is a plain POST route.
 
 ## Command line
 
