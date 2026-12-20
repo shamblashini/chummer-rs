@@ -49,17 +49,35 @@ pub(crate) struct GmRoll {
     pub request: Option<u64>,
     /// Seen only by the GM (a private roll).
     pub private: bool,
+    /// Sent to these players only (and the GM): their names.
+    pub to: Vec<String>,
+}
+
+/// The names of members `ids`, as `m` knows them ("you" for oneself;
+/// `lang`: for those words, English without one).
+pub(crate) fn member_names(m: Option<&chummer_sync::msg::Membership>, ids: &[chummer_net::EndpointId], lang: Option<&Language>) -> Vec<String> {
+    let members: Vec<(chummer_net::EndpointId, &str)> = m.map(|m| m.members.iter().map(|x| (x.id, x.name.as_str())).collect()).unwrap_or_default();
+    names_of(m.map(|m| m.you), &members, ids, lang)
+}
+
+fn names_of(you: Option<chummer_net::EndpointId>, members: &[(chummer_net::EndpointId, &str)], ids: &[chummer_net::EndpointId], lang: Option<&Language>) -> Vec<String> {
+    let tr = |s: &str| lang.map_or_else(|| s.to_owned(), |l| l.tr(s));
+    ids.iter()
+        .map(|id| if you == Some(*id) { tr("you") } else { members.iter().find(|x| x.0 == *id).map_or_else(|| tr("a player"), |x| x.1.to_owned()) })
+        .collect()
 }
 
 impl GmRoll {
     pub fn new(who: &str, member: Option<MemberId>, rec: RollRecord) -> GmRoll {
-        GmRoll { id: String::new(), who: who.to_owned(), member, player: None, open: false, waiting: false, roll: rec.outcome(), rec, request: None, private: false }
+        GmRoll { id: String::new(), who: who.to_owned(), member, player: None, open: false, waiting: false, roll: rec.outcome(), rec, request: None, private: false, to: Vec::new() }
     }
 
     /// A roll of the campaign's roll log; `member` from its character.
-    pub fn from_table(t: &chummer_sync::msg::TableRoll, player: Option<String>) -> GmRoll {
+    /// A roll of the campaign's roll log; `m`: the membership, to name
+    /// who a roll to chosen players went to.
+    pub fn from_table(t: &chummer_sync::msg::TableRoll, player: Option<String>, m: Option<&chummer_sync::msg::Membership>, lang: Option<&Language>) -> GmRoll {
         let member = t.character.as_ref().and_then(super::online::member_id);
-        GmRoll { id: t.id.to_string(), player, open: t.open, request: t.request, private: !t.open && t.author_role == chummer_net::invite::Role::Player, ..GmRoll::new(&t.who, member, t.roll.clone()) }
+        GmRoll { id: t.id.to_string(), player, open: t.open, request: t.request, to: member_names(m, &t.to, lang), private: !t.open && t.author_role == chummer_net::invite::Role::Player, ..GmRoll::new(&t.who, member, t.roll.clone()) }
     }
 
     pub fn from_logged(l: &LoggedRoll) -> GmRoll {
@@ -255,6 +273,8 @@ impl GmScreen {
         roll.open = !private;
         roll.private = private;
         if let Some(o) = &self.online {
+            // (The chosen come from the membership: their names are there.)
+            roll.to = o.session.replica().membership().map(|m| m.members.iter().filter(|x| to.contains(&x.id)).map(|x| x.name.clone()).collect()).unwrap_or_default();
             let t = o.session.roll_to(member.map(super::online::character_id), Some(who.to_owned()), roll.rec.clone(), private, to, None);
             roll.id = t.id.to_string();
         }
@@ -406,6 +426,9 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
     }
     if r.private || (!r.open && r.player.is_none()) {
         flags.push((icons::EYE_SLASH, lang.tr("GM only")));
+    } else if !r.to.is_empty() {
+        // To chosen players: as the chat lines say it (R45).
+        flags.push((icons::USER, lang.tr_fmt("To {0}", &[&crate::workspace::widgets::share::names(lang, &r.to.iter().map(String::as_str).collect::<Vec<_>>())])));
     }
     match r.rec.edge {
         Some(e) => flags.push((icons::LIGHTNING, format!("{} ({})", lang.tr_fmt("Push the Limit +{0}", &[&e]), lang.tr("Rule of Six")))),
@@ -505,6 +528,14 @@ pub(crate) fn roll_chip(ui: &mut egui::Ui, lang: &Language, r: &GmRoll) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_roll_to_chosen_players_names_them() {
+        let (anna, bob) = (chummer_net::SecretKey::from_bytes(&[1; 32]).public(), chummer_net::SecretKey::from_bytes(&[2; 32]).public());
+        assert_eq!(names_of(Some(bob), &[(anna, "Anna"), (bob, "Bob")], &[anna, bob], None), ["Anna", "you"]);
+        let r = GmRoll { to: vec!["Anna".into()], open: true, ..GmRoll::new("Raven", None, RollRecord::default()) };
+        assert!(!r.private && !r.to.is_empty(), "the card's flag: To Anna");
+    }
 
     #[test]
     fn older_rolls_show_their_date() {

@@ -1489,12 +1489,12 @@ impl CharacterView {
                     .iter()
                     .map(|t| {
                         let player = (t.author_role == chummer_net::invite::Role::Player && Some(t.author) != me).then(|| t.author_name.clone());
-                        GmRoll::from_table(t, player)
+                        GmRoll::from_table(t, player, r.membership(), Some(lang))
                     })
                     .collect();
                 list.extend(r.roll_outbox().iter().map(|p| {
                     let who = p.report.character.as_ref().and_then(|c| r.name(c)).unwrap_or_default();
-                    GmRoll { waiting: true, request: p.report.request, private: p.report.private, ..GmRoll::new(who, None, p.report.roll.clone()) }
+                    GmRoll { waiting: true, request: p.report.request, private: p.report.private, to: crate::gm_screen::rolls::member_names(r.membership(), &p.report.to, Some(lang)), ..GmRoll::new(who, None, p.report.roll.clone()) }
                 }));
                 self.play.table = Some((rev, list));
             }

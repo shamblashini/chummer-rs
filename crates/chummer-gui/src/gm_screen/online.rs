@@ -1338,7 +1338,7 @@ impl GmScreen {
             .iter()
             .map(|t| {
                 let player = (t.author_role == Role::Player).then(|| names.get(&t.author).cloned().filter(|l| !l.is_empty()).unwrap_or_else(|| t.author_name.clone()));
-                super::GmRoll::from_table(t, player)
+                super::GmRoll::from_table(t, player, r.membership(), None)
             })
             .collect();
         drop(r);
