@@ -2117,6 +2117,22 @@ fn notes_vault_gm_and_player() {
         // The title once: the body's own "# Mama Z" is not shown again.
         assert_eq!(h.texts.iter().filter(|(t, _)| t == "Mama Z").count(), 2, "the tree and the header: {:?}", h.on_screen());
         h.shot(&format!("{tag}-notes-gm-read"));
+        // The vault's dialogs: delete a page, import a folder.
+        h.app.gm.as_mut().unwrap().notes.ask_delete();
+        h.frames(4);
+        assert!(h.find_text("Keep").is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-notes-delete-dialog"));
+        h.click_text("Keep");
+        h.frames(3);
+        let out = scratch().join(format!("vault-{tag}"));
+        let _ = std::fs::remove_dir_all(&out);
+        h.app.gm.as_mut().unwrap().notes.export_to(&gm, &out, &h.app.lang.clone());
+        std::fs::write(out.join("Rico.md"), "A fixer too.").unwrap();
+        h.app.gm.as_mut().unwrap().notes.ask_import(&gm, &out);
+        h.frames(4);
+        h.shot(&format!("{tag}-notes-import-dialog"));
+        h.click_text("Cancel");
+        h.frames(3);
         assert!(h.find_where(|t| t.ends_with("GM only")).is_some(), "the secret framed for the GM: {:?}", h.on_screen());
         let seen = anna.replica().notes().shown().values().find(|p| p.title == "Mama Z").unwrap().body.clone();
         assert!(!seen.contains("Lone Star"), "never to a player: {seen:?}");
@@ -2141,7 +2157,8 @@ fn notes_vault_gm_and_player() {
         hp.type_text("Anna's diary");
         hp.key(Key::Enter, Modifiers::NONE);
         hp.type_text("Mama Z looked nervous.");
-        hp.frames(40);
+        // (Saved a moment after the typing stops: the player's frames.)
+        frames_until(&mut hp, "Anna's page saved", |_| anna.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Anna's diary" && p.body.contains("nervous"))));
         frames_until(&mut h, "the GM reads Anna's page", |_| gm.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.title == "Anna's diary" && p.body.contains("nervous"))));
         h.frames(3);
         assert!(h.find_text("Anna's diary").is_some(), "{:?}", h.on_screen());

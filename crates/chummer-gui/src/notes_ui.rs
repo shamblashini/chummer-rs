@@ -101,6 +101,16 @@ pub struct NotesView {
     insert_at: Option<usize>,
     /// Something done to say (an export, an import).
     notice: Option<String>,
+    /// A folder read for an import, waiting for a yes.
+    importing: Option<PendingImport>,
+}
+
+/// A folder's pages read for an import.
+struct PendingImport {
+    dir: std::path::PathBuf,
+    pages: Vec<NotePage>,
+    /// How many replace pages the GM has.
+    updated: usize,
 }
 
 /// A page asked for from elsewhere (a board sticky's link, Ctrl+K): by
@@ -209,8 +219,14 @@ impl NotesView {
         });
         let r = chummer_sync::archive::write_files(dir, &files);
         match r {
-            Ok(()) if missing == 0 => self.notice = Some(lang.tr_fmt("{0} pages written to {1}", &[&pages.len(), &dir.display()])),
-            Ok(()) => self.notice = Some(lang.tr_fmt("{0} pages written to {1}; {2} pictures not on this computer yet stay links", &[&pages.len(), &dir.display(), &missing])),
+            Ok(()) => {
+                let n = widgets::count(lang, pages.len() as i64, "{0} page", "{0} pages");
+                self.notice = Some(if missing == 0 {
+                    lang.tr_fmt("{0} written to {1}", &[&n, &dir.display()])
+                } else {
+                    lang.tr_fmt("{0} written to {1}; {2} not on this computer yet stay links", &[&n, &dir.display(), &widgets::count(lang, missing as i64, "{0} picture", "{0} pictures")])
+                });
+            }
             Err(e) => self.problem = Some(e),
         }
     }
@@ -218,12 +234,33 @@ impl NotesView {
     /// Pages from a folder of Markdown files (an export, an Obsidian
     /// vault): a page whose folder and title the GM has already is
     /// updated, the rest are new; pictures go to the blob store.
+    /// Read `dir` and ask about importing it, as the menu does (tests).
+    #[cfg(test)]
+    pub fn ask_import(&mut self, session: &PlayerSession, dir: &std::path::Path) {
+        self.importing = self.prepare_import(session, dir);
+    }
+
+    /// Ask about deleting the page shown, as the menu does (tests).
+    #[cfg(test)]
+    pub fn ask_delete(&mut self) {
+        self.confirm_delete = true;
+    }
+
+    #[cfg(test)]
     pub fn import_from(&mut self, session: &PlayerSession, dir: &std::path::Path, lang: &Language) {
+        if let Some(p) = self.prepare_import(session, dir) {
+            self.apply_import(session, p, lang);
+        }
+    }
+
+    /// Read a folder for an import: its pages (pictures already stored)
+    /// and how many replace pages the GM has.
+    fn prepare_import(&mut self, session: &PlayerSession, dir: &std::path::Path) -> Option<PendingImport> {
         let files = match read_folder(dir) {
             Ok(f) => f,
             Err(e) => {
                 self.problem = Some(e);
-                return;
+                return None;
             }
         };
         let mut mine = Vec::new();
@@ -238,20 +275,52 @@ impl NotesView {
             }
         }
         let have = pages(session);
-        let (mut added, mut updated) = (0, 0);
+        let mut pages = new;
+        let mut updated = 0;
+        for p in &mut pages {
+            if let Some(h) = have.iter().find(|h| h.owner.is_none() && h.path().eq_ignore_ascii_case(&p.path())) {
+                p.id = h.id;
+                updated += 1;
+            }
+        }
+        Some(PendingImport { dir: dir.to_owned(), pages, updated })
+    }
+
+    fn apply_import(&mut self, session: &PlayerSession, p: PendingImport, lang: &Language) {
+        let added = p.pages.len() - p.updated;
         session.edit_notes(|n| {
-            for mut p in new {
-                match have.iter().find(|h| h.owner.is_none() && h.path().eq_ignore_ascii_case(&p.path())) {
-                    Some(h) => {
-                        p.id = h.id;
-                        updated += 1;
-                    }
-                    None => added += 1,
-                }
-                n.put(p);
+            for page in p.pages {
+                n.put(page);
             }
         });
-        self.notice = Some(lang.tr_fmt("{0} pages added and {1} updated from {2}", &[&added, &updated, &dir.display()]));
+        self.notice = Some(lang.tr_fmt("From {2}: {0} added, {1} updated", &[&widgets::count(lang, added as i64, "{0} page", "{0} pages"), &p.updated, &p.dir.display()]));
+    }
+
+    /// The import's question: what it adds and what it replaces.
+    fn import_dialog(&mut self, ctx: &egui::Context, session: &PlayerSession, lang: &Language) {
+        let Some(p) = &self.importing else { return };
+        let (mut yes, mut no) = (false, false);
+        let (n, updated, dir) = (p.pages.len(), p.updated, p.dir.display().to_string());
+        dialog::modal(ctx, "notes_import", 440.0, |ui| {
+            dialog::heading(ui, &lang.tr_fmt("Import {0}?", &[&widgets::count(lang, n as i64, "{0} page", "{0} pages")]));
+            ui.label(lang.tr_fmt("From {0}.", &[&dir]));
+            if updated > 0 {
+                ui.label(if updated == n { lang.tr("Each replaces your page of the same folder and title.") } else { format!("{} {}", widgets::count(lang, updated as i64, "{0} of them replaces your page of the same folder and title;", "{0} of them replace your pages of the same folder and title;"), lang.tr("the rest are new.")) });
+            } else {
+                ui.label(lang.tr("All of them are new pages."));
+            }
+            dialog::buttons(ui, |ui| {
+                yes = dialog::button(ui, &lang.tr("Import"), true).clicked();
+                no = dialog::button(ui, &lang.tr("Cancel"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        });
+        if yes {
+            if let Some(p) = self.importing.take() {
+                self.apply_import(session, p, lang);
+            }
+        } else if no {
+            self.importing = None;
+        }
     }
 
     fn show(&mut self, id: PageId) {
@@ -294,8 +363,9 @@ impl NotesView {
             self.export_to(session, &dir, lang);
         }
         if let Some(Some(dir)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_IMPORT) {
-            self.import_from(session, &dir, lang);
+            self.importing = self.prepare_import(session, &dir);
         }
+        self.import_dialog(ui.ctx(), session, lang);
         if let Some(Some(path)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_PICTURE) {
             self.picking = false;
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
@@ -389,8 +459,10 @@ impl NotesView {
                 }
             }
             if !all_tags.is_empty() {
+                // "All" beside the heading (R28).
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    ui.label(widgets::overline(&lang.tr("Tags"), ws));
                     if widgets::all_pill(ui, &lang.tr("All"), self.tag.is_none()).clicked() {
                         self.tag = None;
                     }
@@ -452,7 +524,8 @@ impl NotesView {
                         ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, glyph, egui::FontId::proportional(12.0), if on { ws.accent } else { ws.muted });
                         let g = ui.painter().layout_no_wrap(p.title.clone(), egui::FontId::proportional(12.5), if on { ws.accent } else { ws.text });
                         ui.painter().with_clip_rect(rect.shrink(2.0)).galley(egui::pos2(x + 18.0, rect.center().y - g.size().y / 2.0), g, ws.text);
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                        // (Cut titles show whole on hover, R30.)
+                        if resp.on_hover_text(p.path()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
                             self.flush(session);
                             self.show(p.id);
                         }
@@ -524,15 +597,19 @@ impl NotesView {
             Some(k) if *k != me.key => me.players.iter().find(|p| p.0 == *k).map_or_else(|| lang.tr("A player's page"), |p| lang.tr_fmt("{0}'s page (read only)", &[&p.1])),
             _ => String::new(),
         };
+        // (The same line read and edited: nothing below moves, R16.)
         ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
             if editing {
                 let d = self.draft.as_mut().expect("editing");
                 ui.label(RichText::new(lang.tr("Folder")).size(11.5).color(ws.muted));
                 ui.add_space(6.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut d.page.folder).hint_text(lang.tr("e.g. NPCs/Fixers")).desired_width(200.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut d.page.folder).hint_text(lang.tr("e.g. NPCs/Fixers")).desired_width(180.0));
                 if r.changed() {
                     d.dirty = Some(now);
                 }
+                ui.add_space(16.0);
+                self.toolbar(ui, me, lang, now);
             } else {
                 if !page.folder.is_empty() {
                     ui.label(RichText::new(format!("{} {}", icons::FOLDER, page.folder)).size(11.5).color(ws.muted));
@@ -542,21 +619,25 @@ impl NotesView {
                 }
             }
         });
+        // Delete asks in a dialog (over the page: nothing moves, R34).
         if self.confirm_delete {
-            egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.error)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.label(RichText::new(lang.tr_fmt("Delete \"{0}\"? Everyone who sees it loses it.", &[&page.title])).color(ws.text));
-                ui.horizontal(|ui| {
-                    if widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), Look::Danger, 24.0).clicked() {
-                        session.edit_notes(|n| n.delete(page.id));
-                        self.draft = None;
-                        self.open = None;
-                        self.confirm_delete = false;
-                    }
-                    if widgets::button(ui, None, &lang.tr("Keep"), Look::Ghost, 24.0).clicked() {
-                        self.confirm_delete = false;
-                    }
+            let (mut yes, mut no) = (false, false);
+            dialog::modal(ui.ctx(), "notes_delete", 400.0, |ui| {
+                dialog::heading(ui, &lang.tr_fmt("Delete \"{0}\"?", &[&page.title]));
+                ui.label(lang.tr("Everyone who sees it loses it. Its pictures stay in the campaign."));
+                dialog::buttons(ui, |ui| {
+                    yes = dialog::button(ui, &lang.tr("Delete"), false).clicked();
+                    no = dialog::button(ui, &lang.tr("Keep"), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
             });
+            if yes {
+                session.edit_notes(|n| n.delete(page.id));
+                self.draft = None;
+                self.open = None;
+            }
+            if yes || no {
+                self.confirm_delete = false;
+            }
         }
         ui.add_space(4.0);
         if editing {
@@ -566,7 +647,7 @@ impl NotesView {
                 self.draft = None;
                 return None;
             }
-            self.editor(ui, me, lang, now);
+            self.editor(ui, lang, now);
         } else {
             egui::ScrollArea::vertical().id_salt(("notes_read", id)).auto_shrink([false, false]).show(ui, |ui| {
                 if page.body.trim().is_empty() {
@@ -580,8 +661,9 @@ impl NotesView {
         action
     }
 
-    /// The source editor, with its toolbar.
-    fn editor(&mut self, ui: &mut egui::Ui, me: &Me, lang: &Language, now: f64) {
+    /// The editor's toolbar (on the line under the title: no strip of its
+    /// own, R16).
+    fn toolbar(&mut self, ui: &mut egui::Ui, me: &Me, lang: &Language, now: f64) {
         let d = self.draft.as_mut().expect("editing");
         let id = egui::Id::new("notes_body");
         // Toolbar: bold, italic, link, the GM's secret block.
@@ -661,6 +743,11 @@ impl NotesView {
                 Err(e) => self.problem = Some(e),
             }
         }
+    }
+
+    /// The source editor.
+    fn editor(&mut self, ui: &mut egui::Ui, lang: &Language, now: f64) {
+        let id = egui::Id::new("notes_body");
         let d = self.draft.as_mut().expect("editing");
         // (A click on the toolbar took the keyboard this frame: it goes
         // back to the text on the next.)

@@ -5610,6 +5610,7 @@ fn an_older_file_opens_its_campaign_where_it_runs() {
     crate::gm_screen::campaign_doc::forget_record(&id.to_string());
     h3.app.open_campaign(&old);
     frames_until(&mut h3, "the question", |h| h.find_text("Import a local copy").is_some());
+    h3.frames(5);
     assert!(h3.app.gm.is_none());
     if std::env::var_os("CHUMMER_SHOTS").is_some() {
         h3.shot("dark-campaign-not-admin");
