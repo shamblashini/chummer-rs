@@ -357,15 +357,38 @@ impl Harness {
         self.texts.iter().map(|(t, _)| t.as_str()).collect()
     }
 
-    /// Click the text `label` (e.g. a button or tab caption).
+    /// Frames until `find`'s rect holds still over two frames (a dialog
+    /// being placed, a list still sorting, something sliding in), at most
+    /// a few; its rect then.
+    fn settled(&mut self, find: impl Fn(&Self) -> Option<Rect>) -> Option<Rect> {
+        let mut last = find(self);
+        let mut still = 0;
+        for _ in 0..12 {
+            self.frame(Vec::new());
+            let now = find(self);
+            if now.is_some() && now == last {
+                still += 1;
+                if still >= 2 {
+                    break;
+                }
+            } else {
+                still = 0;
+            }
+            last = now;
+        }
+        last
+    }
+
+    /// Click the text `label` (e.g. a button or tab caption), once it
+    /// holds still.
     fn click_text(&mut self, label: &str) {
-        let r = self.find_text(label).unwrap_or_else(|| panic!("no text {label:?} on screen; shown: {:?}", self.on_screen()));
+        let r = self.settled(|h| h.find_text(label)).unwrap_or_else(|| panic!("no text {label:?} on screen; shown: {:?}", self.on_screen()));
         self.click_at(r.center());
     }
 
-    /// Click the topmost text that satisfies `pred`.
+    /// Click the topmost text that satisfies `pred`, once it holds still.
     fn click_where(&mut self, what: &str, pred: impl Fn(&str) -> bool) {
-        let r = self.find_where(pred).unwrap_or_else(|| panic!("no text like {what} on screen; shown: {:?}", self.on_screen()));
+        let r = self.settled(|h| h.find_where(&pred)).unwrap_or_else(|| panic!("no text like {what} on screen; shown: {:?}", self.on_screen()));
         self.click_at(r.center());
     }
 
@@ -5610,13 +5633,10 @@ fn an_older_file_opens_its_campaign_where_it_runs() {
     crate::gm_screen::campaign_doc::forget_record(&id.to_string());
     h3.app.open_campaign(&old);
     frames_until(&mut h3, "the question", |h| h.find_text("Import a local copy").is_some());
-    h3.frames(5);
     assert!(h3.app.gm.is_none());
     if std::env::var_os("CHUMMER_SHOTS").is_some() {
         h3.shot("dark-campaign-not-admin");
     }
-    // (The dialog settles first: it slides in.)
-    h3.frames(10);
     h3.click_text("Import a local copy");
     frames_until(&mut h3, "a local copy", |h| h.app.gm.as_ref().is_some_and(|g| g.campaign.server.is_none() && g.doc_mode()));
 }
@@ -5725,10 +5745,7 @@ fn commlink_drawer_of_a_player() {
         anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Photo { picture, caption: "The van".into() } }));
         anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 2500, to: Ident::Pc(b.clone()), note: "Half the van".into() } }));
         anna.sync_soon();
-        // (The list settles first: Bob's thread on top, its last message the
-        // transfer.)
         frames_until(&mut hp, "Bob's thread with the transfer", |h| h.find_text("¥2,500").is_some());
-        hp.frames(5);
         hp.click_where("Bob's thread", |t| t == "¥2,500");
         frames_until(&mut hp, "the transfer card", |h| h.find_text("Half the van").is_some());
         frames_until(&mut hp, "the photo", |h| h.find_text("Photo on its way…").is_none());
