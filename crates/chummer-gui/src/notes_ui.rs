@@ -103,6 +103,10 @@ pub struct NotesView {
     notice: Option<String>,
     /// A folder read for an import, waiting for a yes.
     importing: Option<PendingImport>,
+    /// Undoing the AI assistant's change to this page: waiting for a yes.
+    confirm_undo: Option<PageId>,
+    /// The pages the AI deleted, listed to bring back.
+    ai_deleted: bool,
 }
 
 /// A folder's pages read for an import.
@@ -323,6 +327,45 @@ impl NotesView {
         }
     }
 
+    /// The pages the AI deleted, each with Bring back.
+    fn ai_deleted_dialog(&mut self, ctx: &egui::Context, session: &PlayerSession, lang: &Language) {
+        if !self.ai_deleted {
+            return;
+        }
+        let list = ai_deleted(session);
+        let mut back = None;
+        let mut close = list.is_empty();
+        dialog::modal(ctx, "notes_ai_deleted", 460.0, |ui| {
+            let ws = theme::ws(ui);
+            dialog::heading(ui, &lang.tr("Deleted by the AI"));
+            dialog::note(ui, lang.tr("Pages the AI assistant deleted. Bring one back as it was."));
+            for (b, p) in &list {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(icons::icon(icons::FILE_TEXT, 13.0, ws.muted));
+                    ui.add(egui::Label::new(RichText::new(p.path()).size(12.5).color(ws.text)).truncate()).on_hover_text(p.path());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Bring back"), Look::Secondary, 22.0).clicked() {
+                            back = Some(b.page);
+                        }
+                        ui.label(RichText::new(lang.tr_fmt("{0}, {1}", &[&b.label, &crate::history_ui::short_time(b.at)])).size(11.5).color(ws.muted));
+                    });
+                });
+            }
+            dialog::buttons(ui, |ui| {
+                close |= dialog::button(ui, &lang.tr("Close"), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        });
+        if let Some(id) = back {
+            self.flush(session);
+            session.edit_notes(|n| n.undo(id));
+            self.show(id);
+        }
+        if close {
+            self.ai_deleted = false;
+        }
+    }
+
     fn show(&mut self, id: PageId) {
         self.open = Some(id);
         self.draft = None;
@@ -366,6 +409,7 @@ impl NotesView {
             self.importing = self.prepare_import(session, &dir);
         }
         self.import_dialog(ui.ctx(), session, lang);
+        self.ai_deleted_dialog(ui.ctx(), session, lang);
         if let Some(Some(path)) = crate::bg::take::<Option<std::path::PathBuf>>(PICK_PICTURE) {
             self.picking = false;
             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::canvas::images::import_file(&b)) {
@@ -531,6 +575,19 @@ impl NotesView {
                         }
                     }
                 }
+                // The pages the AI deleted: listed to bring back (the GM's).
+                let deleted = if me.gm { ai_deleted(session).len() } else { 0 };
+                if deleted > 0 {
+                    ui.add_space(6.0);
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), ws.hover);
+                    }
+                    ui.painter().text(egui::pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{} {}", icons::TRASH, lang.tr_fmt("Deleted by the AI ({0})", &[&deleted])), egui::FontId::proportional(12.5), ws.muted);
+                    if resp.on_hover_text(lang.tr("Pages the AI assistant deleted: bring them back")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.ai_deleted = true;
+                    }
+                }
             });
         });
     }
@@ -592,6 +649,8 @@ impl NotesView {
                 save_chip(ui, session, &page, self.draft.as_ref().and_then(|d| d.dirty).is_some(), lang, ws);
             });
         });
+        // The AI assistant's change to it, still to undo (the GM's).
+        let ai = if me.gm && !editing { session.replica().notes().ai_change(&page.id).cloned() } else { None };
         // Where it is, whose it is.
         let whose = match &page.owner {
             Some(k) if *k != me.key => me.players.iter().find(|p| p.0 == *k).map_or_else(|| lang.tr("A player's page"), |p| lang.tr_fmt("{0}'s page (read only)", &[&p.1])),
@@ -617,8 +676,39 @@ impl NotesView {
                 if !whose.is_empty() {
                     ui.label(RichText::new(whose).size(11.5).color(ws.warning));
                 }
+                // What the AI assistant changed, and the way back (the
+                // GM's; the one place for it).
+                if let Some(b) = ai.as_ref().filter(|_| me.gm) {
+                    let t = if b.before.is_some() { lang.tr_fmt("Changed by the AI assistant ({0})", &[&b.label]) } else { lang.tr_fmt("Made by the AI assistant ({0})", &[&b.label]) };
+                    ui.label(RichText::new(format!("{} {t}", icons::ROBOT)).size(11.5).color(ws.accent));
+                    if widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Undo the AI's change…"), Look::Ghost, 22.0).clicked() {
+                        self.confirm_undo = Some(page.id);
+                    }
+                }
             }
         });
+        if let Some(b) = ai.filter(|b| self.confirm_undo == Some(b.page)) {
+            let (mut yes, mut no) = (false, false);
+            dialog::modal(ui.ctx(), "notes_undo_ai", 420.0, |ui| {
+                dialog::heading(ui, &lang.tr_fmt("Undo the AI's change to \"{0}\"?", &[&page.title]));
+                let when = crate::history_ui::short_time(b.at);
+                ui.label(if b.before.is_some() {
+                    lang.tr_fmt("The page goes back to how it was before {0} changed it ({1}). What the AI wrote since is lost.", &[&b.label, &when])
+                } else {
+                    lang.tr_fmt("{0} made this page ({1}): it is taken out.", &[&b.label, &when])
+                });
+                dialog::buttons(ui, |ui| {
+                    yes = dialog::button(ui, &lang.tr("Undo"), true).clicked();
+                    no = dialog::button(ui, &lang.tr("Keep"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+            if yes {
+                session.edit_notes(|n| n.undo(b.page));
+            }
+            if yes || no {
+                self.confirm_undo = None;
+            }
+        }
         // Delete asks in a dialog (over the page: nothing moves, R34).
         if self.confirm_delete {
             let (mut yes, mut no) = (false, false);
@@ -892,6 +982,16 @@ impl NotesView {
             }
         });
     }
+}
+
+/// The GM's: the pages the AI assistant deleted (their before copies),
+/// by title.
+fn ai_deleted(session: &PlayerSession) -> Vec<(chummer_sync::notes::AiBefore, NotePage)> {
+    let r = session.replica();
+    let n = r.notes();
+    let mut v: Vec<(chummer_sync::notes::AiBefore, NotePage)> = n.ai().filter(|b| !n.shown().contains_key(&b.page)).filter_map(|b| b.before.clone().map(|p| (b.clone(), p))).collect();
+    v.sort_by_key(|(_, p)| p.path().to_lowercase());
+    v
 }
 
 /// The pages this member sees (with their own changes), by title.

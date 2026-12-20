@@ -207,6 +207,8 @@ pub struct GmScreen {
     pub(crate) put_form: Option<Option<chummer_net::invite::ServerUrl>>,
     /// The Put online dialog stays until the move is done.
     pub(crate) putting: bool,
+    /// The AI access dialog, while open.
+    pub(crate) ai_access: Option<online::AiAccess>,
     /// The commlink inbox's state.
     pub(crate) inbox: comm_inbox::Inbox,
     /// The chat's composer and its state.
@@ -350,6 +352,7 @@ impl GmScreen {
             notice: None,
             put_form: None,
             putting: false,
+            ai_access: None,
             inbox: Default::default(),
             chat: Default::default(),
             drawer: Default::default(),

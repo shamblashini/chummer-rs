@@ -2266,3 +2266,84 @@ fn notes_vault_embeds_stickies_and_folders() {
     crate::knowledge_ui::with_own(|s| s.delete(&rule.key).unwrap()).unwrap();
     assert!(h.app.close_campaign(true));
 }
+
+/// AI access: the campaign's ⋯ menu opens the dialog, and a new key is
+/// shown once with the `claude mcp add` command. On the Notes page a page
+/// the AI changed says so and is undone from there, and a page it deleted
+/// comes back from "Deleted by the AI". Both themes; the text is invented.
+#[test]
+fn ai_access_and_undo() {
+    use chummer_sync::notes::NoteChange;
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = WIDE;
+        let (_file, server) = online_campaign_with(&mut h, true);
+        let gm = gm_session(&h);
+        let campaign = gm.link().campaign;
+        // The campaign's ⋯ menu (the sidebar's, leftmost): AI access….
+        let dots = h.settled(|h| h.texts.iter().filter(|(t, _)| t.trim() == crate::workspace::icons::DOTS_THREE).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left()))).expect("the campaign's ⋯");
+        h.click_at(dots.center());
+        h.frames(2);
+        h.click_text("AI access…");
+        h.frames(3);
+        assert!(h.find_text("No keys yet.").is_some(), "{:?}", h.on_screen());
+        h.click_text("New key");
+        frames_until(&mut h, "the key", |h| h.app.gm.as_ref().unwrap().ai_access.as_ref().is_some_and(|a| a.made.is_some()));
+        frames_until(&mut h, "the key listed", |h| h.find_text("Claude").is_some());
+        let (label, key) = h.app.gm.as_ref().unwrap().ai_access.as_ref().unwrap().made.clone().unwrap();
+        assert_eq!(label, "Claude");
+        assert!(key.starts_with("chummer-ai_"), "{key}");
+        assert!(h.find_where(|t| t.contains("shown only once")).is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-ai-access"));
+        h.click_text("Done");
+        h.frames(3);
+        assert!(h.app.gm.as_ref().unwrap().ai_access.is_none());
+
+        // Two GM pages; the AI edits one and deletes the other.
+        let mut docks = chummer_core::campaign::notes::NotePage::new("Docks", None);
+        docks.body = "Rainy.\n".into();
+        let mut rico = chummer_core::campaign::notes::NotePage::new("Rico", None);
+        rico.body = "A fixer.\n".into();
+        gm.edit_notes(|n| {
+            n.put(docks.clone());
+            n.put(rico.clone())
+        });
+        gm.sync_soon();
+        let hub = server.campaign(&campaign).unwrap();
+        frames_until(&mut h, "the pages on the server", |_| hub.notes().pages().count() >= 2);
+        let key_id = server.ai_keys().unwrap().list(campaign)[0].id.clone();
+        let mut edited = hub.notes().page(&docks.id).cloned().unwrap();
+        edited.body = "Rainy and dark. The AI wrote this.\n".into();
+        hub.ai_change(&key_id, "Claude", NoteChange::Put { page: Box::new(edited), base: 1 }).unwrap();
+        hub.ai_change(&key_id, "Claude", NoteChange::Delete(rico.id)).unwrap();
+        frames_until(&mut h, "the before copies here", |_| gm.try_replica().is_some_and(|r| r.notes().ai().count() == 2));
+
+        // The Notes page: the AI's change, said, with its Undo.
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
+        h.frames(3);
+        h.click_text("Docks");
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("Changed by the AI assistant (Claude)")).is_some(), "{:?}", h.on_screen());
+        assert!(h.find_where(|t| t.contains("Deleted by the AI (1)")).is_some(), "{:?}", h.on_screen());
+        h.shot(&format!("{tag}-notes-ai-changed"));
+        h.click_text("Undo the AI's change…");
+        h.frames(3);
+        h.shot(&format!("{tag}-notes-ai-undo-dialog"));
+        h.click_text("Undo");
+        frames_until(&mut h, "the Docks as they were", |_| hub.notes().page(&docks.id).is_some_and(|p| p.body == "Rainy.\n"));
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("Changed by the AI assistant")).is_none(), "{:?}", h.on_screen());
+
+        // The deleted page back.
+        h.click_where("Deleted by the AI", |t| t.contains("Deleted by the AI (1)"));
+        h.frames(3);
+        h.shot(&format!("{tag}-notes-ai-deleted"));
+        h.click_text("Bring back");
+        frames_until(&mut h, "Rico back", |_| hub.notes().page(&rico.id).is_some_and(|p| p.body == "A fixer.\n"));
+        h.frames(3);
+        assert!(h.find_where(|t| t.contains("Deleted by the AI")).is_none(), "{:?}", h.on_screen());
+        drop(hub);
+        assert!(h.app.close_campaign(true));
+        h.frames(1);
+    }
+}

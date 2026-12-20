@@ -229,6 +229,23 @@ fn when(secs: u64) -> String {
     crate::history_ui::short_time(secs as i64 * 1000)
 }
 
+/// The AI access dialog: the label of the next key, the key just made
+/// (shown once), the key whose revoke waits for a yes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AiAccess {
+    pub label: String,
+    /// (Label, key) of the key just made.
+    pub made: Option<(String, String)>,
+    /// The label asked for, while the server makes the key.
+    pub asked: Option<String>,
+    pub revoke: Option<String>,
+}
+
+/// The `claude mcp add` command for an AI key on the server `server`.
+pub(crate) fn mcp_command(server: &ServerUrl, key: &str) -> String {
+    format!("claude mcp add --transport http chummer-notes {}/mcp --header \"Authorization: Bearer {key}\"", server.as_str().trim_end_matches('/'))
+}
+
 /// What putting a campaign online made: where it runs.
 pub(crate) type PutOnline = Result<ServerLink, String>;
 
@@ -658,6 +675,11 @@ impl GmScreen {
                     }
                     o.shown = Some((o.asked.take().unwrap_or_default(), link.to_string()));
                 }
+                Event::Admin(AdminReply::AiKey { secret, .. }) => {
+                    if let Some(a) = &mut self.ai_access {
+                        a.made = Some((a.asked.take().unwrap_or_default(), secret.0));
+                    }
+                }
                 Event::Admin(AdminReply::Reverted { dropped, .. }) => {
                     *status = Some(if dropped.is_empty() { ("Reverted.".into(), false) } else { (format!("Reverted; dropped: {}", dropped.join("; ")), false) });
                 }
@@ -938,6 +960,30 @@ impl GmScreen {
             member: None,
         }));
         v
+    }
+
+    /// The campaign's AI keys (none: not online, or not told yet), and
+    /// where the server is.
+    pub(crate) fn ai_keys(&self) -> (Vec<msg::AiKeyInfo>, Option<ServerUrl>) {
+        let Some(o) = self.online.as_ref().filter(|_| self.hosted.is_none()) else { return (Vec::new(), None) };
+        let keys = o.session.try_replica().and_then(|r| r.gm_state().map(|g| g.ai_keys.clone())).unwrap_or_default();
+        (keys, Some(o.public.clone()))
+    }
+
+    /// Asks the server for a new AI key, or to revoke one.
+    pub(crate) fn ai_request(&mut self, req: AdminRequest) {
+        if self.hosted.is_some() {
+            return;
+        }
+        if let (Some(o), AdminRequest::CreateAiKey { label }) = (&self.online, &req) {
+            if let Some(a) = &mut self.ai_access {
+                a.asked = Some(label.clone());
+                a.made = None;
+            }
+            o.session.admin_now(req);
+        } else if let Some(o) = &self.online {
+            o.session.admin_now(req);
+        }
     }
 
     /// Opens the New invite form (the Invite buttons).

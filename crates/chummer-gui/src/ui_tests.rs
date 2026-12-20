@@ -769,9 +769,18 @@ fn player_sees_version_refusal() {
 /// An authority server of its own for a test (its own folder), with this
 /// app's device as its admin; returns its address.
 fn test_server(h: &mut Harness) -> (chummer_net::invite::ServerUrl, chummer_sync::server::Server) {
+    test_server_with(h, false)
+}
+
+/// [`test_server`], serving AI assistants (`ai`) as an authority server
+/// does.
+fn test_server_with(h: &mut Harness, ai: bool) -> (chummer_net::invite::ServerUrl, chummer_sync::server::Server) {
     let dir = scratch().join(format!("server-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
     let _ = std::fs::remove_dir_all(&dir);
     let server = chummer_sync::server::Server::open(&dir, h.app.engine.clone(), None).expect("a server");
+    if ai {
+        server.enable_ai();
+    }
     let me = h.app.online.secret().unwrap().public();
     server.add_admin(me, "GM").unwrap();
     let rt = h.app.online.handle();
@@ -827,7 +836,12 @@ fn frames_until(h: &mut Harness, what: &str, cond: impl Fn(&Harness) -> bool) {
 /// The test campaign, put online on a server of its own; the GM's
 /// session connected with its view of the campaign.
 fn online_campaign(h: &mut Harness) -> (std::path::PathBuf, chummer_sync::server::Server) {
-    let (url, server) = test_server(h);
+    online_campaign_with(h, false)
+}
+
+/// [`online_campaign`] on a server that serves AI assistants (`ai`).
+fn online_campaign_with(h: &mut Harness, ai: bool) -> (std::path::PathBuf, chummer_sync::server::Server) {
+    let (url, server) = test_server_with(h, ai);
     let file = campaign_file();
     h.app.open_campaign(&file);
     put_online(h, url);

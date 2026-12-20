@@ -182,6 +182,16 @@ impl GmScreen {
                         }
                         ui.separator();
                         self.roll_settings_ui(ui, lang);
+                        ui.separator();
+                        // (A remote campaign's: the server serves the
+                        // assistant.)
+                        let remote = view.online && !view.local;
+                        let r = ui.add_enabled(remote, egui::Button::new(lang.tr("AI access…")));
+                        let r = if remote { r.on_hover_text(lang.tr("Keys for an AI assistant to work on the campaign's notes")) } else { r.on_disabled_hover_text(lang.tr("AI access needs the campaign online: Put online… first")) };
+                        if r.clicked() {
+                            self.ai_access = Some(Default::default());
+                            ui.close();
+                        }
                     });
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(icons::icon(icons::CHAT_CIRCLE_DOTS, 15.0, ws.accent));
@@ -820,6 +830,7 @@ impl GmScreen {
         let ws = theme::current(ctx).ws;
         let mut action = None;
         self.put_dialog(ctx, env);
+        self.ai_dialog(ctx, env);
         if let Some(n) = self.notice.take() {
             *env.status = Some(n);
         }
@@ -1805,6 +1816,102 @@ impl GmScreen {
             close = true;
         }
         self.put_form = if close { None } else { Some(pick) };
+    }
+
+    /// The AI access dialog: the campaign's AI keys (label, made, last
+    /// used, Revoke) and New key; a new key shown once, with the
+    /// `claude mcp add` command.
+    fn ai_dialog(&mut self, ctx: &egui::Context, env: &mut Env) {
+        let Some(mut st) = self.ai_access.clone() else { return };
+        let lang = env.lang;
+        let (keys, server) = self.ai_keys();
+        let connected = self.online_view(env.net).connected;
+        let mut close = false;
+        let mut ask: Option<chummer_sync::msg::AdminRequest> = None;
+        let when = |s: u64| crate::history_ui::short_time(s as i64 * 1000);
+        crate::workspace::dialog::modal(ctx, "gm_ai_access", 560.0, |ui| {
+            let ws = theme::ws(ui);
+            let small = |t: String, c| RichText::new(t).size(11.5).color(c);
+            ui.label(RichText::new(lang.tr("AI access")).font(widgets::bold(16.0)).color(ws.text));
+            ui.label(RichText::new(lang.tr("An AI assistant (Claude, for one) works on the campaign's notes with a key: it reads every page, your secret blocks too, and writes your pages, never the players'. Each change it makes can be undone on the Notes page.")).size(12.0).color(ws.muted));
+            ui.add_space(6.0);
+            ui.label(widgets::overline(&lang.tr("Keys"), &ws));
+            if keys.is_empty() {
+                ui.label(small(lang.tr("No keys yet."), ws.muted));
+            }
+            for k in &keys {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(icons::icon(icons::KEY, 14.0, ws.muted));
+                    ui.add(egui::Label::new(RichText::new(&k.label).font(widgets::bold(12.5)).color(ws.text)).truncate());
+                    let used = match k.last_used {
+                        Some(t) => lang.tr_fmt("used {0}", &[&when(t)]),
+                        None => lang.tr("never used"),
+                    };
+                    ui.label(small(format!("{} ({used})", lang.tr_fmt("made {0}", &[&when(k.created)])), ws.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if st.revoke.as_deref() == Some(k.id.as_str()) {
+                            if widgets::button(ui, None, &lang.tr("Keep"), Look::Secondary, 22.0).clicked() {
+                                st.revoke = None;
+                            }
+                            if widgets::button(ui, None, &lang.tr("Revoke now"), Look::Danger, 22.0).on_hover_text(lang.tr("The assistant loses access at once")).clicked() {
+                                ask = Some(chummer_sync::msg::AdminRequest::RevokeAiKey(k.id.clone()));
+                                st.revoke = None;
+                            }
+                        } else if ui.add_enabled_ui(connected, |ui| widgets::button(ui, None, &lang.tr("Revoke"), Look::Ghost, 22.0)).inner.clicked() {
+                            st.revoke = Some(k.id.clone());
+                        }
+                    });
+                });
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                widgets::text_field(ui, &mut st.label, &lang.tr("Name the assistant (Claude)"), 240.0);
+                let r = ui.add_enabled_ui(connected && st.asked.is_none(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("New key"), Look::Secondary, 24.0)).inner;
+                let r = if connected { r } else { r.on_disabled_hover_text(lang.tr("Not connected to the campaign's server")) };
+                if r.clicked() {
+                    let label = if st.label.trim().is_empty() { "Claude".to_owned() } else { st.label.trim().to_owned() };
+                    ask = Some(chummer_sync::msg::AdminRequest::CreateAiKey { label });
+                    st.label.clear();
+                }
+                if st.asked.is_some() {
+                    ui.spinner();
+                }
+            });
+            if let (Some((label, key)), Some(server)) = (&st.made, &server) {
+                ui.add_space(6.0);
+                crate::workspace::dialog::list_frame(ui).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new(lang.tr_fmt("The key for {0}. Copy it now: it is shown only once.", &[label])).size(12.0).color(ws.accent));
+                    let copy_row = |ui: &mut egui::Ui, text: &str, what: &str, status: &mut crate::pdf_ui::Status| {
+                        ui.horizontal(|ui| {
+                            let mut t = text.to_owned();
+                            ui.add(egui::TextEdit::singleline(&mut t).desired_width((ui.available_width() - 80.0).max(60.0)).font(egui::TextStyle::Monospace));
+                            if widgets::button(ui, Some(icons::COPY), &lang.tr("Copy"), Look::Secondary, 24.0).clicked() {
+                                ui.ctx().copy_text(text.to_owned());
+                                *status = Some((what.to_owned(), false));
+                            }
+                        });
+                    };
+                    copy_row(ui, key, &lang.tr("AI key copied."), env.status);
+                    ui.label(small(lang.tr("For Claude Code, run this in a terminal:"), ws.muted));
+                    copy_row(ui, &super::online::mcp_command(server, key), &lang.tr("Command copied."), env.status);
+                    ui.label(small(lang.tr_fmt("Other assistants: the server is {0} (MCP over HTTP), with the key as a Bearer token.", &[&format!("{}/mcp", server.as_str().trim_end_matches('/'))]), ws.muted));
+                });
+            }
+            crate::workspace::dialog::buttons(ui, |ui| {
+                if crate::workspace::dialog::button(ui, &lang.tr("Done"), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+            });
+        });
+        // (The answer fills `made` in the online tick.)
+        self.ai_access = if close { None } else { Some(st) };
+        if let Some(r) = ask {
+            self.ai_request(r);
+        }
     }
 
     fn ws_players(&mut self, ui: &mut egui::Ui, env: &mut Env) {
