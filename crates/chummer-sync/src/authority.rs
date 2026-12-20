@@ -1592,6 +1592,16 @@ impl Authority {
                 Audience::Members(to)
             }
             _ if post.private => Audience::Gm,
+            // To chosen players: members only, each once.
+            _ if !post.to.is_empty() => {
+                let mut to = post.to.clone();
+                to.sort();
+                to.dedup();
+                if to.len() > 100 || to.iter().any(|m| self.role(m).is_none()) {
+                    return Err("no such member to write to".into());
+                }
+                Audience::Members(to)
+            }
             _ => Audience::Everyone,
         };
         let line = self.log_chat(ChatLine { seq: 0, at, id: post.id, author: peer, author_name, author_role: role, character, who, audience, body: post.body });

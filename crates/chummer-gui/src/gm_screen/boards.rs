@@ -459,8 +459,7 @@ impl GmScreen {
             if view_players {
                 // As the players get it: what is hidden left out, the fog
                 // dark; only to look at.
-                let mut seen = Scene { visibility: Visibility::Players, ..scene.clone() }.for_players().unwrap_or_default();
-                seen.visibility = scene.visibility;
+                let mut seen = scene.player_view();
                 st.canvas.read_only = true;
                 st.canvas.selection.retain(|id| seen.get(*id).is_some());
                 let out = st.canvas.ui(ui, &mut seen, Author::Player(chummer_core::campaign::scene::PlayerKey::NONE), lang);
@@ -778,7 +777,7 @@ impl GmScreen {
     fn board_header(&mut self, ui: &mut egui::Ui, s: &Scene, env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
-        let (id, vis, edit) = (s.id, s.visibility, s.players_edit);
+        let (id, vis, edit) = (s.id, s.visibility.clone(), s.players_edit);
         egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {

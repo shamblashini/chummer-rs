@@ -376,7 +376,12 @@ impl PlayerSession {
 
     /// Posts to the campaign chat (sent like an edit).
     pub fn post(&self, character: Option<CharacterId>, private: bool, body: ChatBody) -> ChatPost {
-        let p = self.replica().post(character, private, body);
+        self.post_to(character, private, Vec::new(), body)
+    }
+
+    /// Posts to members `to` only (and the GM); empty: as [`Self::post`].
+    pub fn post_to(&self, character: Option<CharacterId>, private: bool, to: Vec<chummer_net::EndpointId>, body: ChatBody) -> ChatPost {
+        let p = self.replica().post_to(character, private, to, body);
         self.save_soon();
         self.inner.flush.notify_one();
         p

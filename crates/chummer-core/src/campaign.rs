@@ -14,8 +14,7 @@
 //!   "members": [ { "id": "<32 hex>", "kind": "Player", "name": "...",
 //!                  "character": { "storage": "embedded", "entry": "members/<id>.xml" }
 //!                               | { "storage": "linked", "path": "runners/ghost.chumrs" },
-//!                  "player": "...", "owner": null, "group": "...", "notes": "...",
-//!                  "visible_to_players": false } ],
+//!                  "player": "...", "owner": null, "group": "...", "notes": "..." } ],
 //!   "encounters": [ ... ], "log": [ { "at": 1759750000000, "author": "GM",
 //!                  "member": "<32 hex>", "description": "..." } ],
 //!   "roll_settings": { "show_gm_rolls": false, "players_see_each_other": true },
@@ -302,8 +301,6 @@ pub struct Member {
     /// Group or faction ("Halloweeners", "Lone Star").
     pub group: String,
     pub notes: String,
-    /// For online campaigns: players may see this member.
-    pub visible_to_players: bool,
     /// Put away: the roster shows it only under its Archived filter.
     pub archived: bool,
 }
@@ -747,7 +744,6 @@ impl Campaign {
                 m.player = template.player.clone();
                 m.group = template.group.clone();
                 m.notes = template.notes.clone();
-                m.visible_to_players = template.visible_to_players;
                 self.add(m)
             })
             .collect()

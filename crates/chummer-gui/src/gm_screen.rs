@@ -666,9 +666,6 @@ impl GmScreen {
             let color = ui.visuals().text_color();
             changed |= dialog::text_area(ui, &mut m.notes, 2, color).changed();
             ui.end_row();
-            ui.label("");
-            changed |= widgets::check(ui, &mut m.visible_to_players, &lang.tr("Visible to players")).on_hover_text(lang.tr("For online campaigns")).changed();
-            ui.end_row();
             ui.label(lang.tr("File"));
             match &m.character {
                 campaign::MemberCharacter::Linked { path } => {

@@ -110,7 +110,7 @@ fn gm_board_notes_drag_undo_and_share() {
     h.click_text("Players");
     h.frames(2);
     assert_eq!(board(&h).visibility, Visibility::Players);
-    assert!(h.app.gm.as_ref().unwrap().campaign.scenes.iter().any(|s| s.for_players().is_some()));
+    assert!(h.app.gm.as_ref().unwrap().campaign.scenes.iter().any(|s| s.visibility.shared()));
 }
 
 /// A rectangle drawn with the mouse, an arrow, text; then the shot.
@@ -459,7 +459,7 @@ fn gm_battle_hides_and_shows_tokens() {
     assert!(h.find_where(|t| t.ends_with("Hidden")).is_some(), "the switch says so: {:?}", h.on_screen());
     let mut shared = battle(&h);
     shared.visibility = Visibility::Players;
-    let seen = shared.for_players().expect("shared");
+    let seen = shared.player_view();
     assert!(seen.get(id).is_none() && seen.get(tokens[1].id).is_some(), "the hidden one is not sent to the players");
     h.shot("light-battle-hidden-token");
     // The switch shows it again; undo hides it again.

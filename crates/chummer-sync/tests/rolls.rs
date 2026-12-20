@@ -274,7 +274,7 @@ fn whispers_reach_only_their_member_and_the_gm() {
     let carol = id();
     t.auth.add_member(carol, Role::Player, "Carol");
     let gm = t.auth.gm();
-    let post = |seq, body| ChatPost { id: RollId { origin: [1; 16], seq }, character: None, private: false, body };
+    let post = |seq, body| ChatPost { id: RollId { origin: [1; 16], seq }, character: None, private: false, body, to: Vec::new() };
     let (line, notify) = t.auth.post_chat(t.p1, post(1, ChatBody::Whisper { to: t.p2, text: "Meet me at the docks".into() }), 5).unwrap();
     assert!(line.is_some());
     assert!(notify.contains(&t.p2) && !notify.contains(&carol), "{notify:?}");
@@ -288,4 +288,10 @@ fn whispers_reach_only_their_member_and_the_gm() {
     // An emote goes to everyone.
     t.auth.post_chat(t.p1, post(3, ChatBody::Emote("waves".into())), 7).unwrap();
     assert!(t.auth.chat_for(&carol).iter().any(|l| matches!(&l.body, ChatBody::Emote(t) if t == "waves")));
+    // To chosen players: they, the GM and the author; never to a stranger.
+    let to = |seq, to: Vec<EndpointId>| ChatPost { to, ..post(seq, ChatBody::Text("chosen".into())) };
+    t.auth.post_chat(t.p1, to(4, vec![t.p2]), 8).unwrap();
+    let has = |auth: &Authority, p: &EndpointId| auth.chat_for(p).iter().any(|l| matches!(&l.body, ChatBody::Text(t) if t == "chosen"));
+    assert!(has(&t.auth, &t.p2) && has(&t.auth, &gm) && !has(&t.auth, &carol));
+    assert!(t.auth.post_chat(t.p1, to(5, vec![id()]), 9).is_err());
 }

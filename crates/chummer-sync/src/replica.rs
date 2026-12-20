@@ -422,8 +422,13 @@ impl Replica {
 
     /// Queues a chat post; it shows once the server took it.
     pub fn post(&mut self, character: Option<CharacterId>, private: bool, body: ChatBody) -> ChatPost {
+        self.post_to(character, private, Vec::new(), body)
+    }
+
+    /// Queues a chat post to members `to` only (empty: as [`Self::post`]).
+    pub fn post_to(&mut self, character: Option<CharacterId>, private: bool, to: Vec<chummer_net::EndpointId>, body: ChatBody) -> ChatPost {
         self.next_roll += 1;
-        let post = ChatPost { id: RollId { origin: self.origin, seq: self.next_roll }, character, private, body };
+        let post = ChatPost { id: RollId { origin: self.origin, seq: self.next_roll }, character, private, body, to };
         self.chat_outbox.push(post.clone());
         self.chat_rev += 1;
         post

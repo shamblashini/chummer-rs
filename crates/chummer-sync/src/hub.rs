@@ -418,7 +418,7 @@ impl CampaignHub {
                     msgs.push(ServerMessage::Scenes(ScenesReply { updates, ..Default::default() }));
                 }
                 // Members only: no role, no knowledge base.
-                if let Some(k) = self.knowledge().outgoing(peer) {
+                if let Some(k) = self.knowledge().outgoing(peer, role == Role::Gm) {
                     msgs.push(ServerMessage::Knowledge(k));
                 }
                 let n = self.notes().outgoing(peer, role);
@@ -630,7 +630,7 @@ impl CampaignHub {
                 let roles: BTreeMap<EndpointId, Role> = a.members().iter().map(|(id, m)| (*id, m.role)).collect();
                 p.who = crate::feed::member_label(&a.member_infos(), &peer).0;
                 drop(a);
-                if !self.scenes().may_ping(role, &p) {
+                if !self.scenes().may_ping(&peer, role, &p) {
                     return (Some(ServerMessage::Error("you cannot ping that".into())), Vec::new());
                 }
                 // Straight to the others who see the scene: not kept.
@@ -638,7 +638,7 @@ impl CampaignHub {
                 let sessions: Vec<(EndpointId, Vec<Outbox>)> = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(d, _)| **d != peer).map(|(d, l)| (*d, l.iter().map(|(_, o)| o.clone()).collect())).collect();
                 let st = self.scenes();
                 for (d, outs) in sessions {
-                    if roles.get(&d).is_some_and(|r| st.sees(*r, &p.scene)) {
+                    if roles.get(&d).is_some_and(|r| st.sees(&d, *r, &p.scene)) {
                         for o in outs {
                             let _ = o.send(Frame::Push { campaign: self.id, payload: payload.clone() });
                         }
@@ -745,7 +745,7 @@ impl CampaignHub {
     /// shown in the boards they see.
     pub fn blob_get(&self, token: &str, id: &chummer_core::blob::BlobId) -> Result<Vec<u8>, BlobRefusal> {
         let (peer, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
-        if role != Role::Gm && !self.scenes().may_fetch(role, id) && !self.knowledge().may_fetch(id) && !self.notes().may_fetch(&peer, role, id) && !self.comm_may_fetch(&peer, id) {
+        if role != Role::Gm && !self.scenes().may_fetch(&peer, role, id) && !self.knowledge().may_fetch(&peer, id) && !self.notes().may_fetch(&peer, role, id) && !self.comm_may_fetch(&peer, id) {
             return Err(BlobRefusal::NotFound);
         }
         self.media.get(&self.id, id).ok().flatten().ok_or(BlobRefusal::NotFound)

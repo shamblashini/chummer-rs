@@ -9,8 +9,9 @@
 //! back the author's own change, never someone else's made since.
 //!
 //! What players see is decided here too ([`Scene::player_sees`]): a scene
-//! kept for the GM, objects marked hidden and the GM layer are never part
-//! of a player's copy ([`Scene::for_players`]).
+//! kept for the GM is sent to no player, one shared with chosen players to
+//! them only ([`Scene::seen_by`]), and hidden objects are never part of a
+//! player's copy ([`Scene::for_member`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -51,13 +52,35 @@ pub enum SceneKind {
 }
 
 /// Who may see the scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Visibility {
     /// The GM only.
     #[default]
     Gm,
     /// The GM and every player of the campaign.
     Players,
+    /// The GM and these players (member keys, 64 hex digits).
+    Members(Vec<String>),
+}
+
+impl Visibility {
+    /// Whether the player with member key `me` (hex) sees the scene.
+    pub fn shows(&self, me: &str) -> bool {
+        match self {
+            Visibility::Gm => false,
+            Visibility::Players => true,
+            Visibility::Members(m) => m.iter().any(|k| k == me),
+        }
+    }
+
+    /// Whether any player may see it.
+    pub fn shared(&self) -> bool {
+        match self {
+            Visibility::Gm => false,
+            Visibility::Players => true,
+            Visibility::Members(m) => !m.is_empty(),
+        }
+    }
 }
 
 /// The layers, drawn in this order.
@@ -70,12 +93,14 @@ pub enum Layer {
     Objects,
     /// Characters, NPCs, drones.
     Tokens,
-    /// The GM's own notes and secrets: never sent to players.
+    /// Old data only: what was on the GM layer is a hidden object now
+    /// ([`Object::migrate`]); never sent to players.
     Gm,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 4] = [Layer::Map, Layer::Objects, Layer::Tokens, Layer::Gm];
+    /// The layers one can put things on.
+    pub const ALL: [Layer; 3] = [Layer::Map, Layer::Objects, Layer::Tokens];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
@@ -83,7 +108,7 @@ impl Layer {
             Layer::Map => "Map",
             Layer::Objects => "Objects",
             Layer::Tokens => "Tokens",
-            Layer::Gm => "GM only",
+            Layer::Gm => "Objects",
         }
     }
 }
@@ -749,6 +774,21 @@ impl Kind {
 }
 
 impl Object {
+    /// Old data: an object on the GM layer becomes a hidden one on Objects
+    /// (one way to keep a thing from the players).
+    pub fn migrate(&mut self) {
+        if self.layer == Layer::Gm {
+            self.layer = Layer::Objects;
+            self.hidden = true;
+        }
+    }
+
+    /// [`Object::migrate`]d.
+    pub fn migrated(mut self) -> Object {
+        self.migrate();
+        self
+    }
+
     pub fn new(layer: Layer, x: f64, y: f64, w: f64, h: f64, kind: Kind) -> Object {
         Object { id: ObjectId::random(), layer, x, y, w, h, rot: 0.0, locked: false, hidden: false, step: 0, owner: None, kind }
     }
@@ -950,6 +990,7 @@ pub struct Scene {
     pub players_edit: bool,
     pub grid: Grid,
     /// In drawing order within each layer.
+    #[serde(deserialize_with = "migrated_objects")]
     pub objects: Vec<Object>,
     /// Fog of war (battle scenes).
     pub fog: Fog,
@@ -973,6 +1014,13 @@ pub struct Scene {
     pub conditions: crate::combat::Conditions,
     /// A vehicle chase, if one is on.
     pub chase: crate::combat::tactics::Chase,
+}
+
+/// A scene's objects as saved, the old GM layer made hidden objects.
+fn migrated_objects<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Object>, D::Error> {
+    let mut v = Vec::<Object>::deserialize(d)?;
+    v.iter_mut().for_each(Object::migrate);
+    Ok(v)
 }
 
 /// An outline (closed) or a line that blocks sight.
@@ -1014,16 +1062,32 @@ impl Scene {
         !o.hidden && o.layer != Layer::Gm
     }
 
-    /// The scene as a player gets it: `None` when it is the GM's alone.
-    /// With fog on, what lies wholly in the dark is left out (the map
+    /// Whether the player `me` sees this scene at all.
+    pub fn seen_by(&self, me: PlayerKey) -> bool {
+        me != PlayerKey::NONE && self.visibility.shows(&me.hex())
+    }
+
+    /// The scene as a player gets it, whoever may see it: hidden objects
+    /// left out, and with fog on, what lies wholly in the dark (the map
     /// layer stays: it is drawn darkened).
-    pub fn for_players(&self) -> Option<Scene> {
-        (self.visibility == Visibility::Players).then(|| {
-            let objects: Vec<Object> = self.objects.iter().filter(|o| Scene::player_sees(o) && (o.layer == Layer::Map || self.lit(o))).cloned().collect();
-            // Who is in the fight shows only with a token they see.
-            let mut tracker = self.tracker.clone();
-            tracker.rows.retain(|r| r.token.is_some_and(|t| objects.iter().any(|o| o.id == t)));
-            Scene { objects, tracker, ..self.clone() }
+    pub fn player_view(&self) -> Scene {
+        let objects: Vec<Object> = self.objects.iter().filter(|o| Scene::player_sees(o) && (o.layer == Layer::Map || self.lit(o))).cloned().collect();
+        // Who is in the fight shows only with a token they see.
+        let mut tracker = self.tracker.clone();
+        tracker.rows.retain(|r| r.token.is_some_and(|t| objects.iter().any(|o| o.id == t)));
+        Scene { objects, tracker, ..self.clone() }
+    }
+
+    /// The scene as the player `me` gets it: `None` when it is not shared
+    /// with them. (Who else it is shared with is theirs to know: the GM's
+    /// choice of names is not.)
+    pub fn for_member(&self, me: PlayerKey) -> Option<Scene> {
+        self.seen_by(me).then(|| {
+            let mut v = self.player_view();
+            if let Visibility::Members(_) = v.visibility {
+                v.visibility = Visibility::Members(vec![me.hex()]);
+            }
+            v
         })
     }
 
@@ -1083,7 +1147,7 @@ impl Scene {
     /// is not locked.
     fn may_touch(&self, who: Author, o: &Object) -> Result<(), SceneError> {
         let Author::Player(me) = who else { return Ok(()) };
-        if self.visibility != Visibility::Players || !Scene::player_sees(o) {
+        if !self.seen_by(me) || !Scene::player_sees(o) {
             return Err(SceneError::GmOnly);
         }
         if !self.players_edit && !me.owns(o) {
@@ -1104,7 +1168,7 @@ impl Scene {
     pub fn may_add(&self, who: Author) -> bool {
         match who {
             Author::Gm => true,
-            Author::Player(me) => self.visibility == Visibility::Players && (self.players_edit || (self.kind == SceneKind::Battle && me != PlayerKey::NONE)),
+            Author::Player(me) => self.seen_by(me) && (self.players_edit || (self.kind == SceneKind::Battle && me != PlayerKey::NONE)),
         }
     }
 
@@ -1128,10 +1192,11 @@ impl Scene {
     fn apply_inner(&mut self, cmd: &SceneCmd, who: Author) -> Result<Vec<SceneCmd>, SceneError> {
         match cmd {
             SceneCmd::Add { object, index } => {
+                let object = &object.clone().migrated();
                 object.check()?;
                 Scene::may_own(who, object)?;
                 if !self.may_add(who) {
-                    return Err(if self.visibility == Visibility::Players { SceneError::ReadOnly } else { SceneError::GmOnly });
+                    return Err(if matches!(who, Author::Player(me) if self.seen_by(me)) { SceneError::ReadOnly } else { SceneError::GmOnly });
                 }
                 self.may_touch(who, object)?;
                 if self.objects.len() >= MAX_OBJECTS {
@@ -1162,6 +1227,7 @@ impl Scene {
                 Ok(undo)
             }
             SceneCmd::Replace { object } => {
+                let object = &object.clone().migrated();
                 object.check()?;
                 let i = self.index(object.id).ok_or(SceneError::Missing)?;
                 let old = &self.objects[i];
@@ -1220,9 +1286,14 @@ impl Scene {
                 if m.name.as_ref().is_some_and(|n| n.chars().count() > 200) {
                     return Err(SceneError::TooBig);
                 }
+                if let Some(Visibility::Members(k)) = &m.visibility {
+                    if k.len() > 500 || k.iter().any(|x| PlayerKey::from_hex(x).is_none()) {
+                        return Err(SceneError::TooBig);
+                    }
+                }
                 let old = Meta {
                     name: m.name.as_ref().map(|_| self.name.clone()),
-                    visibility: m.visibility.map(|_| self.visibility),
+                    visibility: m.visibility.as_ref().map(|_| self.visibility.clone()),
                     players_edit: m.players_edit.map(|_| self.players_edit),
                     grid: m.grid.map(|_| self.grid),
                     fog: m.fog.map(|_| self.fog.enabled),
@@ -1265,8 +1336,8 @@ impl Scene {
                 if let Some(n) = &m.name {
                     self.name.clone_from(n);
                 }
-                if let Some(v) = m.visibility {
-                    self.visibility = v;
+                if let Some(v) = &m.visibility {
+                    self.visibility = v.clone();
                 }
                 if let Some(e) = m.players_edit {
                     self.players_edit = e;
@@ -1384,7 +1455,7 @@ mod tests {
         }
         let u = s.apply(&SceneCmd::SetMeta(Meta { name: Some("Leads".into()), visibility: Some(Visibility::Players), ..Default::default() }), Author::Gm).unwrap();
         undo(&mut s, u);
-        assert_eq!((s.name.as_str(), s.visibility), ("Clues", Visibility::Gm));
+        assert_eq!((s.name.as_str(), s.visibility.clone()), ("Clues", Visibility::Gm));
     }
 
     #[test]
@@ -1409,26 +1480,52 @@ mod tests {
         for o in [&open, &secret, &gm] {
             s.apply(&SceneCmd::Add { object: o.clone(), index: None }, Author::Gm).unwrap();
         }
-        assert!(s.for_players().is_none(), "a GM board is sent to nobody");
-        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
+        assert!(s.for_member(ANNA).is_none(), "a GM board is sent to nobody");
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(ANNA)), Err(SceneError::GmOnly));
         s.apply(&SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Players), ..Default::default() }), Author::Gm).unwrap();
-        let seen = s.for_players().unwrap();
+        let seen = s.for_member(ANNA).unwrap();
         assert_eq!(seen.objects.iter().map(|o| o.id).collect::<Vec<_>>(), vec![open.id]);
         // Shared but read-only.
-        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)), Err(SceneError::ReadOnly));
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(ANNA)), Err(SceneError::ReadOnly));
         s.apply(&SceneCmd::SetMeta(Meta { players_edit: Some(true), ..Default::default() }), Author::Gm).unwrap();
-        s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)).unwrap();
+        s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(ANNA)).unwrap();
         // Never the hidden or GM ones, never making one hidden, never the settings.
-        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![secret.id] }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
-        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![gm.id] }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![secret.id] }, Author::Player(ANNA)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Remove { ids: vec![gm.id] }, Author::Player(ANNA)), Err(SceneError::GmOnly));
         let mut hide = s.get(open.id).unwrap().clone();
         hide.hidden = true;
-        assert_eq!(s.apply(&SceneCmd::Replace { object: hide }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
-        assert_eq!(s.apply(&SceneCmd::SetMeta(Meta { name: Some("x".into()), ..Default::default() }), Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Replace { object: hide }, Author::Player(ANNA)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::SetMeta(Meta { name: Some("x".into()), ..Default::default() }), Author::Player(ANNA)), Err(SceneError::GmOnly));
         let mut lock = s.get(open.id).unwrap().clone();
         lock.locked = true;
         s.apply(&SceneCmd::Replace { object: lock }, Author::Gm).unwrap();
-        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(PlayerKey::NONE)), Err(SceneError::Locked));
+        assert_eq!(s.apply(&SceneCmd::Translate { ids: vec![open.id], dx: 1.0, dy: 0.0 }, Author::Player(ANNA)), Err(SceneError::Locked));
+    }
+
+    const ANNA: PlayerKey = PlayerKey([1; 32]);
+
+    #[test]
+    fn chosen_players_alone_see_a_board_and_the_gm_layer_is_hidden() {
+        let ben = PlayerKey([2; 32]);
+        let mut s = Scene::new("Docks", SceneKind::Board);
+        let mut old = note("old secret");
+        old.layer = Layer::Gm;
+        s.apply(&SceneCmd::Add { object: old.clone(), index: None }, Author::Gm).unwrap();
+        let o = s.get(old.id).unwrap();
+        assert!(o.hidden && o.layer == Layer::Objects, "the GM layer is a hidden object now");
+        s.apply(&SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Members(vec![ANNA.hex()])), ..Default::default() }), Author::Gm).unwrap();
+        let seen = s.for_member(ANNA).expect("chosen");
+        assert!(seen.objects.is_empty());
+        assert!(s.for_member(ben).is_none() && s.for_member(PlayerKey::NONE).is_none(), "not chosen");
+        assert!(!s.may_add(Author::Player(ben)) && s.may_add(Author::Player(ANNA)) == s.players_edit);
+        // Old saves: the GM layer comes back hidden.
+        let mut raw = serde_json::to_value(&s).unwrap();
+        raw["objects"][0]["layer"] = "Gm".into();
+        raw["objects"][0]["hidden"] = false.into();
+        let back: Scene = serde_json::from_value(raw).unwrap();
+        assert!(back.objects[0].hidden && back.objects[0].layer == Layer::Objects);
+        assert!(serde_json::from_str::<Visibility>("\"Players\"").is_ok(), "old values read");
+        assert!(s.apply(&SceneCmd::SetMeta(Meta { visibility: Some(Visibility::Members(vec!["junk".into()])), ..Default::default() }), Author::Gm).is_err());
     }
 
     #[test]
@@ -1443,14 +1540,14 @@ mod tests {
         }
         s.apply(&SceneCmd::SetMeta(Meta { fog: Some(true), ..Default::default() }), Author::Gm).unwrap();
         let undo = s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[0, 0], [1, 0]] }, Author::Gm).unwrap();
-        let seen: Vec<ObjectId> = s.for_players().unwrap().objects.iter().map(|o| o.id).collect();
+        let seen: Vec<ObjectId> = s.for_member(ANNA).unwrap().objects.iter().map(|o| o.id).collect();
         assert_eq!(seen, vec![map.id, near.id], "the far ganger stays in the dark");
-        assert_eq!(s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[20, 0]] }, Author::Player(PlayerKey::NONE)), Err(SceneError::GmOnly));
+        assert_eq!(s.apply(&SceneCmd::Fog { reveal: true, cells: vec![[20, 0]] }, Author::Player(ANNA)), Err(SceneError::GmOnly));
         for u in undo {
             s.apply(&u, Author::Gm).unwrap();
         }
         assert!(s.fog.revealed.is_empty());
-        assert_eq!(s.for_players().unwrap().objects.len(), 1, "only the map");
+        assert_eq!(s.for_member(ANNA).unwrap().objects.len(), 1, "only the map");
     }
 
     #[test]

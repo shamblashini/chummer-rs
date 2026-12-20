@@ -1,7 +1,8 @@
 //! A campaign's knowledge base on its authority server: the GM's pack (a
 //! blob, see `chummer_core::knowledge::pack`) and the GM's changes since,
-//! sent to the campaign's members and no one else. The server never reads
-//! the entries: it keeps the pack's hash and the operations.
+//! sent to the players the GM shares it with (every player, or the ones
+//! chosen) and no one else. The server never reads the entries: it keeps
+//! the pack's hash and the operations.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,19 @@ pub enum KnowledgeRequest {
     Ops(Vec<Op>),
     /// No knowledge base for this campaign any more.
     Clear,
+    /// Who of the players gets it: `None` every player, or these (member
+    /// keys, hex). The GM always has it.
+    Audience(Option<Vec<String>>),
+}
+
+/// What `knowledge.json` holds.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    state: KnowledgeState,
+    /// The players it is shared with (`None`: every player; old files).
+    #[serde(default)]
+    to: Option<Vec<String>>,
 }
 
 /// The server's copy (`knowledge.json`) and what each device was sent.
@@ -39,15 +53,17 @@ pub enum KnowledgeRequest {
 pub struct KnowledgeStore {
     path: PathBuf,
     state: KnowledgeState,
-    sent: HashMap<EndpointId, u64>,
+    to: Option<Vec<String>>,
+    /// The revision each device was sent, and whether it was let have it.
+    sent: HashMap<EndpointId, (u64, bool)>,
     /// Ids of the requests taken lately (a resent request is taken once).
     taken: VecDeque<u64>,
 }
 
 impl KnowledgeStore {
     pub fn open(path: &Path) -> KnowledgeStore {
-        let state = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        KnowledgeStore { path: path.to_owned(), state, sent: HashMap::new(), taken: VecDeque::new() }
+        let saved: Saved = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        KnowledgeStore { path: path.to_owned(), state: saved.state, to: saved.to, sent: HashMap::new(), taken: VecDeque::new() }
     }
 
     pub fn state(&self) -> &KnowledgeState {
@@ -93,6 +109,15 @@ impl KnowledgeStore {
                 }
                 self.state.ops.extend(ops);
             }
+            KnowledgeRequest::Audience(to) => {
+                if to.as_ref().is_some_and(|k| k.len() > 500 || k.iter().any(|x| x.len() != 64 || !x.bytes().all(|b| b.is_ascii_hexdigit()))) {
+                    return Err("not a list of members".into());
+                }
+                if to == self.to {
+                    return Ok(false);
+                }
+                self.to = to;
+            }
             KnowledgeRequest::Clear => {
                 if self.state.pack.is_none() && self.state.ops.is_empty() {
                     return Ok(false);
@@ -107,18 +132,28 @@ impl KnowledgeStore {
     }
 
     fn save(&self) -> std::io::Result<()> {
-        crate::persist::write_atomic(&self.path, &serde_json::to_vec(&self.state).expect("knowledge state serialises"))
+        let saved = Saved { state: self.state.clone(), to: self.to.clone() };
+        crate::persist::write_atomic(&self.path, &serde_json::to_vec(&saved).expect("knowledge state serialises"))
     }
 
-    /// The state for `peer` when it was not sent this revision yet.
-    pub fn outgoing(&mut self, peer: EndpointId) -> Option<KnowledgeState> {
+    /// Whether the player `peer` is let have the base.
+    fn allows(&self, peer: &EndpointId) -> bool {
+        let key = crate::notes::member_key(peer);
+        self.to.as_ref().is_none_or(|t| t.contains(&key))
+    }
+
+    /// The state for `peer` (the GM when `gm`) when it was not sent this
+    /// revision yet: a player it is not shared with gets an empty one (and
+    /// drops what they had).
+    pub fn outgoing(&mut self, peer: EndpointId, gm: bool) -> Option<KnowledgeState> {
         // Sent once after joining even when empty: the GM's app learns
         // the server has none.
-        if self.sent.get(&peer) == Some(&self.state.rev) {
+        let allowed = gm || self.allows(&peer);
+        if self.sent.get(&peer) == Some(&(self.state.rev, allowed)) {
             return None;
         }
-        self.sent.insert(peer, self.state.rev);
-        Some(self.state.clone())
+        self.sent.insert(peer, (self.state.rev, allowed));
+        Some(if allowed { self.state.clone() } else { KnowledgeState { rev: self.state.rev, ..Default::default() } })
     }
 
     /// `peer` joined again: it gets the state anew.
@@ -126,9 +161,10 @@ impl KnowledgeStore {
         self.sent.remove(peer);
     }
 
-    /// Whether members may download `blob`: it is the current pack.
-    pub fn may_fetch(&self, blob: &BlobId) -> bool {
-        self.state.pack.as_ref() == Some(blob)
+    /// Whether the player `peer` may download `blob`: it is the current
+    /// pack, and shared with them.
+    pub fn may_fetch(&self, peer: &EndpointId, blob: &BlobId) -> bool {
+        self.state.pack.as_ref() == Some(blob) && self.allows(peer)
     }
 }
 
@@ -144,30 +180,30 @@ mod tests {
         let path = dir.join("knowledge.json");
         let mut k = KnowledgeStore::open(&path);
         let peer = chummer_net::SecretKey::from_bytes(&[7; 32]).public();
-        assert_eq!(k.outgoing(peer), Some(KnowledgeState::default()), "the empty state, once");
-        assert_eq!(k.outgoing(peer), None);
+        assert_eq!(k.outgoing(peer, false), Some(KnowledgeState::default()), "the empty state, once");
+        assert_eq!(k.outgoing(peer, false), None);
         let op = Op::Revert { key: "item/x/y".into() };
         assert!(k.apply(1, KnowledgeRequest::Ops(vec![op.clone()]), |_| true).is_err(), "ops need a pack");
         let id = BlobId::of(b"invented pack");
         assert!(k.apply(2, KnowledgeRequest::Pack(id.clone()), |_| false).is_err(), "the blob must be there");
         assert!(k.apply(3, KnowledgeRequest::Pack(id.clone()), |_| true).unwrap());
-        assert!(k.may_fetch(&id) && !k.may_fetch(&BlobId::of(b"other")));
-        let s = k.outgoing(peer).unwrap();
+        assert!(k.may_fetch(&peer, &id) && !k.may_fetch(&peer, &BlobId::of(b"other")));
+        let s = k.outgoing(peer, false).unwrap();
         assert_eq!((s.rev, s.pack.clone(), s.ops.len()), (1, Some(id.clone()), 0));
-        assert_eq!(k.outgoing(peer), None, "sent once");
+        assert_eq!(k.outgoing(peer, false), None, "sent once");
         let edit = Op::Edit { key: "item/x/y".into(), edit: Edit { title: "T".into(), tags: vec![], text: "Invented.".into() } };
         assert!(k.apply(4, KnowledgeRequest::Ops(vec![edit.clone()]), |_| true).unwrap());
-        assert_eq!(k.outgoing(peer).unwrap().ops, vec![edit]);
+        assert_eq!(k.outgoing(peer, false).unwrap().ops, vec![edit]);
         assert!(!k.apply(5, KnowledgeRequest::Ops(vec![]), |_| true).unwrap());
         assert!(!k.apply(4, KnowledgeRequest::Ops(vec![Op::Revert { key: "x".into() }]), |_| true).unwrap(), "a request sent again is taken once");
         // Kept on disk; a device that joins again gets it again.
         let mut again = KnowledgeStore::open(&path);
         assert_eq!(again.state().rev, 2);
-        assert!(again.outgoing(peer).is_some());
+        assert!(again.outgoing(peer, false).is_some());
         k.forget(&peer);
-        assert!(k.outgoing(peer).is_some());
+        assert!(k.outgoing(peer, false).is_some());
         assert!(k.apply(6, KnowledgeRequest::Clear, |_| true).unwrap());
-        assert!(!k.may_fetch(&id));
+        assert!(!k.may_fetch(&peer, &id));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

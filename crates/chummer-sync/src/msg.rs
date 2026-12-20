@@ -451,6 +451,10 @@ pub struct ChatPost {
     /// Only the GM sees it (and the poster).
     pub private: bool,
     pub body: ChatBody,
+    /// Not private: only these members see it (and the GM and the
+    /// poster); empty: everyone.
+    #[serde(default)]
+    pub to: Vec<EndpointId>,
 }
 
 /// A chat line's content.

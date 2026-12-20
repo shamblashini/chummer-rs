@@ -2,7 +2,7 @@
 //! shares, without what the GM hides. A board the GM lets players edit
 //! takes their text and moves.
 
-use chummer_core::campaign::scene::{Author, Scene, Visibility};
+use chummer_core::campaign::scene::{Author, Scene};
 use chummer_core::campaign::SceneId;
 use eframe::egui;
 
@@ -44,7 +44,7 @@ impl App {
         let ws = theme::current(ctx).ws;
         let session = self.online.joined[i].session.clone();
         let scenes: Vec<Scene> = match session.try_replica() {
-            Some(r) => r.scenes().shown().values().filter(|s| s.visibility == Visibility::Players).cloned().collect(),
+            Some(r) => r.scenes().shown().values().filter(|s| s.visibility.shared()).cloned().collect(),
             None => return self.ws.boards.on || self.ws.boards.notes_on,
         };
         if scenes.is_empty() {

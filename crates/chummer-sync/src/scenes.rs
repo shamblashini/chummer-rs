@@ -5,7 +5,8 @@
 //! the members' [`SceneOp`]s to them, checking what each may change
 //! ([`Scene::apply`]). What a member is sent is worked out from what they
 //! may see: the GM every scene whole, a player only the scenes the GM
-//! shares, without hidden objects or the GM layer ([`Scene::for_players`]).
+//! shares with them (every player, or the ones chosen), without hidden
+//! objects ([`Scene::for_member`]).
 //! The store remembers the copy each device was last sent and sends the
 //! difference ([`diff`]), so a player is never sent what they may not see,
 //! even in a command.
@@ -96,7 +97,7 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
     let mut ops = Vec::new();
     let meta = Meta {
         name: (old.name != new.name).then(|| new.name.clone()),
-        visibility: (old.visibility != new.visibility).then_some(new.visibility),
+        visibility: (old.visibility != new.visibility).then(|| new.visibility.clone()),
         players_edit: (old.players_edit != new.players_edit).then_some(new.players_edit),
         grid: (old.grid != new.grid).then_some(new.grid),
         fog: (old.fog.enabled != new.fog.enabled).then_some(new.fog.enabled),
@@ -147,19 +148,23 @@ pub fn diff(old: &Scene, new: &Scene) -> Option<Vec<SceneCmd>> {
     Some(ops)
 }
 
-/// The scene as `role` may see it.
-pub fn view_for(scene: &Scene, role: Role) -> Option<Scene> {
+/// The scene as `peer` (a `role`) may see it.
+pub fn view_for(scene: &Scene, role: Role, peer: &EndpointId) -> Option<Scene> {
     match role {
         Role::Gm => Some(scene.clone()),
-        _ => scene.for_players(),
+        _ => scene.for_member(player_key(peer)),
     }
+}
+
+fn player_key(peer: &EndpointId) -> chummer_core::campaign::scene::PlayerKey {
+    chummer_core::campaign::scene::PlayerKey(*peer.as_bytes())
 }
 
 fn author(role: Role, peer: EndpointId) -> Author {
     if role == Role::Gm {
         Author::Gm
     } else {
-        Author::Player(chummer_core::campaign::scene::PlayerKey(*peer.as_bytes()))
+        Author::Player(player_key(&peer))
     }
 }
 
@@ -248,7 +253,7 @@ impl SceneStore {
             SceneChange::Cmd { scene, cmd } => {
                 let s = self.scenes.get_mut(scene).ok_or("the board is no longer there")?;
                 // A player may only touch a scene they see.
-                if role != Role::Gm && s.for_players().is_none() {
+                if role != Role::Gm && !s.seen_by(player_key(&peer)) {
                     return Err("the board is no longer there".into());
                 }
                 s.apply(cmd, author(role, peer)).map_err(|e| e.to_string())?;
@@ -291,7 +296,7 @@ impl SceneStore {
         let mut out = Vec::new();
         let mut visible = BTreeSet::new();
         for (id, s) in &self.scenes {
-            let Some(view) = view_for(s, role) else { continue };
+            let Some(view) = view_for(s, role, &peer) else { continue };
             visible.insert(*id);
             match self.sent.get(&(peer, *id)) {
                 Some(old) if *old == view => {}
@@ -312,20 +317,19 @@ impl SceneStore {
         out
     }
 
-    /// Whether `role` may ping `scene` (and pull views: the GM only).
-    pub fn may_ping(&self, role: Role, p: &Ping) -> bool {
-        let Some(s) = self.scenes.get(&p.scene) else { return false };
-        p.at.iter().all(|v| v.is_finite()) && p.pull.is_none_or(|z| z.is_finite() && z > 0.0) && (role == Role::Gm || (p.pull.is_none() && s.for_players().is_some()))
+    /// Whether `peer` (a `role`) may ping `scene` (and pull views: the GM only).
+    pub fn may_ping(&self, peer: &EndpointId, role: Role, p: &Ping) -> bool {
+        p.at.iter().all(|v| v.is_finite()) && p.pull.is_none_or(|z| z.is_finite() && z > 0.0) && (role == Role::Gm || p.pull.is_none()) && self.sees(peer, role, &p.scene)
     }
 
-    /// Whether `role` sees `scene`.
-    pub fn sees(&self, role: Role, scene: &SceneId) -> bool {
-        self.scenes.get(scene).is_some_and(|s| view_for(s, role).is_some())
+    /// Whether `peer` (a `role`) sees `scene`.
+    pub fn sees(&self, peer: &EndpointId, role: Role, scene: &SceneId) -> bool {
+        self.scenes.get(scene).is_some_and(|s| role == Role::Gm || s.seen_by(player_key(peer)))
     }
 
     /// Whether `peer` may fetch `blob`: it is shown in a scene they see.
-    pub fn may_fetch(&self, role: Role, blob: &BlobId) -> bool {
-        self.scenes.values().filter_map(|s| view_for(s, role)).any(|v| v.blobs().iter().any(|b| b.id == *blob))
+    pub fn may_fetch(&self, peer: &EndpointId, role: Role, blob: &BlobId) -> bool {
+        self.scenes.values().filter_map(|s| view_for(s, role, peer)).any(|v| v.blobs().iter().any(|b| b.id == *blob))
     }
 }
 
