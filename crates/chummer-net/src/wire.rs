@@ -30,12 +30,14 @@ use crate::keys::{PublicKey, Signature};
 /// empty (11 misread messages after `Purchase::custom`, `Combatant::adjust`).
 /// 13: each campaign keeps its rulesets (`PutRuleset`). 14: commands
 /// `RemoveInitiationGrade`, `SetIgnoreRules`. 15: a spirit's `AddItem`
-/// reads its answer (unbound). 16: commands `SustainSpell`,
+/// reads its answer (unbound). 17 (delta.11; 16 was never released):
+/// commands `SustainSpell`,
 /// `ReleaseSpell`, `SetSustainedNote`; chat whispers and emotes; Edge
 /// after a roll (`RollRecord::follow`); pinned cards (`Kind::Card`); the
 /// GM's campaign document (`PutCampaignDoc`, `CampaignDoc`); whole
-/// campaigns moved between servers (`ExportCampaign`, `ImportCampaign`).
-pub const PROTOCOL_VERSION: u32 = 16;
+/// campaigns moved between servers (`ExportCampaign`, `ImportCampaign`);
+/// the notes vault; commlinks.
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
 /// workspace's version).
