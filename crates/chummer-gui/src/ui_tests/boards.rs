@@ -2213,6 +2213,113 @@ fn notes_vault_gm_and_player() {
     }
 }
 
+/// The notes tree by right-click and drag: a folder made and named in
+/// place, a page dragged into it and another above it, a page renamed
+/// (the link to it in another page follows, on the server), a folder
+/// deleted with its page; then `[[` in the editor offers the pages. The
+/// order is the server's.
+#[test]
+fn notes_tree_menus_and_drag() {
+    use chummer_core::campaign::notes::{NoteItem, NotePage};
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = WIDE;
+    let (_file, _server) = online_campaign(&mut h);
+    let gm = gm_session(&h);
+    let page = |title: &str, folder: &str, body: &str| NotePage { folder: folder.into(), body: body.into(), ..NotePage::new(title, None) };
+    gm.edit_notes(|n| {
+        n.put(page("Rico", "NPCs", "A fixer."));
+        n.put(page("Docks", "", "Rainy."));
+        n.put(page("Run 3", "", "Ask [[Rico]] about the job."));
+    });
+    let on_server = |gm: &chummer_sync::PlayerSession, title: &str| gm.try_replica().filter(|r| r.notes().outbox().is_empty()).and_then(|r| r.notes().shown().values().find(|p| p.title == title).cloned());
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
+    frames_until(&mut h, "the pages saved", |_| on_server(&gm, "Run 3").is_some_and(|p| p.rev == 1));
+    // A row of the tree (on the left; the page's title is on the right).
+    let row = |h: &Harness, t: &str| h.texts.iter().filter(|(s, _)| s.trim() == t).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left()));
+    let right_click = |h: &mut Harness, pos: Pos2| {
+        h.frame(vec![Event::PointerMoved(pos)]);
+        h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }]);
+        h.frame(vec![Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }]);
+        h.frames(2);
+    };
+    // A right-click on the space under the rows: a folder at the top,
+    // named in place.
+    let last = h.settled(|h| row(h, "Run 3")).unwrap();
+    right_click(&mut h, last.center() + egui::vec2(0.0, 80.0));
+    h.click_text("New folder");
+    h.frames(2);
+    h.type_text("Places");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(&mut h, "the folder Places", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().folders().iter().any(|f| f.path == "Places")));
+    // Docks dragged into it; Run 3 above it.
+    h.frames(3);
+    let (docks, places) = (h.settled(|h| row(h, "Docks")).unwrap(), row(&h, "Places").unwrap());
+    drag(&mut h, docks.center(), places.center());
+    frames_until(&mut h, "Docks in Places", |_| on_server(&gm, "Docks").is_some_and(|p| p.folder == "Places"));
+    h.frames(3);
+    let (run, places) = (h.settled(|h| row(h, "Run 3")).unwrap(), h.find_text("Places").unwrap());
+    // (By hand: a look at the line where it lands, before the release.)
+    let to = egui::pos2(places.center().x, places.top() + 1.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.frame(vec![Event::PointerMoved(run.center())]);
+    h.frame(vec![button(run.center(), true)]);
+    for i in 1..=6 {
+        h.frame(vec![Event::PointerMoved(run.center() + (to - run.center()) * (i as f32 / 6.0))]);
+    }
+    h.shot("dark-notes-tree-dropping");
+    h.frame(vec![button(to, false)]);
+    h.frames(2);
+    frames_until(&mut h, "Run 3 above Places", |_| {
+        gm.try_replica().is_some_and(|r| {
+            let n = r.notes();
+            let pages: Vec<NotePage> = n.shown().values().cloned().collect();
+            let rows: Vec<NoteItem> = chummer_core::campaign::notes::tree(&pages, n.folders()).into_iter().map(|r| r.item).collect();
+            let run = n.shown().values().find(|p| p.title == "Run 3").map(|p| NoteItem::Page(p.id));
+            n.outbox().is_empty() && rows.iter().position(|i| Some(i) == run.as_ref()) == rows.iter().position(|i| *i == NoteItem::Folder("Places".into())).map(|k| k - 1)
+        })
+    });
+    assert_eq!(on_server(&gm, "Run 3").unwrap().rev, 1, "a move keeps the revision");
+    h.shot("dark-notes-tree-dragged");
+    // Rico renamed from the tree: the link in Run 3 follows on the server.
+    let rico = h.settled(|h| row(h, "Rico")).unwrap();
+    right_click(&mut h, rico.center());
+    h.shot("dark-notes-tree-menu");
+    h.click_text("Rename");
+    h.frames(2);
+    h.type_text("Rico Rodriguez");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(&mut h, "the link renamed", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body == "Ask [[Rico Rodriguez]] about the job." && p.rev == 2));
+    // NPCs deleted: it asks, and says what goes with it.
+    h.frames(3);
+    let npcs = h.settled(|h| row(h, "NPCs")).unwrap();
+    right_click(&mut h, npcs.center());
+    h.click_text("Delete folder…");
+    h.frames(3);
+    assert!(h.find_text("1 page in it goes too. Everyone who sees it loses it.").is_some(), "{:?}", h.on_screen());
+    h.shot("dark-notes-folder-delete");
+    h.click_text("Delete");
+    frames_until(&mut h, "NPCs gone", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && !r.notes().folders().iter().any(|f| f.path == "NPCs") && !r.notes().shown().values().any(|p| p.title.starts_with("Rico"))));
+    // `[[` in the editor: the pages offered; Enter takes one.
+    let run = h.settled(|h| row(h, "Run 3")).unwrap();
+    h.click_at(run.center());
+    h.frames(2);
+    h.click_text("Edit");
+    h.frames(3);
+    h.key(Key::End, Modifiers::COMMAND);
+    h.type_text("\nMeet at [[do");
+    h.frames(3);
+    let tree_docks = row(&h, "Docks").unwrap();
+    assert!(h.find_text("Docks").is_some_and(|r| r.left() > tree_docks.left() + 100.0), "the popup: {:?}", h.on_screen());
+    h.shot("dark-notes-link-suggest");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    h.type_text(" tonight.");
+    h.click_text("Done");
+    frames_until(&mut h, "the link written", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body.ends_with("Meet at [[Docks]] tonight.")));
+    assert!(h.app.close_campaign(true));
+    h.frames(1);
+}
+
 /// The vault's embeds and links: a member chip shows their card, a board
 /// chip opens the board, a rule chip its knowledge entry; a board sticky's
 /// page link opens the page; the vault out as a folder of Markdown files

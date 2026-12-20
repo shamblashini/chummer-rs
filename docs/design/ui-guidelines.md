@@ -510,7 +510,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R45)
+## 6. Screens, tables and actions (R15 to R46)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -917,3 +917,28 @@ globe and a lock, a roll an eye checkbox, the knowledge base a "Share
 with" checkbox, and the roster had a "Visible to players" box that did
 nothing. A click shared a page or a board at once, without a look at what
 the players would get.
+
+### R46. Trees and lists: item actions in the right-click menu
+
+What acts on one item of a tree or a list (rename, delete, "New page
+here" in a folder) lives in that item's right-click menu, and only there.
+The panel keeps one visible primary button for making a thing ("+ New
+page"), so the way in shows without a right-click. A menu's "New … here"
+is not a second home for that button (R15): it makes the thing in that
+place, which the button cannot. The empty space under the rows has the
+menu of the top level. Renaming happens in the row itself (Enter takes
+it, Esc leaves it); a delete asks first, and a folder's delete says how
+many pages go with it.
+
+- Drag and drop moves an item: the dragged row stays in place, dimmed,
+  and a chip with its name follows the pointer. Where it lands is always
+  shown: a line between two rows (indented to the depth it lands at), or
+  the folder it goes into, lit in the accent colour. A place it cannot go
+  (a folder into itself) shows nothing, and a release there changes
+  nothing. A folded folder held under the pointer opens.
+- While a search or a filter hides rows, dragging is off: the order is
+  only changed where all of it shows.
+
+*Mistake:* a notes page had its Delete in a ⋯ menu in the page header and
+its folder in a text field under the title. Now the tree's right-click
+menu renames and deletes, and a drag moves a page or a folder.
