@@ -319,7 +319,7 @@ impl CharacterView {
                 // The GM rolling on a member's own tab: shown to the
                 // players only when the campaign shows the GM's rolls.
                 let private = b.is_gm() && !b.session().try_replica().and_then(|r| r.gm_state().map(|g| g.roll_settings.show_gm_rolls)).unwrap_or(false);
-                let private = private || self.play.next_private.take().unwrap_or(self.play.chat.private || self.play.roll_private);
+                let private = private || self.play.next_private.take().unwrap_or(self.play.chat.roll_private() || self.play.roll_private);
                 b.session().roll_as(Some(b.id().clone()), None, rec, private, self.play.answering.take());
             }
         }
@@ -1509,16 +1509,17 @@ impl CharacterView {
         // This character's roll types, for /rs.
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session), edge_ats: self.edge_ready() };
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session), players: crate::gm_screen::chat::players(&session), edge_ats: self.edge_ready() };
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
-        let private = self.play.chat.private;
+        let (private, to) = (self.play.chat.private, self.play.chat.to.clone());
+        let roll_private = self.play.chat.roll_private();
         match todo {
             Some(ChatDo::Text(t)) => {
-                session.post(Some(me_char), private, ChatBody::Text(t));
+                session.post_to(Some(me_char), private, to, ChatBody::Text(t));
             }
             Some(ChatDo::Expr(r)) => {
-                session.post(Some(me_char), private, ChatBody::Dice(r));
+                session.post_to(Some(me_char), private, to, ChatBody::Dice(r));
             }
             Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
@@ -1528,7 +1529,7 @@ impl CharacterView {
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
-                self.play.next_private = Some(private);
+                self.play.next_private = Some(roll_private);
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
             Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
@@ -1546,7 +1547,7 @@ impl CharacterView {
                 session.post(Some(me_char), true, ChatBody::Text(t));
             }
             Some(ChatDo::Emote(t)) => {
-                session.post(Some(me_char), private, ChatBody::Emote(t));
+                session.post_to(Some(me_char), private, to, ChatBody::Emote(t));
             }
             Some(ChatDo::Init) => self.roll_initiative(lang),
             Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
@@ -1659,7 +1660,7 @@ impl CharacterView {
         self.play.chat.local.extend(notes);
         let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new(), edge_ats: self.edge_ready() };
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new(), players: Vec::new(), edge_ats: self.edge_ready() };
         self.play.chat.keyed(format!("local:{}", self.ws_id()));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));

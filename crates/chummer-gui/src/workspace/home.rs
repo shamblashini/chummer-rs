@@ -405,14 +405,15 @@ impl App {
         });
         let used = 34.0;
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
-            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names, modifier: None, edge: None, members: chat::members(&session), edge_ats: Vec::new() };
+            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names, modifier: None, edge: None, members: chat::members(&session), players: chat::players(&session), edge_ats: Vec::new() };
             todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
         });
         if fold {
             self.ws.campaign_chat_folded = true;
         }
         let st = self.ws.joined_chat.entry(k).or_default();
-        let private = st.private;
+        let (private, to) = (st.private, st.to.clone());
+        let roll_private = st.roll_private();
         let mut rng = chummer_core::dice::Rng::from_time();
         let roll = |rng: &mut chummer_core::dice::Rng, label: String, pool: u32, limit: Option<u32>, edge: bool| {
             let r = chummer_core::dice::roll(rng, pool, edge, None);
@@ -420,13 +421,13 @@ impl App {
         };
         match todo_chat {
             Some(ChatDo::Text(t)) => {
-                session.post(None, private, ChatBody::Text(t));
+                session.post_to(None, private, to, ChatBody::Text(t));
             }
             Some(ChatDo::Expr(r)) => {
-                session.post(None, private, ChatBody::Dice(r));
+                session.post_to(None, private, to, ChatBody::Dice(r));
             }
             Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                session.roll_as(None, None, roll(&mut rng, chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge), private, None);
+                session.roll_as(None, None, roll(&mut rng, chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge), roll_private, None);
             }
             Some(ChatDo::SkillRoll { key, label, roll: tail }) => match (mine.first(), sheet.as_ref()) {
                 (Some((id, _)), Some(sheet)) => {
@@ -434,7 +435,7 @@ impl App {
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + tail.modifier).max(0) as u32;
                     let limit = tail.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                     let text = if tail.note.is_empty() { label } else { format!("{label} ({})", tail.note) };
-                    session.roll_as(Some(id.clone()), None, roll(&mut rng, chummer_core::dice::label_with_threshold(&text, tail.threshold), pool, limit, tail.edge), private, None);
+                    session.roll_as(Some(id.clone()), None, roll(&mut rng, chummer_core::dice::label_with_threshold(&text, tail.threshold), pool, limit, tail.edge), roll_private, None);
                 }
                 _ => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("You have no character in this campaign yet: bring one (right) or ask the GM for one.")) }),
             },
@@ -454,7 +455,7 @@ impl App {
                 session.post(None, true, ChatBody::Text(t));
             }
             Some(ChatDo::Emote(t)) => {
-                session.post(None, private, ChatBody::Emote(t));
+                session.post_to(None, private, to, ChatBody::Emote(t));
             }
             Some(ChatDo::Init) => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("Open your character to roll its initiative: /init in its chat panel.")) }),
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. } | ChatDo::Edge { .. }) | None => {}

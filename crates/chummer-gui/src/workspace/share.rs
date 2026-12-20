@@ -172,6 +172,17 @@ pub fn chip_text(ui: &Ui, lang: &Language, share: &Share, words: Words, players:
     }
 }
 
+/// The width [`visibility_chip`] takes: reserve it before laying out the rest.
+pub fn chip_width(ui: &Ui, lang: &Language, share: &Share, words: Words, players: &[(String, String)]) -> f32 {
+    let (_, text) = chip_text(ui, lang, share, words, players, CHIP_ROOM);
+    ui.painter().layout_no_wrap(text, FontId::proportional(12.0), Color32::PLACEHOLDER).size().x + CHIP_EXTRA
+}
+
+/// The most room the chosen players' names take in the chip.
+const CHIP_ROOM: f32 = 170.0;
+/// The chip's icons and margins around its text.
+const CHIP_EXTRA: f32 = 50.0;
+
 /// The chip: who sees the item, amber when players do. A click opens the
 /// popover; returns the new choice when one was made. `tips` say what
 /// each choice means for this kind of item (GM only, All players, Choose
@@ -179,12 +190,12 @@ pub fn chip_text(ui: &Ui, lang: &Language, share: &Share, words: Words, players:
 /// none "Choose players" says there are none yet.
 pub fn visibility_chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, words: Words, players: &[(String, String)], tips: [&str; 3], lang: &Language) -> Option<Share> {
     let ws = theme::ws(ui);
-    let (glyph, text) = chip_text(ui, lang, share, words, players, 170.0);
+    let (glyph, text) = chip_text(ui, lang, share, words, players, CHIP_ROOM);
     let shared = share.shared();
     let ink = if shared { ws.warning } else { ws.muted };
     let font = FontId::proportional(12.0);
     let g = ui.painter().layout_no_wrap(text.clone(), font, ink);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 50.0, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + CHIP_EXTRA, 24.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let fill = if shared { ws.warning.gamma_multiply(0.14) } else if resp.hovered() { ws.hover } else { Color32::TRANSPARENT };
@@ -209,7 +220,7 @@ pub fn visibility_chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, wor
     }
     let choosing = ui.ctx().data(|d| d.get_temp::<bool>(choosing_id).unwrap_or(false));
     egui::Popup::menu(&resp).id(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_min_width(220.0);
+        ui.set_width(240.0);
         ui.spacing_mut().item_spacing.y = 2.0;
         let words_of = choice_words(lang, words);
         let now = share.normal();
@@ -222,7 +233,7 @@ pub fn visibility_chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, wor
         let glyphs = [icons::EYE_SLASH, icons::USERS, icons::USER];
         for i in 0..if choose { 3 } else { 2 } {
             let on = i == current;
-            let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(220.0), 26.0), Sense::click());
+            let (r, row) = ui.allocate_exact_size(egui::vec2(240.0, 26.0), Sense::click());
             if on || row.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(4), if on { ws.selection } else { ws.hover });
             }
@@ -243,14 +254,9 @@ pub fn visibility_chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, wor
                         out = Some(Share::All);
                         ui.close();
                     }
-                    // Chosen: start from who sees it now; ticks follow.
-                    _ => {
-                        let keys: Vec<String> = now.viewers(players).iter().map(|p| p.0.clone()).collect();
-                        if !keys.is_empty() {
-                            out = Some(Share::Chosen(keys));
-                        }
-                        ui.ctx().data_mut(|d| d.insert_temp(choosing_id, true));
-                    }
+                    // Chosen: the ticks show, none ticked; nothing changes
+                    // before the first tick.
+                    _ => ui.ctx().data_mut(|d| d.insert_temp(choosing_id, true)),
                 }
             }
         }

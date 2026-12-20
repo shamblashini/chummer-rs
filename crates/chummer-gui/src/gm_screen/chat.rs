@@ -43,6 +43,9 @@ pub(crate) struct ChatState {
     pub text: String,
     /// Send to the GM only.
     pub private: bool,
+    /// Not private: send to these members only (and the GM); empty: to
+    /// everyone.
+    pub to: Vec<chummer_net::EndpointId>,
     pub local: Vec<LocalLine>,
     /// The autocomplete choice highlighted.
     pick: usize,
@@ -67,6 +70,8 @@ pub(crate) struct ChatState {
     /// The members last known (a frame where the session is busy has
     /// none): whispers name them.
     members: Vec<(chummer_net::EndpointId, String)>,
+    /// The players among them, last known.
+    players: Vec<chummer_net::EndpointId>,
 }
 
 /// The pool builder's settings (a dice count, a limit, Push the Limit,
@@ -109,6 +114,31 @@ pub(crate) fn load_folds(text: &str) {
 }
 
 impl ChatState {
+    /// Rolls go to the GM only when the chat does, or to chosen players
+    /// (rolls have no chosen players).
+    pub(crate) fn roll_private(&self) -> bool {
+        self.private || !self.to.is_empty()
+    }
+
+    /// Who the composer sends to, as the chip has it.
+    fn share(&self) -> widgets::Share {
+        if self.private {
+            widgets::Share::Gm
+        } else if self.to.is_empty() {
+            widgets::Share::All
+        } else {
+            widgets::Share::Chosen(self.to.iter().map(chummer_sync::notes::member_key).collect())
+        }
+    }
+
+    /// Take the chip's choice; `members` (id, name) are those one may pick.
+    fn set_share(&mut self, s: widgets::Share, members: &[(chummer_net::EndpointId, String)]) {
+        match s.normal() {
+            widgets::Share::Gm => (self.private, self.to) = (true, Vec::new()),
+            widgets::Share::All => (self.private, self.to) = (false, Vec::new()),
+            widgets::Share::Chosen(k) => (self.private, self.to) = (false, members.iter().filter(|m| k.contains(&chummer_sync::notes::member_key(&m.0))).map(|m| m.0).collect()),
+        }
+    }
     /// `now` (the members as the session knows them this frame), or the
     /// ones last known when the session was busy.
     pub(crate) fn members_or_known(&self, now: Vec<(chummer_net::EndpointId, String)>) -> Vec<(chummer_net::EndpointId, String)> {
@@ -188,9 +218,17 @@ pub(crate) struct ChatCtx<'a> {
     pub edge: Option<(u32, u32)>,
     /// The campaign's other members (id, name), for `/w`; empty offline.
     pub members: Vec<(chummer_net::EndpointId, String)>,
+    /// The other players (not the GM), whom a message may go to.
+    pub players: Vec<chummer_net::EndpointId>,
     /// The rolls (their times) whose cards offer Edge after the roll:
     /// the user's own, with Edge left (the GM: any character's).
     pub edge_ats: Vec<i64>,
+}
+
+/// The campaign's other players (not the GM), whom a message may be
+/// sent to.
+pub(crate) fn players(session: &chummer_sync::PlayerSession) -> Vec<chummer_net::EndpointId> {
+    session.try_replica().and_then(|r| r.membership().map(|m| m.members.iter().filter(|x| x.id != m.you && x.role != Role::Gm).map(|x| x.id).collect())).unwrap_or_default()
 }
 
 /// The campaign's other members (id, name) as `session` knows them,
@@ -481,6 +519,7 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
     let lang = ctx.lang;
     if !ctx.members.is_empty() {
         st.members.clone_from(&ctx.members);
+        st.players.clone_from(&ctx.players);
     }
     let members = st.members.clone();
     let mut todo = None;
@@ -640,7 +679,7 @@ pub(crate) fn roll_tail(s: &str) -> RollTail {
 
 /// A message's header (R12): the author (a "GM" badge when the name does
 /// not say it), then flags and the time on the right. Caption, no bold.
-fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bool, lang: &Language) {
+fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, to: Option<&(&str, String)>) {
     let ws = theme::ws(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
@@ -649,7 +688,7 @@ fn header(ui: &mut egui::Ui, who: &str, role: Option<Role>, at: i64, private: bo
         }
         ui.add(egui::Label::new(widgets::text(who, widgets::Role::Caption, ws.text)).truncate());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let flags: Vec<(&str, String)> = if private { vec![(icons::LOCK, lang.tr("Only the GM sees this"))] } else { Vec::new() };
+            let flags: Vec<(&str, String)> = to.cloned().into_iter().collect();
             widgets::card_meta(ui, &clock(at), &crate::history_ui::short_time(at), "", "", &flags);
         });
     });
@@ -667,7 +706,18 @@ fn bubble(ui: &mut egui::Ui, tint: Option<Color32>, add: impl FnOnce(&mut egui::
 fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx, members: &[(chummer_net::EndpointId, String)]) -> Option<ChatDo> {
     let ws = theme::ws(ui);
     let lang = ctx.lang;
-    let private = l.audience == Audience::Gm;
+    // Who it went to (R45): the chip's words, on the line.
+    let names = |m: &[chummer_net::EndpointId]| {
+        let n: Vec<String> = m.iter().map(|id| members.iter().find(|(x, _)| x == id).map_or_else(|| lang.tr("you"), |(_, n)| n.clone())).collect();
+        widgets::share::names(lang, &n.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let to: Option<(&str, String)> = match (&l.audience, &l.body) {
+        (_, ChatBody::Request(_) | ChatBody::System(_)) => None,
+        (_, ChatBody::Whisper { to, .. }) => Some((icons::USER, lang.tr_fmt("To {0}", &[&names(std::slice::from_ref(to))]))),
+        (Audience::Gm, _) => Some((icons::EYE_SLASH, lang.tr("To the GM"))),
+        (Audience::Members(m), _) => Some((icons::USER, lang.tr_fmt("To {0}", &[&names(m)]))),
+        (Audience::Everyone, _) => None,
+    };
     let mut todo = None;
     match &l.body {
         ChatBody::System(t) => {
@@ -675,27 +725,35 @@ fn line_ui(ui: &mut egui::Ui, l: &ChatLine, ctx: &ChatCtx, members: &[(chummer_n
                 ui.label(widgets::text(format!("{t}, {}", clock(l.at)), widgets::Role::Caption, ws.muted));
             });
         }
+        // To chosen players: tinted, and who it went to in words.
+        ChatBody::Text(t) | ChatBody::Whisper { text: t, .. } if matches!(l.audience, Audience::Members(_)) || matches!(l.body, ChatBody::Whisper { .. }) => {
+            bubble(ui, Some(ws.accent), |ui| {
+                header(ui, &l.who, Some(l.author_role), l.at, None);
+                if let Some((glyph, words)) = &to {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(icons::icon(glyph, 11.0, ws.warning));
+                        ui.label(widgets::text(words, widgets::Role::Caption, ws.warning)).on_hover_text(lang.tr("Only they, the GM and the sender see it"));
+                    });
+                }
+                ui.add(egui::Label::new(widgets::text(t, widgets::Role::Body, ws.text)).wrap());
+            });
+        }
         ChatBody::Text(t) => bubble(ui, None, |ui| {
-            header(ui, &l.who, Some(l.author_role), l.at, private, lang);
+            header(ui, &l.who, Some(l.author_role), l.at, to.as_ref());
             ui.add(egui::Label::new(widgets::text(t, widgets::Role::Body, ws.text)).wrap());
         }),
-        ChatBody::Dice(r) => expr_card(ui, r, (l.id.origin, l.id.seq), &l.who, l.at, private, lang),
+        ChatBody::Dice(r) => expr_card(ui, r, (l.id.origin, l.id.seq), &l.who, l.at, to.as_ref(), lang),
         ChatBody::Request(ask) => {
             todo = request_ui(ui, l, ask, ctx);
         }
-        ChatBody::Whisper { to, text } => {
-            let name = members.iter().find(|(id, _)| id == to).map_or_else(|| lang.tr("you"), |(_, n)| n.clone());
-            bubble(ui, Some(ws.accent), |ui| {
-                header(ui, &l.who, Some(l.author_role), l.at, false, lang);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(icons::icon(icons::LOCK, 11.0, ws.accent));
-                    ui.label(widgets::text(lang.tr_fmt("Whisper to {0}", &[&name]), widgets::Role::Caption, ws.accent)).on_hover_text(lang.tr("Only they, the GM and the sender see it"));
-                });
-                ui.add(egui::Label::new(widgets::text(text, widgets::Role::Body, ws.text)).wrap());
-            });
+        ChatBody::Whisper { .. } => {}
+        ChatBody::Emote(t) => {
+            emote_ui(ui, &l.who, t, l.at);
+            if let Some((_, words)) = &to {
+                ui.label(widgets::text(words, widgets::Role::Caption, ws.warning));
+            }
         }
-        ChatBody::Emote(t) => emote_ui(ui, &l.who, t, l.at),
     }
     todo
 }
@@ -709,7 +767,7 @@ fn emote_ui(ui: &mut egui::Ui, who: &str, text: &str, at: i64) {
 /// A free roll (`/r 1d6 + 10`) as a card, laid out like a pool's: the
 /// total top-left, the formula as the title (mono), the dice and the
 /// breakdown, who and when top-right.
-fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, who: &str, at: i64, private: bool, lang: &Language) {
+fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, who: &str, at: i64, to: Option<&(&str, String)>, lang: &Language) {
     let ws = theme::ws(ui);
     let dice: Vec<(u32, u32, bool)> = r
         .terms
@@ -722,7 +780,7 @@ fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, 
             Term::Number(_) => Vec::new(),
         })
         .collect();
-    let flags: Vec<(&str, String)> = if private { vec![(icons::LOCK, lang.tr("Only the GM sees this"))] } else { Vec::new() };
+    let flags: Vec<(&str, String)> = to.cloned().into_iter().collect();
     widgets::card(&ws, None).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
@@ -810,10 +868,10 @@ fn local_ui(ui: &mut egui::Ui, l: &LocalLine, lang: &Language) {
             ui.add(egui::Label::new(widgets::text(t, widgets::Role::Caption, ws.muted)).wrap());
         }
         ChatBody::Text(t) => bubble(ui, None, |ui| {
-            header(ui, &l.who, None, l.at, false, lang);
+            header(ui, &l.who, None, l.at, None);
             ui.add(egui::Label::new(widgets::text(t, widgets::Role::Body, ws.text)).wrap());
         }),
-        ChatBody::Dice(r) => expr_card(ui, r, ("local", l.at), &l.who, l.at, false, lang),
+        ChatBody::Dice(r) => expr_card(ui, r, ("local", l.at), &l.who, l.at, None, lang),
         ChatBody::Emote(t) => emote_ui(ui, &l.who, t, l.at),
         ChatBody::Request(_) | ChatBody::Whisper { .. } => {}
     }
@@ -866,13 +924,14 @@ fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> 
                         ui.label(widgets::text(unit, widgets::Role::Caption, ws.muted));
                         ui.label(RichText::new(n.to_string()).font(egui::FontId::monospace(14.5)).color(ws.text));
                         if r.private {
-                            ui.label(icons::icon(icons::LOCK, 12.0, ws.muted)).on_hover_text(lang.tr("Only the GM sees this"));
+                            ui.label(icons::icon(icons::EYE_SLASH, 12.0, ws.muted)).on_hover_text(lang.tr("GM only"));
                         }
                     } else if ctx.mine.iter().any(|(m, _)| m == id) {
-                        if widgets::icon_button(ui, icons::LOCK, controls_h()).on_hover_text(lang.tr("Roll privately: only the GM sees the result")).clicked() {
+                        // The chip's words (R45): for the GM, or for everyone.
+                        if widgets::icon_button(ui, icons::EYE_SLASH, controls_h()).on_hover_text(lang.tr("Roll for the GM: only the GM sees the result")).clicked() {
                             todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: true });
                         }
-                        if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll"), widgets::Look::Primary, controls_h()).on_hover_text(lang.tr("Everyone at the table sees the result")).clicked() {
+                        if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll"), widgets::Look::Primary, controls_h()).on_hover_text(lang.tr("Roll for everyone: the whole table sees the result")).clicked() {
                             todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: false });
                         }
                     } else {
@@ -1025,12 +1084,12 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        // Who sees it: a switch where the Send button was (Enter sends).
+        // Who sees it: the chip where the Send button was (Enter sends; R45).
         let audience = ctx.online;
-        let tip = lang.tr("Who sees what you send (Enter sends). Everyone: the whole table. GM only: just the GM.");
-        let switch = [(icons::GLOBE, tip.as_str()), (icons::LOCK, tip.as_str())];
-        // Exactly what the switch takes: the row never outgrows its panel.
-        let right = if audience { widgets::segmented_width(ui, &switch, 26.0) } else { 28.0 };
+        let players: Vec<(String, String)> = st.members.iter().filter(|(id, _)| st.players.contains(id)).map(|(id, n)| (chummer_sync::notes::member_key(id), n.clone())).collect();
+        let share = st.share();
+        // Exactly what the chip takes: the row never outgrows its panel.
+        let right = if audience { widgets::share::chip_width(ui, lang, &share, widgets::Words::Chat, &players) } else { 28.0 };
         // The pool builder's button, left of the field.
         if widgets::icon_toggle(ui, icons::DICE_FIVE, st.builder.open, 26.0).on_hover_text(lang.tr("Roll a pool: dice, limit, Edge")).clicked() {
             st.builder.open = !st.builder.open;
@@ -1049,8 +1108,10 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         }
         send |= enter && r.lost_focus() && !complete;
         if audience {
-            if let Some(i) = widgets::segmented(ui, &switch, usize::from(st.private), 26.0) {
-                st.private = i == 1;
+            let tips = [lang.tr("Only the GM sees what you send"), lang.tr("The whole table sees what you send"), lang.tr("Only the players you tick (and the GM) see it. Rolls go to the GM.")];
+            if let Some(new) = widgets::visibility_chip(ui, ("chat_to", ctx.gm), &share, widgets::Words::Chat, &players, [&tips[0], &tips[1], &tips[2]], lang) {
+                let members = st.members.clone();
+                st.set_share(new, &members);
             }
         } else {
             send |= widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 28.0).on_hover_text(lang.tr("Send (Enter)")).clicked();
@@ -1110,6 +1171,7 @@ mod tests {
             modifier: None,
             edge: None,
             members: Vec::new(),
+            players: Vec::new(),
             edge_ats: Vec::new(),
         }
     }

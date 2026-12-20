@@ -316,7 +316,7 @@ impl GmScreen {
             let r = widgets::check(ui, on, label);
             r.on_hover_text(tip);
         };
-        check(ui, &mut s.show_gm_rolls, &lang.tr("Show my rolls to players"), &lang.tr("Off: your rolls are yours alone, unless you roll one openly (the eye next to the dice pools)."));
+        check(ui, &mut s.show_gm_rolls, &lang.tr("Show my rolls to players"), &lang.tr("Off: your rolls are yours alone, unless you roll one for everyone (the chip next to the dice pools)."));
         check(ui, &mut s.players_see_each_other, &lang.tr("Players see each other's rolls"), &lang.tr("Each player always sees their own rolls."));
         self.set_roll_settings(s);
     }
@@ -360,11 +360,12 @@ impl GmScreen {
 
 /// The rolls of a list: the newest as a card, then rows (the Play
 /// the new choice when it was changed (for [`GmScreen::set_next_open`]).
-pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (mut open, setting): (bool, bool)) -> Option<bool> {
-    let label = format!("{} {}", icons::EYE, lang.tr("Roll openly"));
-    let r = widgets::check(ui, &mut open, &label);
-    let tip = if setting { lang.tr("Your rolls are shown to players. Untick to keep the next one to yourself.") } else { lang.tr("Your rolls are yours alone. Tick to show the next one to players.") };
-    r.on_hover_text(tip).changed().then_some(open)
+pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (open, setting): (bool, bool)) -> Option<bool> {
+    // The chip (R45): who sees the next roll.
+    let now = if open { widgets::Share::All } else { widgets::Share::Gm };
+    let gm = if setting { lang.tr("Only you see the next roll (your rolls are usually shown to players)") } else { lang.tr("Only you see your rolls") };
+    let all = if setting { lang.tr("The players see your rolls") } else { lang.tr("The players see the next roll (your rolls are usually yours alone)") };
+    widgets::visibility_chip(ui, "gm_roll_open", &now, widgets::Words::Roll, &[], [&gm, &all, ""], lang).map(|s| s.shared())
 }
 
 /// A roll as a card: who and what, the dice (hits filled, ones outlined
@@ -402,7 +403,7 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
         flags.push((icons::ARROW_BEND_DOWN_RIGHT, lang.tr("Answers the GM's request")));
     }
     if r.private || (!r.open && r.player.is_none()) {
-        flags.push((icons::LOCK, if r.private { lang.tr("Only the GM sees this") } else { lang.tr("Hidden from the players") }));
+        flags.push((icons::EYE_SLASH, lang.tr("GM only")));
     }
     match r.rec.edge {
         Some(e) => flags.push((icons::LIGHTNING, format!("{} ({})", lang.tr_fmt("Push the Limit +{0}", &[&e]), lang.tr("Rule of Six")))),

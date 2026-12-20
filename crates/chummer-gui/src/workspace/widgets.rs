@@ -12,7 +12,7 @@ use super::icons;
 use crate::theme::{self, Badge, WsPalette};
 
 /// Who sees an item: the one chip (see [`super::share`]).
-pub use super::share::{visibility_chip, Share, Words};
+pub use super::share::{self, visibility_chip, Share, Words};
 
 /// The semibold face at `size`.
 pub fn bold(size: f32) -> FontId {
