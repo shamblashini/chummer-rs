@@ -380,15 +380,18 @@ pub fn parse(body: &str) -> NoteParts {
 
 /// The page a link's target names: its path ("NPCs/Mama Z") or, failing
 /// that, its title, case ignored. Several of the same title: the one
-/// whose folder is the linking page's, else the first.
+/// whose folder is the linking page's, else the first by folder and
+/// title (whatever order `pages` is in: the server, the app and the AI
+/// assistant all find the same page).
 pub fn resolve<'a>(pages: &'a [NotePage], target: &str, from_folder: &str) -> Option<&'a NotePage> {
     let t = target.trim().trim_end_matches(".md");
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-    if let Some(p) = pages.iter().find(|p| same(&p.path(), t)) {
+    let first = |v: Vec<&'a NotePage>| v.into_iter().min_by_key(|p| (p.folder.to_lowercase(), p.title.to_lowercase(), p.id));
+    if let Some(p) = first(pages.iter().filter(|p| same(&p.path(), t)).collect()) {
         return Some(p);
     }
     let named: Vec<&NotePage> = pages.iter().filter(|p| same(&p.title, t)).collect();
-    named.iter().find(|p| same(&p.folder, from_folder)).or_else(|| named.first()).copied()
+    first(named.iter().filter(|p| same(&p.folder, from_folder)).copied().collect()).or_else(|| first(named))
 }
 
 /// The pages that link to `page` (by its path or title), in the order of
@@ -1333,13 +1336,13 @@ mod tests {
 
     #[test]
     fn links_follow_a_rename_or_a_move() {
-        let (mut pages, mut folders) = vault_of(&[("Mama Z", "NPCs"), ("Docks", "Places"), ("Rico", ""), ("Run 3", "")]);
+        let (mut pages, mut folders) = vault_of(&[("Mama Z", "NPCs"), ("Docks", "Places"), ("Mama Z", "Old"), ("Rico", ""), ("Run 3", "")]);
         Vault { pages: &mut pages, folders: &mut folders }.ensure_all();
         let mama = pages.values().find(|p| p.title == "Mama Z" && p.folder == "NPCs").unwrap().id;
         let run = id_of(&pages, "Run 3");
         let docks = id_of(&pages, "Docks");
         pages.get_mut(&run).unwrap().body = "Meet [[Mama Z]], [[NPCs/Mama Z|the fixer]] and [[npc:Mama Z]] at the [[Docks]]. `[[Mama Z]]`".into();
-        pages.get_mut(&docks).unwrap().body = "[[Old/Mama Z]] is no page.".into();
+        pages.get_mut(&docks).unwrap().body = "[[Old/Mama Z]] is someone else; [[mama z]], from here, is ours (NPCs before Old).".into();
         // A player's page that links her, though she is not shared with Anna.
         let mut diary = NotePage { body: "[[NPCs/Mama Z]]".into(), ..NotePage::new("Diary", Some(ANNA.into())) };
         diary.folder = "NPCs".into();
@@ -1348,9 +1351,10 @@ mod tests {
         pages.get_mut(&mama).unwrap().title = "Mama Zed".into();
         let mut fixed = fix_links(&before, &mut pages);
         fixed.sort();
-        let mut want = vec![run];
+        let mut want = vec![run, docks];
         want.sort();
-        assert_eq!(fixed, want, "not Docks: its link names no page; not Anna's diary: she does not read the page");
+        assert_eq!(fixed, want, "not Anna's diary: she does not read the page");
+        assert_eq!(pages[&docks].body, "[[Old/Mama Z]] is someone else; [[Mama Zed]], from here, is ours (NPCs before Old).");
         assert_eq!(pages[&run].body, "Meet [[Mama Zed]], [[NPCs/Mama Zed|the fixer]] and [[npc:Mama Z]] at the [[Docks]]. `[[Mama Z]]`");
         assert_eq!(pages[&diary.id].body, "[[NPCs/Mama Z]]");
         // Shared with her: her link follows too. A folder renamed: path links follow.

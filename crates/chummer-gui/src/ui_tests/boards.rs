@@ -2251,11 +2251,34 @@ fn notes_tree_menus_and_drag() {
     h.type_text("Places");
     h.key(Key::Enter, Modifiers::NONE);
     frames_until(&mut h, "the folder Places", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && r.notes().folders().iter().any(|f| f.path == "Places")));
-    // Docks dragged into it; Run 3 above it.
+    // Two pages in it; Docks dragged in, last.
+    gm.edit_notes(|n| {
+        n.put(page("Pier", "Places", ""));
+        n.put(page("Wharf", "Places", ""));
+    });
     h.frames(3);
     let (docks, places) = (h.settled(|h| row(h, "Docks")).unwrap(), row(&h, "Places").unwrap());
     drag(&mut h, docks.center(), places.center());
     frames_until(&mut h, "Docks in Places", |_| on_server(&gm, "Docks").is_some_and(|p| p.folder == "Places"));
+    let in_places = |gm: &chummer_sync::PlayerSession| -> Vec<String> {
+        let r = gm.replica();
+        let pages: Vec<NotePage> = r.notes().shown().values().cloned().collect();
+        chummer_core::campaign::notes::tree(&pages, r.notes().folders()).into_iter().filter_map(|row| match row.item {
+            NoteItem::Page(id) => pages.iter().find(|p| p.id == id && p.folder == "Places").map(|p| p.title.clone()),
+            NoteItem::Folder(_) => None,
+        }).collect()
+    };
+    assert_eq!(in_places(&gm), ["Pier", "Wharf", "Docks"]);
+    // Wharf dropped under Pier, the row above it: it stays.
+    h.frames(3);
+    let (wharf, pier) = (h.settled(|h| row(h, "Wharf")).unwrap(), row(&h, "Pier").unwrap());
+    drag(&mut h, wharf.center(), egui::pos2(pier.center().x, pier.bottom() + 3.0));
+    h.frames(10);
+    assert_eq!(in_places(&gm), ["Pier", "Wharf", "Docks"]);
+    // Docks dropped under Pier: between them.
+    let (docks, pier) = (h.settled(|h| row(h, "Docks")).unwrap(), row(&h, "Pier").unwrap());
+    drag(&mut h, docks.center(), egui::pos2(pier.center().x, pier.bottom() + 3.0));
+    frames_until(&mut h, "Docks after Pier", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty()) && in_places(&gm) == ["Pier", "Docks", "Wharf"]);
     h.frames(3);
     let (run, places) = (h.settled(|h| row(h, "Run 3")).unwrap(), h.find_text("Places").unwrap());
     // (By hand: a look at the line where it lands, before the release.)
@@ -2313,9 +2336,20 @@ fn notes_tree_menus_and_drag() {
     h.shot("dark-notes-link-suggest");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
+    // A click on a suggestion, and Tab, take one too.
+    h.type_text(" or [[w");
+    h.frames(3);
+    let tree_wharf = row(&h, "Wharf").unwrap();
+    let pick = h.find_text("Wharf").filter(|r| r.left() > tree_wharf.left() + 100.0).expect("Wharf offered");
+    h.click_at(pick.center());
+    h.frames(3);
+    h.type_text(" by [[pi");
+    h.frames(3);
+    h.key(Key::Tab, Modifiers::NONE);
+    h.frames(2);
     h.type_text(" tonight.");
     h.click_text("Done");
-    frames_until(&mut h, "the link written", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body.ends_with("Meet at [[Docks]] tonight.")));
+    frames_until(&mut h, "the links written", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body.ends_with("Meet at [[Docks]] or [[Wharf]] by [[Pier]] tonight.")));
     assert!(h.app.close_campaign(true));
     h.frames(1);
 }

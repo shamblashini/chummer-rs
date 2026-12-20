@@ -398,7 +398,9 @@ impl NotesView {
 
     /// Save the draft if it changed (leaving the page, closing).
     pub fn flush(&mut self, session: &PlayerSession) {
-        if let Some(d) = self.draft.as_mut().filter(|d| d.dirty.is_some()) {
+        // (Also a title the autosave held back while it was typed.)
+        let held = self.draft.as_ref().is_some_and(|d| session.replica().notes().shown().get(&d.page.id).is_some_and(|s| s.title != d.page.title));
+        if let Some(d) = self.draft.as_mut().filter(|d| d.dirty.is_some() || held) {
             d.dirty = None;
             let page = d.page.clone();
             session.edit_notes(|n| n.put(page));
@@ -878,7 +880,9 @@ impl NotesView {
             if let Some(k) = drawn.iter().position(|d| d.3.y_range().contains(pos.y) && d.3.x_range().contains(pos.x)) {
                 let (it, parent, depth, rect) = &drawn[k];
                 let x = rect.left() + 8.0 + *depth as f32 * 14.0;
-                let next = || drawn[k + 1..].iter().take_while(|d| d.2 >= *depth).find(|d| d.2 == *depth).map(|d| d.0.clone());
+                // (After a row: before the next of its folder, the dragged one
+                // skipped: it is not there once it moves.)
+                let next = || drawn[k + 1..].iter().take_while(|d| d.2 >= *depth).filter(|d| d.0 != item).find(|d| d.2 == *depth).map(|d| d.0.clone());
                 let t = match it {
                     notes::NoteItem::Folder(path) if pos.y > rect.top() + rect.height() * 0.3 => (path.clone(), None, Mark::Into(*rect)),
                     _ if pos.y < rect.center().y || matches!(it, notes::NoteItem::Folder(_)) => (parent.clone(), Some(it.clone()), Mark::Line(x, rect.top())),
@@ -1301,17 +1305,18 @@ impl NotesView {
             }
         }
         let hl = &mut self.hl;
+        let gm_page = d.page.owner.is_none();
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
             let text = buf.as_str();
             let key = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 text.hash(&mut h);
-                (ws.accent, ws.text, ws.muted, ws.warning, ws.well).hash(&mut h);
+                (gm_page, ws.accent, ws.text, ws.muted, ws.warning, ws.well).hash(&mut h);
                 h.finish()
             };
             if hl.as_ref().is_none_or(|c| c.0 != key) {
-                *hl = Some((key, highlight(text, ws)));
+                *hl = Some((key, highlight(text, gm_page, ws)));
             }
             let mut job = hl.as_ref().map(|c| c.1.clone()).unwrap_or_default();
             job.wrap.max_width = wrap;
@@ -1320,7 +1325,7 @@ impl NotesView {
         let out = egui::ScrollArea::vertical()
             .id_salt("notes_edit")
             .auto_shrink([false, false])
-            .show(ui, |ui| egui::TextEdit::multiline(&mut d.page.body).id(id).layouter(&mut layouter).desired_width(f32::INFINITY).desired_rows(24).hint_text(lang.tr("Write here. # heading, - list, **bold**, [[Page]] links, #tags")).show(ui))
+            .show(ui, |ui| egui::TextEdit::multiline(&mut d.page.body).id(id).lock_focus(true).layouter(&mut layouter).desired_width(f32::INFINITY).desired_rows(24).hint_text(lang.tr("Write here. # heading, - list, **bold**, [[Page]] links, #tags")).show(ui))
             .inner;
         if out.response.changed() {
             d.dirty = Some(now);
@@ -1328,15 +1333,25 @@ impl NotesView {
         // `[[` before the cursor, not closed: the pages to link.
         let cursor = out.cursor_range.filter(|_| out.response.has_focus()).map(|r| r.primary);
         let prev = self.suggest.take();
+        // A press on the popup takes the keyboard from the text: the popup
+        // stays for its click (which gives the keyboard back).
+        let pressing = ui.input(|i| (i.pointer.any_down() || i.pointer.any_released()) && i.pointer.interact_pos().is_some_and(|p| prev.as_ref().is_some_and(|s| s.rect.contains(p))));
+        if pressing && cursor.is_none() {
+            self.suggest = prev;
+        } else {
         self.suggest = cursor.and_then(|c| {
             let at = byte_at(&d.page.body, c.index);
             let mut s = suggest_at(&d.page.body, at, pages, d.page.id)?;
             s.at = out.galley_pos + out.galley.pos_from_cursor(c).left_bottom().to_vec2();
-            if let Some(p) = prev.as_ref().filter(|p| p.start == s.start && p.query == s.query) {
-                s.choice = p.choice.min(s.items.len() - 1);
+            if let Some(p) = prev.as_ref().filter(|p| p.start == s.start) {
+                s.rect = p.rect;
+                if p.query == s.query {
+                    s.choice = p.choice.min(s.items.len() - 1);
+                }
             }
             Some(s)
         });
+        }
         // (Closed with Esc: stays closed until the cursor leaves that `[[`.)
         match (&self.suggest, self.suggest_off) {
             (Some(s), Some(off)) if s.start == off => self.suggest = None,
@@ -1346,7 +1361,7 @@ impl NotesView {
         }
         let Some(s) = &self.suggest else { return };
         let mut clicked = None;
-        egui::Area::new(egui::Id::new("notes_suggest")).order(egui::Order::Foreground).fixed_pos(s.at + egui::vec2(0.0, 2.0)).show(ui.ctx(), |ui| {
+        let shown = egui::Area::new(egui::Id::new("notes_suggest")).order(egui::Order::Foreground).fixed_pos(s.at + egui::vec2(0.0, 2.0)).show(ui.ctx(), |ui| {
             egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(4)).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (k, (title, folder, _)) in s.items.iter().enumerate() {
@@ -1367,6 +1382,9 @@ impl NotesView {
                 }
             });
         });
+        if let Some(s) = self.suggest.as_mut() {
+            s.rect = shown.response.rect;
+        }
         if let Some(k) = clicked {
             self.complete(k, now);
         }
@@ -1481,8 +1499,9 @@ struct Suggest {
     /// Title, folder, what goes in the link.
     items: Vec<(String, String, String)>,
     choice: usize,
-    /// Under the cursor, on the screen.
+    /// Under the cursor, on the screen, and the popup's place.
     at: egui::Pos2,
+    rect: egui::Rect,
 }
 
 /// The folders this member sees (kept when empty).
@@ -1548,7 +1567,7 @@ fn suggest_at(body: &str, at: usize, pages: &[NotePage], me: PageId) -> Option<S
     if items.is_empty() {
         return None;
     }
-    Some(Suggest { start: line + open + 2, end: at, query: q.to_owned(), items, choice: 0, at: egui::Pos2::ZERO })
+    Some(Suggest { start: line + open + 2, end: at, query: q.to_owned(), items, choice: 0, at: egui::Pos2::ZERO, rect: egui::Rect::NOTHING })
 }
 
 /// The Markdown source, coloured as it reads: headings larger and bold
@@ -1556,7 +1575,7 @@ fn suggest_at(body: &str, at: usize, pages: &[NotePage], me: PageId) -> Option<S
 /// font, links and embeds in the accent colour, #tags marked, secret
 /// blocks tinted; the marks themselves (#, **, [[ ]], :::) muted. The
 /// text is the source exactly (the cursor depends on it).
-fn highlight(text: &str, ws: &WsPalette) -> egui::text::LayoutJob {
+fn highlight(text: &str, gm_page: bool, ws: &WsPalette) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, LayoutSection, TextFormat};
     struct Out<'a> {
         job: &'a mut LayoutJob,
@@ -1579,7 +1598,8 @@ fn highlight(text: &str, ws: &WsPalette) -> egui::text::LayoutJob {
     let fmt = |size: f32, bold: bool, italics: bool, color: Color32| TextFormat { font_id: if bold { widgets::bold(size) } else { egui::FontId::proportional(size) }, color, italics, ..Default::default() };
     let mono = |color: Color32, bg: Color32| TextFormat { font_id: egui::FontId::monospace(12.5), color, background: bg, ..Default::default() };
     let mut job = LayoutJob { text: text.to_owned(), ..Default::default() };
-    let secret = notes::gm_blocks(text);
+    // (Only the GM's pages have secret blocks: ":::" is text elsewhere.)
+    let secret = if gm_page { notes::gm_blocks(text) } else { Vec::new() };
     let tint = ws.warning.gamma_multiply(0.12);
     let mut code = false;
     let mut start = 0;
