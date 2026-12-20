@@ -86,7 +86,8 @@ pub fn set_share(campaign: &str, share: Share) {
     }
 }
 
-/// Share with every player of `campaign`, or stop.
+/// Share with every player of `campaign`, or stop (the tests).
+#[cfg(test)]
 pub fn set_shared(campaign: &str, on: bool) {
     set_share(campaign, if on { Share::All } else { Share::Gm });
 }
