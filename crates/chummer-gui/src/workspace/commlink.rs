@@ -275,7 +275,7 @@ impl App {
                     });
                     match body {
                         Ok(body) => {
-                            session.edit_commlink(|x| x.queue(CommChange::Send { thread: Some(thread), to: None, from: mine.clone(), body, game_date: None }));
+                            session.edit_commlink(|x| x.queue(CommChange::Send { thread: Some(thread), to: None, from: mine.clone(), body }));
                         }
                         Err(e) => self.status = Some((e, true)),
                     }
@@ -508,7 +508,7 @@ fn thread_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::
                 let ready = n.is_some() && who.is_some() && signal;
                 if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::CURRENCY_JPY), &lang.tr("Pay"), widgets::Look::Primary, 26.0)).inner.clicked() {
                     if let (Some(n), Some(who)) = (n, who) {
-                        todo.push(Do::Queue(CommChange::Send { thread: Some(id), to: None, from: mine.clone(), body: Body::Transfer { amount: n, to: who, note: note.trim().to_owned() }, game_date: None }));
+                        todo.push(Do::Queue(CommChange::Send { thread: Some(id), to: None, from: mine.clone(), body: Body::Transfer { amount: n, to: who, note: note.trim().to_owned() } }));
                         todo.push(Do::Screen(Screen::Thread(id)));
                     }
                 }
@@ -537,7 +537,7 @@ fn thread_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let send = widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 20.0).on_hover_text(lang.tr("Send"));
         if (send.clicked() || enter) && !st.draft.trim().is_empty() {
-            todo.push(Do::Queue(CommChange::Send { thread: Some(id), to: None, from: mine.clone(), body: Body::Text(st.draft.trim().to_owned()), game_date: None }));
+            todo.push(Do::Queue(CommChange::Send { thread: Some(id), to: None, from: mine.clone(), body: Body::Text(st.draft.trim().to_owned()) }));
             st.draft.clear();
             if enter {
                 edit.request_focus();
@@ -657,7 +657,7 @@ fn compose_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core:
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let send = widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 20.0).on_hover_text(lang.tr("Send"));
         if (send.clicked() || enter) && !st.draft.trim().is_empty() {
-            todo.push(Do::Queue(CommChange::Send { thread: None, to: Some(who.clone()), from: mine.clone(), body: Body::Text(st.draft.trim().to_owned()), game_date: None }));
+            todo.push(Do::Queue(CommChange::Send { thread: None, to: Some(who.clone()), from: mine.clone(), body: Body::Text(st.draft.trim().to_owned()) }));
             st.draft.clear();
         }
     });

@@ -1029,6 +1029,14 @@ struct HubCamp<'a> {
     notify: Vec<EndpointId>,
 }
 
+impl HubCamp<'_> {
+    /// A fresh seed for a command's envelope.
+    fn seq(&self) -> u64 {
+        static N: AtomicU64 = AtomicU64::new(0);
+        (now_ms() as u64) << 8 | (N.fetch_add(1, Ordering::Relaxed) & 0xff)
+    }
+}
+
 impl crate::commlink::Campaign for HubCamp<'_> {
     fn pcs(&self) -> Vec<CharacterId> {
         self.a.characters().filter(|c| self.a.owner(c).is_some()).cloned().collect()
@@ -1046,22 +1054,20 @@ impl crate::commlink::Campaign for HubCamp<'_> {
         self.a.character(c).map(|ch| ch.display_name()).unwrap_or_else(|| c.to_string())
     }
 
-    fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, reason: &str) -> Result<(), String> {
+    fn ledger(&mut self, c: &CharacterId, gain: bool, amount: u64, reason: &str) -> Result<(), String> {
         use chummer_core::command::{Command, Envelope};
-        let entry = |gain: bool| Command::ManualExpense { karma: false, gain, expense: chummer_core::career::ManualExpense { amount: amount as f64, reason: reason.to_owned(), ..Default::default() } };
+        let cmd = Command::ManualExpense { karma: false, gain, expense: chummer_core::career::ManualExpense { amount: amount as f64, reason: reason.to_owned(), ..Default::default() } };
         let now = now_ms();
-        if let Some(f) = from {
-            let env = Envelope::new(entry(false), now as u64, now, "");
-            let l = self.a.apply_envelope_by(self.engine, f, env, self.by).map_err(|r| r.reason)?;
-            self.notify.extend(l.notify);
-        }
-        if let Some(t) = to {
-            let env = Envelope::new(entry(true), now as u64 + 1, now, "");
-            match self.a.apply_envelope_by(self.engine, t, env, self.by) {
-                Ok(l) => self.notify.extend(l.notify),
-                Err(r) => return Err(format!("the receiving side refused it: {}", r.reason)),
-            }
-        }
+        let l = self.a.apply_envelope_by(self.engine, c, Envelope::new(cmd, self.seq(), now, ""), self.by).map_err(|r| r.reason)?;
+        self.notify.extend(l.notify);
         Ok(())
+    }
+
+    fn can_book(&self, c: &CharacterId) -> bool {
+        self.a.character(c).is_some()
+    }
+
+    fn game_date(&self, c: &CharacterId) -> Option<String> {
+        self.a.character(c).and_then(|ch| chummer_core::calendar::weeks(ch).last().map(|w| w.label()))
     }
 }

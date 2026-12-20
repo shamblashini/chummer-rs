@@ -5706,10 +5706,10 @@ fn commlink_drawer_of_a_player() {
         hp.app.home = None;
         frames_until(&mut hp, "the commlink's devices", |_| anna.try_replica().is_some_and(|r| r.commlink().threads.contains_key(&PARTY)));
         // Bob writes to Anna; she opens the drawer.
-        bob.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(a.clone())), from: Ident::Pc(b.clone()), body: Body::Text("Got the van?".into()), game_date: Some("2080-03-14".into()) }));
+        bob.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(a.clone())), from: Ident::Pc(b.clone()), body: Body::Text("Got the van?".into()) }));
         bob.sync_soon();
         frames_until(&mut hp, "Bob's message", |_| anna.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("Got the van?".into()))));
-        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(PARTY), to: None, from: Ident::Pc(a.clone()), body: Body::Text("Meet at the docks at ten.".into()), game_date: None }));
+        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(PARTY), to: None, from: Ident::Pc(a.clone()), body: Body::Text("Meet at the docks at ten.".into()) }));
         anna.sync_soon();
         hp.click_where("the commlink", |t| t == crate::workspace::icons::DEVICE_MOBILE);
         frames_until(&mut hp, "the threads", |h| h.find_text("Messages").is_some() && h.find_text("Party").is_some());
@@ -5721,8 +5721,8 @@ fn commlink_drawer_of_a_player() {
         let thread = anna.replica().commlink().messages.values().find(|m| m.body == Body::Text("Got the van?".into())).unwrap().thread;
         let rgba: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 5) as u8, 160, 255]).collect();
         let picture = crate::canvas::images::import_rgba(64, 48, &rgba).unwrap();
-        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Photo { picture, caption: "The van".into() }, game_date: None }));
-        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 2500, to: Ident::Pc(b.clone()), note: "Half the van".into() }, game_date: None }));
+        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Photo { picture, caption: "The van".into() } }));
+        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 2500, to: Ident::Pc(b.clone()), note: "Half the van".into() } }));
         anna.sync_soon();
         // (The list settles first: Bob's thread on top, its last message the
         // transfer.)
@@ -5749,6 +5749,8 @@ fn commlink_drawer_of_a_player() {
         let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).next_back().expect("the drawer's switch");
         hp.click_at(switch.center());
         frames_until(&mut hp, "sent once back", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("On my way".into()))));
+        // Her device is told at once: queued no more.
+        frames_until(&mut hp, "the queued mark gone", |h| h.find_text("queued").is_none());
         hp.app.online.joined.pop().unwrap().session.close();
         bob.close();
     }

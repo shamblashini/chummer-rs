@@ -153,7 +153,7 @@ pub struct CommOp {
 pub enum CommChange {
     /// A message from `from` in `thread`, or (none) to `to`: their Direct
     /// thread (made on first use).
-    Send { thread: Option<ThreadId>, to: Option<Ident>, from: Ident, body: Body, game_date: Option<String> },
+    Send { thread: Option<ThreadId>, to: Option<Ident>, from: Ident, body: Body },
     /// A named group (the GM's: characters and NPCs; a player's: the
     /// party's characters, one of theirs among them).
     NewGroup { title: String, members: Vec<Ident> },
@@ -208,9 +208,14 @@ pub trait Campaign {
     fn nuyen(&self, c: &CharacterId) -> Option<f64>;
     /// A player character's name.
     fn name(&self, c: &CharacterId) -> String;
-    /// Writes a transfer in the ledgers: an expense of `from`'s (a
-    /// character), a gain of `to`'s; `None` sides are NPCs.
-    fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, reason: &str) -> Result<(), String>;
+    /// Writes one side of a transfer in a character's ledger: `gain`
+    /// (received, or an expense taken back) or an expense.
+    fn ledger(&mut self, c: &CharacterId, gain: bool, amount: u64, reason: &str) -> Result<(), String>;
+    /// Whether a character's ledger takes an entry now (its sheet is
+    /// here, not refusing changes).
+    fn can_book(&self, c: &CharacterId) -> bool;
+    /// The in-game date a character's calendar is at, when it has one.
+    fn game_date(&self, c: &CharacterId) -> Option<String>;
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -391,6 +396,13 @@ impl CommStore {
         (reply, changed)
     }
 
+    fn ident_name(&self, i: &Ident, camp: &dyn Campaign) -> String {
+        match i {
+            Ident::Pc(c) => camp.name(c),
+            Ident::Npc(n) => self.npcs.get(n).map_or_else(String::new, |n| n.name.clone()),
+        }
+    }
+
     fn may_speak_as(&self, v: &Viewer, from: &Ident) -> bool {
         match from {
             Ident::Pc(c) => !v.gm && v.mine.contains(c),
@@ -412,7 +424,7 @@ impl CommStore {
 
     fn apply_one(&mut self, peer: EndpointId, v: &Viewer, change: CommChange, camp: &mut dyn Campaign, now: i64) -> Result<bool, String> {
         match change {
-            CommChange::Send { thread, to, from, body, game_date } => {
+            CommChange::Send { thread, to, from, body } => {
                 if !self.may_speak_as(v, &from) {
                     return Err(if v.gm { "the GM writes as an NPC".into() } else { "not your character".into() });
                 }
@@ -447,9 +459,18 @@ impl CommStore {
                     (None, None) => return Err("no thread".into()),
                 };
                 let sender_signal = self.signal(&from, camp);
+                // The in-game date: the sending character's calendar's (an
+                // NPC's: none).
+                let game_date = match &from {
+                    Ident::Pc(c) => camp.game_date(c),
+                    Ident::Npc(_) => None,
+                };
                 if let Body::Transfer { amount, to, note } = &body {
                     if !sender_signal {
                         return Err("no signal: nothing can be sent".into());
+                    }
+                    if !self.signal(to, camp) {
+                        return Err(format!("{} has no signal now", self.ident_name(to, camp)));
                     }
                     if *amount == 0 || !self.known(to, camp) || *to == from {
                         return Err("no one to pay, or nothing".into());
@@ -467,8 +488,26 @@ impl CommStore {
                         Ident::Pc(c) => Some(c.clone()),
                         Ident::Npc(_) => None,
                     };
-                    let reason = if note.trim().is_empty() { "Commlink transfer".to_owned() } else { format!("Commlink transfer: {}", note.trim()) };
-                    camp.transfer(pc(&from).as_ref(), pc(to).as_ref(), *amount, &reason)?;
+                let reason = if note.trim().is_empty() { "Commlink transfer".to_owned() } else { format!("Commlink transfer: {}", note.trim()) };
+                    // All or nothing: both sides checked first; a second
+                    // write that still fails takes the first back.
+                    let (pf, pt) = (pc(&from), pc(to));
+                    if pf.iter().chain(pt.iter()).any(|c| !camp.can_book(c)) {
+                        return Err("a ledger cannot take it now".into());
+                    }
+                    if let Some(f) = &pf {
+                        camp.ledger(f, false, *amount, &reason)?;
+                    }
+                    if let Some(t) = &pt {
+                        if let Err(e) = camp.ledger(t, true, *amount, &reason) {
+                            if let Some(f) = &pf {
+                                if let Err(undo) = camp.ledger(f, true, *amount, &format!("{reason} (taken back)")) {
+                                    tracing::error!("a transfer's expense could not be taken back: {undo}");
+                                }
+                            }
+                            return Err(format!("the receiving side refused it: {e}"));
+                        }
+                    }
                 }
                 if let Some(b) = body.blob() {
                     if !b.is_valid() {

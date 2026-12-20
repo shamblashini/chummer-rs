@@ -27,6 +27,9 @@ struct Fake {
     pcs: Vec<CharacterId>,
     nuyen: BTreeMap<CharacterId, f64>,
     bricked: BTreeSet<CharacterId>,
+    refuses_gain: BTreeSet<CharacterId>,
+    closed: BTreeSet<CharacterId>,
+    dates: BTreeMap<CharacterId, String>,
 }
 
 impl Campaign for Fake {
@@ -43,14 +46,18 @@ impl Campaign for Fake {
     fn name(&self, c: &CharacterId) -> String {
         c.to_string()
     }
-    fn transfer(&mut self, from: Option<&CharacterId>, to: Option<&CharacterId>, amount: u64, _: &str) -> Result<(), String> {
-        if let Some(f) = from {
-            *self.nuyen.get_mut(f).unwrap() -= amount as f64;
+    fn ledger(&mut self, c: &CharacterId, gain: bool, amount: u64, _: &str) -> Result<(), String> {
+        if gain && self.refuses_gain.contains(c) {
+            return Err("the sheet refused it".into());
         }
-        if let Some(t) = to {
-            *self.nuyen.entry(t.clone()).or_default() += amount as f64;
-        }
+        *self.nuyen.entry(c.clone()).or_default() += if gain { amount as f64 } else { -(amount as f64) };
         Ok(())
+    }
+    fn can_book(&self, c: &CharacterId) -> bool {
+        !self.closed.contains(c)
+    }
+    fn game_date(&self, c: &CharacterId) -> Option<String> {
+        self.dates.get(c).cloned()
     }
 }
 
@@ -88,33 +95,37 @@ fn threads_signal_wallet_and_read_state() {
     let vg = Viewer { gm: true, mine: BTreeSet::new() };
     let pc = |x: &CharacterId| Ident::Pc(x.clone());
     // Anna to Bob, directly: Carol never sees it; the GM does.
-    let (r, changed) = st.apply(anna, &va, op(1, CommChange::Send { thread: None, to: Some(pc(&b)), from: pc(&a), body: text("Meet me at the docks"), game_date: None }), &mut camp, 10);
+    let (r, changed) = st.apply(anna, &va, op(1, CommChange::Send { thread: None, to: Some(pc(&b)), from: pc(&a), body: text("Meet me at the docks") }), &mut camp, 10);
     assert!(changed && r.refused.is_empty(), "{r:?}");
     let sees = |st: &mut CommStore, peer, v: &Viewer, camp: &Fake| st.outgoing(peer, v, camp).messages.iter().any(|m| m.body == text("Meet me at the docks"));
     assert!(sees(&mut st, bob, &vb, &camp));
     assert!(sees(&mut st, gm, &vg, &camp), "the GM reads every thread");
     assert!(!sees(&mut st, carol, &vc, &camp), "nobody else");
     // Not as someone else's character; the GM only as an NPC.
-    let (r, _) = st.apply(carol, &vc, op(2, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&a), body: text("I am Anna"), game_date: None }), &mut camp, 11);
+    let (r, _) = st.apply(carol, &vc, op(2, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&a), body: text("I am Anna") }), &mut camp, 11);
     assert_eq!(r.refused.len(), 1);
-    let (r, _) = st.apply(gm, &vg, op(3, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&a), body: text("as Anna"), game_date: None }), &mut camp, 11);
+    let (r, _) = st.apply(gm, &vg, op(3, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&a), body: text("as Anna") }), &mut camp, 11);
     assert_eq!(r.refused.len(), 1, "the GM writes as an NPC");
     st.apply(gm, &vg, op(4, CommChange::Npc { name: "Mr. Johnson".into() }), &mut camp, 12);
     let johnson = st.outgoing(gm, &vg, &camp).npcs.into_iter().find(|n| n.name == "Mr. Johnson").expect("made").id;
-    let (r, _) = st.apply(gm, &vg, op(5, CommChange::Send { thread: None, to: Some(pc(&c)), from: Ident::Npc(johnson), body: text("A job"), game_date: Some("2080-03-01".into()) }), &mut camp, 13);
+    let (r, _) = st.apply(gm, &vg, op(5, CommChange::Send { thread: None, to: Some(pc(&c)), from: Ident::Npc(johnson), body: text("A job") }), &mut camp, 13);
     assert!(r.refused.is_empty(), "{r:?}");
-    assert!(st.outgoing(carol, &vc, &camp).messages.iter().any(|m| m.body == text("A job") && m.game_date.as_deref() == Some("2080-03-01")));
+    assert!(st.outgoing(carol, &vc, &camp).messages.iter().any(|m| m.body == text("A job") && m.game_date.is_none()), "an NPC's: none");
+    // The in-game date is the sender's calendar's (a character's).
+    camp.dates.insert(a.clone(), "2080-W11".into());
+    st.apply(anna, &va, op(30, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&a), body: text("Dated") }), &mut camp, 13);
+    assert!(st.messages().any(|m| m.body == text("Dated") && m.game_date.as_deref() == Some("2080-W11")));
     // The Party thread: everyone.
-    st.apply(bob, &vb, op(6, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&b), body: text("Party line"), game_date: None }), &mut camp, 14);
+    st.apply(bob, &vb, op(6, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&b), body: text("Party line") }), &mut camp, 14);
     for (p, v) in [(anna, &va), (carol, &vc)] {
         assert!(st.outgoing(p, v, &camp).messages.iter().any(|m| m.body == text("Party line")));
     }
     // No signal: Carol's device bricked; a message to her waits, hers is
     // held (she sees it queued), then both go once it is fixed.
     camp.bricked.insert(c.clone());
-    st.apply(gm, &vg, op(7, CommChange::Send { thread: None, to: Some(pc(&c)), from: Ident::Npc(johnson), body: text("Still there?"), game_date: None }), &mut camp, 15);
+    st.apply(gm, &vg, op(7, CommChange::Send { thread: None, to: Some(pc(&c)), from: Ident::Npc(johnson), body: text("Still there?") }), &mut camp, 15);
     assert!(!st.outgoing(carol, &vc, &camp).messages.iter().any(|m| m.body == text("Still there?")), "waits for her signal");
-    st.apply(carol, &vc, op(8, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&c), body: text("Help"), game_date: None }), &mut camp, 16);
+    st.apply(carol, &vc, op(8, CommChange::Send { thread: Some(PARTY), to: None, from: pc(&c), body: text("Help") }), &mut camp, 16);
     let mine = st.outgoing(carol, &vc, &camp).messages;
     assert!(mine.iter().any(|m| m.body == text("Help") && m.queued), "queued, on her device");
     assert!(!st.outgoing(anna, &va, &camp).messages.iter().any(|m| m.body == text("Help")), "held");
@@ -131,17 +142,29 @@ fn threads_signal_wallet_and_read_state() {
     st.apply(gm, &vg, op(11, CommChange::SetNetwork { character: b.clone(), state: None }), &mut camp, 23);
     // The wallet: Anna pays Bob; too much is refused; without signal too.
     let direct = st.threads().find(|t| t.members.contains(&pc(&a)) && t.members.contains(&pc(&b))).unwrap().id;
-    let (r, _) = st.apply(anna, &va, op(12, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 400, to: pc(&b), note: "for the van".into() }, game_date: None }), &mut camp, 24);
+    let (r, _) = st.apply(anna, &va, op(12, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 400, to: pc(&b), note: "for the van".into() } }), &mut camp, 24);
     assert!(r.refused.is_empty(), "{r:?}");
     assert_eq!((camp.nuyen[&a], camp.nuyen[&b]), (600.0, 400.0));
-    let (r, _) = st.apply(anna, &va, op(13, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 5000, to: pc(&b), note: String::new() }, game_date: None }), &mut camp, 25);
+    let (r, _) = st.apply(anna, &va, op(13, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 5000, to: pc(&b), note: String::new() } }), &mut camp, 25);
     assert!(r.refused.iter().any(|x| x.1.contains("not enough")), "{r:?}");
     st.apply(anna, &va, op(14, CommChange::SetSwitch { character: a.clone(), on: false }), &mut camp, 26);
-    let (r, _) = st.apply(anna, &va, op(15, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 1, to: pc(&b), note: String::new() }, game_date: None }), &mut camp, 27);
+    let (r, _) = st.apply(anna, &va, op(15, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 1, to: pc(&b), note: String::new() } }), &mut camp, 27);
     assert!(r.refused.iter().any(|x| x.1.contains("no signal")), "{r:?}");
     assert_eq!(camp.nuyen[&a], 600.0);
+    // All or nothing: a receiver whose ledger cannot take it now, or
+    // refuses the entry: nothing is written on either side.
+    st.apply(anna, &va, op(23, CommChange::SetSwitch { character: a.clone(), on: true }), &mut camp, 25);
+    camp.closed.insert(b.clone());
+    let (r, _) = st.apply(anna, &va, op(21, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 10, to: pc(&b), note: String::new() } }), &mut camp, 25);
+    assert_eq!(r.refused.len(), 1);
+    camp.closed.clear();
+    camp.refuses_gain.insert(b.clone());
+    let (r, _) = st.apply(anna, &va, op(22, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 10, to: pc(&b), note: String::new() } }), &mut camp, 25);
+    assert!(r.refused.iter().any(|x| x.1.contains("receiving side")), "{r:?}");
+    assert_eq!((camp.nuyen[&a], camp.nuyen[&b]), (600.0, 400.0), "the expense taken back");
+    camp.refuses_gain.clear();
     // A resent op is taken once.
-    let (r, changed) = st.apply(anna, &va, op(12, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 400, to: pc(&b), note: "for the van".into() }, game_date: None }), &mut camp, 28);
+    let (r, changed) = st.apply(anna, &va, op(12, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Transfer { amount: 400, to: pc(&b), note: "for the van".into() } }), &mut camp, 28);
     assert!(!changed && r.acked == vec![12]);
     assert_eq!(camp.nuyen[&a], 600.0);
     // Read state, per device.
@@ -150,7 +173,7 @@ fn threads_signal_wallet_and_read_state() {
     // A picture: fetched only by who sees its message.
     let pic = BlobId::of(b"photo");
     st.apply(anna, &va, op(17, CommChange::SetSwitch { character: a.clone(), on: true }), &mut camp, 30);
-    st.apply(anna, &va, op(18, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Photo { picture: BlobRef { id: pic.clone(), width: 4, height: 3 }, caption: String::new() }, game_date: None }), &mut camp, 31);
+    st.apply(anna, &va, op(18, CommChange::Send { thread: Some(direct), to: None, from: pc(&a), body: Body::Photo { picture: BlobRef { id: pic.clone(), width: 4, height: 3 }, caption: String::new() } }), &mut camp, 31);
     assert!(st.may_fetch(&vb, &pic, &camp) && st.may_fetch(&vg, &pic, &camp));
     assert!(!st.may_fetch(&vc, &pic, &camp));
     // Groups: a player's among the party's characters; not with NPCs.
@@ -226,11 +249,11 @@ async fn a_transfer_on_a_server() -> Result<()> {
     let (bob, b) = &players[1];
     let (carol, _) = &players[2];
     let before = (anna.replica().character(a).unwrap().nuyen, bob.replica().character(b).unwrap().nuyen);
-    anna.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(b.clone())), from: Ident::Pc(a.clone()), body: Body::Text("Here".into()), game_date: None }));
+    anna.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(b.clone())), from: Ident::Pc(a.clone()), body: Body::Text("Here".into()) }));
     anna.sync().await;
     until("Bob's thread", || bob.replica().commlink().messages.values().any(|m| m.body == Body::Text("Here".into()))).await?;
     let thread = bob.replica().commlink().messages.values().find(|m| m.body == Body::Text("Here".into())).unwrap().thread;
-    anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 250, to: Ident::Pc(b.clone()), note: "the van".into() }, game_date: None }));
+    anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 250, to: Ident::Pc(b.clone()), note: "the van".into() } }));
     anna.sync().await;
     until("the ledgers", || anna.replica().character(a).map(|c| c.nuyen) == Some(before.0 - 250.0) && bob.replica().character(b).map(|c| c.nuyen) == Some(before.1 + 250.0)).await?;
     until("the GM reads it", || gm.replica().commlink().messages.values().any(|m| matches!(m.body, Body::Transfer { amount: 250, .. }))).await?;
