@@ -614,6 +614,11 @@ impl Host {
                 if !details_ok(data, "weapondetails", Some(&self.data)) {
                     return Err(Misfit::Required);
                 }
+                // It takes its mount (Under), which must be free.
+                let mount = data.get("mount");
+                if !here && !mount.is_empty() && !matches!(mount.as_str(), "None" | "Internal") && !mount.split('/').any(|m| weapon::free_mounts(&self.el).iter().any(|f| f == m)) {
+                    return Err(Misfit::NoMount);
+                }
             }
             "weapon" => {
                 let cats = list(&self.el.get("weaponmountcategories"));

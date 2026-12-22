@@ -178,6 +178,15 @@ pub fn check_field(fl: &Field, v: &str) -> Option<String> {
     }
 }
 
+/// A field's value in the spec; a choice it does not have (made before
+/// the field was added, as "Holds items") is the field's default.
+fn value_of<'a>(spec: &'a CustomSpec, fl: &Field) -> &'a str {
+    match (spec.get(fl.key), fl.kind) {
+        ("", FieldKind::Choice(_) | FieldKind::Several(_)) => fl.default,
+        (v, _) => v,
+    }
+}
+
 /// What is wrong with the spec, line by line (empty: it can be made).
 pub fn problems(tag: &str, spec: &CustomSpec) -> Vec<String> {
     let mut out = Vec::new();
@@ -191,7 +200,7 @@ pub fn problems(tag: &str, spec: &CustomSpec) -> Vec<String> {
         out.push("Category: up to 80 letters, no < > &".to_owned());
     }
     for fl in fields(tag) {
-        if let Some(p) = check_field(fl, spec.get(fl.key)) {
+        if let Some(p) = check_field(fl, value_of(spec, fl)) {
             out.push(p);
         }
     }
@@ -229,7 +238,7 @@ pub fn record(tag: &str, data_item: &str, spec: &CustomSpec) -> Result<Element, 
         return Ok(e);
     }
     for fl in fields(tag) {
-        let v = spec.get(fl.key).trim();
+        let v = value_of(spec, fl).trim();
         if fl.key == "holds" {
             // A container: `holdsitems` (`edit::holds_items`).
             if v == "Yes" {
@@ -294,6 +303,15 @@ mod tests {
         assert_eq!(e.get("cost"), "Rating * 400");
         assert_eq!(e.get("source"), SOURCE);
         assert!(is_custom(&e));
+    }
+
+    #[test]
+    fn a_spec_made_before_a_choice_existed_still_makes_its_record() {
+        // Gear specs before "Holds items" (in campaign logs) have no `holds`.
+        let mut s = blank("gear", "Toolbox", "Tools");
+        s.values.retain(|(k, _)| k != "holds");
+        let e = record("gear", "gear", &s).unwrap();
+        assert!(e.child("holdsitems").is_none());
     }
 
     #[test]

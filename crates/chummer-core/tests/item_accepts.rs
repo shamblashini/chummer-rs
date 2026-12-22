@@ -221,6 +221,17 @@ fn armor_mods_fit_their_armor() {
     assert!(m(&s, "Ballistic Mask", &mask).is_ok());
     assert!(m(&s, "Fire Resistance", &jacket).is_ok(), "a General mod");
     assert!(categories(&s, &jacket, "armormod").iter().any(|c| c == "General"));
+    // A mod with armor of its own ("+3") adds it to the armor worn.
+    let body = buy(&mut s, "armor", "Full Body Armor", 0, None, None);
+    for a in [&jacket, &mask] {
+        s.apply(engine(), Command::SetItemEquipped { guid: a.clone(), on: false }).unwrap();
+    }
+    let rules = chummer_core::calc::Rules::default();
+    let before = chummer_core::calc::compute(s.ch(), &rules, Some(&engine().store), None).armor;
+    let helmet = buy(&mut s, "armormod", "Full Body Armor: Helmet", 0, Some(&body), None);
+    assert_eq!(edit::find(s.ch(), &helmet).unwrap().get("armor"), "3");
+    assert_eq!(chummer_core::calc::compute(s.ch(), &rules, Some(&engine().store), None).armor, before + 3);
+    assert_eq!(chummer_core::items::armor::display_value(edit::find(s.ch(), &body).unwrap()), "18", "15 and the helmet's 3");
 }
 
 /// Accessories check what the weapon must be (`weapondetails`): a bayonet
