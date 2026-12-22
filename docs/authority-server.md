@@ -98,7 +98,7 @@ and its watchtower stops at the update with a message naming the
 missing `CHUMMER_S3_*` variables. Its data is untouched. To upgrade:
 
 1. Back up the data folder (the pictures are still in it):
-   `docker compose exec chummer-authority chummer-authority backup --data /data --out /data-backups`.
+   `docker compose cp chummer-authority:/data ./chummer-backup`.
 2. Take this release's `docker-compose.yml` (it adds the `minio`
    service and the `CHUMMER_S3_*` variables). Change the two keys,
    `CHUMMER_S3_SECRET_KEY` and `MINIO_ROOT_PASSWORD`, to the same long
@@ -197,8 +197,8 @@ where you trust whoever runs it.
   It works while the server runs. The copy holds the admins' and
   invites' keys: keep it private. To restore, stop the server and put
   the copy back as its data folder. In the container:
-  `docker compose exec chummer-authority chummer-authority backup --data /data --out /data-backups`
-  with a volume for `/data-backups`. The pictures are in the bucket:
+  `docker compose cp chummer-authority:/data ./chummer-backup`
+  (it works on a stopped server too). The pictures are in the bucket:
   back it up with the bucket's own tools (MinIO: its volume, or `mc mirror`).
 - In the app, the GM's Export the campaign… writes everything of a
   campaign, pictures included, as one `.chummerbackup` file.
