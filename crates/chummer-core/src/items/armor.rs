@@ -506,6 +506,27 @@ fn rebuild_feature_mod(ch: &Character, doc: &Element, saved: &Element) -> Option
 // Cost
 // ---------------------------------------------------------------------------
 
+/// `Armor.DisplayArmorValue`: own value plus equipped mods (a helmet's
+/// +3, a liner), less damage, "+N" for an accessory, and "12/+4" for a
+/// piece with an armor override (High-Fashion Armor Clothing: its own
+/// value, and what it adds over its fitted armor). What the sheet, the
+/// print and the inventory show for a piece of armor.
+pub fn display_value(item: &Element) -> String {
+    let raw = item.get("armor");
+    let stacking = matches!(raw.trim().chars().next(), Some('+' | '-'));
+    // i64: absurd values in a file must not overflow (LB-44).
+    let mut v = i64::from(expr::trunc_int(expr::parse_plain(raw.trim().trim_start_matches('+')).unwrap_or(0.0))) - i64::from(item.get_i32("damage").unwrap_or(0));
+    for m in item.child("armormods").into_iter().flat_map(|c| c.children_named("armormod")).filter(|m| m.get_bool("equipped").unwrap_or(true)) {
+        v += i64::from(expr::value_to_int(&m.get("armor"), m.get_i32("rating").unwrap_or(0), &expr::NoAttributes));
+    }
+    let v = v.max(0);
+    match item.child_text("armoroverride").filter(|s| !s.trim().is_empty() && s.trim() != "0") {
+        Some(over) => format!("{v}/{}", over.trim()),
+        None if stacking => format!("+{v}"),
+        None => v.to_string(),
+    }
+}
+
 /// `OwnCost` of an armor or mod on its own (no parent armor tokens).
 pub fn own_cost(e: &Element) -> f64 {
     own_cost_with(e, None)

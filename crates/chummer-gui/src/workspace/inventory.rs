@@ -448,7 +448,9 @@ impl Ctx<'_> {
                 }
                 "armor" if el.name == "vehicle" => vstats.as_ref().map_or_else(Cell::default, |s| Cell::num(s.armor.to_string(), Some(s.armor as f64))),
                 "armor" => {
-                    let a = el.get("armor");
+                    // Armor: with its mods (a helmet's +3), as the sheet
+                    // counts it; a mod: what it adds.
+                    let a = if el.name == "armor" { chummer_core::items::armor::display_value(el) } else { el.get("armor") };
                     Cell::num(a.clone(), num_of(&a)).tone(if top { Tone::Normal } else { Tone::Muted })
                 }
                 "pool" => match &weapon {
