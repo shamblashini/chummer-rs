@@ -732,7 +732,7 @@ fn shots_priority_grid() {
         h.app.wizard = Some(crate::wizard::Wizard::with_preset(&engine, &scum, None, false));
         h.frames(6);
         let before = h.app.wizard.as_ref().unwrap().priorities();
-        h.click_where("24 attribute points", |t| t == "24 attribute points");
+        h.click_where("24 points", |t| t == "24 points");
         h.frames(30);
         assert_eq!(h.app.wizard.as_ref().unwrap().priorities(), before, "no A in Street Scum");
         h.shot(&format!("{tag}-priority-wizard-street-scum"));
@@ -1424,5 +1424,85 @@ fn chat_card_edge_after_the_roll() {
         assert!(h.find_where(|t| t.starts_with("Push the Limit (1 Edge)")).is_some(), "the follow-up on the card: {:?}", h.on_screen());
         assert!(h.find_text("Second Chance").is_none(), "one Edge per test");
         h.shot(&format!("{tag}-chat-edge-after"));
+    }
+}
+
+/// What the other shots do not show: the calendar with weeks, the critter
+/// wizard, the PACKS kit window, Create Spell; and pages at a UI size of
+/// 125 and 150 % in a window of 1600 × 1000 px.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_dialogs_and_ui_sizes() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1280.0, 900.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Calendar));
+        h.frames(4);
+        for _ in 0..3 {
+            h.click_text("Add Week");
+            h.frames(2);
+        }
+        h.app.status = None;
+        h.shot(&format!("{tag}-calendar-weeks"));
+        h.app.views[i].ws_go(Section::Page(Tab::Magician));
+        h.frames(4);
+        h.click_text("Create Spell…");
+        h.frames(6);
+        h.shot(&format!("{tag}-create-spell"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.reset_windows();
+        h.app.critter = Some(crate::gm_ui::CritterWizard::new());
+        h.frames(6);
+        h.shot(&format!("{tag}-critter-wizard"));
+        h.app.critter = None;
+        for zoom in [1.25, 1.5] {
+            let pc = (zoom * 100.0) as i32;
+            h.ctx.set_zoom_factor(zoom);
+            h.size = (Vec2::new(1600.0, 1000.0) / zoom).round();
+            h.frames(3);
+            for (s, name) in [(Section::Page(Tab::Common), "attributes"), (Section::Page(Tab::Magician), "spells"), (Section::Gear(2), "weapons")] {
+                h.app.views[i].ws_go(s);
+                h.frames(4);
+                if name == "weapons" {
+                    let row = inventory_row(&h, "Defiance EX Shocker").center();
+                    h.click_at(row);
+                    h.frames(6);
+                }
+                h.app.status = None;
+                h.shot(&format!("{tag}-{pc}pc-{name}"));
+            }
+            for (p, name) in [(crate::settings_page::Part::Appearance, "appearance"), (crate::settings_page::Part::HouseRules, "houserules"), (crate::settings_page::Part::Sourcebooks, "sourcebooks"), (crate::settings_page::Part::Online, "online")] {
+                h.app.open_settings(p);
+                h.frames(6);
+                h.shot(&format!("{tag}-{pc}pc-settings-{name}"));
+            }
+            h.app.ws.settings_part = None;
+            h.app.home = None;
+        }
+        h.ctx.set_zoom_factor(1.0);
+        h.size = Vec2::new(1280.0, 900.0);
+        let c = h.open(&fixture("Mittens Chargen.chum5"));
+        h.app.active = c;
+        h.app.views[c].ws_go(Section::Page(Tab::Common));
+        h.frames(4);
+        h.click_text("Add or make…");
+        h.frames(4);
+        h.app.status = None;
+        h.shot(&format!("{tag}-packs-menu"));
+for (entry, name) in [("Add a kit…", "add"), ("Make a kit of this character…", "make")] {
+            if h.find_where(|t| t.contains(entry)).is_none() {
+                h.click_text("Add or make…");
+                h.frames(4);
+            }
+            h.click_where(entry, |t| t.contains(entry));
+            h.frames(6);
+            h.shot(&format!("{tag}-packs-{name}"));
+            h.key(Key::Escape, Modifiers::NONE);
+            h.reset_windows();
+            h.frames(2);
+        }
     }
 }

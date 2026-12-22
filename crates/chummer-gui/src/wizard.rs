@@ -76,11 +76,11 @@ impl Wizard {
             // scroll and the footer (guided creation, Create) stays in view.
             let body_max = (dialog::max_window_size(ctx).y - 30.0 - 120.0).max(200.0);
             egui::ScrollArea::vertical().id_salt("wiz_body").max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("wiz_top").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                dialog::label(ui, &lang.tr("Name"));
+            egui::Grid::new("wiz_top").num_columns(2).spacing([crate::workspace::widgets::FORM_GAP, 8.0]).show(ui, |ui| {
+                crate::workspace::widgets::form_label(ui, &lang.tr("Name"));
                 dialog::text_input(ui, &mut self.name, "", 260.0);
                 ui.end_row();
-                dialog::label(ui, &lang.tr("Rules"));
+                crate::workspace::widgets::form_label(ui, &lang.tr("Rules"));
                 crate::combo::Combo::from_id_salt("wiz_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
                     for (i, p) in presets.iter().enumerate() {
                         crate::combo::selectable_value(ui, &mut self.preset, i, format!("{} ({})", crate::ruleset_ui::preset_label(p, lang), crate::settings_ui::build_method_label(&p.build_method(), lang)));

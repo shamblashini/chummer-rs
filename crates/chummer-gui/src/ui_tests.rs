@@ -295,7 +295,9 @@ impl Harness {
         self.frames(2);
         let dir = std::env::var_os("CHUMMER_SHOTS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots"));
         let bg = theme::current(&self.ctx).palette.panel;
-        self.raster.render(&self.prims, 1.0, [self.size.x as usize, self.size.y as usize], bg, &dir.join(format!("{name}.png")));
+        // (`size` is in points: with a UI size set, the picture is larger.)
+        let ppp = self.ctx.pixels_per_point();
+        self.raster.render(&self.prims, ppp, [(self.size.x * ppp) as usize, (self.size.y * ppp) as usize], bg, &dir.join(format!("{name}.png")));
     }
 
     /// A frame where the window is asked to close (the user quits).

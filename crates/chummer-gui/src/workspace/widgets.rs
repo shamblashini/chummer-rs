@@ -828,7 +828,7 @@ pub fn small_track(ui: &mut Ui, id: impl std::hash::Hash, boxes: i32, filled: i3
             ui.spacing_mut().item_spacing = Vec2::splat(if size < 16.0 { 2.0 } else if size < TRACK_BOX { GAP } else { TRACK_GAP });
             // (Rows as tall as their boxes: the gap is the same both ways.)
             ui.spacing_mut().interact_size.y = size;
-            let per_row = per_row.max(1);
+            let per_row = tens(per_row.max(1));
             let mut n = 1;
             while n <= boxes {
                 ui.horizontal(|ui| {
@@ -849,9 +849,15 @@ pub fn small_track(ui: &mut Ui, id: impl std::hash::Hash, boxes: i32, filled: i3
     out
 }
 
+/// A long track's rows hold ten boxes, so they count at a glance (20 are
+/// two rows, not 9, 9 and 2): what is about ten is ten.
+fn tens(per_row: i32) -> i32 {
+    if (8..=12).contains(&per_row) { 10 } else { per_row }
+}
+
 /// The size of a [`track`] of `boxes`: two rows, as tall as a tile.
 pub fn track_size(boxes: i32) -> Vec2 {
-    let per_row = ((boxes + 1) / 2).max(1) as f32;
+    let per_row = tens((boxes + 1) / 2).max(1).min(boxes.max(1)) as f32;
     egui::vec2(per_row * (TRACK_BOX + TRACK_GAP) - TRACK_GAP, TILE_H)
 }
 
@@ -1334,11 +1340,17 @@ pub fn issue_mark(ui: &mut Ui, error: bool, tip: &str) -> Response {
     ui.label(icons::icon(glyph, 13.0, if error { ws.error } else { ws.warning })).on_hover_text(tip)
 }
 
+/// Between a [`heading`] and what is under it.
+pub const HEAD_GAP: f32 = 8.0;
+
 /// A page or card heading: the title, a muted note after it, and
-/// `right` drawn from the right edge (buttons).
+/// `right` drawn from the right edge (buttons). The row is [`CONTROL_H`]
+/// tall with or without buttons, and what it heads starts [`HEAD_GAP`]
+/// under it, whatever the page's spacing.
 pub fn heading(ui: &mut Ui, text: &str, note: &str, size: f32, right: impl FnOnce(&mut Ui)) {
     let ws = theme::ws(ui);
-    ui.horizontal(|ui| {
+    let row = egui::vec2(ui.available_width(), CONTROL_H);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(RichText::new(text).font(bold(size)).color(ws.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1351,6 +1363,7 @@ pub fn heading(ui: &mut Ui, text: &str, note: &str, size: f32, right: impl FnOnc
             }
         });
     });
+    ui.add_space(HEAD_GAP - ui.spacing().item_spacing.y);
 }
 
 /// A [`mini_cards`] card: its caption and its rows (label, value, accent).

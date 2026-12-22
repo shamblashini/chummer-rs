@@ -973,6 +973,10 @@ same thing looks the same in every block.
   is its outer width.
 - **One label column per form** (`widgets::form_label`), so every field
   starts at one x.
+- **One heading.** Every section heading is `widgets::heading`: one row
+  height, and what follows starts 8 under it (`HEAD_GAP`).
+- **Tracks in rows of ten.** Condition boxes wrap at ten when ten fit, and
+  each row starts at one x (`widgets::small_track`).
 - **Nothing is cut at an edge.** Text that is longer than its room ends in
   "…" with the whole on hover (`widgets::fit_text`); a table on a narrow
   page makes its wide columns smaller and leaves out the least needed ones

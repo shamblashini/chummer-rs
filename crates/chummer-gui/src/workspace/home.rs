@@ -125,14 +125,7 @@ fn mode(lang: &Language, e: &Entry) -> String {
 
 /// A section heading on Home: title and a muted note.
 fn heading(ui: &mut egui::Ui, title: &str, note: &str) {
-    let ws = theme::ws(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(widgets::title(title, &ws));
-        if !note.is_empty() {
-            ui.label(RichText::new(note).size(11.5).color(ws.muted));
-        }
-    });
+    widgets::heading(ui, title, note, 13.0, |_| {});
 }
 
 /// A campaign card's frame.
@@ -237,7 +230,7 @@ impl App {
         }
         let mut todo: Vec<Do> = Vec::new();
         let mut act: Option<JoinedDo> = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 8 })).show(ctx, |ui| {
             egui::ScrollArea::vertical().id_salt("ws_joined").auto_shrink(false).show(ui, |ui| {
                 let w = ui.available_width().min(640.0);
                 ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -401,6 +394,7 @@ impl App {
         let title = self.online.joined[i].name();
         let ws = theme::ws(ui);
         let mut fold = false;
+        let bottom = ui.cursor().top() + height;
         egui::Frame::new().inner_margin(Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -415,10 +409,9 @@ impl App {
                 });
             });
         });
-        let used = 34.0;
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
             let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, cast: &cast, mine: mine.clone(), names, members: chat::members(&session), players: chat::players(&session), edge_ats: Vec::new(), soaks: rolls.iter().filter(|r| r.rec.soak.is_some() && r.player.is_none()).map(GmRoll::at).collect() };
-            todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
+            todo_chat = chat::chat_ui(ui, st, &ctx_chat, (bottom - ui.cursor().top() - 6.0).max(160.0));
         });
         if fold {
             self.ws.campaign_chat_folded = true;
@@ -763,11 +756,7 @@ impl App {
         // All characters.
         let note = if self.roster_folders.is_empty() { lang.tr("no roster folder yet") } else { lang.tr_fmt("{0} files", &[&self.roster.len()]) };
         let h = &mut self.ws.home_page;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(widgets::title(&lang.tr("All characters"), &ws));
-            ui.add(egui::Label::new(RichText::new(note).size(11.5).color(ws.muted)).truncate());
-        });
+        heading(ui, &lang.tr("All characters"), &note);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             super::dialog::search(ui, &mut h.filter, &lang.tr("Filter by name, metatype, concept"), 260.0);
@@ -1131,7 +1120,7 @@ impl App {
 
         // Recent activity of the joined campaigns.
         widgets::rule(ui);
-        ui.label(widgets::title(&lang.tr("Recent activity"), &ws));
+        widgets::heading(ui, &lang.tr("Recent activity"), "", 13.0, |_| {});
         let mut feed: Vec<(i64, String, String, bool)> = Vec::new();
         for c in self.online.joined.iter().filter(|c| !c.gm) {
             let name = c.name();

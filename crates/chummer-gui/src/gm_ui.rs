@@ -84,18 +84,18 @@ impl CritterWizard {
         let mut result = CritterResult::Open;
         let mut open = true;
         dialog::window(ctx, "new_critter", &lang.tr("New Critter"), &mut open, egui::vec2(760.0, 600.0), true, |ui| {
-            egui::Grid::new("critter_top").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(lang.tr("Name"));
+            egui::Grid::new("critter_top").num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| {
+                widgets::form_label(ui, &lang.tr("Name"));
                 dialog::text_input(ui, &mut self.name, "", 260.0);
                 ui.end_row();
-                ui.label(lang.tr("Rules"));
+                widgets::form_label(ui, &lang.tr("Rules"));
                 crate::combo::Combo::from_id_salt("critter_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
                     for (i, p) in presets.iter().enumerate() {
                         crate::combo::selectable_value(ui, &mut self.preset, i, p.name());
                     }
                 });
                 ui.end_row();
-                ui.label(lang.tr("Category"));
+                widgets::form_label(ui, &lang.tr("Category"));
                 let shown = if self.category.is_empty() { lang.tr("Show All") } else { self.category.clone() };
                 crate::combo::Combo::from_id_salt("critter_cat").selected_text(shown).width(260.0).show_ui(ui, |ui| {
                     crate::combo::selectable_value(ui, &mut self.category, String::new(), lang.tr("Show All"));
@@ -106,7 +106,7 @@ impl CritterWizard {
                     }
                 });
                 ui.end_row();
-                ui.label(lang.tr("Search"));
+                widgets::form_label(ui, &lang.tr("Search"));
                 dialog::search(ui, &mut self.search, &lang.tr("Search"), 260.0);
                 ui.end_row();
             });
@@ -132,7 +132,7 @@ impl CritterWizard {
                 });
                 let ui = &mut cols[1];
                 let Some(o) = self.selected.as_ref().and_then(|id| options.iter().find(|o| &o.id == id)) else {
-                    ui.weak(lang.tr("Choose a critter."));
+                    widgets::empty_state(ui, crate::workspace::icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Choose a critter."));
                     return;
                 };
                 ui.heading(RichText::new(&o.name).color(crate::theme::accent(ui)));
@@ -309,7 +309,7 @@ impl PacksWindow {
             self.category = cats.first().cloned().unwrap_or_default();
         }
         ui.horizontal(|ui| {
-            ui.label(lang.tr("Category"));
+            widgets::form_label(ui, &lang.tr("Category"));
             crate::combo::Combo::from_id_salt("packs_cat").selected_text(self.category.clone()).width(240.0).show_ui(ui, |ui| {
                 for c in &cats {
                     if crate::combo::selectable_label(ui, *c == self.category, c).clicked() {
@@ -319,7 +319,7 @@ impl PacksWindow {
                 }
             });
         });
-        ui.separator();
+        dialog::rule(ui);
         let mut changed = false;
         use crate::workspace::{controls, icons, widgets};
         let picked = self.selected.as_ref().map(|(n, _)| n.clone());
@@ -343,8 +343,7 @@ impl PacksWindow {
             },
             |ui| {
             let Some((name, cat)) = selected.clone() else {
-                ui.add_space(8.0);
-                crate::workspace::dialog::note(ui, lang.tr("Choose a kit on the left: its contents show here."));
+                widgets::empty_state(ui, icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Choose a kit on the left: its contents show here."));
                 return;
             };
             let Some(kit) = packs::find_kit(&doc, &name, &cat) else { return };
@@ -398,16 +397,16 @@ impl PacksWindow {
 
     fn create_ui(&mut self, ui: &mut egui::Ui, ch: &Character, sheet: &Sheet, settings: Option<&CharacterSettings>, dir: Option<&std::path::Path>, lang: &Language) {
         let parts = self.parts.get_or_insert_with(KitParts::default);
-        egui::Grid::new("packs_create").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(lang.tr("Kit Name"));
+        egui::Grid::new("packs_create").num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| {
+            widgets::form_label(ui, &lang.tr("Kit Name"));
             dialog::text_input(ui, &mut self.kit_name, "", 260.0);
             ui.end_row();
-            ui.label(lang.tr("File Name"));
+            widgets::form_label(ui, &lang.tr("File Name"));
             dialog::text_input(ui, &mut self.file_name, "custom_mykits_packs.xml", 260.0);
             ui.end_row();
         });
         ui.weak(dir.map_or_else(|| lang.tr("No PACKS folder."), |d| d.display().to_string()));
-        ui.separator();
+        dialog::rule(ui);
         egui::Grid::new("packs_parts").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
             let boxes: [(&mut bool, &str); 12] = [
                 (&mut parts.attributes, "Attributes"),
@@ -430,7 +429,7 @@ impl PacksWindow {
                 }
             }
         });
-        ui.separator();
+        dialog::rule(ui);
         if ui.add(crate::theme::primary_button(ui, lang.tr("Create PACKS Kit"))).clicked() {
             let Some(dir) = dir else {
                 self.message = Some((lang.tr("No PACKS folder."), true));
@@ -472,11 +471,11 @@ impl SpellDesigner {
         let mut add = false;
         let mut open = true;
         crate::workspace::dialog::window(ctx, "create_spell", &lang.tr("Create Spell"), &mut open, egui::vec2(560.0, 0.0), false, |ui| {
-            egui::Grid::new("spell_design").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label(lang.tr("Name"));
+            egui::Grid::new("spell_design").num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| {
+                widgets::form_label(ui, &lang.tr("Name"));
                 dialog::text_input(ui, &mut d.name, "", 260.0);
                 ui.end_row();
-                ui.label(lang.tr("Category"));
+                widgets::form_label(ui, &lang.tr("Category"));
                 let mut cat = d.category.clone();
                 crate::combo::Combo::from_id_salt("spell_cat").selected_text(lang.tr(&cat)).show_ui(ui, |ui| {
                     for c in &categories {
@@ -487,34 +486,35 @@ impl SpellDesigner {
                     custom_spell::set_category(d, &cat);
                 }
                 ui.end_row();
-                ui.label(lang.tr("Type"));
+                widgets::form_label(ui, &lang.tr("Type"));
                 ui.add_enabled_ui(!d.kind_locked, |ui| combo(ui, "spell_type", &mut d.kind, custom_spell::TYPES, lang));
                 ui.end_row();
-                ui.label(lang.tr("Range"));
+                widgets::form_label(ui, &lang.tr("Range"));
                 ui.horizontal(|ui| {
                     combo(ui, "spell_range", &mut d.range, custom_spell::RANGES, lang);
                     let allowed = custom_spell::area_allowed(d);
                     ui.add_enabled_ui(allowed, |ui| dialog::check(ui, &mut d.area, &lang.tr("Area")));
                 });
                 ui.end_row();
-                ui.label(lang.tr("Duration"));
+                widgets::form_label(ui, &lang.tr("Duration"));
                 combo(ui, "spell_duration", &mut d.duration, custom_spell::DURATIONS, lang);
                 ui.end_row();
             });
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
                 dialog::check(ui, &mut d.restricted, &lang.tr("Restricted Target"));
                 dialog::check(ui, &mut d.very_restricted, &lang.tr("Very Restricted Target"));
                 dialog::check(ui, &mut d.limited, &lang.tr("Limited"));
             });
             if d.restricted || d.very_restricted {
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("Restriction"));
+                    widgets::form_label(ui, &lang.tr("Restriction"));
                     dialog::text_input(ui, &mut d.restriction, "", 260.0);
                 });
             } else {
                 d.restriction.clear();
             }
-            ui.separator();
+            dialog::rule(ui);
             let table = custom_spell::modifier_table(&d.category);
             let multiplied = custom_spell::effects_slot(&d.category);
             for (i, (label, dv)) in table.iter().enumerate() {
@@ -530,7 +530,7 @@ impl SpellDesigner {
                     }
                 });
             }
-            ui.separator();
+            dialog::rule(ui);
             ui.horizontal(|ui| {
                 ui.label(lang.tr("DV"));
                 ui.strong(custom_spell::drain(d).replace('/', "÷"));

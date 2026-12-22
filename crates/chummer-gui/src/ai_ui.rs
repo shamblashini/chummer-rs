@@ -13,35 +13,48 @@ use chummer_core::play::matrix;
 use eframe::egui::{self, RichText};
 
 use crate::pdf_ui::Status;
+use crate::theme;
+use crate::workspace::{icons, widgets};
 
 /// The program list with its summary. Returns whether the character
 /// changed.
 pub fn tab(ui: &mut egui::Ui, ch: &mut crate::doc::Doc, engine: &Engine, lang: &Language, status: &mut Status) -> bool {
+    let ws = theme::ws(ui);
     let mut changed = false;
+    let facts = if ch.created {
+        vec![
+            lang.tr_fmt("New program: {0} karma", &[&career::ai_program_karma_cost(engine, ch, false)]),
+            lang.tr_fmt("New Advanced Program: {0} karma", &[&career::ai_program_karma_cost(engine, ch, true)]),
+        ]
+    } else {
+        let rules = engine.rules_for(ch);
+        let c = aiprogram::counts(ch);
+        vec![
+            lang.tr_fmt("Free programs used: {0} / {1}", &[&c.normal, &c.normal_limit]),
+            lang.tr_fmt("Free Advanced Programs used: {0} / {1}", &[&c.advanced, &c.advanced_limit]),
+            lang.tr_fmt("Programs cost {0} karma", &[&aiprogram::creation_karma(ch, &rules)]),
+        ]
+    };
     ui.horizontal_wrapped(|ui| {
-        if ch.created {
-            ui.label(lang.tr_fmt("New program: {0} karma", &[&career::ai_program_karma_cost(engine, ch, false)]));
-            ui.label(lang.tr_fmt("New Advanced Program: {0} karma", &[&career::ai_program_karma_cost(engine, ch, true)]));
-        } else {
-            let rules = engine.rules_for(ch);
-            let c = aiprogram::counts(ch);
-            ui.label(lang.tr_fmt("Free programs used: {0} / {1}", &[&c.normal, &c.normal_limit]));
-            ui.label(lang.tr_fmt("Free Advanced Programs used: {0} / {1}", &[&c.advanced, &c.advanced_limit]));
-            ui.label(lang.tr_fmt("Programs cost {0} karma", &[&aiprogram::creation_karma(ch, &rules)]));
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for f in facts {
+            ui.add(egui::Label::new(RichText::new(f).size(12.0).color(ws.muted)).extend());
         }
     });
-    ui.add_space(4.0);
     let programs: Vec<_> = ch.items("aiprograms", "aiprogram").into_iter().cloned().collect();
     if programs.is_empty() {
-        ui.weak(lang.tr("No programs yet."));
+        widgets::empty_state(ui, icons::TRAY, &lang.tr_fmt("No {0} yet", &[&lang.tr("Programs").to_lowercase()]), &lang.tr("The Add button above opens the catalog beside the page."));
         return false;
     }
     let mut remove: Option<String> = None;
-    egui::Grid::new("ai_programs").striped(true).num_columns(5).spacing([14.0, 4.0]).show(ui, |ui| {
-        for h in [lang.tr("Name"), lang.tr("Advanced Programs"), lang.tr("Requires"), lang.tr("Source"), String::new()] {
-            ui.label(RichText::new(h).strong());
-        }
-        ui.end_row();
+    widgets::table_frame(&ws).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let widths = widgets::table_columns(ui, &[0.0, 72.0, 92.0, 80.0, 24.0]);
+        let caps = lang.tr_all(["Name", "Advanced", "Requires", "Source"]);
+        let caps = [&caps[0], &caps[1], &caps[2], &caps[3], ""];
+        widgets::table_header(ui, &caps, &widths);
         for p in &programs {
             let id = p.get("sourceid");
             let mut name = lang.data_name("programs.xml", &id, &p.get("name"));
@@ -50,21 +63,27 @@ pub fn tab(ui: &mut egui::Ui, ch: &mut crate::doc::Doc, engine: &Engine, lang: &
                 name = format!("{name} ({extra})");
             }
             let can_delete = p.get_bool("candelete").unwrap_or(true);
-            // Chummer greys out programs granted by an improvement.
-            ui.label(if can_delete { RichText::new(name) } else { RichText::new(name).weak() });
-            ui.label(if aiprogram::is_advanced(p) { crate::theme::glyph("✔") } else { "" });
             let req = p.get("requiresprogram");
-            ui.label(if req.is_empty() { lang.tr("None") } else { req });
-            ui.label(format!("{} {}", p.get("source"), p.get("page")));
-            if can_delete {
-                if ui.small_button(crate::theme::glyph("✖")).on_hover_text(lang.tr("Delete")).clicked() {
-                    remove = Some(p.get("guid"));
+            let guid = p.get("guid");
+            let cells = [
+                // Chummer greys out programs granted by an improvement.
+                (name, 12.5, if can_delete { ws.text } else { ws.muted }),
+                (if aiprogram::is_advanced(p) { lang.tr("yes") } else { "—".into() }, 12.0, ws.muted),
+                (if req.is_empty() { "—".into() } else { req }, 12.0, ws.muted),
+                (format!("{} {}", p.get("source"), p.get("page")), 12.0, ws.muted),
+            ];
+            widgets::table_row(ui, ("ai_program", &guid), false, 30.0, |ui| {
+                for ((text, size, ink), w) in cells.into_iter().zip(&widths) {
+                    widgets::cell(ui, *w, 30.0, |ui| ui.add(egui::Label::new(RichText::new(text).size(size).color(ink)).truncate()));
                 }
-            } else {
-                ui.label("");
-            }
-            ui.end_row();
+                widgets::cell(ui, widths[4], 30.0, |ui| {
+                    if can_delete && widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Delete")).clicked() {
+                        remove = Some(guid.clone());
+                    }
+                });
+            });
         }
+        ui.add_space(4.0);
     });
     if let Some(g) = remove {
         changed = ch.run(Command::RemoveAiProgram { guid: g }, status).is_some();

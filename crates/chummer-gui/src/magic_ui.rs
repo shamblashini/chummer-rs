@@ -769,9 +769,7 @@ fn int_input(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut i32, min: 
 
 /// A part of the page with a heading.
 fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    let ws = crate::theme::ws(ui);
-    ui.label(widgets::title(title, &ws));
-    ui.add_space(2.0);
+    widgets::heading(ui, title, "", 13.0, |_| {});
     ui.vertical(add);
 }
 

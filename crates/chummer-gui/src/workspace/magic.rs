@@ -80,6 +80,10 @@ impl CharacterView {
         if container.is_some_and(|c| !matches!(c, "spells" | "powers" | "spirits" | "metamagics" | "martialarts" | "aiprograms")) {
             return false;
         }
+        // The programs are a table with its own frame.
+        if container == Some("aiprograms") {
+            return crate::ai_ui::tab(ui, &mut self.doc, engine, lang, status);
+        }
         let ws = theme::ws(ui);
         let mut changed = false;
         // The card only shows when the editor drew something.
@@ -90,7 +94,6 @@ impl CharacterView {
             let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang };
             changed |= match container {
                 None => self.magic_editor.shared_ui(ui, &mut self.doc, &cx, status),
-                Some("aiprograms") => crate::ai_ui::tab(ui, &mut self.doc, engine, lang, status),
                 Some(c) => self.magic_editor.ui(ui, &mut self.doc, &cx, c, status),
             };
         }

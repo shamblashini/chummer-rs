@@ -121,10 +121,13 @@ impl CharacterView {
                 let el = guids.get(&i.improved_name);
                 let limit = match el.map(|e| e.get("limit")).filter(|l| !l.is_empty()) {
                     Some(l) => lang.tr(&l),
+                    // Its element is not in the file (Chummer5a leaves such
+                    // improvements behind): no raw type name.
+                    None if i.kind == "LimitModifier" => "—".into(),
                     None => lang.tr(i.kind.trim_end_matches("Limit")),
                     // (PhysicalLimit → Physical)
                 };
-                let what = el.map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| lang.tr("Limit bonus"));
+                let what = el.map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| if i.unique_name.is_empty() { lang.tr("Limit bonus") } else { i.unique_name.clone() });
                 let condition = if i.condition.is_empty() { el.map(|e| e.get("condition")).unwrap_or_default() } else { i.condition.clone() };
                 let bonus = format!("{}{}", if i.val > 0.0 { "+" } else { "" }, chummer_core::improvement::fmt_num(i.val));
                 let cells = [(limit, ink), (what, ink), (bonus, ws.accent), (guids.source(i), ws.muted), (condition, ws.muted)];
@@ -149,8 +152,7 @@ impl CharacterView {
         let mut changed = false;
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(widgets::title(&lang.tr("Personal details"), &ws));
-            ui.add_space(4.0);
+            widgets::heading(ui, &lang.tr("Personal details"), "", 13.0, |_| {});
             let gap = 16.0;
             let per_row = ((ui.available_width() + gap) / (280.0 + gap)).floor().clamp(1.0, 4.0) as usize;
             let cols = widgets::even_widths(ui.available_width(), per_row, gap);
@@ -177,8 +179,7 @@ impl CharacterView {
         });
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(widgets::title(&lang.tr("Reputation"), &ws));
-            ui.add_space(4.0);
+            widgets::heading(ui, &lang.tr("Reputation"), "", 13.0, |_| {});
             // The same columns as the details above.
             let gap = 16.0;
             let per_row = ((ui.available_width() + gap) / (280.0 + gap)).floor().clamp(1.0, 4.0) as usize;

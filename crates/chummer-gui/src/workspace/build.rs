@@ -145,7 +145,7 @@ impl CharacterView {
         if !self.doc.created && self.doc.field("buildmethod") == "LifeModule" {
             widgets::card_frame(&ws).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(widgets::title(&lang.tr("Life Modules"), &ws));
+                widgets::heading(ui, &lang.tr("Life Modules"), "", 13.0, |_| {});
                 changed |= self.life_module_picker(ui, engine, lang, status);
             });
         }
@@ -329,8 +329,11 @@ impl CharacterView {
         // A Sum-to-Ten draft: says so, and the way back.
         if draft.is_some() {
             let back = ui.horizontal_wrapped(|ui| {
+                widgets::flush(ui);
                 ui.label(RichText::new(lang.tr("Not applied until the values add up.")).size(12.0).color(theme::ws(ui).warning));
-                widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &lang.tr("Back to the character's priorities"), Look::Ghost, 24.0).clicked()
+                let label = lang.tr("Back to the character's priorities");
+                widgets::wrap_for(ui, widgets::button_width(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &label, 24.0));
+                widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &label, Look::Ghost, 24.0).clicked()
             });
             if back.inner {
                 ui.ctx().data_mut(|d| d.remove_temp::<[char; 5]>(draft_id));
