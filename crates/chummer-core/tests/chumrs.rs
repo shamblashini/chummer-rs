@@ -191,7 +191,7 @@ fn campaign_files_use_the_container() {
     let lp = dir.join("davis.chumrs");
     linked.save(&lp).unwrap();
     hashes.push(command::state_hash(&linked));
-    c.add(Member::linked(MemberKind::Player, Path::new("davis.chumrs"), &linked));
+    c.add(Member::linked(MemberKind::Character, Path::new("davis.chumrs"), &linked));
 
     let p = dir.join("seattle.chummercampaign");
     c.save(&p).unwrap();

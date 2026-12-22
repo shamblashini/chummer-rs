@@ -85,18 +85,18 @@ pub struct BoardsState {
 }
 
 /// A member's usual symbol: side by colour, domain by frame, what it is.
-fn member_symbol(k: &chummer_core::campaign::MemberKind) -> (chummer_core::campaign::scene::Side, chummer_core::campaign::scene::Domain, chummer_core::campaign::scene::Icon) {
+fn member_symbol(m: &chummer_core::campaign::Member) -> (chummer_core::campaign::scene::Side, chummer_core::campaign::scene::Domain, chummer_core::campaign::scene::Icon) {
     use chummer_core::campaign::scene::{Domain, Icon, Side};
     use chummer_core::campaign::MemberKind;
-    match k {
-        MemberKind::Player => (Side::Friend, Domain::Ground, Icon::Contact),
-        MemberKind::Npc => (Side::Neutral, Domain::Ground, Icon::Contact),
+    let (side, domain, icon) = match m.kind {
+        MemberKind::Character | MemberKind::Npc => (Side::Neutral, Domain::Ground, Icon::Contact),
         MemberKind::Enemy => (Side::Hostile, Domain::Ground, Icon::Armed),
         MemberKind::Critter => (Side::Hostile, Domain::Ground, Icon::Critter),
         MemberKind::Spirit => (Side::Friend, Domain::Astral, Icon::Spirit),
         MemberKind::Drone => (Side::Friend, Domain::Ground, Icon::Drone),
         MemberKind::Other(_) => (Side::Unknown, Domain::Ground, Icon::Contact),
-    }
+    };
+    (if m.is_player() { Side::Friend } else { side }, domain, icon)
 }
 
 /// A new board's or battle map's name ("{0}": its number).
@@ -441,7 +441,7 @@ impl GmScreen {
                 self.battle.canvas.token_weapons = self.token_weapons(env);
                 self.battle.canvas.library = self.campaign.library.clone();
                 self.battle.canvas.members = self.campaign.members.iter().map(|m| {
-                    let (side, domain, icon) = member_symbol(&m.kind);
+                    let (side, domain, icon) = member_symbol(m);
                     crate::canvas::place::Member { id: m.id.to_string(), name: m.name.clone(), side, domain, icon }
                 }).collect();
             }

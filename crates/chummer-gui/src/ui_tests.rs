@@ -674,9 +674,9 @@ fn campaign_file() -> PathBuf {
     let path = scratch().join(format!("ui-{:?}.chummercampaign", std::thread::current().id()).replace(['(', ')'], ""));
     let mut c = Campaign::new("UI test");
     c.encounters.push(Encounter::new("Encounter 1"));
-    for (f, kind) in [("Munin_Career.chum5", MemberKind::Player), ("Soma (Career).chum5", MemberKind::Player), ("Ghile Mear.chum5", MemberKind::Npc)] {
+    for (f, kind, player) in [("Munin_Career.chum5", MemberKind::Character, "Anna"), ("Soma (Career).chum5", MemberKind::Character, "Ben"), ("Ghile Mear.chum5", MemberKind::Npc, "")] {
         let ch = Character::load(&fixture(f)).unwrap();
-        c.add(Member::embedded(kind, &ch));
+        c.add(Member { player: player.into(), ..Member::embedded(kind, &ch) });
     }
     c.save(&path).unwrap();
     path
@@ -715,7 +715,7 @@ fn home_and_campaign(kind: ThemeKind) {
     {
         let App { gm, views, .. } = &mut h.app;
         let gm = gm.as_mut().unwrap();
-        gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+        gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
         gm.roll_initiative(views);
     }
     sizes(&mut h, FRAMES);
@@ -1242,7 +1242,7 @@ fn boost_campaign_file() -> PathBuf {
     let path = scratch().join(format!("ui-boost-{:?}.chummercampaign", std::thread::current().id()).replace(['(', ')'], ""));
     let mut c = Campaign::new("UI boosts");
     c.encounters.push(Encounter::new("Encounter 1"));
-    c.add(Member::embedded(MemberKind::Player, &Character::load(&fixture("Ocelot2.0.chum5")).unwrap()));
+    c.add(Member { player: "Anna".into(), ..Member::embedded(MemberKind::Character, &Character::load(&fixture("Ocelot2.0.chum5")).unwrap()) });
     c.save(&path).unwrap();
     path
 }
@@ -1263,7 +1263,7 @@ fn gm_board_initiative_adjustments() {
     {
         let App { gm, views, .. } = &mut h.app;
         let gm = gm.as_mut().unwrap();
-        gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+        gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
         gm.roll_initiative(views);
     }
     h.frames(3);
@@ -2947,7 +2947,7 @@ fn home_and_campaign_random_clicks() {
                 h.app.open_campaign(&campaign_file());
                 let App { gm, views, .. } = &mut h.app;
                 let gm = gm.as_mut().expect("campaign opened");
-                gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+                gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
                 gm.roll_initiative(views);
             }
             h.frames(2);
@@ -3907,7 +3907,7 @@ fn knucks_campaign_file() -> (PathBuf, String) {
     let path = scratch().join(format!("ui-knucks-{:?}.chummercampaign", std::thread::current().id()).replace(['(', ')'], ""));
     let mut c = Campaign::new("UI test");
     c.encounters.push(Encounter::new("Encounter 1"));
-    c.add(Member::embedded(MemberKind::Player, &ch));
+    c.add(Member { player: "Anna".into(), ..Member::embedded(MemberKind::Character, &ch) });
     c.save(&path).unwrap();
     (path, ch.field("name"))
 }
@@ -4027,7 +4027,7 @@ fn shots_gm() {
     {
         let App { gm, views, .. } = &mut h.app;
         let gm = gm.as_mut().unwrap();
-        gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+        gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
         gm.roll_initiative(views);
         gm.page = crate::gm_screen::drawer::GmPage::Encounter;
         gm.selected = Some(members[0].0);
@@ -4861,7 +4861,7 @@ fn a_players_initiative_reaches_the_gm_tracker() {
     frames_until(&mut h, "Anna's character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
     {
         let App { gm, views, .. } = &mut h.app;
-        gm.as_mut().unwrap().add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+        gm.as_mut().unwrap().add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
     }
     h.frames(2);
     // Her roll: base 9, dice 4 and 5.

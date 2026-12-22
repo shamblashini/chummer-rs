@@ -258,7 +258,7 @@ fn campaign_cmd(rest: &[String]) -> Result<()> {
             let mut camp = Campaign::load(path)?;
             let ch_path = Path::new(ch_file);
             let ch = load(ch_path)?;
-            let kind = MemberKind::from(opt("--kind").unwrap_or_else(|| "Player".into()));
+            let kind = MemberKind::from(opt("--kind").unwrap_or_else(|| "Character".into()));
             let mut m = if rest.iter().any(|a| a == "--link") {
                 let abs = std::fs::canonicalize(ch_path).unwrap_or_else(|_| ch_path.to_owned());
                 Member::linked(kind, &abs, &ch)
@@ -286,8 +286,13 @@ fn campaign_cmd(rest: &[String]) -> Result<()> {
             let path = Path::new(file);
             let camp = Campaign::load(path)?;
             println!("{} ({}), created {}", camp.name, camp.id, camp.created);
-            for (kind, members) in camp.grouped() {
-                println!("{}:", kind.plural());
+            for (group, members) in camp.roster() {
+                use chummer_core::campaign::RosterGroup;
+                println!("{}:", match &group {
+                    RosterGroup::Players => "Players",
+                    RosterGroup::Named(g) => g,
+                    RosterGroup::Others => "Other characters",
+                });
                 for m in members {
                     let hash = m.load_character(path.parent()).map_or_else(|e| format!("ERROR {e}"), |ch| command::hex(&command::state_hash(&ch))[..16].to_owned());
                     let place = if m.is_linked() { "linked" } else { "embedded" };

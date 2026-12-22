@@ -1,7 +1,7 @@
 //! The GM screen: a campaign as its own MDI tab, next to the character
 //! tabs.
 //!
-//! Left: the roster, members grouped by kind, with quick-add, copies and
+//! Left: the roster, the players' characters, then the GM's by group, with quick-add, copies and
 //! the selected member's campaign fields. Middle: the encounter board
 //! (initiative order and passes) and the selected combatant's card
 //! (condition monitors, Edge, armor, dice pools, quick damage, GM awards
@@ -38,7 +38,7 @@ use std::sync::Arc;
 use chummer_core::calc::Sheet;
 use chummer_core::campaign::damage::{Attack, Defender, Tracks};
 use chummer_core::campaign::boosts::{self, Suggestion};
-use chummer_core::campaign::{self, Campaign, Combatant, CombatantId, Encounter, FeedCursor, InitAdjust, InitStats, Member, MemberId, MemberKind};
+use chummer_core::campaign::{self, Campaign, Combatant, CombatantId, Encounter, FeedCursor, InitAdjust, InitStats, Member, MemberId, MemberKind, RosterGroup};
 use chummer_core::character::Character;
 use chummer_core::command::Command;
 use chummer_core::dice::Rng;
@@ -84,7 +84,8 @@ pub enum Action {
 pub(crate) struct RosterRow {
     pub id: MemberId,
     pub name: String,
-    /// Player and group.
+    pub kind: MemberKind,
+    /// Who plays it (and its group, which its heading doesn't show).
     pub who: String,
     /// Filled and total boxes of the Physical and Stun tracks, once the
     /// character is loaded.
@@ -555,10 +556,10 @@ impl GmScreen {
 
     // ----- roster -----
 
-    /// The roster grouped by kind.
-    pub(crate) fn roster_rows(&self, views: &[CharacterView]) -> Vec<(MemberKind, Vec<RosterRow>)> {
+    /// The roster by heading.
+    pub(crate) fn roster_rows(&self, views: &[CharacterView]) -> Vec<(RosterGroup, Vec<RosterRow>)> {
         self.campaign
-            .grouped()
+            .roster()
             .into_iter()
             .map(|(k, ms)| {
                 let rows = ms
@@ -571,10 +572,10 @@ impl GmScreen {
                         RosterRow {
                             id: m.id,
                             name: m.name.clone(),
-                            who: match (m.player.is_empty(), m.group.is_empty()) {
-                                (false, false) => format!("{} ({})", m.player, m.group),
-                                (false, true) => m.player.clone(),
-                                _ => m.group.clone(),
+                            kind: m.kind.clone(),
+                            who: match m.group.trim() {
+                                g if m.is_player() && !g.is_empty() => format!("{} ({g})", m.player),
+                                _ => m.player.clone(),
                             },
                             physical: tracks.map(|t| t.0),
                             stun: tracks.map(|t| t.1),
@@ -610,7 +611,7 @@ impl GmScreen {
     fn add_loaded(&mut self, path: &Path, ch: Result<Character, String>, link: bool, engine: &Arc<Engine>, status: &mut Status) {
         match ch {
             Ok(ch) => {
-                let m = if link { Member::linked(MemberKind::Player, path, &ch) } else { Member::embedded(MemberKind::Player, &ch) };
+                let m = if link { Member::linked(MemberKind::Character, path, &ch) } else { Member::embedded(MemberKind::Character, &ch) };
                 self.add_member(m, ch, engine);
             }
             Err(e) => *status = Some((format!("{}: {e}", crate::app_io::shown_name(path)), true)),
@@ -621,8 +622,8 @@ impl GmScreen {
     fn adopt(&mut self, v: &mut CharacterView) {
         let ch = v.ch();
         let m = match v.path() {
-            Some(p) => Member::linked(MemberKind::Player, &p, ch),
-            None => Member::embedded(MemberKind::Player, ch),
+            Some(p) => Member::linked(MemberKind::Character, &p, ch),
+            None => Member::embedded(MemberKind::Character, ch),
         };
         let sheet = v.sheet.clone();
         let id = self.campaign.add(m);
@@ -657,14 +658,8 @@ impl GmScreen {
                 }
             });
             ui.end_row();
-            ui.label(lang.tr("Player"));
-            changed |= widgets::text_field(ui, &mut m.player, "", ui.available_width()).changed();
-            ui.end_row();
-            changed |= self.owner_row(ui, lang, id);
+            self.member_places(ui, lang, id);
             let m = self.campaign.member_mut(id).expect("checked");
-            ui.label(lang.tr("Group"));
-            changed |= widgets::text_field(ui, &mut m.group, "", ui.available_width()).changed();
-            ui.end_row();
             ui.label(lang.tr("Notes"));
             let color = ui.visuals().text_color();
             changed |= dialog::text_area(ui, &mut m.notes, 2, color).changed();
@@ -935,10 +930,10 @@ impl GmScreen {
         self.live.contains_key(&id) && self.campaign.encounters.get(self.encounter).is_some_and(|e| !e.has_member(id))
     }
 
-    /// Add every member of `kind` not in the encounter yet; returns how
-    /// many joined.
-    pub(crate) fn add_kind_to_encounter(&mut self, kind: &MemberKind, views: &[CharacterView]) -> usize {
-        let ids: Vec<MemberId> = self.campaign.members.iter().filter(|m| m.kind == *kind).map(|m| m.id).filter(|id| self.can_join(*id)).collect();
+    /// Add everyone under a roster heading not in the encounter yet;
+    /// returns how many joined.
+    pub(crate) fn add_group_to_encounter(&mut self, group: &RosterGroup, views: &[CharacterView]) -> usize {
+        let ids: Vec<MemberId> = self.campaign.members.iter().filter(|m| !m.archived && m.roster_group() == *group).map(|m| m.id).filter(|id| self.can_join(*id)).collect();
         for id in &ids {
             self.add_to_encounter(*id, views, false);
         }
@@ -1124,7 +1119,7 @@ impl GmScreen {
                 crate::wizard::WizardResult::Open => {}
                 crate::wizard::WizardResult::Cancel => self.wizard = None,
                 crate::wizard::WizardResult::Created(ch) => {
-                    self.add_numbered(MemberKind::Player, *ch, engine, views, status);
+                    self.add_numbered(MemberKind::Character, *ch, engine, views, status);
                     self.wizard = None;
                 }
             }
@@ -1195,17 +1190,17 @@ mod tests {
         let mut gm = GmScreen::new_campaign("Test");
         let mut views: Vec<CharacterView> = Vec::new();
         assert_eq!(gm.card(), Card::None);
-        let mut m = Member::embedded(MemberKind::Player, &ch);
+        let mut m = Member::embedded(MemberKind::Character, &ch);
         m.player = "Anna".into();
         let id = gm.add_member(m, ch.clone(), &engine);
         let npc = gm.add_member(Member::embedded(MemberKind::Npc, &ch), ch, &engine);
         assert_eq!(gm.card(), Card::Member(npc), "adding selects the member");
-        // The roster: grouped by kind, with player and damage.
+        // The roster: by heading, with player and damage.
         doc_mut(&mut gm.live, &mut views, id).unwrap().apply(Command::SetPhysicalDamage { filled: 3 }).unwrap();
         gm.sync(&engine, &views);
         let rows = gm.roster_rows(&views);
-        let (kind, players) = &rows[0];
-        assert_eq!(*kind, MemberKind::Player);
+        let (group, players) = &rows[0];
+        assert_eq!(*group, RosterGroup::Players);
         let r = &players[0];
         assert_eq!((r.name.as_str(), r.who.as_str()), ("Munin", "Anna"));
         assert_eq!(r.physical.map(|p| p.0), Some(3));
@@ -1216,7 +1211,7 @@ mod tests {
         assert_eq!(feed[0].who, "Munin");
         assert!(feed.iter().all(|f| f.revert.is_none()), "no Revert offline");
         // The encounter: players only, then an ad-hoc combatant on the card.
-        gm.add_kind_to_encounter(&MemberKind::Player, &views);
+        gm.add_group_to_encounter(&RosterGroup::Players, &views);
         assert_eq!(gm.campaign.encounters[0].combatants.len(), 1);
         gm.roll_initiative(&views);
         assert_eq!(gm.campaign.encounters[0].round, 1);
@@ -1267,7 +1262,7 @@ mod tests {
         assert_eq!(gm.card(), Card::Member(a), "a drop or a click shows the card");
         assert!(!gm.can_join(a));
         gm.roll_initiative(&views);
-        assert_eq!(gm.add_kind_to_encounter(&MemberKind::Npc, &views), 2);
+        assert_eq!(gm.add_group_to_encounter(&RosterGroup::Others, &views), 2);
         assert!(gm.campaign.encounters[0].combatants.iter().all(|c| !c.rolled.is_empty()), "joining during a round rolls");
         // Rename: the character, the roster, the encounter and the feed.
         assert!(gm.rename_member(b, "  Ganger Boss ", &mut views, &mut status));
@@ -1316,9 +1311,9 @@ mod tests {
         let ch = Character::load(&p).unwrap();
         let mut gm = GmScreen::new_campaign("Test");
         let views: Vec<CharacterView> = Vec::new();
-        gm.add_member(Member::embedded(MemberKind::Player, &ch), ch, &engine);
+        gm.add_member(Member::embedded(MemberKind::Character, &ch), ch, &engine);
         gm.sync(&engine, &views);
-        gm.add_kind_to_encounter(&MemberKind::Player, &views);
+        gm.add_group_to_encounter(&RosterGroup::Others, &views);
         gm.adhoc = ("Guard".into(), 8, 1);
         gm.add_adhoc();
         gm.roll_initiative(&views);
@@ -1344,7 +1339,7 @@ mod tests {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chummer-core/tests/fixtures/Munin_Career.chum5");
         let ch = Character::load(&p).unwrap();
         let mut gm = GmScreen::new_campaign("Test");
-        let id = gm.add_member(Member::embedded(MemberKind::Player, &ch), ch, &engine);
+        let id = gm.add_member(Member::embedded(MemberKind::Character, &ch), ch, &engine);
         // Edit on the GM screen, then in a tab.
         let mut views: Vec<CharacterView> = Vec::new();
         doc_mut(&mut gm.live, &mut views, id).unwrap().apply(Command::SetPhysicalDamage { filled: 2 }).unwrap();

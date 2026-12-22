@@ -94,10 +94,10 @@ impl GmPage {
 pub(crate) enum Filter {
     #[default]
     All,
-    /// Player characters (and those a player plays).
+    /// The characters players have.
     Players,
-    /// Everyone else: NPCs, critters, spirits...
-    Npcs,
+    /// The GM's: everyone no player has.
+    Mine,
     /// In the current encounter.
     Fighting,
     /// Hurt (any damage).
@@ -107,13 +107,13 @@ pub(crate) enum Filter {
 }
 
 impl Filter {
-    pub const ALL: [Filter; 6] = [Filter::All, Filter::Players, Filter::Npcs, Filter::Fighting, Filter::Hurt, Filter::Archived];
+    pub const ALL: [Filter; 6] = [Filter::All, Filter::Players, Filter::Mine, Filter::Fighting, Filter::Hurt, Filter::Archived];
 
     pub fn label(self) -> &'static str {
         match self {
             Filter::All => "All",
             Filter::Players => "Players",
-            Filter::Npcs => "NPCs",
+            Filter::Mine => "The GM's",
             Filter::Fighting => "In combat",
             Filter::Hurt => "Hurt",
             Filter::Archived => "Archived",
@@ -121,11 +121,23 @@ impl Filter {
     }
 }
 
+/// What a small dialog asks a name for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    /// A new group to move the character to.
+    Group,
+    /// A player who has it but no account here.
+    Player,
+}
+
 /// The drawer's search and filters.
 #[derive(Debug, Default)]
 pub(crate) struct DrawerState {
     pub search: String,
     pub filter: Filter,
-    /// Groups folded shut (by title).
-    pub folded: std::collections::BTreeSet<String>,
+    /// Groups folded shut .
+    pub folded: std::collections::BTreeSet<chummer_core::campaign::RosterGroup>,
+    /// The name being written for a new group or a player without an
+    /// account, and for whom.
+    pub naming: Option<(chummer_core::campaign::MemberId, Naming, String)>,
 }

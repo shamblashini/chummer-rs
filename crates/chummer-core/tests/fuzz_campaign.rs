@@ -14,7 +14,7 @@ fn sample() -> Campaign {
     let ch = Character::load(&common::fixtures_dir().join("Davis Jones.chum5")).unwrap();
     let mut c = Campaign::new("Seattle Nights");
     c.gm_notes = "notes".into();
-    let a = c.add(Member::embedded(MemberKind::Player, &ch));
+    let a = c.add(Member::embedded(MemberKind::Character, &ch));
     c.add(Member::linked(MemberKind::Npc, std::path::Path::new("runners/ghost.chum5"), &ch));
     let mut e = Encounter::new("Ambush");
     e.combatants.push(Combatant::for_member(a, "Davis"));
@@ -28,7 +28,7 @@ fn sample() -> Campaign {
 
 /// What the GM screen does with a loaded campaign.
 fn exercise(c: &Campaign) {
-    let _ = c.grouped();
+    let _ = c.roster();
     for m in &c.members {
         let _ = c.next_number(&m.name);
         let _ = m.load_character(Some(std::path::Path::new("/nonexistent")));

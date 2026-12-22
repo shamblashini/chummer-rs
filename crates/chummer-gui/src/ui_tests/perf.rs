@@ -137,10 +137,10 @@ fn big_campaign() -> PathBuf {
     let path = scratch().join("perf.chummercampaign");
     let mut c = Campaign::new("Perf");
     c.encounters.push(Encounter::new("Encounter 1"));
-    let members = [("Serpent", MemberKind::Player), ("Munin_Career", MemberKind::Player), ("Soma (Career)", MemberKind::Player), ("Ghile Mear", MemberKind::Npc), ("Barrett", MemberKind::Npc), ("Apex Predator", MemberKind::Npc)];
+    let members = [("Serpent", MemberKind::Character), ("Munin_Career", MemberKind::Character), ("Soma (Career)", MemberKind::Character), ("Ghile Mear", MemberKind::Npc), ("Barrett", MemberKind::Npc), ("Apex Predator", MemberKind::Npc)];
     for (f, kind) in members {
         let ch = Character::load(&fixture(&format!("{f}.chum5"))).unwrap();
-        c.add(Member::embedded(kind, &ch));
+        c.add(Member { player: if kind == MemberKind::Npc { String::new() } else { "Anna".into() }, ..Member::embedded(kind, &ch) });
     }
     c.save(&path).unwrap();
     path
@@ -230,7 +230,7 @@ fn perf_frames() {
             {
                 let crate::App { gm, views, .. } = &mut h.app;
                 let gm = gm.as_mut().unwrap();
-                gm.add_kind_to_encounter(&chummer_core::campaign::MemberKind::Player, views);
+                gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
                 gm.roll_initiative(views);
             }
             let samples = timed_frames(&mut h, warm, n);

@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use chummer_core::campaign::damage::Attack;
-use chummer_core::campaign::{MemberId, MemberKind};
+use chummer_core::campaign::{MemberId, MemberKind, RosterGroup};
 use chummer_core::command::Command;
 use chummer_core::engine::Engine;
 use chummer_core::settings::CharacterSettings;
@@ -134,6 +134,13 @@ enum RosterDo {
     Rename,
     /// The row's name editor finished (commit or not).
     Renamed(bool),
+    /// Into a group ("": none).
+    Group(String),
+    /// To a player (id on the server if they have one, name), or back to
+    /// the GM.
+    Assign(Option<(Option<String>, String)>),
+    /// Ask for a new group's or a player's name.
+    Name(super::drawer::Naming),
 }
 
 impl GmScreen {
@@ -250,10 +257,10 @@ impl GmScreen {
         // player character).
         let mut characters: Vec<String> = self.campaign.members.iter().filter(|m| m.owner.is_some()).map(|m| m.name.clone()).collect();
         if characters.is_empty() {
-            characters = self.campaign.members.iter().filter(|m| m.kind == MemberKind::Player).map(|m| m.name.clone()).collect();
+            characters = self.campaign.members.iter().filter(|m| m.is_player()).map(|m| m.name.clone()).collect();
         }
         let mut targets = chummer_core::roll_targets::common();
-        for m in self.campaign.members.iter().filter(|m| m.kind == MemberKind::Player || m.owner.is_some()) {
+        for m in self.campaign.members.iter().filter(|m| m.is_player()) {
             if let Some(l) = self.live.get(&m.id) {
                 for t in chummer_core::roll_targets::targets(&l.sheet) {
                     if !targets.iter().any(|(k, _)| *k == t.key) {
@@ -264,8 +271,8 @@ impl GmScreen {
         }
         let names: Vec<(chummer_sync::CharacterId, String)> = self.campaign.members.iter().map(|m| (super::online::character_id(m.id), m.name.clone())).collect();
         // Everyone else, for /rn; their roll types join the list.
-        let npcs: Vec<String> = self.campaign.members.iter().filter(|m| m.kind != MemberKind::Player && m.owner.is_none()).map(|m| m.name.clone()).collect();
-        for m in self.campaign.members.iter().filter(|m| m.kind != MemberKind::Player && m.owner.is_none()) {
+        let npcs: Vec<String> = self.campaign.members.iter().filter(|m| !m.is_player()).map(|m| m.name.clone()).collect();
+        for m in self.campaign.members.iter().filter(|m| !m.is_player()) {
             if let Some(l) = self.live.get(&m.id) {
                 for t in chummer_core::roll_targets::targets(&l.sheet) {
                     if !targets.iter().any(|(k, _)| *k == t.key) {
@@ -401,7 +408,7 @@ impl GmScreen {
 
     /// The right drawer's Characters tab: search, filters, and the
     /// characters by group (players' first). Clicking one opens it as a
-    /// tab.
+    /// tab; one dragged onto a group moves there.
     fn ws_drawer_characters(&mut self, ui: &mut egui::Ui, env: &mut Env) -> Option<Action> {
         use super::drawer::Filter;
         let ws = theme::ws(ui);
@@ -427,44 +434,33 @@ impl GmScreen {
         let filter = self.drawer.filter;
         let enc = self.campaign.encounters.get(self.encounter).cloned();
         let played_ids: std::collections::BTreeSet<MemberId> = self.campaign.members.iter().filter(|m| m.owner.is_some()).map(|m| m.id).collect();
-        let folder_of: std::collections::BTreeMap<MemberId, String> = self.campaign.members.iter().map(|m| (m.id, m.group.trim().to_owned())).collect();
         let played = |id: MemberId| played_ids.contains(&id);
         let archived_ids: std::collections::BTreeSet<MemberId> = self.campaign.members.iter().filter(|m| m.archived).map(|m| m.id).collect();
-        // Groups: the player characters first, then each kind (by folder
-        // where members have one).
-        let mut groups: Vec<(String, &'static str, Vec<&super::RosterRow>)> = Vec::new();
-        for (kind, members) in &rows {
-            let shown: Vec<&super::RosterRow> = members
-                .iter()
-                .filter(|r| search.is_empty() || r.name.to_lowercase().contains(&search) || r.who.to_lowercase().contains(&search))
+        let shows = |g: &RosterGroup, r: &super::RosterRow| {
+            (search.is_empty() || [&r.name, &r.who, &group_title(g, lang)].iter().any(|t| t.to_lowercase().contains(&search)))
                 // Archived ones only under their filter.
-                .filter(|r| archived_ids.contains(&r.id) == (filter == Filter::Archived))
-                .filter(|r| match filter {
+                && archived_ids.contains(&r.id) == (filter == Filter::Archived)
+                && match filter {
                     Filter::All | Filter::Archived => true,
-                    Filter::Players => *kind == MemberKind::Player || played(r.id),
-                    Filter::Npcs => *kind != MemberKind::Player && !played(r.id),
+                    Filter::Players => *g == RosterGroup::Players,
+                    Filter::Mine => *g != RosterGroup::Players,
                     Filter::Fighting => enc.as_ref().is_some_and(|e| e.has_member(r.id)),
                     Filter::Hurt => r.physical.is_some_and(|p| p.0 > 0) || r.stun.is_some_and(|s| s.0 > 0),
-                })
-                .collect();
-            if shown.is_empty() {
-                continue;
-            }
-            if *kind == MemberKind::Player {
-                groups.push((lang.tr("Players"), kind_icon(kind), shown));
-                continue;
-            }
-            // Folders: the members' group ("Halloweeners", "Lone Star").
-            let mut folders: std::collections::BTreeMap<String, Vec<&super::RosterRow>> = Default::default();
-            for r in shown {
-                let g = folder_of.get(&r.id).cloned().unwrap_or_default();
-                folders.entry(g).or_default().push(r);
-            }
-            let kind_title = lang.tr(kind.plural());
-            for (folder, list) in folders {
-                let title = if folder.is_empty() { kind_title.clone() } else { format!("{kind_title} / {folder}") };
-                groups.push((title, kind_icon(kind), list));
-            }
+                }
+        };
+        let mut groups: Vec<(RosterGroup, Vec<super::RosterRow>)> = rows
+            .into_iter()
+            .map(|(g, list)| {
+                let list = list.into_iter().filter(|r| shows(&g, r)).collect();
+                (g, list)
+            })
+            .filter(|(_, list): &(_, Vec<_>)| !list.is_empty())
+            .collect();
+        // Dragging onto a group moves there; off while the list is cut
+        // down (R46: what is hidden can't be a target).
+        let dragged = egui::DragAndDrop::payload::<DragMember>(ui.ctx()).map(|p| p.0).filter(|_| search.is_empty() && filter == Filter::All);
+        if dragged.is_some_and(|id| self.campaign.member(id).is_some_and(|m| m.roster_group() != RosterGroup::Others)) && !groups.iter().any(|(g, _)| *g == RosterGroup::Others) {
+            groups.push((RosterGroup::Others, Vec::new()));
         }
         let mut todo: Option<(MemberId, RosterDo)> = None;
         if let Some(id) = self.selected.filter(|_| self.renaming.is_none() && super::widgets::keys_free(ui.ctx()) && !ui.ctx().is_popup_open()) {
@@ -475,16 +471,19 @@ impl GmScreen {
         let mut join_ids: Vec<MemberId> = Vec::new();
         egui::ScrollArea::vertical().id_salt("ws_gm_drawer_chars").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (title, glyph, list) in &groups {
-                let folded = self.drawer.folded.contains(title);
+            for (group, list) in &groups {
+                let title = &group_title(group, lang);
+                let folded = self.drawer.folded.contains(group);
                 ui.add_space(6.0);
+                let top = ui.cursor().top();
+                let target = dragged.map(|id| (id, ui.painter().add(egui::Shape::Noop)));
                 let head = ui.horizontal(|ui| {
+                    ui.set_height(20.0);
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(icons::icon(if folded { icons::CARET_RIGHT } else { icons::CARET_DOWN }, 11.0, ws.muted));
-                    ui.label(icons::icon(glyph, 12.0, ws.muted));
                     ui.label(widgets::overline(title, &ws));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         ui.label(widgets::mono(list.len().to_string(), 11.0, ws.muted));
                         let joinable: Vec<MemberId> = list.iter().filter(|r| self.can_join(r.id)).map(|r| r.id).collect();
                         if !joinable.is_empty() && widgets::icon_button(ui, icons::PLUS_CIRCLE, 20.0).on_hover_text(lang.tr_fmt("Add all {0} to the encounter ({1})", &[title, &joinable.len()])).clicked() {
@@ -494,15 +493,12 @@ impl GmScreen {
                 });
                 if head.response.interact(egui::Sense::click()).clicked() {
                     if folded {
-                        self.drawer.folded.remove(title);
+                        self.drawer.folded.remove(group);
                     } else {
-                        self.drawer.folded.insert(title.clone());
+                        self.drawer.folded.insert(group.clone());
                     }
                 }
-                if folded {
-                    continue;
-                }
-                for r in list {
+                for r in list.iter().filter(|_| !folded) {
                     let remote = played(r.id) && self.is_online();
                     let look = RosterLook { selected: self.selected == Some(r.id), joinable: self.can_join(r.id), fighting: enc.as_ref().is_some_and(|e| e.has_member(r.id)), remote };
                     let loaded = self.live.contains_key(&r.id) || env.views.iter().any(|v| v.campaign_member == Some(r.id));
@@ -538,6 +534,10 @@ impl GmScreen {
                             todo = Some((r.id, RosterDo::Rename));
                         }
                         ui.separator();
+                        if let Some(d) = self.places_menu(ui, lang, r.id) {
+                            todo = Some((r.id, d));
+                        }
+                        ui.separator();
                         let archived = archived_ids.contains(&r.id);
                         let (glyph, text, tip) = if archived {
                             (icons::ARROW_U_UP_LEFT, lang.tr("Back from the archive"), lang.tr("Show it in the roster again"))
@@ -551,6 +551,12 @@ impl GmScreen {
                             todo = Some((r.id, RosterDo::Delete));
                         }
                     });
+                }
+                if let Some((id, shape)) = target {
+                    let rect = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top()));
+                    if let Some(to) = self.group_drop(ui, rect, shape, id, group, lang) {
+                        todo = Some((id, to));
+                    }
                 }
             }
             if self.campaign.members.is_empty() {
@@ -588,8 +594,12 @@ impl GmScreen {
                 *env.status = Some((if on { lang.tr_fmt("Archived {0} (the Archived filter shows it)", &[&name]) } else { lang.tr_fmt("{0} is back in the roster", &[&name]) }, false));
             }
             Some((id, RosterDo::Delete)) => self.delete_asked = Some(id),
+            Some((id, RosterDo::Name(what))) => self.drawer.naming = Some((id, what, String::new())),
+            Some((id, RosterDo::Group(g))) => self.move_to_group(id, &g),
+            Some((id, RosterDo::Assign(to))) => self.assign_member(id, to),
             None => {}
         }
+        self.naming_dialog(ui.ctx(), lang);
         // Delete: asked first (it cannot be undone).
         if let Some(id) = self.delete_asked {
             let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
@@ -636,6 +646,179 @@ impl GmScreen {
             }
         }
         action
+    }
+
+    /// The row menu's "Move to group" and "Played by".
+    fn places_menu(&self, ui: &mut egui::Ui, lang: &Language, id: MemberId) -> Option<RosterDo> {
+        use super::drawer::Naming;
+        let m = self.campaign.member(id)?;
+        let mut out = None;
+        // A player's character stands under Players whatever its group.
+        ui.menu_button(format!("{}  {}", icons::FOLDER_SIMPLE, lang.tr("Move to group")), |ui| {
+            ui.set_width(200.0);
+            let now = m.group.trim();
+            for g in self.campaign.groups() {
+                if widgets::menu_entry(ui, g == now, None, &g, "", true) {
+                    out = Some(RosterDo::Group(g));
+                }
+            }
+            if widgets::menu_entry(ui, now.is_empty(), None, &lang.tr("No group"), "", true) {
+                out = Some(RosterDo::Group(String::new()));
+            }
+            ui.separator();
+            if widgets::menu_entry(ui, false, Some(icons::PLUS), &lang.tr("New group…"), "", true) {
+                out = Some(RosterDo::Name(Naming::Group));
+            }
+        });
+        ui.menu_button(format!("{}  {}", icons::USER, lang.tr("Played by")), |ui| {
+            ui.set_width(200.0);
+            if widgets::menu_entry(ui, !m.is_player(), None, &lang.tr("The GM"), "", true) {
+                out = Some(RosterDo::Assign(None));
+            }
+            for (to, on) in self.player_choices(m) {
+                let note = if to.0.is_some() { String::new() } else { lang.tr("name only") };
+                if widgets::menu_entry(ui, on, None, &to.1, &note, true) {
+                    out = Some(RosterDo::Assign(Some(to)));
+                }
+            }
+            ui.separator();
+            if widgets::menu_entry(ui, false, Some(icons::PLUS), &lang.tr("Someone else…"), "", true) {
+                out = Some(RosterDo::Name(Naming::Player));
+            }
+        });
+        out
+    }
+
+    /// Everyone who can have character `m`: the players on the server,
+    /// then the names written down on this or another character. With
+    /// each, whether they have it now.
+    fn player_choices(&self, m: &chummer_core::campaign::Member) -> Vec<((Option<String>, String), bool)> {
+        let mut out: Vec<((Option<String>, String), bool)> = self.joined_players().into_iter().map(|(k, n)| ((Some(k.clone()), n), m.owner.as_ref() == Some(&k))).collect();
+        for x in &self.campaign.members {
+            let name = x.player.trim();
+            if x.owner.is_none() && !name.is_empty() && !out.iter().any(|((_, n), _)| n == name) {
+                out.push(((None, name.to_owned()), m.owner.is_none() && m.player.trim() == name));
+            }
+        }
+        out
+    }
+
+    fn move_to_group(&mut self, id: MemberId, group: &str) {
+        if let Some(m) = self.campaign.member_mut(id) {
+            m.group = group.trim().to_owned();
+            self.changed = true;
+        }
+    }
+
+    fn assign_member(&mut self, id: MemberId, to: Option<(Option<String>, String)>) {
+        if let Some(m) = self.campaign.member_mut(id) {
+            m.assign(to);
+            self.changed = true;
+        }
+    }
+
+    /// The card's rows for who has the character and its group (the row
+    /// menu's choices, as fields).
+    pub(super) fn member_places(&mut self, ui: &mut egui::Ui, lang: &Language, id: MemberId) {
+        let Some(m) = self.campaign.member(id) else { return };
+        let gm = lang.tr("The GM");
+        let choices = self.player_choices(m);
+        let name_only = lang.tr("name only");
+        let mut options = vec![widgets::PickOption { label: &gm, icon: icons::USER, note: "" }];
+        options.extend(choices.iter().map(|((k, n), _)| widgets::PickOption { label: n, icon: icons::USER, note: if k.is_some() { "" } else { &name_only } }));
+        let current = if m.is_player() { m.player.clone() } else { gm.clone() };
+        ui.label(lang.tr("Played by"));
+        let width = ui.available_width();
+        let assign = widgets::pick_or_create(ui, egui::Id::new(("gm_member_player", id)), icons::USER, &current, &options, &lang.tr("Write down"), width, 26.0).map(|p| match p {
+            widgets::Picked::Option(0) => None,
+            widgets::Picked::Option(i) => Some(choices[i - 1].0.clone()),
+            widgets::Picked::Create(n) => Some((None, n)),
+        });
+        ui.end_row();
+        let none = lang.tr("No group");
+        let groups = self.campaign.groups();
+        let mut options = vec![widgets::PickOption { label: &none, icon: icons::FOLDER_SIMPLE, note: "" }];
+        options.extend(groups.iter().map(|g| widgets::PickOption { label: g, icon: icons::FOLDER_SIMPLE, note: "" }));
+        let current = if m.group.trim().is_empty() { none.clone() } else { m.group.trim().to_owned() };
+        ui.label(lang.tr("Group"));
+        let group = widgets::pick_or_create(ui, egui::Id::new(("gm_member_group", id)), icons::FOLDER_SIMPLE, &current, &options, &lang.tr("New group"), width, 26.0).map(|p| match p {
+            widgets::Picked::Option(0) => String::new(),
+            widgets::Picked::Option(i) => groups[i - 1].clone(),
+            widgets::Picked::Create(n) => n,
+        });
+        ui.end_row();
+        if let Some(to) = assign {
+            self.assign_member(id, to);
+        }
+        if let Some(g) = group {
+            self.move_to_group(id, &g);
+        }
+    }
+
+    /// The group (heading and rows, `rect`) as a drop target for the
+    /// dragged member: lit while over it, with what a drop does.
+    fn group_drop(&self, ui: &egui::Ui, rect: egui::Rect, shape: egui::layers::ShapeIdx, id: MemberId, group: &RosterGroup, lang: &Language) -> Option<RosterDo> {
+        let ws = theme::ws(ui);
+        let over = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
+        let m = self.campaign.member(id).filter(|m| over && m.roster_group() != *group)?;
+        let hint = match group {
+            RosterGroup::Players => Err(lang.tr("Right-click it: Played by")),
+            _ if m.is_player() => Err(lang.tr("A player's character stays under Players")),
+            g => Ok(lang.tr_fmt("Move to {0}", &[&group_title(g, lang)])),
+        };
+        let ok = hint.is_ok();
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(super::DROP_HINT), hint));
+        if !ok {
+            return None;
+        }
+        ui.painter().set(shape, egui::Shape::Rect(egui::epaint::RectShape::new(rect, egui::CornerRadius::same(6), ws.accent.gamma_multiply(0.12), egui::Stroke::new(1.0_f32, ws.accent), egui::StrokeKind::Inside)));
+        if !ui.input(|i| i.pointer.any_released()) {
+            return None;
+        }
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        Some(RosterDo::Group(match group {
+            RosterGroup::Named(g) => g.clone(),
+            _ => String::new(),
+        }))
+    }
+
+    /// The name of a new group, or of a player without an account.
+    fn naming_dialog(&mut self, ctx: &egui::Context, lang: &Language) {
+        use super::super::workspace::dialog;
+        use super::drawer::Naming;
+        let Some((id, what, mut text)) = self.drawer.naming.take() else { return };
+        let Some(name) = self.campaign.member(id).map(|m| m.name.clone()) else { return };
+        let mut done = None;
+        dialog::modal(ctx, "ws_gm_roster_naming", 320.0, |ui| {
+            let (head, hint, go) = match what {
+                Naming::Group => ("New group for {0}", "Its name", "Move"),
+                Naming::Player => ("Who plays {0}?", "The player's name", "Assign"),
+            };
+            dialog::heading(ui, &lang.tr_fmt(head, &[&name]));
+            let field = dialog::text_input(ui, &mut text, &lang.tr(hint), ui.available_width());
+            if !field.has_focus() && !field.lost_focus() {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if what == Naming::Player && self.is_online() {
+                dialog::note(ui, lang.tr("Only their name, for your list. To let them open it themselves, invite them on the Players page and pick them under Played by."));
+            }
+            dialog::buttons(ui, |ui| {
+                let ok = ui.add_enabled_ui(!text.trim().is_empty(), |ui| dialog::button(ui, &lang.tr(go), true)).inner;
+                if ok.clicked() || (enter && !text.trim().is_empty()) {
+                    done = Some(true);
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(false);
+                }
+            });
+        });
+        match (done, what) {
+            (None, _) => self.drawer.naming = Some((id, what, text)),
+            (Some(false), _) => {}
+            (Some(true), Naming::Group) => self.move_to_group(id, &text),
+            (Some(true), Naming::Player) => self.assign_member(id, Some((None, text.trim().to_owned()))),
+        }
     }
 
     /// The right drawer: its tabs and the tab's contents.
@@ -1243,7 +1426,7 @@ impl GmScreen {
         }
         // Adding combatants.
         let mut add = None;
-        let mut add_kind = None;
+        let mut add_group = None;
         let mut adhoc = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -1251,7 +1434,7 @@ impl GmScreen {
             egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(300.0).show(|ui| {
                 ui.set_width(300.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                // A search over the roster, then by kind, each with an All entry.
+                // A search over the roster, then by heading, each with an All entry.
                 let sid = egui::Id::new("ws_gm_add_search");
                 let mut needle: String = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
                 let field = crate::workspace::dialog::search(ui, &mut needle, &lang.tr("Search the roster"), 300.0);
@@ -1262,15 +1445,15 @@ impl GmScreen {
                 let n = needle.trim().to_lowercase();
                 let mut first = true;
                 egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for (kind, ms) in self.campaign.grouped() {
-                        let ms: Vec<_> = ms.into_iter().filter(|m| self.can_join(m.id) && (n.is_empty() || crate::combo::matches(&m.name, &n))).collect();
+                    for (group, ms) in self.campaign.roster() {
+                        let ms: Vec<_> = ms.into_iter().filter(|m| !m.archived && self.can_join(m.id) && (n.is_empty() || crate::combo::matches(&m.name, &n))).collect();
                         if ms.is_empty() {
                             continue;
                         }
                         ui.horizontal(|ui| {
-                            ui.label(widgets::overline(&lang.tr(kind.plural()), &ws));
+                            ui.label(widgets::overline(&group_title(&group, lang), &ws));
                             if ms.len() > 1 && n.is_empty() && widgets::button(ui, None, &lang.tr_fmt("All {0}", &[&ms.len()]), Look::Ghost, 20.0).clicked() {
-                                add_kind = Some(kind.clone());
+                                add_group = Some(group.clone());
                                 ui.close();
                             }
                         });
@@ -1337,8 +1520,8 @@ impl GmScreen {
         if let Some(m) = add {
             self.add_to_encounter(m, env.views, true);
         }
-        if let Some(k) = add_kind {
-            self.add_kind_to_encounter(&k, env.views);
+        if let Some(g) = add_group {
+            self.add_group_to_encounter(&g, env.views);
         }
         if adhoc {
             self.add_adhoc();
@@ -1700,7 +1883,7 @@ impl GmScreen {
                 CardDo::Attack(label, pool) => {
                     self.roll_for(Some(id), &m.name, &label, pool, env.views);
                     // An NPC attacking: offer to ask the players for Defense.
-                    let npc = self.campaign.member(id).is_some_and(|x| x.owner.is_none() && x.kind != MemberKind::Player);
+                    let npc = self.campaign.member(id).is_some_and(|x| !x.is_player());
                     if let (true, Some(r)) = (npc, self.last_roll(id)) {
                         self.counter = Some((m.name.clone(), label, r.roll.hits as i32));
                         self.chat_focus = true;
@@ -2126,9 +2309,19 @@ impl GmScreen {
 
 // ----- drawing helpers -----
 
-fn kind_icon(kind: &MemberKind) -> &'static str {
+/// A roster heading's text.
+pub(crate) fn group_title(g: &RosterGroup, lang: &Language) -> String {
+    match g {
+        RosterGroup::Players => lang.tr("Players"),
+        RosterGroup::Named(n) => n.clone(),
+        RosterGroup::Others => lang.tr("Other characters"),
+    }
+}
+
+/// The type's icon.
+pub(crate) fn kind_icon(kind: &MemberKind) -> &'static str {
     match kind {
-        MemberKind::Player => icons::USER,
+        MemberKind::Character => icons::USER,
         MemberKind::Npc => icons::USER_CIRCLE,
         MemberKind::Critter => icons::PAW_PRINT,
         MemberKind::Enemy => icons::SKULL,
@@ -2222,6 +2415,12 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
     let mut out = RosterOut { resp: resp.clone(), join: false, rename: false, renamed: None };
     let x = rect.left() + 26.0;
     let bars_x = rect.right() - 8.0 - 40.0;
+    // What it is, or that it couldn't be read, in the first slot.
+    let kind_at = egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), egui::vec2(16.0, 16.0));
+    ui.interact(kind_at, id.with("kind"), egui::Sense::hover()).on_hover_text(match &r.error {
+        Some(e) => e.clone(),
+        None => lang.tr(r.kind.as_str()),
+    });
     // Buttons right to left from the bars: Add to encounter, Rename.
     let icon = |k: f32| egui::Rect::from_center_size(egui::pos2(bars_x - 14.0 - k * 24.0, rect.center().y), egui::vec2(22.0, 22.0));
     let mut name_end = bars_x - 6.0;
@@ -2242,9 +2441,8 @@ fn roster_row(ui: &mut egui::Ui, r: &super::RosterRow, look: RosterLook, rename:
         } else if resp.hovered() {
             painter.rect_filled(rect, egui::CornerRadius::same(5), ws.hover);
         }
-        if r.error.is_some() {
-            icons::paint(painter, egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), egui::vec2(12.0, 12.0)), icons::WARNING, 12.0, ws.warning);
-        }
+        let (glyph, ink) = if r.error.is_some() { (icons::WARNING, ws.warning) } else { (kind_icon(&r.kind), ws.muted) };
+        icons::paint(painter, kind_at, glyph, 13.0, ink);
         if look.remote {
             icons::paint(painter, icon(0.0), icons::CLOUD, 12.0, ws.accent);
         }

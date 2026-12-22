@@ -119,6 +119,60 @@ fn gm_shots(kind: ThemeKind, tag: &str) {
     let _ = labels;
 }
 
+/// The roster: players, two groups and ungrouped, the row's menu, its
+/// submenus and a drag onto a group.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_roster() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = roster_harness(kind);
+        h.shot(&format!("{tag}-roster"));
+        let row = leftmost(&h, "Lieutenant").center();
+        let button = |button, pressed| Event::PointerButton { pos: row, button, pressed, modifiers: Modifiers::NONE };
+        h.frame(vec![Event::PointerMoved(row)]);
+        h.frame(vec![button(PointerButton::Secondary, true)]);
+        h.frame(vec![button(PointerButton::Secondary, false)]);
+        h.frames(2);
+        for (item, name) in [("Move to group", "group"), ("Played by", "played")] {
+            let at = h.find_where(|t| t.contains(item)).unwrap().center();
+            h.click_at(at);
+            h.frames(3);
+            h.shot(&format!("{tag}-roster-menu-{name}"));
+        }
+        h.key(Key::Escape, Modifiers::NONE);
+        h.click_at(egui::pos2(700.0, 500.0));
+        h.frames(3);
+        // Dragged onto another group.
+        let from = leftmost(&h, "Lieutenant").center();
+        let to = h.find_where(|t| t == "DOCKERS").unwrap().center();
+        h.frame(vec![Event::PointerMoved(from)]);
+        h.frame(vec![Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        for k in 1..=8 {
+            h.frame(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+        }
+        h.frames(2);
+        h.shot(&format!("{tag}-roster-drag"));
+    }
+}
+
+/// The GM screen with players, two groups and one in none.
+fn roster_harness(kind: ThemeKind) -> Harness {
+    let (mut h, members) = gm_with_campaign(kind);
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.app.home = Some(Home::Campaign);
+    let gm = h.app.gm.as_mut().unwrap();
+    let ch = gm.campaign.member(members[2].0).unwrap().load_character(None).unwrap();
+    use chummer_core::campaign::MemberKind;
+    for (name, group, kind) in [("Ganger", "Night Crew", MemberKind::Enemy), ("Lieutenant", "Night Crew", MemberKind::Npc), ("Crane boss", "Dockers", MemberKind::Npc), ("Hellhound", "", MemberKind::Critter)] {
+        let mut ch = ch.clone();
+        ch.set_field("alias", name);
+        let id = gm.add_numbered(kind, ch, &h.app.engine, &mut h.app.views, &mut h.app.status);
+        gm.campaign.member_mut(id).unwrap().group = group.into();
+    }
+    h.frames(6);
+    h
+}
+
 #[test]
 #[ignore = "writes screenshots; run by hand"]
 fn shots_catalog() {

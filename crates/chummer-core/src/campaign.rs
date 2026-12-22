@@ -199,13 +199,16 @@ id16!(
 // The model
 // ---------------------------------------------------------------------------
 
-/// What a member is at the table. Unknown kinds from newer files load as
-/// [`MemberKind::Other`] with their name kept.
+/// What a member is: a type label with its icon, nothing more. Who plays
+/// it is [`Member::is_player`]; no rule may ask the kind for that. Older
+/// files' "Player" (every character made in the builder, whoever had it)
+/// loads as [`MemberKind::Character`]. Unknown kinds from newer files load
+/// as [`MemberKind::Other`] with their name kept.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum MemberKind {
     #[default]
-    Player,
+    Character,
     Npc,
     Critter,
     Enemy,
@@ -215,12 +218,12 @@ pub enum MemberKind {
 }
 
 impl MemberKind {
-    /// The kinds the roster groups by, in its order.
-    pub const ALL: [MemberKind; 6] = [MemberKind::Player, MemberKind::Npc, MemberKind::Enemy, MemberKind::Critter, MemberKind::Spirit, MemberKind::Drone];
+    /// The kinds one can pick.
+    pub const ALL: [MemberKind; 6] = [MemberKind::Character, MemberKind::Npc, MemberKind::Enemy, MemberKind::Critter, MemberKind::Spirit, MemberKind::Drone];
 
     pub fn as_str(&self) -> &str {
         match self {
-            MemberKind::Player => "Player",
+            MemberKind::Character => "Character",
             MemberKind::Npc => "NPC",
             MemberKind::Critter => "Critter",
             MemberKind::Enemy => "Enemy",
@@ -230,24 +233,12 @@ impl MemberKind {
         }
     }
 
-    /// The roster's group heading (English; the GUI translates it).
-    pub fn plural(&self) -> &str {
-        match self {
-            MemberKind::Player => "Players",
-            MemberKind::Npc => "NPCs",
-            MemberKind::Critter => "Critters",
-            MemberKind::Enemy => "Enemies",
-            MemberKind::Spirit => "Spirits",
-            MemberKind::Drone => "Drones",
-            MemberKind::Other(s) => s,
-        }
-    }
 }
 
 impl From<String> for MemberKind {
     fn from(s: String) -> MemberKind {
         match s.as_str() {
-            "Player" => MemberKind::Player,
+            "Character" | "Player" => MemberKind::Character,
             "NPC" | "Npc" => MemberKind::Npc,
             "Critter" => MemberKind::Critter,
             "Enemy" => MemberKind::Enemy,
@@ -262,6 +253,17 @@ impl From<MemberKind> for String {
     fn from(k: MemberKind) -> String {
         k.as_str().to_owned()
     }
+}
+
+/// A heading of the roster ([`Campaign::roster`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RosterGroup {
+    /// The characters players have ([`Member::is_player`]).
+    Players,
+    /// The GM's characters of one group or faction.
+    Named(String),
+    /// The GM's characters in no group.
+    Others,
 }
 
 /// Where a member's character lives.
@@ -334,6 +336,28 @@ impl Member {
     /// A member whose character stays in its own file.
     pub fn linked(kind: MemberKind, path: &Path, ch: &Character) -> Member {
         Member::new(kind, ch.display_name(), MemberCharacter::Linked { path: path.to_owned() })
+    }
+
+    /// A player has this character: on the server (`owner`), or by name
+    /// alone (a table without accounts). The one place that decides who is
+    /// a player character; everyone else is the GM's.
+    pub fn is_player(&self) -> bool {
+        self.owner.is_some() || !self.player.trim().is_empty()
+    }
+
+    /// Give it to a player (their id on the server, if they have one, and
+    /// their name), or back to the GM with `None`.
+    pub fn assign(&mut self, to: Option<(Option<String>, String)>) {
+        (self.owner, self.player) = to.unwrap_or_default();
+    }
+
+    /// Its heading in the roster.
+    pub fn roster_group(&self) -> RosterGroup {
+        match self.group.trim() {
+            _ if self.is_player() => RosterGroup::Players,
+            "" => RosterGroup::Others,
+            g => RosterGroup::Named(g.to_owned()),
+        }
     }
 
     pub fn is_linked(&self) -> bool {
@@ -657,22 +681,31 @@ impl Campaign {
         Ok(serde_json::from_value(doc)?)
     }
 
-    /// Members in roster order: by kind ([`MemberKind::ALL`], then other
-    /// kinds by name), then as added.
-    pub fn grouped(&self) -> Vec<(MemberKind, Vec<&Member>)> {
-        let mut kinds: Vec<MemberKind> = MemberKind::ALL.to_vec();
-        let mut others: Vec<MemberKind> = self.members.iter().map(|m| m.kind.clone()).filter(|k| !kinds.contains(k)).collect();
-        others.sort();
-        others.dedup();
-        kinds.extend(others);
-        kinds
+    /// The roster: the players' characters, then the GM's by group (by
+    /// name), those in no group last; each as added.
+    pub fn roster(&self) -> Vec<(RosterGroup, Vec<&Member>)> {
+        let mut groups: Vec<RosterGroup> = self.members.iter().map(Member::roster_group).collect();
+        groups.sort_by_cached_key(|g| match g {
+            RosterGroup::Players => (0, String::new(), String::new()),
+            RosterGroup::Named(n) => (1, n.to_lowercase(), n.clone()),
+            RosterGroup::Others => (2, String::new(), String::new()),
+        });
+        groups.dedup();
+        groups
             .into_iter()
-            .map(|k| {
-                let ms: Vec<&Member> = self.members.iter().filter(|m| m.kind == k).collect();
-                (k, ms)
+            .map(|g| {
+                let ms = self.members.iter().filter(|m| m.roster_group() == g).collect();
+                (g, ms)
             })
-            .filter(|(_, ms)| !ms.is_empty())
             .collect()
+    }
+
+    /// The groups the members are in, by name.
+    pub fn groups(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.members.iter().map(|m| m.group.trim().to_owned()).filter(|g| !g.is_empty()).collect();
+        out.sort_by_key(|g| g.to_lowercase());
+        out.dedup();
+        out
     }
 
     /// The next free number for copies named "`base` N". A member named
@@ -700,7 +733,7 @@ impl Campaign {
     }
 
     /// The member to call "`base` 1" when a numbered "`base` N" joins it:
-    /// the only one named just `base`, if that is not a player and not
+    /// the only one named just `base`, if no player has it and it is not
     /// linked (renaming changes a linked member's own file) and "`base`
     /// 1" is free.
     pub fn unnumbered(&self, base: &str) -> Option<MemberId> {
@@ -710,7 +743,7 @@ impl Campaign {
         }
         let mut bare = self.members.iter().filter(|m| m.name == base);
         match (bare.next(), bare.next()) {
-            (Some(m), None) if m.kind != MemberKind::Player && !m.is_linked() => Some(m.id),
+            (Some(m), None) if !m.is_player() && !m.is_linked() => Some(m.id),
             _ => None,
         }
     }
@@ -732,7 +765,7 @@ impl Campaign {
     /// Add `count` copies of `template` (with `ch`, its character), each
     /// with fresh GUIDs and a numbered name ("Halloweener Ganger 3"). The
     /// copies are embedded, also when the template is linked. Returns the
-    /// new members' ids.
+    /// new members' ids. A copy is the GM's, also of a player's character.
     pub fn add_copies(&mut self, engine: &Engine, template: &Member, ch: &Character, count: u32) -> Vec<MemberId> {
         let base = strip_number(&template.name).to_owned();
         let first = self.next_number(&base);
@@ -741,7 +774,6 @@ impl Campaign {
                 let name = format!("{base} {}", first.saturating_add(i));
                 let copy = named_copy(engine, ch, &name);
                 let mut m = Member::embedded(template.kind.clone(), &copy);
-                m.player = template.player.clone();
                 m.group = template.group.clone();
                 m.notes = template.notes.clone();
                 self.add(m)
@@ -955,6 +987,35 @@ mod tests {
         assert!(matches!(Campaign::from_json(r#"{"format":"other"}"#), Err(CampaignError::NotACampaign)));
     }
 
+    /// Who has a character decides where it is, not its kind; an older
+    /// file's "Player" that nobody plays is the GM's.
+    #[test]
+    fn the_roster_goes_by_who_plays() {
+        let json = r#"{"format":"chummer-rs campaign","version":1,"members":[
+            {"kind":"Player","name":"Unplayed","character":{"storage":"embedded","xml":""}},
+            {"kind":"NPC","name":"Hers","player":"Anna","group":"Crew","character":{"storage":"embedded","xml":""}},
+            {"kind":"Player","name":"Online","owner":"ab12","character":{"storage":"embedded","xml":""}},
+            {"kind":"NPC","name":"Zed","group":"Zulu","character":{"storage":"embedded","xml":""}},
+            {"kind":"Enemy","name":"Ash","group":" ash ","character":{"storage":"embedded","xml":""}}]}"#;
+        let mut c = Campaign::from_json(json).unwrap();
+        assert_eq!(c.members[0].kind, MemberKind::Character);
+        let show = |c: &Campaign| c.roster().into_iter().map(|(g, ms)| (g, ms.iter().map(|m| m.name.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            show(&c),
+            [
+                (RosterGroup::Players, names(&["Hers", "Online"])),
+                (RosterGroup::Named("ash".into()), names(&["Ash"])),
+                (RosterGroup::Named("Zulu".into()), names(&["Zed"])),
+                (RosterGroup::Others, names(&["Unplayed"])),
+            ]
+        );
+        c.members[2].assign(None);
+        c.members[0].assign(Some((None, "Ben".into())));
+        assert_eq!(show(&c)[0].1, names(&["Unplayed", "Hers"]), "assigning moves it");
+        assert!(!Campaign::from_json(&c.to_json()).unwrap().members[2].is_player());
+    }
+
     #[test]
     fn roll_settings_and_the_roll_log_round_trip() {
         let c = Campaign::from_json(r#"{"format":"chummer-rs campaign","version":1,"name":"Seattle"}"#).unwrap();
@@ -997,7 +1058,7 @@ mod tests {
         assert_eq!(c.unnumbered("Ganger"), None, "nobody unnumbered");
         // Players and linked members keep their names.
         let mut p = npc("Ghost");
-        p.kind = MemberKind::Player;
+        p.player = "Anna".into();
         c.members.push(p);
         assert_eq!(c.unique_name("Ghost"), "Ghost 2");
         assert_eq!(c.unnumbered("Ghost"), None);

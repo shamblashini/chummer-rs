@@ -726,10 +726,9 @@ impl GmScreen {
                             continue;
                         }
                         let (Some(owner), Some(ch)) = (info.owner, r.character(&info.id)) else { continue };
-                        let mut m = chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Player, ch);
+                        let mut m = chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Character, ch);
                         m.id = mid;
-                        m.owner = Some(owner.to_string());
-                        m.player = ms.members.iter().find(|x| x.id == owner).map(|x| x.name.clone()).unwrap_or_default();
+                        m.assign(Some((Some(owner.to_string()), ms.members.iter().find(|x| x.id == owner).map(|x| x.name.clone()).unwrap_or_default())));
                         campaign.members.push(m);
                         o.signature.push((mid, Some(owner.to_string())));
                         *dirty = true;
@@ -741,8 +740,7 @@ impl GmScreen {
                         let Some(slot) = o.signature.iter_mut().find(|(x, _)| *x == mid) else { continue };
                         let Some(m) = campaign.member_mut(mid) else { continue };
                         if m.owner == slot.1 && server != slot.1 {
-                            m.owner = server.clone();
-                            m.player = info.owner.and_then(|p| ms.members.iter().find(|x| x.id == p)).map(|x| x.name.clone()).unwrap_or_default();
+                            m.assign(info.owner.map(|p| (server.clone(), ms.members.iter().find(|x| x.id == p).map(|x| x.name.clone()).unwrap_or_default())));
                             slot.1 = server;
                             *dirty = true;
                             docs = true;
@@ -1261,29 +1259,10 @@ impl GmScreen {
         }
     }
 
-    /// The "Played by" row of the member fields (online campaigns).
-    pub(super) fn owner_row(&mut self, ui: &mut egui::Ui, lang: &Language, id: MemberId) -> bool {
-        let Some(o) = &self.online else { return false };
-        let players: Vec<(String, String)> = o.session.try_replica().and_then(|r| r.gm_state().map(|g| g.members.iter().filter(|m| m.role == Role::Player).map(|m| (m.id.to_string(), m.name.clone())).collect())).unwrap_or_default();
-        let Some(m) = self.campaign.member_mut(id) else { return false };
-        let current = owner_of(m).map(|o| o.to_string());
-        let label = current.as_ref().map(|c| players.iter().find(|(k, _)| k == c).map(|(_, n)| n.clone()).unwrap_or_else(|| c[..10].to_owned())).unwrap_or_else(|| lang.tr("GM (not shared)"));
-        let mut changed = false;
-        ui.label(lang.tr("Played by"));
-        crate::combo::Combo::from_id_salt("gm_member_owner").selected_text(label).show_ui(ui, |ui| {
-            if crate::combo::selectable_label(ui, current.is_none(), lang.tr("GM (not shared)")).clicked() && current.is_some() {
-                m.owner = None;
-                changed = true;
-            }
-            for (k, n) in &players {
-                if crate::combo::selectable_label(ui, current.as_deref() == Some(k), n).clicked() && current.as_deref() != Some(k) {
-                    m.owner = Some(k.clone());
-                    changed = true;
-                }
-            }
-        });
-        ui.end_row();
-        changed
+    /// The players who joined the campaign on its server: id and name.
+    pub(super) fn joined_players(&self) -> Vec<(String, String)> {
+        let Some(o) = &self.online else { return Vec::new() };
+        o.session.try_replica().and_then(|r| r.gm_state().map(|g| g.members.iter().filter(|m| m.role == Role::Player).map(|m| (m.id.to_string(), m.name.clone())).collect())).unwrap_or_default()
     }
 
     /// The activity feed of an online campaign: the server's (every

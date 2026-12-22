@@ -4,7 +4,6 @@
 //! command palette. `App::workspace_update` draws a frame; the tool
 //! windows and dialogs are `App::windows`.
 
-use chummer_core::campaign::MemberKind;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke};
 
 use super::palette::{self, Cmd, Entry, Kind, Target};
@@ -1124,7 +1123,7 @@ impl App {
                                     if let Some(gm) = &self.gm {
                                         widgets::nav_heading(ui, &self.lang.tr("Members"));
                                         for m in &gm.campaign.members {
-                                            if widgets::nav_item(ui, false, member_icon(&m.kind), &m.name, None).on_hover_text(self.lang.tr("Open")).clicked() {
+                                            if widgets::nav_item(ui, false, crate::gm_screen::workspace::kind_icon(&m.kind), &m.name, None).on_hover_text(self.lang.tr("Open")).clicked() {
                                                 open_member = Some(m.id);
                                             }
                                         }
@@ -2302,18 +2301,6 @@ fn gm_env<'a>(
 fn rule(ui: &mut egui::Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::ZERO, color);
-}
-
-fn member_icon(kind: &MemberKind) -> &'static str {
-    match kind {
-        MemberKind::Player => icons::USER,
-        MemberKind::Npc => icons::USER_CIRCLE,
-        MemberKind::Critter => icons::PAW_PRINT,
-        MemberKind::Enemy => icons::SKULL,
-        MemberKind::Spirit => icons::FLAME,
-        MemberKind::Drone => icons::ROBOT,
-        MemberKind::Other(_) => icons::USER,
-    }
 }
 
 /// A document tab of the top bar: icon, name, a small note, and a close

@@ -45,7 +45,7 @@ fn file_round_trip_keeps_hashes() {
     let mut c = Campaign::new("Seattle Nights");
     c.gm_notes = "Act 1: the Renraku job".into();
     let mut hashes = Vec::new();
-    for (name, kind) in [("Munin_Career", MemberKind::Player), ("Barrett", MemberKind::Npc), ("Apex Predator", MemberKind::Critter)] {
+    for (name, kind) in [("Munin_Career", MemberKind::Character), ("Barrett", MemberKind::Npc), ("Apex Predator", MemberKind::Critter)] {
         let ch = load(name);
         hashes.push(command::state_hash(&ch));
         let mut m = Member::embedded(kind, &ch);
@@ -169,7 +169,7 @@ fn gm_awards_reach_the_feed() {
     let ch = load("Munin_Career");
     let karma = ch.karma;
     let mut c = Campaign::new("x");
-    let id = c.add(Member::embedded(MemberKind::Player, &ch));
+    let id = c.add(Member::embedded(MemberKind::Character, &ch));
     let name = c.member(id).unwrap().name.clone();
     let mut s = Session::with_seed(ch, 9).with_author("GM");
     let mut cursor = FeedCursor::default();
@@ -232,7 +232,7 @@ fn linked_members_save_to_their_file() {
     std::fs::copy(fixture("Munin_Career"), &file).unwrap();
     let ch = Character::load(&file).unwrap();
     let mut c = Campaign::new("x");
-    let mut m = Member::linked(MemberKind::Player, Path::new("ghost.chum5"), &ch);
+    let mut m = Member::linked(MemberKind::Character, Path::new("ghost.chum5"), &ch);
     m.player = "Ben".into();
     let id = c.add(m);
     let path = dir.join("c.chummercampaign");

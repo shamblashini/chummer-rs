@@ -866,7 +866,7 @@ impl App {
             None => {
                 let engine = self.engine.clone();
                 let Some(g) = self.gm.as_mut() else { return };
-                let id = g.add_member(chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Player, &ch), ch.clone(), &engine);
+                let id = g.add_member(chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Character, &ch), ch.clone(), &engine);
                 match path {
                     Some(p) => self.finish_move(view, &p),
                     None => {

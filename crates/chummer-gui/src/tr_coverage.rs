@@ -110,7 +110,7 @@ fn table_labels() -> BTreeSet<String> {
     }
     out.extend(crate::metatype_ui::RADAR_ROWS.iter().chain(&crate::metatype_ui::GRID_ROWS).map(|(_, l)| (*l).to_owned()));
     out.extend(chummer_core::items::magic::summary::SPIRIT_SLOTS.iter().map(|(l, _)| (*l).to_owned()));
-    out.extend(chummer_core::campaign::MemberKind::ALL.iter().flat_map(|k| [k.as_str().to_owned(), k.plural().to_owned()]));
+    out.extend(chummer_core::campaign::MemberKind::ALL.iter().map(|k| k.as_str().to_owned()));
     out.extend(chummer_core::play::rigging::Mode::ALL.iter().map(|m| m.label().to_owned()));
     out.extend(chargen::issues::templates().into_iter().map(str::to_owned));
     out.extend(chargen::guide::ALL.iter().flat_map(|s| [s.title(), s.explanation("Priority"), s.explanation("Karma"), s.explanation("LifeModule"), s.explanation("SumtoTen"), s.prompt("Priority"), s.prompt("Karma")]).map(str::to_owned));
