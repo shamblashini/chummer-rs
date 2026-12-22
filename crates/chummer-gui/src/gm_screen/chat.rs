@@ -793,23 +793,22 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         // Exactly what the chip takes: the row never outgrows its panel.
         // A narrow composer: the chip as its icon, so the field keeps its width.
         let compact = ui.available_width() < 360.0;
-        // The first icon's ink stands on the cards' left edge.
-        ui.add_space(-6.0);
         let right = if audience { widgets::share::chip_width(ui, lang, &share, widgets::Words::Chat, &players, compact) } else { COMPOSER_H };
-        if widgets::icon_button(ui, icons::DICE_FIVE, COMPOSER_H).on_hover_text(lang.tr("Roll dice, or anything on the sheet (/r)")).clicked() {
-            st.start("/r ".into());
-        }
-        if widgets::icon_toggle(ui, icons::QUESTION, st.help.open, COMPOSER_H).on_hover_text(lang.tr("The chat's commands")).clicked() {
-            st.help.open = !st.help.open;
-        }
-        // The field's width leaves room for its own margin (8 + 8) and
-        // what is right of it, so the row never widens the panel.
-        let w = (ui.available_width() - 16.0 - right - 4.0).max(40.0);
+        // The field's width leaves room for its own margin (8 left, the
+        // dice's place right) and what is right of it, so the row never
+        // widens the panel.
+        let w = (ui.available_width() - 8.0 - COMPOSER_H - right - 4.0).max(40.0);
         let hint = lang.tr("Message, or / for commands");
-        let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).min_size(egui::vec2(0.0, COMPOSER_H)).vertical_align(egui::Align::Center).margin(egui::Margin::symmetric(8, 5)).lock_focus(true));
+        let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).min_size(egui::vec2(0.0, COMPOSER_H)).vertical_align(egui::Align::Center).margin(egui::Margin { left: 8, right: COMPOSER_H as i8, top: 5, bottom: 5 }).lock_focus(true));
         if r.changed() {
             st.back = None;
             (st.pick, st.picked) = (0, false);
+        }
+        // The dice stand in the field, at its right end.
+        let place = egui::Rect::from_center_size(egui::pos2(r.rect.right() - COMPOSER_H / 2.0, r.rect.center().y), egui::Vec2::splat(COMPOSER_H - 4.0));
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        if widgets::icon_button(&mut inside, icons::DICE_FIVE, COMPOSER_H - 4.0).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(lang.tr("Roll dice, or anything on the sheet (/r)")).clicked() {
+            st.start("/r ".into());
         }
         if audience {
             let tips = [lang.tr("Only the GM sees what you send"), lang.tr("The whole table sees what you send"), lang.tr("Only the players you tick (and the GM) see it. Rolls too.")];
