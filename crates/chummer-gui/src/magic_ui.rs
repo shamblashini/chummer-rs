@@ -207,11 +207,18 @@ impl Picker {
 // The magic editor
 // ---------------------------------------------------------------------------
 
+/// Beside the Spells heading: the free spells used (creation), or what
+/// the next one costs.
+pub fn spells_note(ch: &Doc, sheet: &Sheet, engine: &Engine, lang: &Language) -> String {
+    if ch.created {
+        return lang.tr_fmt("New spell: {0} karma", &[&career::spell_karma_cost(engine, ch, "Spells")]);
+    }
+    let c = account::spell_counts(ch, sheet);
+    lang.tr_fmt("Free spells: {0} / {1}", &[&(c.spells + c.rituals + c.preparations), &c.free])
+}
+
 #[derive(Default)]
 pub struct MagicEditor {
-    /// "Add Spell…" was clicked: the page opens the catalog (with the
-    /// spell's options on its card).
-    pub want_spell_catalog: bool,
     metamagic: Option<Picker>,
     /// Career mode: the grade a new metamagic or echo goes to.
     metamagic_grade: Option<i32>,
@@ -250,17 +257,6 @@ impl MagicEditor {
     fn spells_ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status) -> bool {
         let mut changed = false;
         let lang = cx.lang;
-        ui.horizontal(|ui| {
-            if add_button(ui, &lang.tr("Add Spell…"), true).clicked() {
-                self.want_spell_catalog = true;
-            }
-            if !ch.created {
-                let c = account::spell_counts(ch, cx.sheet);
-                note(ui, format!("{} {} / {}", lang.tr("Free spells used"), c.spells + c.rituals + c.preparations, c.free));
-            } else {
-                note(ui, lang.tr_fmt("New spell: {0} karma", &[&career::spell_karma_cost(cx.engine, ch, "Spells")]));
-            }
-        });
         if ch.created {
             changed |= quicken_ui(ui, ch, lang, status);
         }
@@ -559,7 +555,7 @@ fn powers_ui(ui: &mut egui::Ui, ch: &mut Doc, cx: &Ctx<'_>, status: &mut Status)
     if powers.is_empty() {
         return changed;
     }
-    grid(ui, &lang.tr_all(["Power", "Levels", "Free", "PP / level", "PP"]), &[0.0, 90.0, 50.0, 80.0, 60.0], |ui, w| {
+    grid(ui, &lang.tr_all(["Power", "Levels", "Free", "PP / level", "PP"]), &[0.0, 72.0, 40.0, 70.0, 40.0], |ui, w| {
         for (k, p) in powers.iter().enumerate() {
             let guid = p.get("guid");
             let extra = p.get("extra");

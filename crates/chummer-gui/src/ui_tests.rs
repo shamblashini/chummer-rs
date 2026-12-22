@@ -1616,7 +1616,7 @@ fn workspace_catalog_card_asks_the_choice() {
     let before = gear_count(&h);
     gear_catalog_pick(&mut h, i, "Stealth Autosoft");
     h.frames(2);
-    assert!(h.find_text(&h.app.lang.tr("Model")).is_some(), "the card asks the model: {:?}", h.on_screen());
+    assert!(h.find_text(&h.app.lang.tr("Model").to_uppercase()).is_some(), "the card asks the model: {:?}", h.on_screen());
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     assert_eq!(gear_count(&h), before, "nothing added without a model");
@@ -1654,7 +1654,7 @@ fn qualities_from_the_catalog() {
     let n = h.app.views[i].ch().items("qualities", "quality").len();
     catalog_search(&mut h, i, "Toughness");
     h.frames(4);
-    assert!(h.find_text(&h.app.lang.tr("Positive qualities").to_uppercase()).is_some(), "the card: {:?}", h.on_screen());
+    assert!(h.find_text(&h.app.lang.tr("Positive qualities")).is_some(), "the card: {:?}", h.on_screen());
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
     assert_eq!(h.app.views[i].ch().items("qualities", "quality").len(), n + 1, "{:?}", h.app.status);
@@ -1678,7 +1678,7 @@ fn powers_from_the_catalog() {
     let n = h.app.views[i].ch().items("powers", "power").len();
     catalog_search(&mut h, i, "Improved Reflexes");
     h.frames(4);
-    assert!(h.find_text(&h.app.lang.tr("Level")).is_some() && h.find_text(&h.app.lang.tr("Power points").to_uppercase()).is_some(), "the card: {:?}", h.on_screen());
+    assert!(h.find_text(&h.app.lang.tr("Level").to_uppercase()).is_some() && h.find_text(&h.app.lang.tr("Power points")).is_some(), "the card: {:?}", h.on_screen());
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
     assert_eq!(h.app.views[i].ch().items("powers", "power").len(), n + 1, "{:?}", h.app.status);
@@ -1894,7 +1894,7 @@ fn workspace_inventory_narrow_stacks() {
     assert!(v.bottom() < c.top(), "stacked at {:?}: {c:?} {v:?}", h.size);
     // Below 1180 the inspector folds away; the purchase card under the
     // selected row is there at every width.
-    let strip = h.app.lang.tr("Availability").to_uppercase();
+    let strip = h.app.lang.tr("Availability");
     assert!(h.find_text(&strip).is_some(), "purchase card: {:?}", h.on_screen());
     assert!(h.app.views[i].ws_inspector_folded(h.size.x), "the inspector is folded");
     h.size = NARROW;
@@ -2457,13 +2457,13 @@ fn workspace_spells_from_the_catalog() {
     h.frames(2);
     let spells = |h: &Harness| h.app.views[i].doc().items("spells", "spell").len();
     let before = spells(&h);
-    h.click_text("Add Spell…");
+    h.click_text("Add spell…");
     h.frames(30);
     assert!(catalog_shown(&h), "{:?}", h.on_screen());
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(30);
     assert!(!catalog_shown(&h), "Escape folds it: {:?}", h.on_screen());
-    h.click_text("Add Spell…");
+    h.click_text("Add spell…");
     h.frames(30);
     catalog_search(&mut h, i, "Stunbolt");
     h.frames(2);
@@ -2513,7 +2513,7 @@ fn workspace_quality_level_stepper() {
     assert_eq!(fc(&h), 0);
     // A mystic adept without the second-MAG house rule: one Magic row.
     assert!(h.find_text("MAG").is_some() && h.find_text("MAGAdept").is_none(), "shown: {:?}", h.on_screen());
-    let level = h.app.lang.tr("Level");
+    let level = h.app.lang.tr("Level").to_uppercase();
     // From the catalog beside the page.
     h.click_text(&h.app.lang.tr("Add Quality…"));
     h.frames(30);
@@ -2523,10 +2523,16 @@ fn workspace_quality_level_stepper() {
     catalog_search(&mut h, i, "Focused Concentration");
     h.frames(2);
     assert!(h.find_text(&level).is_some(), "a Level stepper; shown: {:?}", h.on_screen());
-    let karma = h.app.lang.tr("Karma").to_uppercase();
+    let karma = h.app.lang.tr("Karma");
     assert!(h.find_text(&karma).is_some(), "the card says the karma; shown: {:?}", h.on_screen());
-    click_stepper_plus(&mut h, &level, true);
-    click_stepper_plus(&mut h, &level, true);
+    // (Its stepper is under the label.)
+    for _ in 0..2 {
+        let l = h.find_text(&level).unwrap();
+        let below = |r: &Rect| r.top() > l.center().y && r.top() < l.bottom() + 24.0 && r.left() > l.left();
+        let p = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::PLUS && below(r)).min_by(|a, b| a.1.left().total_cmp(&b.1.left())).map(|(_, r)| r.center()).expect("the Level stepper");
+        h.click_at(p);
+        h.frames(1);
+    }
     h.frames(1);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
@@ -3729,6 +3735,7 @@ fn campaign_default_preset_starts_the_wizards() {
 
 // GUI frame times for the performance suite (ignored here).
 mod boards;
+mod catalog_panel;
 mod inventory_org;
 mod item_details;
 mod item_dock;

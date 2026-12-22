@@ -40,6 +40,8 @@ use crate::workspace::widgets::{self, Look};
 
 /// The page is laid out side by side from this width (else stacked).
 pub const SIDE_BY_SIDE: f32 = 820.0;
+/// What the attribute table needs beside a catalog.
+const ATTRIBUTES_LEAST: f32 = 712.0;
 /// Below this window width the inspector folds into the catalog's
 /// details strip while the catalog is open.
 pub const FOLD_INSPECTOR: f32 = 1180.0;
@@ -82,6 +84,9 @@ pub struct Visit {
     pub page: Page,
     /// Items bought here, oldest first.
     pub adds: Vec<Added>,
+    /// The catalog was folded here (it opens by itself otherwise, when
+    /// the preference says so).
+    pub folded: bool,
 }
 
 /// An item bought on the page: which, and where its command sits in the
@@ -204,7 +209,7 @@ impl CharacterView {
         let page = self.ws_item_page(tab)?;
         let sec = page_section(page).unwrap_or(DRUGS);
         if self.ws_gear.visit.as_ref().is_none_or(|v| v.page != page) {
-            self.ws_gear.visit = Some(Visit { page, adds: Vec::new() });
+            self.ws_gear.visit = Some(Visit { page, adds: Vec::new(), folded: false });
         }
         let mut changed = false;
         ui.spacing_mut().item_spacing.y = 10.0;
@@ -219,6 +224,27 @@ impl CharacterView {
         let rect = Rect::from_min_max(rect.min, egui::pos2(rect.right().min(clip.right()), rect.bottom().min(clip.bottom()).max(rect.top() + 200.0)));
         let kinds = page_kinds(sec.container);
         let shop = !kinds.is_empty() && sec.container != "drugs";
+        // Always open: the catalog is there on every item page, in the
+        // page's kind; the keys stay with the inventory.
+        let prefs = crate::prefs::Catalog::get(ui.ctx());
+        let folded = self.ws_gear.visit.as_ref().is_some_and(|v| v.folded);
+        if shop && prefs.always && !folded && self.ws_gear.catalog.as_ref().is_none_or(|c| c.page != page) {
+            if let Some(k) = kinds.first() {
+                self.ws_open_catalog_here(page, k);
+                self.ws_catalog_hand_back();
+            }
+        }
+        // The ground under everything here: a click on nothing drops the
+        // selection, and with it what the catalog adds into (as Esc
+        // does). Drawn first, so whatever is on it takes its own clicks.
+        let ground = ui.interact(rect.expand(12.0).intersect(clip), egui::Id::new(("ws_items_ground", page.0 as u8, page.1)), Sense::click());
+        let popup_id = ws_inventory::table_id(page).with("popup_prev");
+        let popup = ui.ctx().is_popup_open() || ui.ctx().data(|d| d.get_temp::<bool>(popup_id)).unwrap_or(false);
+        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
+        if ground.clicked() && !popup && !asking && !self.ws_gear.editor.renaming() {
+            self.item_editor = None;
+            self.ws_catalog_leave_into();
+        }
         changed |= self.ws_drawer(ui, rect, page, shop, engine, lang, pdfs, status, |v, ui, r, _, status| v.ws_inventory_panel(ui, r, page, &sec, engine, lang, pdfs, status));
         ui.allocate_rect(rect, Sense::hover());
         Some(changed)
@@ -226,7 +252,8 @@ impl CharacterView {
 
     /// A page with the catalog as a drawer: `body` (the inventory, or a
     /// whole page) keeps its place; the catalog slides out on its right
-    /// (wide) or rises under it (narrow), and only the body's far edge
+    /// (or its left, as the preferences have it;
+    /// wide) or rises under it (narrow), and only the body's far edge
     /// gives way (R16). `strip`: closed, the catalog waits in a strip
     /// (item pages); else the page's own Add button opens it and the
     /// body has all the room. `body` gets its rect and whether it is
@@ -250,23 +277,32 @@ impl CharacterView {
         }
         // Folded: the strip's width (or height), or nothing.
         let folded = if strip { crate::workspace::controls::STRIP } else { 0.0 };
-        if rect.width() >= SIDE_BY_SIDE {
-            let full = (rect.width() * 0.47).clamp(380.0, 540.0);
+        // Attributes & Qualities needs more room than the rest.
+        let least = if page.0 == Tab::Common { ATTRIBUTES_LEAST } else { SIDE_BY_SIDE - 380.0 };
+        if rect.width() >= least + 380.0 {
+            let full = (rect.width() * 0.47).clamp(380.0, 540.0).min((rect.width() - least).max(380.0));
             let w = folded + (full - folded) * anim;
-            let right = Rect::from_min_max(egui::pos2(rect.right() - w, rect.top()), rect.max);
             let gap = if w > 0.5 { 12.0 } else { 0.0 };
-            let left = Rect::from_min_max(rect.min, egui::pos2(right.left() - gap, rect.bottom()));
-            changed |= body(self, ui, left, false, status);
+            let on_left = crate::prefs::Catalog::get(ui.ctx()).left;
+            let (side, rest) = if on_left {
+                let x = rect.left() + w;
+                (Rect::from_min_max(rect.min, egui::pos2(x, rect.bottom())), Rect::from_min_max(egui::pos2(x + gap, rect.top()), rect.max))
+            } else {
+                let x = rect.right() - w;
+                (Rect::from_min_max(egui::pos2(x, rect.top()), rect.max), Rect::from_min_max(rect.min, egui::pos2(x - gap, rect.bottom())))
+            };
+            changed |= body(self, ui, rest, false, status);
             if open {
                 // Sliding out: the catalog at its full width, shown as far
                 // as it has come.
                 let fold = self.ws_inspector_folded(ui.ctx().content_rect().width());
                 let saved = ui.clip_rect();
-                ui.set_clip_rect(saved.intersect(right));
-                let at = Rect::from_min_size(right.min, egui::vec2(full, rect.height()));
+                ui.set_clip_rect(saved.intersect(side));
+                // (Its far edge at the page's edge comes last.)
+                let at = Rect::from_min_size(egui::pos2(if on_left { side.right() - full } else { side.left() }, rect.top()), egui::vec2(full, rect.height()));
                 changed |= self.ws_catalog_panel(ui, at, false, fold, engine, lang, pdfs, status);
                 ui.set_clip_rect(saved);
-            } else if strip && strip_side(ui, right, ("ws_catalog_strip", page.0 as u8, page.1), &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
+            } else if strip && strip_side(ui, side, on_left, ("ws_catalog_strip", page.0 as u8, page.1), &lang.tr("Catalog"), &lang.tr("Open the catalog")).clicked() {
                 if let Some(k) = kinds.first() {
                     self.ws_open_catalog_here(page, k);
                 }
@@ -283,6 +319,8 @@ impl CharacterView {
             let top = Rect::from_min_max(rect.min, egui::pos2(rect.right(), handle.top()));
             changed |= body(self, ui, top, true, status);
             if open {
+                // (A click on the handle is not one on the ground.)
+                ui.interact(handle, id.with("handle_click"), Sense::click());
                 let fold = self.ws_inspector_folded(ui.ctx().content_rect().width());
                 // Rising: the catalog at its full height, shown as far as
                 // it has come.
@@ -335,8 +373,9 @@ impl CharacterView {
         ui.set_clip_rect(inner.intersect(ui.clip_rect()));
         // (What was bought here is marked in the table and counted in the
         // head, with Undo all; no tray that grows and pushes the table.)
-        // Head.
+        // Head. (A click between its controls is not one on the ground.)
         let head = Rect::from_min_size(inner.min, egui::vec2(inner.width(), HEAD_H));
+        ui.interact(Rect::from_min_size(head.min, egui::vec2(head.width(), HEAD_H + table::HEADER_H)), id.with("head_ground"), Sense::click());
         ui.painter().rect_filled(Rect::from_min_size(egui::pos2(head.left(), head.bottom() - 1.0), egui::vec2(head.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(egui::vec2(table::INSET, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         hu.spacing_mut().item_spacing.x = 8.0;
@@ -456,6 +495,10 @@ impl CharacterView {
             // One divider between the table and the dock (R35: parts of a
             // card are split by a line, not a band).
             let dhead = Rect::from_min_size(table_rect.left_bottom(), egui::vec2(inner.width(), DOCK_HEAD));
+            // Between an item's details is not the ground; an empty dock is.
+            if details.is_some() {
+                ui.interact(Rect::from_min_max(dhead.min, inner.max), id.with("dock_ground"), Sense::click());
+            }
             ui.painter().rect_filled(Rect::from_min_size(dhead.min, egui::vec2(dhead.width(), 1.0)), CornerRadius::ZERO, ws.divider);
             // Title line: the fold arrow, the icon and the name where a
             // row of the table has them.
@@ -611,9 +654,9 @@ fn strip_across(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash, label: 
     resp
 }
 
-/// The catalog folded into a strip down the right of a wide item page:
-/// its icon, « to slide it out, its name written down it.
-fn strip_side(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash, label: &str, tip: &str) -> egui::Response {
+/// The catalog folded into a strip down the side of a wide item page:
+/// its icon, « (or » on the left) to slide it out, its name written down it.
+fn strip_side(ui: &mut egui::Ui, rect: Rect, on_left: bool, id: impl std::hash::Hash, label: &str, tip: &str) -> egui::Response {
     let ws = theme::ws(ui);
     let strip = crate::workspace::controls::STRIP;
     let resp = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -621,7 +664,7 @@ fn strip_side(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash, label: &s
     p.rect(rect, CornerRadius::same(6), if resp.hovered() { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
     let top = Rect::from_min_size(rect.min + egui::vec2(0.0, 6.0), egui::vec2(rect.width(), strip));
     icons::paint(&p, top, icons::STOREFRONT, 15.0, ws.accent);
-    icons::paint(&p, top.translate(egui::vec2(0.0, strip - 6.0)), icons::CARET_DOUBLE_LEFT, 12.0, ws.muted);
+    icons::paint(&p, top.translate(egui::vec2(0.0, strip - 6.0)), if on_left { icons::CARET_DOUBLE_RIGHT } else { icons::CARET_DOUBLE_LEFT }, 12.0, ws.muted);
     let galley = p.layout_no_wrap(label.to_owned(), widgets::bold(12.5), ws.text);
     let pos = egui::pos2(rect.center().x + galley.size().y / 2.0, rect.top() + 2.0 * strip + 6.0);
     p.add(egui::epaint::TextShape::new(pos, galley, ws.text).with_angle(std::f32::consts::FRAC_PI_2));

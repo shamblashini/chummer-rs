@@ -536,8 +536,10 @@ add or remove a strip or a line that pushes the content below it.
 
 *Mistake:* adding into a vehicle put an extra line on the catalog with
 another switch. Now the kind switch next to the search shows the kinds sold
-or the kinds the item takes. A small icon in space that was already empty
-(the catalog's head) marks the mode.
+or the kinds the item takes. The line over the list is always there: it
+gives the count, and in the mode it is tinted and says "Only what fits
+X" with "Show everything". (A small icon in the head was not noticed:
+people did not see why their choices were limited.)
 
 ### R17. The selection colour means "selected"
 
@@ -711,8 +713,8 @@ seeing only lasers meant unticking all the others.
 When the screen says something is missing or used up (no ammunition, no
 room), show what would fix it and the action that gets it, in the same
 place: what the weapon takes, and "Buy ammunition…" that opens the
-catalog offering only that (a scope, R32, named in the catalog's head with
-× to leave it), with its choices preset.
+catalog offering only that (a scope, R32, named on the line over the list
+with "Show everything" to leave it), with its choices preset.
 
 *Mistake:* a weapon's details said there was no ammunition, but not which
 ammunition it takes, and gave no way to buy any.
@@ -758,7 +760,9 @@ dark border inside the card.
 
 The same state gives the same screen, whichever came first. An item
 selected and then the catalog opened is the same as the catalog open and
-then the item selected: the catalog adds into the item.
+then the item selected: the catalog adds into the item. A click on empty
+ground (the blank part of the table, the page) drops the selection, as Esc
+does.
 
 *Mistake:* opening the catalog with a vehicle already selected bought at
 the top level; selecting it with the catalog open bought into it.

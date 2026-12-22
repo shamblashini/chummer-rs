@@ -351,10 +351,12 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
     // Head: the letters, and for Sum-to-Ten the sum so far.
     // Narrow (a side-by-side page, a small window): each row's name
     // above its cells, which then have the whole width.
-    let narrow = ui.available_width() < 640.0;
+    // (What is in view: a row above may have widened the page.)
+    let room = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 2.0);
+    let narrow = room < 640.0;
     let label_w = if narrow { 0.0 } else { 150.0 };
     let gap = 4.0;
-    let cell_w = ((ui.available_width() - label_w - gap * if narrow { 4.0 } else { 5.0 }) / 5.0).clamp(56.0, 230.0);
+    let cell_w = ((room - label_w - gap * if narrow { 4.0 } else { 5.0 }) / 5.0).clamp(56.0, 230.0);
     let row_h = if narrow { 56.0 } else { 42.0 };
     // Room on the right of the text for the check.
     let check_w = if narrow { 12.0 } else { 20.0 };

@@ -58,7 +58,7 @@ impl Part {
     /// What it holds, in a line (the page's head).
     fn blurb(self) -> &'static str {
         match self {
-            Part::Appearance => "How the app looks, how large, in which language, the guide for new characters, and help learning the rules.",
+            Part::Appearance => "How the app looks, how large, in which language, where the catalog is, the guide for new characters, and help learning the rules.",
             Part::Files => "Autosave, backups of the files you save over, and where your own files are.",
             Part::HouseRules => "The rules a character is built and played with: presets of options, karma costs and books.",
             Part::Sourcebooks => "Link your sourcebook PDFs: page references then open at the page.",
@@ -71,7 +71,7 @@ impl Part {
     /// The words the search finds it by (English; `lang.tr`).
     fn keywords(self) -> &'static [&'static str] {
         match self {
-            Part::Appearance => &["Theme", "Dark", "Light", "Size", "Zoom", "Scale", "Language", "Guided creation", "Learning", "Rules", "Hints"],
+            Part::Appearance => &["Theme", "Dark", "Light", "Size", "Zoom", "Scale", "Language", "Catalog", "Side", "Left", "Right", "Always open", "Guided creation", "Learning", "Rules", "Hints"],
             Part::Files => &["Autosave", "Backups", "Restore backup", "Folders", "User data folder"],
             Part::HouseRules => &["Character settings", "Presets", "Build method", "Karma costs", "Books", "Custom data", "Options"],
             Part::Sourcebooks => &["PDF", "Books", "Pages"],
@@ -284,6 +284,31 @@ impl App {
                     self.settings_saved(&ctx);
                 }
                 help(ui, &self.lang.tr("The app's words and the game data's names, where a translation exists."));
+                heading(ui, &self.lang.tr("Catalog"));
+                let was = crate::prefs::Catalog::get(&ctx);
+                let mut cat = was;
+                // Two switches: what each is for, then its choices, in columns.
+                let rows = [(self.lang.tr("Side"), [self.lang.tr("Left"), self.lang.tr("Right")], usize::from(!cat.left)), (self.lang.tr("Opens"), [self.lang.tr("When you ask for it"), self.lang.tr("Always open")], usize::from(cat.always))];
+                let label_w = rows.iter().map(|(l, _, _)| widgets::text_width(ui, l, &egui::FontId::proportional(12.5))).fold(0.0, f32::max).ceil();
+                for (k, (label, items, at)) in rows.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        widgets::cell(ui, label_w, 28.0, |ui| ui.label(RichText::new(label).size(12.5).color(ws.text)));
+                        if let Some(i) = widgets::segmented(ui, &[(items[0].as_str(), ""), (items[1].as_str(), "")], *at, 28.0) {
+                            match k {
+                                0 => cat.left = i == 0,
+                                _ => cat.always = i == 1,
+                            }
+                        }
+                    });
+                }
+                if cat != was {
+                    match cat.set(&ctx) {
+                        Ok(()) => self.settings_saved(&ctx),
+                        Err(e) => self.status = Some((self.lang.tr_fmt("Could not save the settings: {0}", &[&e]), true)),
+                    }
+                }
+                help(ui, &self.lang.tr("Beside your items on their pages; in a narrow window it is under them. Always open: it is there on every item page, showing what the page is for; its arrows fold it until you go to another page."));
                 heading(ui, &self.lang.tr("New characters"));
                 let guided = crate::view::guided_preference();
                 if widgets::toggle_pill(ui, guided, &self.lang.tr("Guided creation")).clicked() {

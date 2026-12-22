@@ -9,6 +9,8 @@
 //!   versions (read by the updater; on unless turned off).
 //! * `backup_count=5` — previous versions kept per file on save; 0 keeps
 //!   none.
+//! * `catalog_side=right|left`, `catalog_open=demand|always` — where the
+//!   catalog is on item pages and how it opens ([`Catalog`]).
 //! * `translation_notice_seen=de-de,fr-fr` — languages whose
 //!   incomplete-translation notice was dismissed.
 
@@ -27,6 +29,9 @@ pub const NOTICE_SEEN: &str = "translation_notice_seen";
 /// `chummer_export_notice_seen=true`: the notice before an export to
 /// Chummer5a's format was dismissed with "Don't show this again".
 pub const EXPORT_NOTICE_SEEN: &str = "chummer_export_notice_seen";
+
+pub const CATALOG_SIDE: &str = "catalog_side";
+pub const CATALOG_OPEN: &str = "catalog_open";
 
 pub const DEFAULT_BACKUP_COUNT: usize = 5;
 
@@ -51,6 +56,59 @@ fn parse_bool(v: Option<&str>, default: bool) -> bool {
         Some("false" | "0" | "no" | "off") => false,
         _ => default,
     }
+}
+
+/// Where the catalog is and how it opens. Read from gui.ini once and kept
+/// in egui's memory, where the item pages find it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Catalog {
+    /// On the left of the list (else on its right).
+    pub left: bool,
+    /// Open by itself on item pages (else from its strip).
+    pub always: bool,
+}
+
+impl Catalog {
+    fn from_config(text: &str) -> Catalog {
+        let is = |k: &str, v: &str| theme::config_get(text, k).is_some_and(|x| x == v);
+        Catalog { left: is(CATALOG_SIDE, "left"), always: is(CATALOG_OPEN, "always") }
+    }
+
+    fn to_config(self, text: &str) -> String {
+        let s = theme::config_set(text, CATALOG_SIDE, if self.left { "left" } else { "right" });
+        theme::config_set(&s, CATALOG_OPEN, if self.always { "always" } else { "demand" })
+    }
+
+    pub fn get(ctx: &egui::Context) -> Catalog {
+        let id = egui::Id::new("catalog_prefs");
+        if let Some(c) = ctx.data(|d| d.get_temp(id)) {
+            return c;
+        }
+        // (Tests start with the defaults: gui.ini is shared.)
+        let text = if cfg!(test) { None } else { theme::config_path().and_then(|p| std::fs::read_to_string(p).ok()) };
+        let c = Catalog::from_config(&text.unwrap_or_default());
+        ctx.data_mut(|d| d.insert_temp(id, c));
+        c
+    }
+
+    /// Use these from now on, and keep them in gui.ini.
+    pub fn set(self, ctx: &egui::Context) -> std::io::Result<()> {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("catalog_prefs"), self));
+        if cfg!(test) {
+            return Ok(());
+        }
+        write_config(|old| self.to_config(old))
+    }
+}
+
+/// Change gui.ini (keeping its other lines).
+fn write_config(change: impl FnOnce(&str) -> String) -> std::io::Result<()> {
+    let Some(path) = theme::config_path() else { return Ok(()) };
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, change(&old))
 }
 
 /// The preferences, read from gui.ini once and kept in memory.
@@ -95,12 +153,7 @@ impl Prefs {
     /// Write to gui.ini (keeping its other lines).
     pub fn save(&self) -> std::io::Result<()> {
         self.publish();
-        let Some(path) = theme::config_path() else { return Ok(()) };
-        let old = std::fs::read_to_string(&path).unwrap_or_default();
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, self.to_config(&old))
+        write_config(|old| self.to_config(old))
     }
 
     /// Make the values other threads read current.
@@ -184,6 +237,12 @@ mod tests {
         assert!(text.starts_with("theme=classic\n"));
         assert!(text.contains("check_updates=false\n"));
         assert_eq!(Prefs::from_config(&text), p);
+        for left in [false, true] {
+            for always in [false, true] {
+                let c = Catalog { left, always };
+                assert_eq!(Catalog::from_config(&c.to_config(&text)), c);
+            }
+        }
         // Out-of-range and broken values.
         let q = Prefs::from_config("autosave_minutes=9999\nbackup_count=x\ncheck_updates=maybe\n");
         assert_eq!((q.backup_count, q.check_updates), (5, true));

@@ -84,7 +84,15 @@ pub fn window<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, ope
         .inner_margin(egui::Margin::same(14))
         .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(90) });
     let mut close = false;
-    let w = fitted(egui::Window::new(title.to_owned()).id(id).title_bar(false).frame(frame).collapsible(false));
+    // It opens in the middle of the app window; egui remembers where it
+    // is dragged. (Its size is known after its first, unseen frame; from
+    // then on its top stays where it is as its contents change.)
+    let centre_id = id.with("centre");
+    let fresh = egui::AreaState::load(ctx, id).is_none();
+    let mut w = fitted(egui::Window::new(title.to_owned()).id(id).title_bar(false).frame(frame).collapsible(false));
+    if let Some(s) = ctx.data_mut(|d| d.remove_temp::<Vec2>(centre_id)) {
+        w = w.current_pos((ctx.content_rect().center() - s / 2.0).round());
+    }
     let r = w.show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).font(widgets::bold(15.0)).color(pal.text));
@@ -98,6 +106,10 @@ pub fn window<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, ope
         ui.add_space(6.0);
         add(ui)
     });
+    if let Some(r) = r.as_ref().filter(|_| fresh) {
+        ctx.data_mut(|d| d.insert_temp(centre_id, r.response.rect.size()));
+        ctx.request_repaint();
+    }
     // Escape closes the topmost Workspace dialog, as a native one would.
     if r.as_ref().is_some_and(|r| ctx.top_layer_id() == Some(r.response.layer_id)) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         close = true;

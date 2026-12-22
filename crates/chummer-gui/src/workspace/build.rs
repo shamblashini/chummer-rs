@@ -579,10 +579,15 @@ impl CharacterView {
             let _ = ws;
             return false;
         }
-        // Name, up to three more columns, the source and the bin.
-        let extra: Vec<usize> = sec.columns.iter().enumerate().skip(1).filter(|(_, c)| !matches!(c.field, "source" | "page")).map(|(i, _)| i).take(3).collect();
+        // Name, up to three more columns, the source and the bin. On a
+        // narrow page (a catalog beside it) as many as leave the name
+        // room: the item's details have the rest.
+        let room = ui.available_width() - 150.0 - (104.0 + 24.0) - 4.0 * widgets::COL_GAP;
+        let fit = (room / (72.0 + widgets::COL_GAP)).floor().max(0.0) as usize;
+        let extra: Vec<usize> = sec.columns.iter().enumerate().skip(1).filter(|(_, c)| !matches!(c.field, "source" | "page")).map(|(i, _)| i).take(fit.min(3)).collect();
+        let extra_w = (room / extra.len().max(1) as f32 - widgets::COL_GAP).clamp(72.0, 92.0).floor();
         let mut spec = vec![0.0];
-        spec.extend(extra.iter().map(|_| 92.0));
+        spec.extend(extra.iter().map(|_| extra_w));
         spec.extend([104.0, 24.0]);
         let selected = self.item_editor.as_ref().map(|(g, _)| g.clone());
         let mut open = None;

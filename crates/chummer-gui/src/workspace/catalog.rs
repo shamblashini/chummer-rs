@@ -86,6 +86,9 @@ struct Row {
     /// The kind's own columns (damage, armor, handling…).
     extra: Vec<String>,
     source: Option<SourceRef>,
+    /// Values worked out for the character: (which of `extra`, the
+    /// data's formula, for the hover).
+    formulas: Vec<(usize, String)>,
     /// Its entry in the knowledge base (the source link).
     find: crate::knowledge_ui::Find,
     /// Why it cannot be added now.
@@ -290,7 +293,7 @@ pub struct Catalog {
     /// filter picks among these from "All".
     scope: BTreeSet<String>,
     /// Buying for something (ammunition for a weapon): only these
-    /// records are offered. Named in the head, where × leaves it.
+    /// records are offered. Named over the list, where × leaves it.
     only: Option<Only>,
     selected: Option<(usize, usize)>,
     purchase: Purchase,
@@ -688,8 +691,6 @@ fn hash_of(v: impl Hash) -> u64 {
 }
 
 impl CharacterView {
-    /// Open the inline catalog on `page` for kind `tag` (of the page's
-    /// kinds), at the top level.
     /// Open the catalog from the page (its strip or its switch): adding
     /// into the selected item when it takes anything (in the kind `tag`
     /// when it takes that), as if it had been selected with the catalog
@@ -702,12 +703,17 @@ impl CharacterView {
         self.ws_catalog_into(page, &g, prefer);
     }
 
+    /// Open the inline catalog on `page` for kind `tag` (of the page's
+    /// kinds), at the top level.
     pub(crate) fn ws_open_catalog(&mut self, page: Page, tag: &str) {
         let container = super::ws_items::page_container(page);
         let kinds = page_kinds(container);
         let tags: Vec<&str> = if !kinds.contains(&tag) { vec![tag] } else { kinds.to_vec() };
         self.ws_gear.catalog = Catalog::new(page, &tags, tag, &self.store);
         self.ws_gear.focus_catalog = true;
+        if let Some(v) = self.ws_gear.visit.as_mut() {
+            v.folded = false;
+        }
     }
 
     /// "Buy ammunition…" of a weapon: the Gear page's catalog, offering
@@ -771,6 +777,30 @@ impl CharacterView {
     /// The catalog has a record selected and is on the page shown.
     pub(crate) fn ws_catalog_has_selection(&self) -> bool {
         self.ws_gear.catalog.as_ref().is_some_and(|c| c.selected.is_some() && self.ws_catalog_page(self.tab) == Some(c.page))
+    }
+
+    /// A weapon's value the data gives as a formula ("({STR}+2)P"),
+    /// worked out for this character as the inventory shows it; `None`
+    /// for a plain value.
+    fn ws_worked(&self, slot: &Slot, r: Record<'_>, rating: i32, field: &str) -> Option<String> {
+        if slot.kind.tag != "weapon" || !matches!(field, "damage" | "ap" | "accuracy") || !r.get(field).contains('{') {
+            return None;
+        }
+        let w = items::weapon::weapon_element(&slot.doc, r, items::weapon::WeaponSpec { rating, ..Default::default() });
+        let s = self.weapon_stats(&w, true);
+        Some(match field {
+            "damage" => s.damage,
+            "ap" => s.ap,
+            _ => s.accuracy.to_string(),
+        })
+    }
+
+    /// The keys go to the inventory, not to the catalog's search.
+    pub(crate) fn ws_catalog_hand_back(&mut self) {
+        self.ws_gear.focus_catalog = false;
+        if let Some(c) = self.ws_gear.catalog.as_mut() {
+            c.focus_search = false;
+        }
     }
 
     /// The nuyen the character can spend: nuyen left while creating.
@@ -933,10 +963,13 @@ impl CharacterView {
                 } else {
                     shown_category
                 };
-                // Slots at the rating shown, not their formula.
+                // Slots at the rating shown, not their formula; a weapon's
+                // Strength in its damage worked out, the formula on hover.
+                let mut formulas = Vec::new();
                 let extra = cols
                     .iter()
-                    .map(|f| match *f {
+                    .enumerate()
+                    .map(|(k, f)| match *f {
                         "slots" => match rated_value(&r.get(f), rating, min) {
                             Ok(v) => v.map(chummer_core::improvement::fmt_num).unwrap_or_default(),
                             // Short for the column; the card says "By vehicle".
@@ -944,11 +977,17 @@ impl CharacterView {
                         },
                         // What it holds ("4") and takes ("[2]"), at the rating.
                         "capacity" | "armorcapacity" => capacity_text(&r.get(f), rating),
-                        _ => column_text(f, r, lang),
+                        _ => match self.ws_worked(slot, r, rating, f) {
+                            Some(v) => {
+                                formulas.push((k, r.get(f)));
+                                v
+                            }
+                            None => column_text(f, r, lang),
+                        },
                     })
                     .collect();
                 let device = if slot.kind.tag == "gear" { items::gear::device_rating(r.el(), rating) } else { None };
-                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: rating_max(r), device, ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
+                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: rating_max(r), device, ess, avail, cost, extra, formulas, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
             }
         }
         out.list.sort_by_key(|r| r.rank);
@@ -962,7 +1001,7 @@ impl CharacterView {
 
     /// The catalog panel in `rect`: its head, the search with the kind
     /// switch, the active filters as chips (all of them behind Filters),
-    /// the target bar, the results and the key hints. `stacked`: above
+    /// what is listed (all, or only what fits a target), the results and the key hints. `stacked`: above
     /// the inventory (one-line rows); `fold`: the inspector is folded
     /// away, so the selected row opens its details strip. Returns true if
     /// the character changed.
@@ -980,6 +1019,7 @@ impl CharacterView {
         // Keys, before the search field takes them: arrows move, Enter
         // adds (and hands the keys to the inventory), Shift+Enter adds and
         // stays, Esc closes.
+        let prefs = crate::prefs::Catalog::get(ui.ctx());
         let search_id = egui::Id::new("ws_catalog_search");
         let search_focused = ui.ctx().memory(|m| m.has_focus(search_id));
         let free = (self.ws_gear.focus_catalog && widgets::keys_free(ui.ctx())) || search_focused;
@@ -1000,8 +1040,17 @@ impl CharacterView {
             if (enter || enter_stay) && self.ws_catalog_has_selection() {
                 add = Some(enter);
             }
-            if esc {
+            // Esc closes it; when it is always open, it first drops what
+            // the list is for, then gives the keys to the inventory.
+            if esc && !(prefs.always && self.ws_item_page(self.tab).is_some()) {
                 close = true;
+            } else if esc {
+                ui.memory_mut(|m| m.surrender_focus(search_id));
+                if self.ws_catalog_limit(lang).is_some() {
+                    self.ws_catalog_everything();
+                } else {
+                    self.ws_catalog_hand_back();
+                }
             }
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -1009,13 +1058,14 @@ impl CharacterView {
         ui.painter().rect(rect, CornerRadius::same(6), ws.raised, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
         let inner = rect.shrink(1.0);
         ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+        // (A click between its controls is not one on the page's ground.)
+        ui.interact(rect, egui::Id::new("ws_catalog_ground"), Sense::click());
         if ui.rect_contains_pointer(inner) && ui.input(|i| i.pointer.any_pressed()) {
             self.ws_gear.focus_catalog = true;
         }
         // Head.
         let mut filters_button: Option<egui::Response> = None;
         let n_filters = self.ws_gear.catalog.as_ref().map_or(0, |c| c.filters.behind_button(c.filter_cx().vehicles));
-        let into_mark: Option<(String, String)> = self.ws_gear.catalog.as_ref().and_then(|c| c.target()).and_then(|g| edit::find(&self.doc, g)).map(|e| (e.name.clone(), e.get("name")));
         let head = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 36.0));
         ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(head.left(), head.bottom() - 1.0), egui::vec2(head.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         {
@@ -1025,39 +1075,24 @@ impl CharacterView {
             hu.label(icons::icon(icons::STOREFRONT, 15.0, ws.accent));
             hu.label(widgets::title(&lang.tr("Catalog"), &ws));
             let kinds: Vec<String> = c.slots.iter().filter(|s| s.on || c.anchor.is_none()).map(|s| lang.tr(s.kind.label)).collect();
-            // Adding into an item: its icon in the accent colour (the
-            // selected row on the right says which).
-            if let Some((tag, name)) = &into_mark {
-                let tip = lang.tr_fmt("Adding into {0}", &[name]);
-                hu.label(icons::icon(icons::ARROW_BEND_DOWN_RIGHT, 13.0, ws.accent)).on_hover_text(&tip);
-                hu.label(icons::icon(kind_icon(tag), 15.0, ws.accent)).on_hover_text(&tip);
-            }
-            // Buying for something: what it is for, in place of the kinds;
-            // × offers everything again.
-            if let Some(o) = &c.only {
-                hu.add(egui::Label::new(RichText::new(&o.label).size(11.0).color(ws.accent)).truncate());
-                if widgets::icon_button(&mut hu, icons::X, 18.0).on_hover_text(lang.tr("Show everything again")).clicked() {
-                    c.only = None;
-                    c.purchase.answer = None;
-                }
-            } else {
-                hu.add(egui::Label::new(RichText::new(kinds.join(" & ")).size(11.0).color(ws.muted)).truncate());
-            }
+            hu.add(egui::Label::new(RichText::new(kinds.join(" & ")).size(11.0).color(ws.muted)).truncate());
             hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // Back into its strip: down (under a narrow page's
-                // inventory) or right (beside a wide one's).
-                let glyph = if stacked { icons::CARET_DOWN } else { icons::CARET_DOUBLE_RIGHT };
-                if widgets::icon_button(ui, glyph, 22.0).on_hover_text(lang.tr("Close the catalog (Esc)")).clicked() {
+                // inventory) or to its side (beside a wide one's).
+                let glyph = match (stacked, prefs.left) {
+                    (true, _) => icons::CARET_DOWN,
+                    (_, true) => icons::CARET_DOUBLE_LEFT,
+                    _ => icons::CARET_DOUBLE_RIGHT,
+                };
+                let tip = if prefs.always { lang.tr("Fold the catalog away here") } else { lang.tr("Close the catalog (Esc)") };
+                if widgets::icon_button(ui, glyph, 22.0).on_hover_text(tip).clicked() {
                     close = true;
                 }
                 let n = n_filters;
                 let label = if n > 0 { format!("{} {n}", lang.tr("Filters")) } else { lang.tr("Filters") };
                 let r = widgets::button(ui, Some(icons::FUNNEL_SIMPLE), &label, if n > 0 { Look::Secondary } else { Look::Ghost }, 24.0);
                 filters_button = Some(r.on_hover_text(lang.tr("Legality, books and more")));
-                if let Some((_, rows)) = &c.rows {
-                    ui.label(RichText::new(lang.tr_fmt("{0} of {1}", &[&rows.list.len(), &rows.total])).size(11.0).color(ws.muted));
-                }
             });
         }
         let body = egui::Rect::from_min_max(egui::pos2(inner.left() + 10.0, head.bottom() + 8.0), egui::pos2(inner.right() - 10.0, inner.bottom()));
@@ -1078,7 +1113,11 @@ impl CharacterView {
         // Results, then the key hints.
         let hints_h = 30.0;
         let rest = bu.available_rect_before_wrap();
-        let results = egui::Rect::from_min_max(egui::pos2(inner.left(), rest.top()), egui::pos2(inner.right(), inner.bottom() - hints_h));
+        // What the list holds: on a line of its own, always there, so the
+        // list keeps its place when a target comes and goes.
+        let line = egui::Rect::from_min_size(egui::pos2(inner.left(), rest.top()), egui::vec2(inner.width(), 30.0));
+        self.ws_catalog_listed(ui, line, lang);
+        let results = egui::Rect::from_min_max(egui::pos2(inner.left(), line.bottom()), egui::pos2(inner.right(), inner.bottom() - hints_h));
         let mut ru = ui.new_child(egui::UiBuilder::new().max_rect(results).layout(egui::Layout::top_down(egui::Align::Min)));
         ru.painter().rect_filled(egui::Rect::from_min_size(results.min, egui::vec2(results.width(), 1.0)), CornerRadius::ZERO, ws.divider);
         if let Some(a) = self.ws_catalog_results(&mut ru, results.height(), stacked, engine, lang, pdfs, status) {
@@ -1119,6 +1158,9 @@ impl CharacterView {
         if close {
             self.ws_gear.catalog = None;
             self.ws_gear.focus_catalog = false;
+            if let Some(v) = self.ws_gear.visit.as_mut() {
+                v.folded = true;
+            }
         }
         changed
     }
@@ -1529,14 +1571,12 @@ impl CharacterView {
     }
 
     /// What the filters behind the Filters button are set to, as chips
-    /// (× turns one off), and how many are hidden. Nothing when nothing
-    /// is set.
+    /// (× turns one off). Nothing when nothing is set.
     fn ws_catalog_chips(&mut self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         let chips = c.filters.active(&c.filter_cx(), lang);
-        let hidden = c.rows.as_ref().map_or(0, |(_, r)| r.hidden);
-        if chips.is_empty() && hidden == 0 {
+        if chips.is_empty() {
             return;
         }
         let mut drop = None;
@@ -1547,12 +1587,92 @@ impl CharacterView {
                     drop = Some(*off);
                 }
             }
-            if hidden > 0 {
-                ui.label(RichText::new(lang.tr_fmt("{0} hidden by filters", &[&hidden])).size(11.0).color(ws.muted));
-            }
         });
         if let Some(off) = drop {
             c.filters.turn_off(off);
+        }
+    }
+
+    /// What the catalog is limited to or buys into, if anything: its icon
+    /// and the words for it.
+    fn ws_catalog_limit(&self, lang: &Language) -> Option<(&'static str, String)> {
+        let c = self.ws_gear.catalog.as_ref()?;
+        if let Some(o) = &c.only {
+            return Some((icons::CROSSHAIR, lang.tr_fmt("Only {0}", &[&o.label])));
+        }
+        if let Some(e) = c.target().and_then(|g| edit::find(&self.doc, g)) {
+            let name = super::display_name(&super::ws_items::section_of(c.page), e, lang);
+            return Some((kind_icon(edit::tag_of(e)), lang.tr_fmt("Only what fits {0}", &[&name])));
+        }
+        c.location.as_ref().map(|(_, n)| (icons::FOLDER_OPEN, lang.tr_fmt("Buying into {0}", &[n])))
+    }
+
+    /// Everything the page sells again: no target, no place, no weapon to
+    /// buy ammunition for. (An owned item stays selected.)
+    fn ws_catalog_everything(&mut self) {
+        if let Some(c) = self.ws_gear.catalog.as_mut() {
+            if c.only.take().is_some() {
+                c.purchase.answer = None;
+            }
+        }
+        self.ws_catalog_leave_into();
+    }
+
+    /// The line over the results: how many are listed, and when the list
+    /// is limited to what fits an item (or buys into a place), that, in
+    /// the accent colour, with the way back to everything.
+    fn ws_catalog_listed(&mut self, ui: &mut egui::Ui, rect: egui::Rect, lang: &Language) {
+        let ws = theme::ws(ui);
+        let Some(c) = self.ws_gear.catalog.as_ref() else { return };
+        let (shown, total, hidden) = c.rows.as_ref().map_or((0, 0, 0), |(_, r)| (r.list.len(), r.total, r.hidden));
+        let limited = c.only.is_some() || c.target().is_some();
+        let of = lang.tr_fmt("{0} of {1}", &[&shown, &total]);
+        let hides = lang.tr_fmt("{0} hidden by filters", &[&hidden]);
+        let caption = widgets::font(widgets::Role::Caption);
+        let row = rect.shrink2(egui::vec2(table::INSET, 0.0));
+        let limit = self.ws_catalog_limit(lang);
+        // The change shows: the line lights up as the target comes.
+        let lit = crate::workspace::controls::animate(ui.ctx(), "ws_catalog_limit", limit.is_some(), 0.18);
+        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 1.0)), CornerRadius::ZERO, ws.divider);
+        if lit > 0.0 {
+            let band = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, 1.0), rect.max);
+            ui.painter().rect_filled(band, CornerRadius::ZERO, ws.primary.gamma_multiply(0.30 * lit));
+        }
+        let mid = rect.center().y.round();
+        let Some((glyph, text)) = limit else {
+            let t = if hidden > 0 { format!("{of} ({hides})") } else { of };
+            ui.painter().text(egui::pos2(row.left(), mid), egui::Align2::LEFT_CENTER, t, caption, ws.muted);
+            return;
+        };
+        // From the right: the way out, the count; the words get the rest.
+        let all = if limited { lang.tr("Show everything") } else { lang.tr("No location") };
+        let bold = widgets::bold(12.5);
+        let (text_w, of_w) = (widgets::text_width(ui, &text, &bold), widgets::text_width(ui, &of, &caption));
+        let full = widgets::button_width(ui, Some(icons::X), &all, 22.0);
+        let whole = 20.0 + text_w + 10.0 + of_w + 6.0 + full <= row.width() + 6.0;
+        let w = if whole { full } else { 22.0 };
+        // (The button's own padding hangs over the text inset.)
+        let at = egui::Rect::from_min_max(egui::pos2(row.right() + 6.0 - w, mid - 11.0), egui::pos2(row.right() + 6.0, mid + 11.0));
+        let mut bu = ui.new_child(egui::UiBuilder::new().id_salt("ws_catalog_all").max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        bu.spacing_mut().interact_size.y = 22.0;
+        let r = if whole { widgets::button(&mut bu, Some(icons::X), &all, Look::Ghost, 22.0) } else { widgets::icon_button(&mut bu, icons::X, 22.0) };
+        let tip = if limited { lang.tr("Show everything this page sells, not only what fits") } else { lang.tr("Buy without putting it in this location") };
+        let everything = r.on_hover_text(if whole { tip } else { format!("{all}\n{tip}") }).clicked();
+        let p = ui.painter();
+        icons::paint(p, egui::Rect::from_center_size(egui::pos2(row.left() + 7.0, mid), egui::vec2(14.0, 14.0)), glyph, 14.0, ws.accent);
+        let count = p.text(egui::pos2(at.left() - 6.0, mid), egui::Align2::RIGHT_CENTER, &of, caption, ws.muted);
+        let room = count.left() - 10.0 - row.left() - 20.0;
+        let fitted = widgets::fit_text(ui, &text, &bold, room + 0.5);
+        let cut = fitted != text;
+        let said = ui.painter().text(egui::pos2(row.left() + 20.0, mid), egui::Align2::LEFT_CENTER, fitted, bold, ws.text);
+        if cut {
+            ui.interact(said, egui::Id::new("ws_catalog_limit_text"), Sense::hover()).on_hover_text(&text);
+        }
+        if hidden > 0 {
+            ui.interact(count, egui::Id::new("ws_catalog_limit_count"), Sense::hover()).on_hover_text(hides);
+        }
+        if everything {
+            self.ws_catalog_everything();
         }
     }
 
@@ -1794,14 +1914,20 @@ impl CharacterView {
                 set("source", r.source.as_ref().map_or_else(Cell::default, |s| Cell::text(format!("{} {}", s.book, s.page)).tone(Tone::Muted).edit(table::Edit::Book { src: s.clone(), find: r.find.clone() })));
                 for (k, v) in r.extra.iter().enumerate() {
                     if let Some(i) = cols.iter().position(|c| c.key == EXTRA_KEYS.get(k).copied().unwrap_or("")) {
-                        cells[i - 1] = Cell::num(v.clone(), first_num(v));
+                        let cell = Cell::num(minus(v), first_num(v));
+                        cells[i - 1] = match r.formulas.iter().find(|(f, _)| *f == k) {
+                            Some((_, raw)) => cell.tip(raw.clone()),
+                            None => cell,
+                        };
                     }
                 }
                 let sub = match &r.owned {
                     Some(o) => Tag { text: o.clone(), tone: Tone::Teal, chip: false, icon: Some(icons::CHECK) },
                     None => Tag::text(r.sub.clone(), Tone::Muted),
                 };
-                let (sub, tags) = if stacked { (None, if sub.text.is_empty() { vec![] } else { vec![sub] }) } else { (Some(sub), vec![]) };
+                // (Without a second line the name is centred.)
+                let sub = Some(sub).filter(|s| !s.text.is_empty());
+                let (sub, tags) = if stacked { (None, sub.into_iter().collect()) } else { (sub, vec![]) };
                 table::Row::new(
                     format!("{}:{}", r.slot, r.index),
                     RowData {
@@ -1868,6 +1994,7 @@ impl CharacterView {
         let id = table::table_id(salt);
         let sort = table::sort_of(ui.ctx(), id);
         self.ws_catalog_table_rows(&cols, sort, stacked, lang);
+        let limit = self.ws_catalog_limit(lang);
         let c = self.ws_gear.catalog.as_mut()?;
         let (key, mut rows) = c.table.take()?;
         // "Custom …" first, for each kind shown that has custom items
@@ -1913,7 +2040,18 @@ impl CharacterView {
             (None, None)
         };
         let states = States { selected: selected.as_deref(), scroll_to, scroll_align, ..Default::default() };
-        let empty = table::EmptyCard { title: lang.tr("Nothing matches."), sub: lang.tr("Clear a filter or change the search."), button: lang.tr("Clear filters") };
+        // Nothing found: said with what the list is limited to, which is
+        // the first thing to lift.
+        let limited = c.only.is_some() || c.purchase.parent.is_some();
+        let search = c.search.trim().to_owned();
+        let empty = match limit.as_ref().filter(|_| limited) {
+            Some((_, what)) => table::EmptyCard {
+                title: if search.is_empty() { lang.tr("Nothing matches.") } else { lang.tr_fmt("Nothing here matches “{0}”.", &[&search]) },
+                sub: format!("{what}."),
+                button: lang.tr("Show everything"),
+            },
+            None => table::EmptyCard { title: lang.tr("Nothing matches."), sub: lang.tr("Clear a filter or change the search."), button: lang.tr("Clear filters") },
+        };
         let row_h = if stacked { 30.0 } else { 36.0 };
         let mut strip_add = false;
         let card_h = c.card_h;
@@ -1942,6 +2080,7 @@ impl CharacterView {
             c.set_custom(si, &id, spec);
         }
         let mut out = strip_add.then_some(false);
+        let mut everything = false;
         let rating_of = |c: &Catalog, k: &str| -> Option<(usize, usize, i32)> {
             let (s, i) = k.split_once(':')?;
             let (s, i) = (s.parse().ok()?, i.parse().ok()?);
@@ -1969,10 +2108,14 @@ impl CharacterView {
                         out = Some(false);
                     }
                 }
+                Event::AddInto(_) if limited => everything = true,
                 Event::AddInto(_) => c.filters = Filters::none(),
                 Event::Source(r) => pdf_ui::open(pdfs, &r, status),
                 _ => {}
             }
+        }
+        if everything {
+            self.ws_catalog_everything();
         }
         out
     }
@@ -2239,7 +2382,9 @@ impl CharacterView {
             }
             h.room_for(slot.kind.tag, r.el(), None, c.purchase.rating).filter(|(_, total, _, _)| *total > 0.0).map(|(u, t, n, cat)| (u, t, n, cat, vehicle))
         });
+        let worked = [("dv", "damage"), ("ap", "ap"), ("accuracy", "accuracy")].into_iter().filter_map(|(key, f)| self.ws_worked(slot, r, c.purchase.rating, f).map(|v| (key, v, r.get(f)))).collect();
         Some(CardCtx {
+            worked,
             room,
             full,
             avail_bonus: expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id()))),
@@ -2269,16 +2414,18 @@ const SKILL_LINES: usize = 6;
 /// The preview's dice pools (in [`pool_diff::diff`]'s order: fixed
 /// pools, skills, weapons): "Pistols 12 → 14", a weapon's changed values
 /// under its name.
-fn pool_lines(ui: &mut egui::Ui, lines: &[pool_diff::Line], lang: &Language) {
+///
+/// On a weapon's own card (`own`) the new weapon's damage, AP and accuracy
+/// are tiles already: only its pool is listed.
+fn pool_lines(ui: &mut egui::Ui, lines: &[pool_diff::Line], own: bool, lang: &Language) {
     use pool_diff::Subject;
-    if lines.is_empty() {
-        return;
-    }
     let ws = theme::ws(ui);
     let skill_name = |n: &str| lang.data_name("skills.xml", "", n);
     // Every change as (label, before, after); a weapon's several values
-    // as one chip each ("Ares Predator · DV 8P → 9P").
+    // as one line each ("Ares Predator (DV)  8P → 9P").
     let mut all: Vec<(String, String, String)> = Vec::new();
+    // (One weapon is new: the one on the card, not named again.)
+    let one_new = own && lines.iter().filter(|l| matches!(l.subject, Subject::Weapon { new: true, .. })).count() == 1;
     for l in lines {
         match &l.subject {
             Subject::Fixed(label) => all.push((lang.tr(label), l.parts[0].before.clone().unwrap_or_default(), l.parts[0].after.clone())),
@@ -2286,40 +2433,66 @@ fn pool_lines(ui: &mut egui::Ui, lines: &[pool_diff::Line], lang: &Language) {
             Subject::Weapon { name, new } => {
                 let name = lang.data_name("weapons.xml", "", name);
                 let title = if *new { format!("{name} ({})", lang.tr("New")) } else { name };
-                for p in &l.parts {
-                    let label = if p.field == pool_diff::Field::Pool && l.parts.len() == 1 { title.clone() } else { format!("{title} ({})", lang.tr(p.field.label())) };
+                for p in l.parts.iter().filter(|p| !(*new && one_new) || p.field == pool_diff::Field::Pool) {
+                    let label = if *new && one_new {
+                        lang.tr(p.field.label())
+                    } else if p.field == pool_diff::Field::Pool && l.parts.len() == 1 { title.clone() } else { format!("{title} ({})", lang.tr(p.field.label())) };
                     all.push((label, p.before.clone().unwrap_or_default(), p.after.clone()));
                 }
             }
         }
     }
+    if all.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
     ui.label(widgets::overline(&lang.tr("Dice Pools"), &ws));
     let shown = all.len().min(SKILL_LINES + 4);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
-        for (k, b, x) in &all[..shown] {
-            diff_chip(ui, k, b, x);
-        }
-        if all.len() > shown {
-            let rest: Vec<String> = all[shown..].iter().map(|(k, b, x)| format!("{k} {b} → {x}")).collect();
-            ui.label(RichText::new(lang.tr_fmt("and {0} more", &[&rest.len()])).size(11.5).color(ws.muted)).on_hover_text(rest.join("\n"));
-        }
-    });
+    change_list(ui, &all[..shown]);
+    if all.len() > shown {
+        let rest: Vec<String> = all[shown..].iter().map(|(k, b, x)| format!("{k} {b} → {x}")).collect();
+        ui.label(RichText::new(lang.tr_fmt("and {0} more", &[&rest.len()])).size(11.5).color(ws.muted)).on_hover_text(rest.join("\n"));
+    }
 }
 
-/// One change as a single piece of text that wraps as a whole:
-/// "Initiative 4 + 1d6 → 5 + 2d6".
-fn diff_chip(ui: &mut egui::Ui, label: &str, before: &str, after: &str) {
+/// Changes on the sheet as (label, before, after): in two columns where
+/// there is room, the labels on the left of each and the values on its
+/// right ("Pistols      12 → 14").
+fn change_list(ui: &mut egui::Ui, lines: &[(String, String, String)]) {
+    const H: f32 = 20.0;
+    const GAP: f32 = 24.0;
     let ws = theme::ws(ui);
-    let mut job = egui::text::LayoutJob::default();
-    let fmt = |size: f32, color: Color32, mono: bool| egui::TextFormat { font_id: if mono { FontId::monospace(size) } else { FontId::proportional(size) }, color, ..Default::default() };
-    job.append(label, 0.0, fmt(11.5, ws.muted, false));
-    if !before.is_empty() {
-        job.append(before, 5.0, fmt(11.5, ws.muted, true));
-        job.append("→", 4.0, fmt(11.0, ws.muted, false));
+    let full = ui.available_width().floor();
+    let (font, mono) = (FontId::proportional(12.0), FontId::monospace(12.0));
+    let values: Vec<_> = lines
+        .iter()
+        .map(|(_, b, x)| {
+            let mut job = egui::text::LayoutJob::default();
+            let fmt = |color: Color32| egui::TextFormat { font_id: mono.clone(), color, ..Default::default() };
+            if !b.is_empty() {
+                job.append(&format!("{} → ", minus(b)), 0.0, fmt(ws.muted));
+            }
+            job.append(&minus(x), 0.0, fmt(ws.accent));
+            ui.painter().layout_job(job)
+        })
+        .collect();
+    // Two columns when every value leaves its label some room.
+    let half = ((full - GAP) / 2.0).floor();
+    let two = lines.len() > 1 && lines.iter().zip(&values).all(|((l, _, _), v)| v.size().x + 10.0 + widgets::text_width(ui, l, &font).min(90.0) <= half);
+    let (cols, w) = if two { (2, half) } else { (1, full) };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(full, lines.len().div_ceil(cols) as f32 * H), Sense::hover());
+    for (i, ((label, _, _), v)) in lines.iter().zip(values).enumerate() {
+        let left = rect.left() + (i % cols) as f32 * (w + GAP);
+        let line = egui::Rect::from_min_size(egui::pos2(left, rect.top() + (i / cols) as f32 * H), egui::vec2(w, H));
+        let room = w - v.size().x - 10.0;
+        let shown = widgets::fit_text(ui, label, &font, room);
+        if shown != *label {
+            ui.interact(line, ui.id().with(("change", i, label)), Sense::hover()).on_hover_text(label);
+        }
+        let p = ui.painter();
+        p.text(line.left_center(), egui::Align2::LEFT_CENTER, shown, font.clone(), ws.muted);
+        p.galley(egui::pos2(line.right() - v.size().x, line.center().y - v.size().y / 2.0), v, ws.text);
     }
-    job.append(after, 4.0, fmt(12.0, ws.accent, true));
-    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
 }
 
 /// Keys of the kinds' own columns in the results table.
@@ -2328,6 +2501,14 @@ const EXTRA_KEYS: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
 /// A vehicle's stats the catalog filters on (minimums) and shows as
 /// tiles: (data field, label).
 const VEHICLE_STATS: [(&str, &str); 8] = [("handling", "Handling"), ("speed", "Speed"), ("accel", "Acceleration"), ("body", "Body"), ("armor", "Armor"), ("pilot", "Pilot"), ("sensor", "Sensor"), ("seats", "Seats")];
+
+/// A negative value with a true minus sign, as the inventory has it.
+fn minus(v: &str) -> String {
+    match v.strip_prefix('-') {
+        Some(n) if n.starts_with(|c: char| c.is_ascii_digit()) => format!("−{n}"),
+        _ => v.to_owned(),
+    }
+}
 
 /// The first number in a value ("4/3" is 4, "+2" is 2, "" is none).
 fn first_num(v: &str) -> Option<f64> {
@@ -2361,7 +2542,7 @@ struct Stat {
 impl Stat {
     fn new(key: &'static str, label: String, text: String, better: Option<Better>) -> Stat {
         let num = first_num(&text);
-        Stat { key, label, text, num, better }
+        Stat { key, label, text: minus(&text), num, better }
     }
 }
 
@@ -2454,9 +2635,9 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             // AP: the more negative, the better.
             field(&mut out, "ap", "ap", "AP", Some(Lower), false);
             field(&mut out, "accuracy", "accuracy", "Accuracy", Some(Higher), false);
-            field(&mut out, "mode", "mode", "Mode", None, false);
-            field(&mut out, "rc", "rc", "RC", Some(Higher), false);
-            field(&mut out, "ammo", "ammo", "Ammo", None, false);
+            field(&mut out, "mode", "mode", "Mode", None, true);
+            field(&mut out, "rc", "rc", "RC", Some(Higher), get("type") == "Melee");
+            field(&mut out, "ammo", "ammo", "Ammo", None, true);
             field(&mut out, "reach", "reach", "Reach", Some(Higher), true);
             // A lower modifier is easier to hide.
             field(&mut out, "conceal", "conceal", "Conceal", Some(Lower), false);
@@ -2546,77 +2727,132 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
     out
 }
 
-/// Values as tiles of (label, value): the catalog card's, and an owned
-/// item's in its details (what its table cannot show).
-pub(super) fn stat_tiles(ui: &mut egui::Ui, tiles: &[(String, String)]) {
-    let ws = theme::ws(ui);
-    if tiles.is_empty() {
-        return;
-    }
-    // A grid of equal columns. A tile whose value is too long for one
-    // takes as many columns as it needs (its edges stay on the grid); one
-    // longer than the whole row wraps inside it. Values are never cut.
-    let gap = 6.0;
-    let full = ui.available_width();
-    let per = if full >= 420.0 { 5 } else { 4 };
-    let w = ((full - (per - 1) as f32 * gap) / per as f32).floor();
-    let value_font = egui::FontId::monospace(14.0);
-    let mut rows: Vec<Vec<(String, std::sync::Arc<egui::Galley>, usize)>> = vec![Vec::new()];
-    let mut used = 0;
-    for (label, v) in tiles {
-        let v = if v.is_empty() { "—".to_owned() } else { v.clone() };
-        let need = ui.painter().layout_no_wrap(v.clone(), value_font.clone(), ws.text).size().x + 16.0;
-        let span = (1..=per).find(|k| *k as f32 * w + (*k - 1) as f32 * gap >= need).unwrap_or(per);
-        if used + span > per {
-            rows.push(Vec::new());
-            used = 0;
-        }
-        let tile_w = span as f32 * w + (span - 1) as f32 * gap;
-        let galley = ui.painter().layout(v, value_font.clone(), ws.text, tile_w - 16.0);
-        rows.last_mut().expect("a row").push((label.clone(), galley, span));
-        used += span;
-    }
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-        for row in rows.into_iter().filter(|r| !r.is_empty()) {
-            let h = row.iter().map(|(_, g, _)| 6.0 + 13.0 + 2.0 + g.size().y + 5.0).fold(40.0_f32, f32::max);
-            ui.horizontal(|ui| {
-                for (label, g, span) in row {
-                    let tile_w = span as f32 * w + (span - 1) as f32 * gap;
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile_w, h), egui::Sense::hover());
-                    let p = ui.painter();
-                    p.rect(rect, egui::CornerRadius::same(6), ws.well, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
-                    p.text(egui::pos2(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, &label, egui::FontId::proportional(10.5), ws.muted);
-                    let text = g.text().to_owned();
-                    p.galley(egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0 - g.size().y), g, ws.text);
-                    resp.on_hover_text(format!("{label}: {text}"));
-                }
-            });
-        }
-    });
+/// A value on the card: its label over it, a mark or a note after it.
+#[derive(Default)]
+struct Fact {
+    label: String,
+    text: String,
+    /// `None`: the text colour.
+    color: Option<Color32>,
+    mark: Option<(&'static str, Color32)>,
+    note: String,
+    tip: String,
 }
 
-/// What the record comes with (weapon mounts, mods, gear, accessories),
-/// one entry a line under each heading.
-fn comes_with(ui: &mut egui::Ui, r: Record<'_>, lang: &Language) {
+/// Values as tiles from edge to edge: as many equal columns as fit, the
+/// same number in each row where that comes out even; the last tile of a
+/// row takes what is left of it. A value too long for a column takes as
+/// many as it needs (its edges stay on the grid); one longer than the
+/// row wraps inside its tile. Values are never cut.
+fn fact_tiles(ui: &mut egui::Ui, facts: &[Fact]) {
     let ws = theme::ws(ui);
-    let groups: Vec<(&str, &Element)> = ["weaponmounts", "mods", "gears", "accessories", "cyberwares"].iter().filter_map(|k| r.el().child(k).filter(|c| c.elements().next().is_some()).map(|c| (*k, c))).collect();
-    if groups.is_empty() {
+    if facts.is_empty() {
         return;
     }
-    ui.label(widgets::overline(&lang.tr("Comes with"), &ws));
-    egui::Grid::new("ws_catalog_comes_with").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
-        for (k, g) in groups {
-            ui.add(egui::Label::new(RichText::new(crate::browser::field_label(k)).size(11.5).color(ws.muted)).extend());
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for e in g.elements() {
-                    ui.add(egui::Label::new(RichText::new(crate::browser::entry_line(e)).size(12.0).color(ws.text)).wrap());
-                }
-            });
-            ui.end_row();
+    let gap = 6.0;
+    let full = ui.available_width().floor();
+    let most = (((full + gap) / (84.0 + gap)).floor() as usize).max(1);
+    let per = facts.len().div_ceil(facts.len().div_ceil(most));
+    let edge = |k: usize| (k as f32 * (full + gap) / per as f32).round();
+    let font = FontId::monospace(12.5);
+    let small = FontId::proportional(10.5);
+    // Each tile: its row, first column and columns.
+    let mut spots: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut row, mut used) = (0, 0);
+    for f in facts {
+        let mark = if f.mark.is_some() { 17.0 } else { 0.0 };
+        let note = if f.note.is_empty() { 0.0 } else { 6.0 + widgets::text_width(ui, &f.note, &font) };
+        let need = widgets::text_width(ui, &f.label, &small).max(widgets::text_width(ui, &f.text, &font) + mark + note) + 16.0;
+        let span = (1..=per).find(|k| edge(*k) - gap >= need).unwrap_or(per);
+        if used + span > per {
+            row += 1;
+            used = 0;
         }
-    });
+        spots.push((row, used, span));
+        used += span;
+    }
+    for i in 0..spots.len() {
+        if spots.get(i + 1).is_none_or(|n| n.0 != spots[i].0) {
+            spots[i].2 = per - spots[i].1;
+        }
+    }
+    let width = |s: &(usize, usize, usize)| edge(s.1 + s.2) - gap - edge(s.1);
+    let texts: Vec<_> = facts.iter().zip(&spots).map(|(f, s)| ui.painter().layout(if f.text.is_empty() { "—".to_owned() } else { f.text.clone() }, font.clone(), f.color.unwrap_or(ws.text), width(s) - 16.0)).collect();
+    let mut heights = vec![widgets::TILE_H; row + 1];
+    for (g, s) in texts.iter().zip(&spots) {
+        heights[s.0] = heights[s.0].max((22.0 + g.size().y + 7.0).ceil());
+    }
+    let total = heights.iter().sum::<f32>() + gap * row as f32;
+    let (area, _) = ui.allocate_exact_size(egui::vec2(full, total), Sense::hover());
+    for (i, ((f, s), g)) in facts.iter().zip(&spots).zip(texts).enumerate() {
+        let top = area.top() + heights[..s.0].iter().sum::<f32>() + gap * s.0 as f32;
+        let rect = egui::Rect::from_min_size(egui::pos2(area.left() + edge(s.1), top), egui::vec2(width(s), heights[s.0]));
+        let p = ui.painter();
+        p.rect(rect, CornerRadius::same(6), ws.well, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
+        p.text(egui::pos2(rect.left() + 8.0, rect.top() + 12.0), egui::Align2::LEFT_CENTER, &f.label, small.clone(), ws.muted);
+        // (One line sits where the dock's tiles have theirs.)
+        let mid = rect.top() + 30.0;
+        let y = if g.rows.len() > 1 { rect.top() + 21.0 } else { mid - g.size().y / 2.0 };
+        let mut x = rect.left() + 8.0 + g.size().x;
+        p.galley(egui::pos2(rect.left() + 8.0, y), g, ws.text);
+        if let Some((glyph, c)) = f.mark {
+            icons::paint(p, egui::Rect::from_center_size(egui::pos2(x + 11.0, mid), egui::vec2(12.0, 12.0)), glyph, 11.0, c);
+            x += 17.0;
+        }
+        if !f.note.is_empty() {
+            p.text(egui::pos2(x + 6.0, mid), egui::Align2::LEFT_CENTER, &f.note, font.clone(), ws.accent);
+        }
+        if !f.tip.is_empty() {
+            ui.interact(rect, ui.id().with(("fact", i, &f.label)), Sense::hover()).on_hover_text(&f.tip);
+        }
+    }
+}
+
+/// What the record comes with, by kind (weapon mounts, mods, gear,
+/// accessories).
+fn comes_with<'a>(r: Record<'a>) -> impl Iterator<Item = (&'static str, &'a Element)> {
+    ["weaponmounts", "mods", "gears", "accessories", "cyberwares"].into_iter().filter_map(move |k| r.el().child(k).filter(|c| c.elements().next().is_some()).map(|c| (k, c)))
+}
+
+/// [`comes_with`] on the card:
+/// each heading on the line of its first entry, the entries under one
+/// another.
+fn comes_with_ui(ui: &mut egui::Ui, r: Record<'_>, lang: &Language) {
+    let ws = theme::ws(ui);
+    let groups: Vec<(String, &Element)> = comes_with(r).map(|(k, c)| (lang.tr(&if k == "gears" { "Gear".to_owned() } else { crate::browser::field_label(k) }), c)).collect();
+    ui.add_space(4.0);
+    ui.label(widgets::overline(&lang.tr("Comes with"), &ws));
+    let font = FontId::proportional(12.0);
+    let full = ui.available_width().floor();
+    let label_w = groups.iter().map(|(l, _)| widgets::text_width(ui, l, &font)).fold(0.0, f32::max).ceil() + 14.0;
+    for (label, g) in groups {
+        for (i, e) in g.elements().enumerate() {
+            let text = ui.painter().layout(crate::browser::entry_line(e), font.clone(), ws.text, full - label_w);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(full, text.size().y), Sense::hover());
+            if i == 0 {
+                ui.painter().text(rect.min, egui::Align2::LEFT_TOP, &label, font.clone(), ws.muted);
+            }
+            ui.painter().galley(egui::pos2(rect.left() + label_w, rect.top()), text, ws.text);
+        }
+    }
+}
+
+/// A line that folds what is under it: its caret at the left edge.
+/// Returns whether it is open.
+fn fold_line(ui: &mut egui::Ui, id: egui::Id, text: &str) -> bool {
+    let ws = theme::ws(ui);
+    let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    let hit = egui::Rect::from_min_size(rect.min, egui::vec2(22.0 + widgets::text_width(ui, text, &FontId::proportional(12.0)), rect.height()));
+    let r = ui.interact(hit, id.with("line"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if r.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let ink = if r.hovered() { ws.text } else { ws.muted };
+    icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 6.0, rect.center().y), egui::vec2(12.0, 12.0)), if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, 12.0, ink);
+    ui.painter().text(egui::pos2(rect.left() + 18.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(12.0), ink);
+    open
 }
 
 /// "Cyber" for Cyberware in the kind switch.
@@ -2693,6 +2929,17 @@ fn column_text(field: &str, r: Record<'_>, lang: &Language) -> String {
     }
 }
 
+/// What the purchase card asks: a level or a rating (from the least),
+/// how many, a grade, the bonus selection.
+#[derive(Clone, Copy)]
+enum Ask {
+    Level(i32, i32),
+    Rating(i32),
+    Quantity,
+    Grade,
+    Choice { mounts: bool },
+}
+
 /// What the purchase card needs from the view, worked out before the
 /// results table borrows the catalog.
 struct CardCtx {
@@ -2731,6 +2978,23 @@ struct CardCtx {
     /// The settings' cost multiplier for a restricted and a forbidden
     /// item (1 when the house rule is off).
     legal_mult: (f64, f64),
+    /// A weapon's values worked out for the character: (the stat's key,
+    /// the value, the data's formula).
+    worked: Vec<(&'static str, String, String)>,
+}
+
+impl CardCtx {
+    /// `stats` with the character's own values where the data has a
+    /// formula, each with that formula ("" for a plain value).
+    fn worked_out(&self, stats: Vec<Stat>) -> Vec<(Stat, String)> {
+        stats
+            .into_iter()
+            .map(|s| match self.worked.iter().find(|(k, _, _)| *k == s.key) {
+                Some((_, v, raw)) => (Stat::new(s.key, s.label, v.clone(), s.better), raw.clone()),
+                None => (s, String::new()),
+            })
+            .collect()
+    }
 }
 
 /// The names of the character's vehicles, drones and weapons (a choice
@@ -2819,31 +3083,18 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         max => c.purchase.rating.clamp(r.el().get_i32("minrating").unwrap_or(1).clamp(1, max), max),
     };
     // What it takes of the target's room is said by the room below.
-    let tiles: Vec<(String, String)> = kind_stats(tag, r, rating, lang).into_iter().filter(|s| cx.room.is_none() || !matches!(s.key, "takes" | "slots")).map(|s| (s.label, s.text)).collect();
-    stat_tiles(ui, &tiles);
-    comes_with(ui, r, lang);
-
-    // A quality with levels: the level to reach (`SelectQuality`'s
-    // Level), from one above those taken to its limit.
-    if tag == "quality" {
-        match items::quality::level_limit(r.el(), cx.career) {
-            Some(limit) => {
-                let taken = cx.quality_taken;
-                let min = (taken + 1).min(limit);
-                c.purchase.rating = c.purchase.rating.clamp(min, limit);
-                ui.horizontal(|ui| {
-                    caption(ui, &lang.tr("Level"));
-                    widgets::stepper(ui, ("ws_catalog_quality_level", r.id()), &mut c.purchase.rating, min, limit, &lang.tr("Lower level"), &lang.tr("Raise level"));
-                    if taken > 0 {
-                        ui.label(RichText::new(lang.tr_fmt("level {0} taken", &[&taken])).size(11.5).color(ws.muted));
-                    }
-                });
-            }
-            None => c.purchase.rating = 0,
-        }
+    let tiles: Vec<Fact> = cx.worked_out(kind_stats(tag, r, rating, lang)).into_iter().filter(|(s, _)| cx.room.is_none() || !matches!(s.key, "takes" | "slots")).map(|(s, raw)| Fact { label: s.label, text: s.text, tip: raw, ..Default::default() }).collect();
+    // The tiles wait for what goes under them: with nothing between, the
+    // price joins them in one grid.
+    let mut facts = tiles;
+    if comes_with(r).next().is_some() {
+        fact_tiles(ui, &std::mem::take(&mut facts));
+        comes_with_ui(ui, r, lang);
     }
+
     // A spell's options (`SelectSpell`'s checkboxes), for this one.
     if tag == "spell" {
+        fact_tiles(ui, &std::mem::take(&mut facts));
         let extended_area = r.get("descriptor").split(',').any(|d| d.trim().eq_ignore_ascii_case("Extended Area"));
         let can_extend = r.category() == "Detection" && !extended_area;
         ui.horizontal_wrapped(|ui| {
@@ -2863,37 +3114,75 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             }
         });
     }
-    // A power bought in levels: how many (up to Magic, or its own most).
-    if tag == "power" {
-        if cx.power_max > 1 {
-            c.purchase.rating = c.purchase.rating.clamp(1, cx.power_max);
-            ui.horizontal(|ui| {
-                caption(ui, &lang.tr("Level"));
-                widgets::stepper(ui, ("ws_catalog_power_level", r.id()), &mut c.purchase.rating, 1, cx.power_max, &lang.tr("Lower level"), &lang.tr("Raise level"));
-            });
-        } else {
-            c.purchase.rating = 1;
+    // The choices, each under its caption, side by side as they fit.
+    let choice = c.choices.as_ref().and_then(|(_, v)| v.first().cloned());
+    let mut missing_choice: Option<String> = None;
+    let mut asks: Vec<(Ask, widgets::Block)> = Vec::new();
+    let steps = |ui: &egui::Ui, min: i32, max: i32, v: i32| egui::vec2(widgets::stepper_width(ui, &min.to_string(), &max.to_string(), &v.to_string()), 24.0);
+    // A quality with levels: the level to reach (`SelectQuality`'s
+    // Level), from one above those taken to its limit.
+    if tag == "quality" {
+        match items::quality::level_limit(r.el(), cx.career) {
+            Some(limit) => {
+                let min = (cx.quality_taken + 1).min(limit);
+                c.purchase.rating = c.purchase.rating.clamp(min, limit);
+                let note = if cx.quality_taken > 0 { lang.tr_fmt("level {0} taken", &[&cx.quality_taken]) } else { String::new() };
+                asks.push((Ask::Level(min, limit), widgets::Block { caption: lang.tr("Level"), note, size: steps(ui, min, limit, c.purchase.rating), ..Default::default() }));
+            }
+            None => c.purchase.rating = 0,
         }
     }
-    // The choices, on as few lines as fit.
+    // A power bought in levels: how many (up to Magic, or its own most).
+    if tag == "power" {
+        c.purchase.rating = c.purchase.rating.clamp(1, cx.power_max.max(1));
+        if cx.power_max > 1 {
+            asks.push((Ask::Level(1, cx.power_max), widgets::Block { caption: lang.tr("Level"), size: steps(ui, 1, cx.power_max, c.purchase.rating), ..Default::default() }));
+        }
+    }
     let max_rating = rating_max(r);
+    if max_rating > 0 {
+        let min = r.el().get_i32("minrating").unwrap_or(1).clamp(1, max_rating);
+        let caption = r.el().child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).filter(|l| !l.starts_with("String_") && !l.starts_with("Label_")).unwrap_or_else(|| lang.tr("Rating"));
+        c.purchase.rating = c.purchase.rating.clamp(min, max_rating);
+        asks.push((Ask::Rating(min), widgets::Block { caption, size: steps(ui, min, max_rating, c.purchase.rating), ..Default::default() }));
+    }
     let single = tag == "gear" && items::edit::single_install(&r.category());
     if single {
         c.purchase.qty = 1.0;
     }
-    let qty = matches!(tag, "gear" | "drug") && !single;
-    if max_rating > 0 || !grade_list.is_empty() || qty {
-        ui.horizontal_wrapped(|ui| {
-            if max_rating > 0 {
-                let min = r.el().get_i32("minrating").unwrap_or(1).clamp(1, max_rating);
-                let label = r.el().child_text("ratinglabel").map(|l| if lang.has(&l) { lang.s(&l) } else { l }).filter(|l| !l.starts_with("String_") && !l.starts_with("Label_")).unwrap_or_else(|| lang.tr("Rating"));
-                caption(ui, &label);
-                c.purchase.rating = c.purchase.rating.clamp(min, max_rating);
-                widgets::rating_stepper(ui, &mut c.purchase.rating, min, max_rating, &lang.tr("Lower Rating"), &lang.tr("Raise Rating"));
-                ui.add_space(8.0);
+    if matches!(tag, "gear" | "drug") && !single {
+        asks.push((Ask::Quantity, widgets::Block { caption: lang.tr("Quantity"), size: steps(ui, 1, 1000, c.purchase.qty as i32), ..Default::default() }));
+    }
+    if !grade_list.is_empty() {
+        asks.push((Ask::Grade, widgets::Block { caption: lang.tr("Grade"), size: egui::vec2(150.0, 24.0), grow: true, ..Default::default() }));
+    }
+    // The bonus selection (an autosoft's model, a skill, a side): asked
+    // here, with the other choices, in a searchable list. An accessory's
+    // mount: the free mounts it fits, side by side.
+    if let Some(ch) = &choice {
+        let caption = lang.tr(&widgets::choice_caption(&ch.prompt, &r.name()));
+        let mounts = ch.node == "mount" && !ch.options.is_empty() && ch.options.len() <= 6;
+        let shown: Vec<String> = ch.options.iter().map(|o| lang.tr(o)).collect();
+        let items: Vec<(&str, &str)> = shown.iter().map(|o| (o.as_str(), "")).collect();
+        let w = if mounts { widgets::segmented_width(ui, &items, 24.0) } else { 180.0 };
+        asks.push((Ask::Choice { mounts }, widgets::Block { caption, size: egui::vec2(w, 24.0), grow: !mounts, ..Default::default() }));
+    }
+    if !asks.is_empty() {
+        fact_tiles(ui, &std::mem::take(&mut facts));
+        ui.add_space(4.0);
+        let (asks, blocks): (Vec<Ask>, Vec<widgets::Block>) = asks.into_iter().unzip();
+        let widths = widgets::BlockRow::new(ui, blocks, ui.available_width(), 24.0);
+        widths.show(ui, "ws_catalog_card_asks", |ui, i| match asks[i] {
+            Ask::Level(min, max) => {
+                widgets::stepper(ui, ("ws_catalog_card_level", r.id()), &mut c.purchase.rating, min, max, &lang.tr("Lower level"), &lang.tr("Raise level"));
             }
-            if !grade_list.is_empty() {
-                caption(ui, &lang.tr("Grade"));
+            Ask::Rating(min) => {
+                widgets::rating_stepper(ui, &mut c.purchase.rating, min, max_rating, &lang.tr("Lower Rating"), &lang.tr("Raise Rating"));
+            }
+            Ask::Quantity => {
+                widgets::qty_stepper(ui, "ws_catalog_qty", &mut c.purchase.qty, 1.0, 1000.0, 1.0, 0, &lang.tr("Lower"), &lang.tr("Raise"));
+            }
+            Ask::Grade => {
                 let mut cur = grade.as_ref().map_or_else(|| "Standard".to_owned(), |g| g.name.clone());
                 // A quality rules the current grade out (Cyber-snob and
                 // Standard): the first one it allows instead.
@@ -2904,7 +3193,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                         cur = g.name.clone();
                     }
                 }
-                crate::combo::Combo::from_id_salt("ws_catalog_card_grade").selected_text(cur.clone()).width(150.0).show_ui(ui, |ui| {
+                crate::combo::Combo::from_id_salt("ws_catalog_card_grade").selected_text(cur.clone()).width(widths.width(i)).show_ui(ui, |ui| {
                     for g in &grade_list {
                         let label = format!("{} ({} ×{})", g.name, lang.tr("ess"), chummer_core::improvement::fmt_num(g.ess));
                         // Blocked by a quality: in the list, greyed, saying
@@ -2928,18 +3217,39 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                         }
                     }
                 });
-                ui.add_space(8.0);
             }
-            if qty {
-                caption(ui, &lang.tr("Quantity"));
-                widgets::qty_stepper(ui, "ws_catalog_qty", &mut c.purchase.qty, 1.0, 1000.0, 1.0, 0, &lang.tr("Lower"), &lang.tr("Raise"));
+            Ask::Choice { mounts } => {
+                let Some(ch) = &choice else { return };
+                // (A text field as tall as the steppers beside it.)
+                ui.spacing_mut().interact_size.y = 16.0;
+                let mut text = c.purchase.answer.clone().unwrap_or_default();
+                if mounts {
+                    // (The first until another is picked.)
+                    let shown: Vec<String> = ch.options.iter().map(|o| lang.tr(o)).collect();
+                    let items: Vec<(&str, &str)> = shown.iter().map(|o| (o.as_str(), "")).collect();
+                    let at = ch.options.iter().position(|o| *o == text).unwrap_or(0);
+                    if let Some(i) = widgets::segmented(ui, &items, at, 24.0) {
+                        text = ch.options[i].clone();
+                    } else if text.is_empty() {
+                        text = ch.options[0].clone();
+                    }
+                    if c.purchase.answer.as_deref() != Some(text.as_str()) {
+                        c.purchase.answer = Some(text);
+                    }
+                } else if widgets::answer_picker(ui, "ws_catalog_card_choice", ch, &mut text, &lang.tr("Choose…"), widths.width(i)).changed() || c.purchase.answer.as_deref().unwrap_or("") != text {
+                    c.purchase.answer = (!text.trim().is_empty()).then_some(text);
+                }
             }
         });
+    }
+    if let Some(ch) = choice.as_ref().filter(|_| c.purchase.answer.as_deref().is_none_or(|a| a.trim().is_empty())) {
+        missing_choice = Some(lang.tr(&widgets::choice_caption(&ch.prompt, &r.name())));
     }
     // A weapon mount's visibility, flexibility and control: the picks are
     // option ids in the purchase's answer; a category without one takes
     // its cheapest (what Add does without any).
     if !cx.mount_opts.is_empty() {
+        fact_tiles(ui, &std::mem::take(&mut facts));
         let sep = items::vehicle::OPTION_SEP;
         let given: Vec<String> = c.purchase.answer.as_deref().unwrap_or("").split(sep).map(str::to_owned).collect();
         let mut picks: Vec<String> = cx
@@ -2948,8 +3258,10 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             .map(|(_, o)| o.iter().find(|o| given.contains(&o.id)).or_else(|| o.iter().min_by(|a, b| a.cost.total_cmp(&b.cost))).map(|o| o.id.clone()).unwrap_or_default())
             .collect();
         let mut changed = false;
-        let w = (ui.available_width() - 90.0).clamp(160.0, 300.0);
-        egui::Grid::new("ws_catalog_card_mount").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        // The lists reach the card's right edge, as the tiles do.
+        let label_w = cx.mount_opts.iter().map(|(c, _)| widgets::text_width(ui, &lang.tr(c), &FontId::proportional(11.5))).fold(0.0, f32::max).ceil();
+        let w = (ui.available_width() - label_w - 10.0).max(160.0).floor();
+        egui::Grid::new("ws_catalog_card_mount").num_columns(2).min_col_width(label_w).spacing([10.0, 6.0]).show(ui, |ui| {
             for ((cat, opts), pick) in cx.mount_opts.iter().zip(picks.iter_mut()) {
                 caption(ui, &lang.tr(cat));
                 let label = |o: &items::vehicle::MountOption| {
@@ -2984,41 +3296,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             c.purchase.answer = Some(joined);
         }
     }
-    // The bonus selection (an autosoft's model, a skill, a side): asked
-    // here, with the other choices, in a searchable list.
-    let choice = c.choices.as_ref().and_then(|(_, v)| v.first().cloned());
-    let mut missing_choice: Option<String> = None;
-    if let Some(ch) = &choice {
-        let cap = widgets::choice_caption(&ch.prompt, &r.name());
-        let cap = lang.tr(&cap);
-        ui.horizontal(|ui| {
-            caption(ui, &cap);
-            let w = (ui.available_width() - 4.0).clamp(140.0, 340.0);
-            let mut text = c.purchase.answer.clone().unwrap_or_default();
-            // An accessory's mount: the free mounts it fits, side by side
-            // (the first until another is picked).
-            if ch.node == "mount" && !ch.options.is_empty() && ch.options.len() <= 6 {
-                let shown: Vec<String> = ch.options.iter().map(|o| lang.tr(o)).collect();
-                let items: Vec<(&str, &str)> = shown.iter().map(|o| (o.as_str(), "")).collect();
-                let at = ch.options.iter().position(|o| *o == text).unwrap_or(0);
-                if let Some(i) = widgets::segmented(ui, &items, at, 24.0) {
-                    text = ch.options[i].clone();
-                } else if text.is_empty() {
-                    text = ch.options[0].clone();
-                }
-                if c.purchase.answer.as_deref() != Some(text.as_str()) {
-                    c.purchase.answer = Some(text);
-                }
-            } else if widgets::answer_picker(ui, "ws_catalog_card_choice", ch, &mut text, &lang.tr("Choose…"), w).changed() || c.purchase.answer.as_deref().unwrap_or("") != text {
-                c.purchase.answer = (!text.trim().is_empty()).then_some(text);
-            }
-        });
-        if c.purchase.answer.as_deref().is_none_or(|a| a.trim().is_empty()) {
-            missing_choice = Some(cap);
-        }
-    }
-
-    // What it costs and changes, as small stats on one wrapped line.
+    // What it costs and changes, as tiles too.
+    ui.add_space(4.0);
     let after = c.preview.as_ref().and_then(|(_, p)| p.as_ref().ok());
     let avail = avail_at(r, c.purchase.rating, grade.as_ref()).map(|mut a| {
         a.value = (a.value + cx.avail_bonus).max(0);
@@ -3035,26 +3314,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         Some(a) if a.refused.is_none() => Some(cx.nuyen_now - a.nuyen),
         _ => static_cost,
     };
-    let stat = |ui: &mut egui::Ui, label: &str, value: RichText, note: Option<RichText>, tip: Option<String>| {
-        let r = ui
-            .vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(widgets::overline(label, &ws));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(value);
-                    if let Some(n) = note {
-                        ui.label(n);
-                    }
-                });
-            })
-            .response;
-        if let Some(t) = tip {
-            r.on_hover_text(t);
-        }
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(18.0, 6.0);
+    let mut price = facts;
+    {
         let note = match (&grade, base_cost) {
             (Some(g), Some(b)) if (g.cost - 1.0).abs() > 1e-9 => Some(format!("{} × {}", format::nuyen(b), chummer_core::improvement::fmt_num(g.cost))),
             _ => None,
@@ -3064,9 +3325,9 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         let (mark, note) = match (discounted, static_cost, &cx.black_market) {
             (true, Some(v), Some(cat)) => {
                 let list = lang.tr_fmt("List price {0}; 10% off through the black-market pipeline ({1})", &[&format::nuyen(v / 0.9), &lang.tr(cat)]);
-                (Some(widgets::mono("−10%", 11.5, ws.accent)), Some(note.map_or(list.clone(), |n| format!("{n}\n{list}"))))
+                ("−10%", Some(note.map_or(list.clone(), |n| format!("{n}\n{list}"))))
             }
-            _ => (None, note),
+            _ => ("", note),
         };
         // Karma and points: what it costs and what that leaves of the
         // limits the budget strip does not show.
@@ -3075,13 +3336,13 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 let karma = cx.karma_now - a.karma;
                 if karma != 0 {
                     let label = if karma < 0 { lang.tr("Karma gained") } else { lang.tr("Karma") };
-                    stat(ui, &label, widgets::mono(karma.abs().to_string(), 13.0, ws.text), None, None);
+                    price.push(Fact { label, text: karma.abs().to_string(), ..Default::default() });
                 }
                 if let (Some(b), Some(n)) = (cx.budget.as_ref(), a.budget.as_ref()) {
                     let mut room = |label: String, was: i32, now: i32, limit: i32| {
                         if was != now {
                             let over = now > limit;
-                            stat(ui, &label, widgets::mono(format!("{was} → {now} / {limit}"), 13.0, if over { ws.error } else { ws.text }), over.then(|| icons::icon(icons::WARNING, 11.0, ws.error)), None);
+                            price.push(Fact { label, text: format!("{was} → {now} / {limit}"), color: over.then_some(ws.error), mark: over.then_some((icons::WARNING, ws.error)), ..Default::default() });
                         }
                     };
                     room(lang.tr("Positive qualities"), b.positive_quality_karma, n.positive_quality_karma, b.quality_limit);
@@ -3089,26 +3350,26 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                     // Free spells (creation): what is left of them.
                     if b.free_spells.1 != n.free_spells.1 {
                         let over = n.free_spells.1 > b.free_spells.0;
-                        stat(ui, &lang.tr("Free spells"), widgets::mono(format!("{} → {} / {}", b.free_spells.1, n.free_spells.1, b.free_spells.0), 13.0, if over { ws.warning } else { ws.text }), None, over.then(|| lang.tr("More than are free: the rest cost karma")));
+                        price.push(Fact { label: lang.tr("Free spells"), text: format!("{} → {} / {}", b.free_spells.1, n.free_spells.1, b.free_spells.0), color: over.then_some(ws.warning), tip: if over { lang.tr("More than are free: the rest cost karma") } else { String::new() }, ..Default::default() });
                     }
                     if let (Some((total, was)), Some((_, now))) = (b.power_points, n.power_points) {
                         if (was - now).abs() > 1e-9 {
                             let f = chummer_core::improvement::fmt_num;
                             let over = now > total + 1e-9;
-                            stat(ui, &lang.tr("Power points"), widgets::mono(format!("{} → {} / {}", f(was), f(now), f(total)), 13.0, if over { ws.error } else { ws.text }), over.then(|| icons::icon(icons::WARNING, 11.0, ws.error)), None);
+                            price.push(Fact { label: lang.tr("Power points"), text: format!("{} → {} / {}", f(was), f(now), f(total)), color: over.then_some(ws.error), mark: over.then_some((icons::WARNING, ws.error)), ..Default::default() });
                         }
                     }
                 }
             }
         }
         if goods(tag) {
-            stat(ui, &lang.tr("Cost"), widgets::mono(cost.map_or("—".into(), format::nuyen), 13.0, ws.text), mark, note);
+            price.push(Fact { label: lang.tr("Cost"), text: cost.map_or(String::new(), format::nuyen), note: mark.to_owned(), tip: note.unwrap_or_default(), ..Default::default() });
         }
         if let Some(a) = avail.as_ref().filter(|_| goods(tag)) {
             let over = cx.max_avail.is_some_and(|m| !a.add_to_parent && a.value > m);
             let (mark, tip) = match cx.max_avail {
-                Some(m) if over => (Some(icons::icon(icons::WARNING, 11.0, ws.warning)), lang.tr_fmt("Over the limit of {0}", &[&m])),
-                Some(m) => (Some(icons::icon(icons::CHECK, 11.0, ws.stun)), lang.tr_fmt("Within the limit of {0}", &[&m])),
+                Some(m) if over => (Some((icons::WARNING, ws.warning)), lang.tr_fmt("Over the limit of {0}", &[&m])),
+                Some(m) => (Some((icons::CHECK, ws.stun)), lang.tr_fmt("Within the limit of {0}", &[&m])),
                 None => (None, String::new()),
             };
             let color = if over {
@@ -3118,7 +3379,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             } else {
                 ws.text
             };
-            stat(ui, &lang.tr("Availability"), widgets::mono(a.to_string(), 13.0, color), mark, (!tip.is_empty()).then_some(tip));
+            price.push(Fact { label: lang.tr("Availability"), text: a.to_string(), color: Some(color), mark, tip, ..Default::default() });
         }
         // Essence and nuyen before → after are the budget bar's (it shows
         // them while this record is picked); short of nuyen is said below.
@@ -3135,11 +3396,12 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             let text = if need > 0.0 { format!("{} → {} / {}", f(used), f(used + need), f(total)) } else { format!("{} / {}", f(used), f(total)) };
             let target = cx.target_name.clone().unwrap_or_default();
             let tip = lang.tr_fmt("{0}: {1} of {2} used; this takes {3}", &[&target, &f(used), &f(total), &f(need)]);
-            let mark = if over { Some(icons::icon(icons::X_CIRCLE, 11.0, ws.error)) } else { Some(icons::icon(icons::CHECK, 11.0, ws.stun)) };
+            let mark = Some(if over { (icons::X_CIRCLE, ws.error) } else { (icons::CHECK, ws.stun) });
             let tip = if over { cx.misfit.clone().unwrap_or(tip) } else { tip };
-            stat(ui, &label, widgets::mono(text, 13.0, if over { ws.error } else { ws.text }), mark, Some(tip));
+            price.push(Fact { label, text, color: over.then_some(ws.error), mark, tip, ..Default::default() });
         }
-    });
+    }
+    fact_tiles(ui, &price);
     let short_of_nuyen = after.is_some_and(|a| a.refused.is_some()) && cost.is_some_and(|c| cx.nuyen_now - c < 0.0);
     let nuyen_after = match after {
         Some(a) if a.refused.is_some() => cost.map(|c| cx.nuyen_now - c),
@@ -3281,14 +3543,9 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             lines.push((lang.tr("Condition Monitor"), cm(sheet), cm(&a.sheet)));
         }
         if !lines.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
-                for (k, b, x) in &lines {
-                    diff_chip(ui, k, b, x);
-                }
-            });
+            change_list(ui, &lines);
         }
-        pool_lines(ui, &a.pools, lang);
+        pool_lines(ui, &a.pools, tag == "weapon", lang);
     }
 
     if to_compare {
@@ -3303,7 +3560,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         if max_rating > 0 {
             stats.push(Stat { key: "rating", label: lang.tr("Rating"), text: c.purchase.rating.to_string(), num: None, better: None });
         }
-        stats.extend(kind_stats(tag, r, c.purchase.rating, lang));
+        stats.extend(cx.worked_out(kind_stats(tag, r, c.purchase.rating, lang)).into_iter().map(|(s, _)| s));
         let ess = after.map(|a| sheet.essence - a.sheet.essence).filter(|e| !grade_list.is_empty() || e.abs() > 1e-9);
         if let Some(e) = ess {
             stats.push(Stat { key: "ess", label: lang.tr("Essence"), text: format::essence(e, cx.decimals), num: Some(e), better: Some(Better::Lower) });
@@ -3337,11 +3594,11 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     }
 
     // The record's data, folded.
-    egui::CollapsingHeader::new(RichText::new(lang.tr("All data")).size(11.5).color(ws.muted)).id_salt("ws_catalog_card_data").show(ui, |ui| {
+    if fold_line(ui, egui::Id::new("ws_catalog_card_data"), &lang.tr("All data")) {
         egui::ScrollArea::vertical().id_salt("ws_catalog_card_data_scroll").max_height(220.0).show(ui, |ui| {
             crate::browser::record_fields(ui, r.el(), 0);
         });
-    });
+    }
     ui.add_space(6.0);
     c.card_h = (ui.cursor().top() - top).max(60.0);
     add

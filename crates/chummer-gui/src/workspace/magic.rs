@@ -44,7 +44,11 @@ impl CharacterView {
             ui.add_space(4.0);
             let count = self.doc.items(sec.container, sec.item).len();
             let mut design = false;
-            widgets::heading(ui, &lang.tr(sec.label), &count.to_string(), 13.0, |ui| {
+            let mut note = count.to_string();
+            if sec.container == "spells" {
+                note = format!("{note} ({})", crate::magic_ui::spells_note(&self.doc, &self.sheet, engine, lang));
+            }
+            widgets::heading(ui, &lang.tr(sec.label), &note, 13.0, |ui| {
                 // Right to left: the last button drawn is the first.
                 if sec.container == "spells" {
                     design = widgets::button(ui, Some(icons::SPARKLE), &lang.tr("Create Spell…"), Look::Ghost, 24.0).clicked();
@@ -93,10 +97,6 @@ impl CharacterView {
         if card.content_ui.min_rect().height() > 1.0 {
             card.end(ui);
         }
-        // "Add Spell…": the catalog beside the page.
-        if std::mem::take(&mut self.magic_editor.want_spell_catalog) {
-            self.ws_open_catalog((Tab::Magician, 0), "spell");
-        }
         changed
     }
 
@@ -136,11 +136,14 @@ impl CharacterView {
             _ => {}
         }
         if !cards.is_empty() {
+            // As wide as fit side by side.
             let gap = 8.0;
+            let n = cards.len() as f32;
+            let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor().clamp(120.0, 220.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for (caption, rows) in &cards {
-                    widgets::mini_card(ui, caption, rows, 220.0);
+                    widgets::mini_card(ui, caption, rows, w);
                 }
             });
         }

@@ -1249,18 +1249,18 @@ pub fn advance_card(ui: &mut Ui, glyph: &str, title: &str, detail: &str, value: 
 
 /// A text field in the Workspace style (well, control border).
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    text_field_inner(ui, None, text, hint, width)
+    text_field_inner(ui, None, text, hint, width, 3)
 }
 
 /// [`text_field`] with a stable id (to give it the keys).
 pub fn text_field_with_id(ui: &mut Ui, id: egui::Id, text: &mut String, hint: &str, width: f32) -> Response {
-    text_field_inner(ui, Some(id), text, hint, width)
+    text_field_inner(ui, Some(id), text, hint, width, 3)
 }
 
-fn text_field_inner(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, hint: &str, width: f32) -> Response {
+fn text_field_inner(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, hint: &str, width: f32, pad: i8) -> Response {
     let ws = theme::ws(ui);
     let mut r = None;
-    egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+    egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, pad)).show(ui, |ui| {
         let mut te = egui::TextEdit::singleline(text).frame(false).hint_text(hint).desired_width(width - 14.0);
         if let Some(id) = id {
             te = te.id(id);
@@ -1915,7 +1915,8 @@ pub fn choice_caption(prompt: &str, item: &str) -> String {
 pub fn answer_picker(ui: &mut Ui, id: impl std::hash::Hash, choice: &chummer_core::bonus::Choice, answer: &mut String, hint: &str, width: f32) -> Response {
     let ws = theme::ws(ui);
     if choice.options.is_empty() {
-        return text_field(ui, answer, &choice.prompt, width);
+        // (As tall as the steppers it stands beside.)
+        return text_field_inner(ui, None, answer, &choice.prompt, width, 1);
     }
     if choice.options.len() == 1 && answer.is_empty() {
         answer.clone_from(&choice.options[0]);

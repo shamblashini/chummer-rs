@@ -328,6 +328,27 @@ fn rename_of(d: &Details) -> Option<(&'static str, String)> {
     Some((field, if field == "name" { d.e.get("baselifestyle") } else { d.e.get("name") }))
 }
 
+/// Whether the item is equipped and its wireless on, as tiles a click
+/// switches.
+fn state_tiles(e: &Element, equipped: bool, wireless: bool, lang: &Language, ws: &theme::WsPalette) -> Vec<Tile> {
+    let tile = |label: &str, on: bool| Tile {
+        head: lang.tr(label),
+        body: if on { lang.tr("On") } else { lang.tr("Off") },
+        color: (!on).then_some(ws.muted),
+        glyph: Some(if on { (icons::CHECK, ws.accent) } else { (icons::X, ws.muted) }),
+        click: true,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    if equipped {
+        out.push(tile("Equipped", e.get_bool("equipped").unwrap_or(true)));
+    }
+    if wireless {
+        out.push(tile("Wireless", e.get_bool("wirelesson").unwrap_or(false)));
+    }
+    out
+}
+
 impl WsItemEditor {
     /// Whether the title's name is being typed.
     pub(super) fn renaming(&self) -> bool {
@@ -391,8 +412,8 @@ impl WsItemEditor {
         let toggle = |k: &str| facts.hidden(k).is_some_and(|c| matches!(c.edit, Some(Edit::Toggle { .. })));
         let (equipped, wireless) = (toggle("equipped"), toggle("wireless"));
         if equipped || wireless {
-            let w = [(equipped, "Equipped"), (wireless, "Wireless")].iter().filter(|x| x.0).map(|x| widgets::text_width(ui, &lang.tr(x.1), &FontId::proportional(12.5)) + 21.0).fold(0.0, f32::max);
-            parts.push((Part::State { equipped, wireless }, block(lang.tr("State"), egui::vec2(w, h))));
+            let size = widgets::tiles_size(ui, &state_tiles(&e, equipped, wireless, lang, &ws), width);
+            parts.push((Part::State { equipped, wireless }, block(lang.tr("State"), size)));
         }
         // The other values its table has no room for.
         let ammo = self.play.ammo_block(ui, ch, store, lang, &e);
@@ -553,7 +574,8 @@ impl WsItemEditor {
             add_ws.push(LifestyleEditor::add_quality_width(ui, lang).ceil());
         }
         let sum = |v: &[f32], gap: f32| v.iter().sum::<f32>() + gap * v.len().saturating_sub(1) as f32;
-        let menu_w = widgets::button_width(ui, Some(icons::PLUS), &lang.tr("Add…"), CTL_H);
+        // (A single button gives up its text instead, not its click.)
+        let menu_w = if d.adds.len() == 1 { CTL_H } else { widgets::button_width(ui, Some(icons::PLUS), &lang.tr("Add…"), CTL_H) };
         // The widths at each step of giving way.
         #[derive(Clone, Copy)]
         struct Fit {
@@ -570,9 +592,9 @@ impl WsItemEditor {
             Fit { category: false, name_least: 140.0, ..full },
             Fit { category: false, name_least: 140.0, cost: false, ..full },
             Fit { category: false, name_least: 140.0, cost: false, tight: true, menu: false },
-            Fit { category: false, name_least: 140.0, cost: false, tight: false, menu: d.adds.len() > 1 },
-            Fit { category: false, name_least: 140.0, cost: false, tight: true, menu: d.adds.len() > 1 },
-            Fit { category: false, name_least: 48.0, cost: false, tight: true, menu: d.adds.len() > 1 },
+            Fit { category: false, name_least: 140.0, cost: false, tight: false, menu: !d.adds.is_empty() },
+            Fit { category: false, name_least: 140.0, cost: false, tight: true, menu: !d.adds.is_empty() },
+            Fit { category: false, name_least: 48.0, cost: false, tight: true, menu: !d.adds.is_empty() },
         ];
         // Everything but the name.
         let others = |f: &Fit| {
@@ -636,7 +658,13 @@ impl WsItemEditor {
         }
         // From the right edge: what can be bought into it, then the cost.
         let mut right = rect.right();
-        if fit.menu {
+        if let (true, [(tag, label)]) = (fit.menu, d.adds.as_slice()) {
+            right -= menu_w;
+            let tip = format!("{label}\n{}", lang.tr_fmt("Buy into {0}", &[&d.name]));
+            if widgets::icon_button(&mut child(ui, spot(right, menu_w), "add"), icons::PLUS, CTL_H).on_hover_text(tip).clicked() {
+                res.add_child = Some(((*tag).to_owned(), d.guid.clone()));
+            }
+        } else if fit.menu {
             right -= menu_w;
             let r = widgets::button(&mut child(ui, spot(right, menu_w), "add"), Some(icons::PLUS), &lang.tr("Add…"), Look::Secondary, CTL_H);
             egui::Popup::menu(&r).show(|ui| {
@@ -789,17 +817,14 @@ impl WsItemEditor {
                 }
             }
             Part::State { equipped, wireless } => {
-                if *equipped {
-                    let mut on = e.get_bool("equipped").unwrap_or(true);
-                    if widgets::check(ui, &mut on, &lang.tr("Equipped")).changed() {
-                        res.changed |= ch.set(Command::SetItemEquipped { guid: guid.clone(), on });
-                    }
-                }
-                if *wireless {
-                    let mut on = e.get_bool("wirelesson").unwrap_or(false);
-                    if widgets::check(ui, &mut on, &lang.tr("Wireless")).changed() {
-                        res.changed |= ch.set(Command::SetItemWireless { guid: guid.clone(), on });
-                    }
+                let t = state_tiles(e, *equipped, *wireless, lang, &theme::ws(ui));
+                if let Some((i, _)) = widgets::tiles(ui, ("ws_item_state", guid), &t) {
+                    let set = if *equipped && i == 0 {
+                        Command::SetItemEquipped { guid: guid.clone(), on: !e.get_bool("equipped").unwrap_or(true) }
+                    } else {
+                        Command::SetItemWireless { guid: guid.clone(), on: !e.get_bool("wirelesson").unwrap_or(false) }
+                    };
+                    res.changed |= ch.set(set);
                 }
             }
             Part::Ctl(c) => {

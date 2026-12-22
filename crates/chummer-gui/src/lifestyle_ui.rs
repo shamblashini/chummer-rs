@@ -164,7 +164,7 @@ pub fn blocks(ui: &egui::Ui, ch: &Doc, d: &Draft, lang: &Language, width: f32) -
     let block = |caption: String, size: egui::Vec2| Block { caption, size, ..Default::default() };
     let mut out = vec![(Part::Style, block(lang.tr("Type"), egui::vec2(120.0, h)))];
     let months = if ch.created {
-        note(&o.months.to_string()) + 40.0 + widgets::button_width(ui, Some(icons::PLUS), &pay_label(ch, l, lang), 24.0)
+        note(&o.months.to_string()) + if o.months > 1 { 40.0 } else { 12.0 } + widgets::button_width(ui, Some(icons::PLUS), &pay_label(ch, l, lang), 24.0)
     } else {
         step(1, 999, o.months)
     };
@@ -222,13 +222,13 @@ pub fn part_ui(ui: &mut egui::Ui, part: Part, ch: &Doc, d: &mut Draft, lang: &La
             ui.horizontal(|ui| {
                 ui.set_height(24.0);
                 ui.label(widgets::mono(o.months.to_string(), 12.5, ws.text));
-                let fewer = ui.add_enabled_ui(o.months > 1, |ui| widgets::icon_button(ui, icons::MINUS, 24.0)).inner;
-                if fewer.on_hover_text(lang.tr("No refund")).clicked() && o.months > 1 {
-                    o.months -= 1;
-                }
                 let can = ch.nuyen + 1e-9 >= lifestyle::monthly_cost(ch, &l);
                 if ui.add_enabled_ui(can, |ui| widgets::button(ui, Some(icons::PLUS), &pay_label(ch, &l, lang), widgets::Look::Secondary, 24.0)).inner.clicked() {
                     d.pay_month = true;
+                }
+                // (Last, and only when there is one to take off.)
+                if o.months > 1 && widgets::icon_button(ui, icons::MINUS, 24.0).on_hover_text(lang.tr("Take a month off (no refund)")).clicked() {
+                    o.months -= 1;
                 }
             });
         }
