@@ -83,7 +83,7 @@ impl App {
         if self.ws.boards.notes_on {
             let s = session.clone();
             let mut act = None;
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 6 })).show(ctx, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 16, right: 0, top: 10, bottom: 6 })).show(ctx, |ui| {
                 act = self.ws.boards.notes.ui(ui, Some(&s), &lang);
             });
             if let Some(p) = self.ws.boards.notes.take_problem() {

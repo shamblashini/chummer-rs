@@ -137,7 +137,7 @@ fn heading(ui: &mut egui::Ui, title: &str, note: &str) {
 
 /// A campaign card's frame.
 fn card(ws: &theme::WsPalette) -> egui::Frame {
-    egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(CornerRadius::same(7)).inner_margin(Margin::same(10))
+    egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(CornerRadius::same(7)).inner_margin(Margin::same(12))
 }
 
 /// What Home asks the app for this frame.
@@ -708,11 +708,10 @@ impl App {
                 ui.label(RichText::new(lang.tr("No recent files. Create a character, or open one (.chum5 files can be dropped onto this window).")).size(12.0).color(ws.muted));
             });
         } else {
-            let n = h.recent.len().max(2) as f32;
-            let w = ((ui.available_width() - (n - 1.0) * 8.0) / n).floor() - 1.0;
+            let widths = widgets::even_widths(ui.available_width(), h.recent.len().max(2), 8.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                for e in &h.recent {
+                for (e, &w) in h.recent.iter().zip(&widths) {
                     let open = self.views.iter().any(|v| v.path().as_deref() == Some(e.path.as_path()));
                     let (r, _) = widgets::click_card(ui, ("continue", &e.path), w, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
@@ -849,8 +848,9 @@ impl App {
             let (head, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
             for (i, ((t, _), x)) in cols.iter().zip(&xs).enumerate() {
                 let Some(x) = x else { continue };
-                let clip = egui::Rect::from_min_max(egui::pos2(head.left() + x, head.top()), egui::pos2(end_of(i, head.right(), head.left()), head.bottom()));
-                ui.painter().with_clip_rect(clip).text(egui::pos2(head.left() + x, head.center().y), egui::Align2::LEFT_CENTER, t, egui::FontId::proportional(10.5), ws.muted);
+                let font = egui::FontId::proportional(10.5);
+                let t = widgets::fit_text(ui, t, &font, end_of(i, head.right(), head.left()) - head.left() - x);
+                ui.painter().text(egui::pos2(head.left() + x, head.center().y), egui::Align2::LEFT_CENTER, t, font, ws.muted);
             }
             ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
             if rows.is_empty() {
@@ -876,9 +876,9 @@ impl App {
                 let cell = |i: usize, t: String, color: Color32, mono: bool| {
                     let Some(x) = xs[i].map(|x| rect.left() + x) else { return };
                     let end = end_of(i, rect.right(), rect.left());
-                    let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(end, rect.bottom()));
                     let font = if mono { egui::FontId::monospace(12.0) } else { egui::FontId::proportional(12.5) };
-                    p.with_clip_rect(clip).text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, t, font, color);
+                    let t = widgets::fit_text(ui, &t, &font, end - x);
+                    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, t, font, color);
                 };
                 cell(0, e.display_name(), ws.text, false);
                 cell(1, about(e), ws.muted, false);
@@ -911,25 +911,31 @@ impl App {
             (icons::SLIDERS, lang.tr("House rules"), rules_note, Do::Run(Cmd::CharacterSettings)),
         ];
         // (Fewer per row when narrow: a card keeps room for its words.)
-        let per_row = (ui.available_width() / 220.0).floor().clamp(1.0, 3.0);
-        let w = ((ui.available_width() - (per_row - 1.0) * 8.0) / per_row).floor() - 1.0;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            for (glyph, title, note, action) in tools {
-                let (r, _) = widgets::click_card(ui, ("tool", &title), w, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 9.0;
-                        ui.label(icons::icon(glyph, 18.0, ws.accent));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.add(egui::Label::new(RichText::new(&title).size(12.5).color(ws.text)).truncate());
-                            ui.add(egui::Label::new(RichText::new(&note).size(11.0).color(ws.muted)).truncate());
+        let per_row = (ui.available_width() / 220.0).floor().clamp(1.0, 3.0) as usize;
+        let widths = widgets::even_widths(ui.available_width(), per_row, 8.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let mut tools = tools.into_iter().peekable();
+            while tools.peek().is_some() {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for ((glyph, title, note, action), &w) in tools.by_ref().take(per_row).zip(&widths) {
+                        let (r, _) = widgets::click_card(ui, ("tool", &title), w, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 9.0;
+                                ui.label(icons::icon(glyph, 18.0, ws.accent));
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add(egui::Label::new(RichText::new(&title).size(12.5).color(ws.text)).truncate());
+                                    ui.add(egui::Label::new(RichText::new(&note).size(11.0).color(ws.muted)).truncate());
+                                });
+                            });
                         });
-                    });
+                        if r.clicked() {
+                            todo.push(action);
+                        }
+                    }
                 });
-                if r.clicked() {
-                    todo.push(action);
-                }
             }
         });
         ui.add_space(6.0);
@@ -1091,9 +1097,11 @@ impl App {
             let link = &mut self.ws.home_page.link;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::text_field(ui, link, "chummer-rs://join/…", ui.available_width() - 60.0);
+                let join = lang.tr("Join");
+                let w = ui.available_width() - widgets::button_width(ui, None, &join, 24.0) - 2.0 - 6.0;
+                widgets::text_field(ui, link, "chummer-rs://join/…", w);
                 let ok = link.trim().parse::<chummer_net::invite::InviteLink>().is_ok();
-                let r = ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &lang.tr("Join"), Look::Primary, 26.0)).inner;
+                let r = ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &join, Look::Primary, 24.0)).inner;
                 if r.clicked() {
                     todo.push(Do::Join(std::mem::take(link)));
                 }

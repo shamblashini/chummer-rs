@@ -37,16 +37,7 @@ impl CharacterView {
             (lang.tr("Nuyen"), format::nuyen(self.doc.nuyen), true),
             (lang.tr("Street Cred"), rep.street_cred.to_string(), false),
         ];
-        let gap = 6.0;
-        let w = (ui.available_width() - gap * (per_row - 1) as f32) / per_row as f32;
-        for chunk in tiles.chunks(per_row) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (caption, value, accent) in chunk {
-                    widgets::tile(ui, caption, value, *accent, w);
-                }
-            });
-        }
+        widgets::tile_rows(ui, &tiles, 150.0, per_row, 6.0);
         ui.label(RichText::new(format!("{} {}, {} {}", lang.tr("Notoriety"), rep.notoriety, lang.tr("Public Awareness"), rep.public_awareness)).size(11.5).color(ws.muted));
     }
 
@@ -56,7 +47,7 @@ impl CharacterView {
     pub(crate) fn ws_manual_entry(&mut self, ui: &mut egui::Ui, lang: &Language, compact: bool) -> bool {
         let ws = theme::ws(ui);
         let mut gain = None;
-        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let karma_tip = lang.tr("Karma");
             let nuyen_tip = lang.tr("Nuyen");
@@ -87,7 +78,9 @@ impl CharacterView {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     kind_and_amount(ui);
-                    widgets::text_field(ui, &mut self.manual.2, &reason_hint, 260.0);
+                    let two = [lang.tr("Gain"), lang.tr("Spend")].iter().map(|t| widgets::button_width(ui, Some(icons::PLUS), t, 24.0) + 6.0 + 2.0).sum::<f32>();
+                    let w = (ui.available_width() - two).clamp(60.0, 260.0);
+                    widgets::text_field(ui, &mut self.manual.2, &reason_hint, w);
                     buttons(ui);
                 });
             }
@@ -215,13 +208,7 @@ impl CharacterView {
         let mut changed = false;
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         // What there is to spend, large; the rest as aligned rows.
-        let gap = 6.0;
-        let w = (ui.available_width() - gap) / 2.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            widgets::tile(ui, &lang.tr("Karma"), &self.doc.karma.to_string(), true, w);
-            widgets::tile(ui, &lang.tr("Nuyen"), &format::nuyen(self.doc.nuyen), true, w);
-        });
+        widgets::tile_rows(ui, &[(lang.tr("Karma"), self.doc.karma.to_string(), true), (lang.tr("Nuyen"), format::nuyen(self.doc.nuyen), true)], 90.0, 2, 6.0);
         ui.add_space(4.0);
         let rep = career::reputation_for(engine, &self.doc);
         ui.spacing_mut().item_spacing.y = 0.0;

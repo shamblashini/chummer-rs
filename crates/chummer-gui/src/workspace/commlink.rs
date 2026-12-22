@@ -529,10 +529,10 @@ fn thread_screen(ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &chummer_core::
                 ui.add(egui::TextEdit::singleline(amount).hint_text(lang.tr("Amount")).desired_width(90.0));
                 if thread.is_some_and(|t| t.kind != ThreadKind::Direct) {
                     let current = to.clone().or(to_default.clone());
-                    egui::ComboBox::from_id_salt(("comm_pay_to", id)).selected_text(current.as_ref().map(name_of).unwrap_or_default()).show_ui(ui, |ui| {
+                    crate::combo::Combo::from_id_salt(("comm_pay_to", id)).selected_text(current.as_ref().map(name_of).unwrap_or_default()).width(ui.available_width()).show_ui(ui, |ui| {
                         for m in thread.map(|t| t.members.clone()).unwrap_or_default().into_iter().filter(|m| m != mine) {
                             let n = name_of(&m);
-                            ui.selectable_value(to, Some(m), n);
+                            crate::combo::selectable_value(ui, to, Some(m), n);
                         }
                     });
                 }

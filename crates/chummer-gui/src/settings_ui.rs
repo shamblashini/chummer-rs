@@ -839,7 +839,7 @@ fn opt_row(ui: &mut egui::Ui, el: &mut Element, o: &crate::settings_defs::Opt, k
     });
     if !o.help.is_empty() {
         ui.horizontal(|ui| {
-            ui.add_space(indent + if o.needs.is_some() { 18.0 } else { 0.0 } + 2.0);
+            ui.add_space(indent + if o.needs.is_some() { 18.0 } else { 0.0 });
             ui.add(egui::Label::new(RichText::new(lang.tr(o.help)).size(11.0).color(ws.muted)).wrap());
         });
     }

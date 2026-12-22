@@ -436,9 +436,9 @@ impl CharacterView {
             None => {
                 self.ws_stats(ui, lang);
                 ui.add_space(6.0);
-                egui::CollapsingHeader::new(lang.s("String_SpellDefense")).id_salt("ws_spell_defense").show(ui, |ui| {
+                if widgets::fold_line(ui, egui::Id::new("ws_spell_defense"), &lang.s("String_SpellDefense")) {
                     changed |= self.spell_defense(ui, lang);
-                });
+                }
                 let _ = roll;
             }
         }

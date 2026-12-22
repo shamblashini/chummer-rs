@@ -209,57 +209,90 @@ impl CharacterView {
     fn ws_identity(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
         let ws = theme::ws(ui);
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(lang.tr("Alias")).size(12.0).color(ws.muted));
-            let mut alias = self.doc.field("alias");
-            if widgets::text_field(ui, &mut alias, "", 180.0).changed() {
-                changed |= self.doc.set(Command::SetField { key: "alias".into(), value: alias });
+        // A form of label and value pairs, two to a row when they fit; the
+        // labels of a column at one x, with the settings file above.
+        let left_w = widgets::FORM_LABEL + widgets::FORM_GAP + 220.0;
+        let two = ui.available_width() >= left_w + 16.0 + 300.0;
+        let pair = |ui: &mut egui::Ui, a: &mut dyn FnMut(&mut egui::Ui), b: &mut dyn FnMut(&mut egui::Ui)| {
+            if two {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    widgets::cell(ui, left_w, 26.0, |ui| a(ui));
+                    b(ui);
+                });
+            } else {
+                ui.horizontal(|ui| a(ui));
+                ui.horizontal(|ui| b(ui));
             }
-            ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr("Metatype")).font(widgets::bold(13.0)).color(ws.text));
-            ui.label(RichText::new(self.doc.field("metatype")).size(12.5).color(ws.accent));
-            let variant = self.doc.field("metavariant");
-            if !variant.is_empty() {
-                widgets::tag(ui, &variant, ws.text, ws.divider);
-            }
-            // (Priority builds have the button with the priorities.)
-            let priority = chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod"));
-            if !self.doc.created && !priority && widgets::button(ui, Some(icons::USER_SWITCH), &crate::metatype_ui::change_label(lang, &self.doc.field("buildmethod")), Look::Ghost, 24.0).clicked() {
-                self.open_change_metatype(None, None);
-            }
-            let build = match self.doc.field("buildmethod").as_str() {
-                "SumtoTen" => lang.tr("Sum-to-Ten"),
-                "" => lang.tr("Priority"),
-                b => lang.tr(b),
-            };
-            widgets::tag(ui, &format!("{} ({build})", if self.doc.created { lang.tr("Career") } else { lang.tr("Creation") }), ws.muted, ws.divider);
-            if let Some(b) = &self.budget {
-                let nuyen = b.nuyen.0;
-                ui.add_space(6.0);
-                ui.label(RichText::new(lang.tr("Karma for nuyen")).size(12.0).color(ws.muted));
-                let mut bp = self.doc.doc.get_i32("nuyenbp").unwrap_or(0);
-                let max = self.settings.as_ref().map_or(10, |s| s.nuyen_max_karma()) + chummer_core::expr::standard_round(self.doc.improvements.val("NuyenMaxBP", None));
-                if widgets::stepper(ui, "nuyenbp", &mut bp, 0, max, &lang.tr("Lower"), &lang.tr("Raise")) {
-                    changed |= self.doc.set(Command::SetField { key: "nuyenbp".into(), value: bp.to_string() });
+        };
+        let mut alias = self.doc.field("alias");
+        let mut alias_set = false;
+        let mut change = false;
+        let created = self.doc.created;
+        pair(
+            ui,
+            &mut |ui| {
+                widgets::form_label(ui, &lang.tr("Alias"));
+                alias_set |= widgets::text_field(ui, &mut alias, "", ui.available_width().min(220.0)).changed();
+            },
+            // (Career or creation and the build method: the sidebar's head.)
+            &mut |ui| {
+                widgets::form_label(ui, &lang.tr("Metatype"));
+                ui.label(RichText::new(self.doc.field("metatype")).font(widgets::bold(13.0)).color(ws.accent));
+                let variant = self.doc.field("metavariant");
+                if !variant.is_empty() {
+                    widgets::tag(ui, &variant, ws.text, ws.divider);
                 }
+                // (Priority builds have the button with the priorities.)
+                let priority = chummer_core::character::uses_priority_tables(&self.doc.field("buildmethod"));
+                if !created && !priority {
+                    change |= widgets::button(ui, Some(icons::USER_SWITCH), &crate::metatype_ui::change_label(lang, &self.doc.field("buildmethod")), Look::Ghost, 24.0).clicked();
+                }
+            },
+        );
+        if alias_set {
+            changed |= self.doc.set(Command::SetField { key: "alias".into(), value: alias });
+        }
+        if change {
+            self.open_change_metatype(None, None);
+        }
+        if created {
+            return changed;
+        }
+        let nuyen = self.budget.as_ref().map(|b| b.nuyen.0);
+        let was = self.doc.doc.get_i32("nuyenbp").unwrap_or(0);
+        let mut bp = was;
+        let mut kit = None;
+        pair(
+            ui,
+            &mut |ui| {
+                let Some(nuyen) = nuyen else { return };
+                widgets::form_label(ui, &lang.tr("Karma for nuyen"));
+                let max = self.settings.as_ref().map_or(10, |s| s.nuyen_max_karma()) + chummer_core::expr::standard_round(self.doc.improvements.val("NuyenMaxBP", None));
+                widgets::stepper(ui, "nuyenbp", &mut bp, 0, max, &lang.tr("Lower"), &lang.tr("Raise"));
                 ui.label(RichText::new(format!("{} = {}", lang.tr("karma"), format::nuyen(nuyen))).size(12.0).color(ws.muted)).on_hover_text(lang.tr_fmt("{0} per karma", &[&format::nuyen(f64::from(self.settings.as_ref().map_or(2000, |s| s.int("nuyenperbpwftm", 2000))))]));
-            }
+            },
             // PACKS kits (Run Faster): at creation, a ready-made set of
             // choices to add, or this character kept as one.
-            if !self.doc.created {
-                ui.add_space(6.0);
-                let r = widgets::button(ui, Some(icons::PACKAGE), &lang.tr("PACKS kit"), Look::Ghost, 24.0).on_hover_text(lang.tr("Add a ready-made kit of choices, or keep this character as one"));
+            &mut |ui| {
+                widgets::form_label(ui, &lang.tr("PACKS kit"));
+                let r = widgets::button(ui, Some(icons::PACKAGE), &lang.tr("Add or make…"), Look::Secondary, 24.0).on_hover_text(lang.tr("Add a ready-made kit of choices, or keep this character as one"));
                 egui::Popup::menu(&r).show(|ui| {
                     if ui.button(format!("{}  {}", icons::PLUS, lang.tr("Add a kit…"))).clicked() {
-                        self.open_packs(crate::gm_ui::PacksMode::Add);
+                        kit = Some(crate::gm_ui::PacksMode::Add);
                     }
                     if ui.button(format!("{}  {}", icons::FLOPPY_DISK, lang.tr("Make a kit of this character…"))).clicked() {
-                        self.open_packs(crate::gm_ui::PacksMode::Create);
+                        kit = Some(crate::gm_ui::PacksMode::Create);
                     }
                 });
-            }
-        });
+            },
+        );
+        if bp != was {
+            changed |= self.doc.set(Command::SetField { key: "nuyenbp".into(), value: bp.to_string() });
+        }
+        if let Some(mode) = kit {
+            self.open_packs(mode);
+        }
         changed
     }
 
@@ -408,7 +441,7 @@ impl CharacterView {
         });
         let mut select = None;
         let (captions, spec): (Vec<String>, Vec<f32>) = if career_mode {
-            (lang.tr_all(["Attribute", "Rating", "Total", "Range", "Source", "Advance"]).into_iter().collect(), vec![150.0, 48.0, 48.0, 130.0, 0.0, 118.0])
+            (lang.tr_all(["Attribute", "Rating", "Total", "Range", "Source", "Advance"]).into_iter().collect(), vec![150.0, 48.0, 48.0, 130.0, 0.0, 110.0])
         } else if priority {
             (lang.tr_all(["Attribute", "Points", "Karma", "Total", "Range", "Source", "Karma +1"]).into_iter().collect(), vec![150.0, 84.0, 84.0, 48.0, 120.0, 0.0, 64.0])
         } else {
@@ -416,7 +449,9 @@ impl CharacterView {
         };
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &spec);
+            // Narrow: the range goes (the total and its tooltip stay).
+            let range = spec.len() - 3;
+            let widths = widgets::table_columns_room(ui, &spec, 76.0, &[(0, 130.0), (range, 0.0)]);
             let caps: Vec<&str> = captions.iter().map(String::as_str).collect();
             widgets::table_header(ui, &caps, &widths);
             for name in attrs {
@@ -489,7 +524,7 @@ impl CharacterView {
                             match career_cost {
                                 Some(c) => {
                                     let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&long, &(v.value + 1), &c]);
-                                    raise = widgets::cost_button(ui, &format!("+1 ({})", k(c)), karma_left >= c, &tip, &lang.tr("Not enough karma")).clicked();
+                                    raise = widgets::cost_cell(ui, 110.0, &format!("+1 ({})", k(c)), karma_left >= c, &tip, &lang.tr("Not enough karma")).clicked();
                                 }
                                 None => {
                                     ui.label(RichText::new(lang.tr("at maximum")).size(12.0).color(ws.muted));
@@ -547,14 +582,9 @@ impl CharacterView {
         let total = ui.available_width();
         // As many columns as fit at 170px or more.
         let per_row = ((total + gap) / (170.0 + gap)).floor().clamp(1.0, cards.len() as f32) as usize;
-        let w = (total - gap * (per_row - 1) as f32) / per_row as f32;
+        let widths = widgets::even_widths(total, per_row, gap);
         for chunk in cards.chunks(per_row) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (caption, rows) in chunk {
-                    widgets::mini_card(ui, caption, rows, w);
-                }
-            });
+            widgets::mini_cards(ui, chunk, gap, &widths);
         }
     }
 

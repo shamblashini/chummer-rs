@@ -72,6 +72,8 @@ impl Draft {
 
 /// The file dialog of the editor's picture button (`bg`).
 const PICK_PICTURE: &str = "dialog:notes-picture";
+/// Around the text of the title and the editor: as in every field.
+const FIELD_PAD: egui::Margin = egui::Margin::symmetric(8, 3);
 /// The folder dialogs of the vault's export and import (`bg`).
 const PICK_EXPORT: &str = "dialog:notes-export";
 const PICK_IMPORT: &str = "dialog:notes-import";
@@ -685,7 +687,8 @@ impl NotesView {
     fn tree(&mut self, ui: &mut egui::Ui, session: &PlayerSession, me: &Me, pages: &[NotePage], lang: &Language, ws: &WsPalette, now: f64) {
         let folders = folders(session);
         let mut todo: Option<TreeDo> = None;
-        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 4, bottom: 4 }).show(ui, |ui| {
+        // (No margin at the left: it starts on the page's edge.)
+        egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 10, top: 4, bottom: 4 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
             ui.horizontal(|ui| {
                 ui.label(widgets::overline(&lang.tr("Notes"), ws));
@@ -1139,7 +1142,7 @@ impl NotesView {
         // Header: title (a field while editing), the save state, Edit.
         ui.horizontal(|ui| {
             if let Some(d) = self.draft.as_mut().filter(|_| editing) {
-                let r = ui.add(egui::TextEdit::singleline(&mut d.page.title).font(widgets::bold(18.0)).desired_width((ui.available_width() - 220.0).max(160.0)).id(egui::Id::new("notes_title")));
+                let r = ui.add(egui::TextEdit::singleline(&mut d.page.title).font(widgets::bold(18.0)).margin(FIELD_PAD).desired_width((ui.available_width() - 228.0).max(160.0)).id(egui::Id::new("notes_title")));
                 if self.focus_title {
                     r.request_focus();
                     // (All of "Untitled" selected: typing replaces it.)
@@ -1423,7 +1426,7 @@ impl NotesView {
         let out = egui::ScrollArea::vertical()
             .id_salt("notes_edit")
             .auto_shrink([false, false])
-            .show(ui, |ui| egui::TextEdit::multiline(&mut d.page.body).id(id).lock_focus(true).layouter(&mut layouter).desired_width(f32::INFINITY).desired_rows(24).hint_text(lang.tr("Write here. # heading, - list, **bold**, [[Page]] links, #tags")).show(ui))
+            .show(ui, |ui| egui::TextEdit::multiline(&mut d.page.body).id(id).margin(FIELD_PAD).lock_focus(true).layouter(&mut layouter).desired_width(f32::INFINITY).desired_rows(24).hint_text(lang.tr("Write here. # heading, - list, **bold**, [[Page]] links, #tags")).show(ui))
             .inner;
         if out.response.changed() {
             d.dirty = Some(now);

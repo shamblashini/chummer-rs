@@ -428,10 +428,9 @@ impl Online {
         if let Some(Some(p)) = crate::bg::take::<Option<PathBuf>>(PEM_DIALOG) {
             self.form.ca_files.push(p);
         }
-        egui::Grid::new("online_settings_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(lang.tr("Your name"));
-            widgets::text_field(ui, &mut self.form.name, &lang.tr("Shown to your GM"), 260.0);
-            ui.end_row();
+        ui.horizontal(|ui| {
+            widgets::form_label(ui, &lang.tr("Your name"));
+            widgets::text_field(ui, &mut self.form.name, &lang.tr("Shown to your GM"), 300.0);
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -459,17 +458,17 @@ impl Online {
             let _ = self.settings.save();
         }
         let busy = crate::bg::busy(CLAIM_JOB);
-        egui::Grid::new("online_add_server").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(lang.tr("Address"));
-            widgets::text_field(ui, &mut self.form.add.0, "https://chummer.example.org", 300.0);
-            ui.end_row();
-            ui.label(lang.tr("Setup key"));
-            widgets::text_field(ui, &mut self.form.add.1, &lang.tr("Printed by the server on its first start"), 300.0);
-            ui.end_row();
-            ui.label(lang.tr("Name"));
-            widgets::text_field(ui, &mut self.form.add.2, &lang.tr("Optional"), 300.0);
-            ui.end_row();
-        });
+        let form = &mut self.form.add;
+        for (label, field, hint) in [
+            (lang.tr("Address"), &mut form.0, "https://chummer.example.org".to_owned()),
+            (lang.tr("Setup key"), &mut form.1, lang.tr("Printed by the server on its first start")),
+            (lang.tr("Name"), &mut form.2, lang.tr("Optional")),
+        ] {
+            ui.horizontal(|ui| {
+                widgets::form_label(ui, &label);
+                widgets::text_field(ui, field, &hint, 300.0);
+            });
+        }
         let ready = !busy && self.form.add.0.trim().parse::<ServerUrl>().is_ok() && !self.form.add.1.trim().is_empty();
         ui.horizontal(|ui| {
             if ui.add_enabled_ui(ready, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add server"), widgets::Look::Secondary, 26.0)).inner.clicked() {

@@ -969,7 +969,10 @@ impl KnowledgeWindow {
             list.show(&mut cols[0], |ui| {
                 ui.set_min_height(h - 52.0);
                 if self.list.is_empty() {
-                    dialog::note(ui, if self.search.is_empty() { lang.tr("No entries yet. Import them from your PDFs, or write them.") } else { lang.tr("No matches") });
+                    // (Inset like the rows.)
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                        dialog::note(ui, if self.search.is_empty() { lang.tr("No entries yet. Import them from your PDFs, or write them.") } else { lang.tr("No matches") });
+                    });
                 }
                 egui::ScrollArea::vertical().id_salt("kb_list").auto_shrink([false; 2]).show_rows(ui, 25.0, self.list.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 1.0;

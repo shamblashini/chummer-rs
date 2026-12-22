@@ -57,30 +57,43 @@ pub fn tool_button(ui: &mut Ui, glyph: &str, tip: &str) -> Response {
     super::widgets::icon_button(ui, glyph, H).on_hover_text(tip)
 }
 
-/// Tabs: the labels in a row, the one shown underlined, a rule across the
-/// whole width under them. Returns the tab clicked.
+/// Tabs: the labels in a row from the content's edge on, the one shown
+/// underlined, a rule across the whole width under them. Returns the tab
+/// clicked.
 pub fn tabs(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> {
     let ws = theme::ws(ui);
     let font = FontId::proportional(12.5);
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, H + 2.0), Sense::hover());
     let painter = ui.painter_at(rect.expand(1.0));
+    // Narrow: less room between the labels, then shorter labels.
+    let label_w = |i: usize, l: &str| super::widgets::text_width(ui, l, &if i == selected { super::widgets::bold(12.5) } else { font.clone() });
+    let words: f32 = items.iter().enumerate().map(|(i, l)| label_w(i, l)).sum();
+    let n = items.len().max(1) as f32;
+    // (The first label's left and the last one's right padding hang out.)
+    let pad = if n > 1.0 { ((width - words) / (2.0 * (n - 1.0))).clamp(5.0, 8.0).floor() } else { 8.0 };
+    let keep = ((width - 2.0 * pad * (n - 1.0)) / words.max(1.0)).min(1.0);
     painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
-    let mut x = rect.left();
+    // (The label's ink starts at the edge, not its padding.)
+    let mut x = rect.left() - pad;
     let mut clicked = None;
     for (i, label) in items.iter().enumerate() {
         let on = i == selected;
-        let galley = ui.painter().layout_no_wrap((*label).to_owned(), if on { super::widgets::bold(12.5) } else { font.clone() }, Color32::PLACEHOLDER);
-        let w = galley.size().x + 16.0;
+        let f = if on { super::widgets::bold(12.5) } else { font.clone() };
+        let shown = if keep < 1.0 { super::widgets::fit_text(ui, label, &f, (label_w(i, label) * keep).floor()) } else { (*label).to_owned() };
+        let cut = shown != *label;
+        let galley = ui.painter().layout_no_wrap(shown, f, Color32::PLACEHOLDER);
+        let w = galley.size().x + 2.0 * pad;
         let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, H));
         let resp = ui.interact(r, ui.id().with(("tabs", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = if cut { resp.on_hover_text(*label) } else { resp };
         let color = if on || resp.hovered() { ws.text } else { ws.muted };
         painter.galley(r.center() - galley.size() / 2.0, galley, color);
         if on {
-            let bar = egui::Rect::from_min_max(egui::pos2(r.left() + 6.0, rect.bottom() - 2.0), egui::pos2(r.right() - 6.0, rect.bottom()));
+            let bar = egui::Rect::from_min_max(egui::pos2(r.left() + pad, rect.bottom() - 2.0), egui::pos2(r.right() - pad, rect.bottom()));
             painter.rect_filled(bar, CornerRadius::same(1), ws.primary);
         } else if resp.hovered() {
-            painter.hline((r.left() + 6.0)..=(r.right() - 6.0), rect.bottom() - 1.0, Stroke::new(2.0_f32, ws.divider));
+            painter.hline((r.left() + pad)..=(r.right() - pad), rect.bottom() - 1.0, Stroke::new(2.0_f32, ws.divider));
         }
         if resp.clicked() {
             clicked = Some(i);
@@ -333,10 +346,10 @@ pub fn flow_sections(ui: &mut Ui, sections: &[(String, Vec<String>)], min_col: f
         used += n;
     }
     // A little short of the room, so the columns never widen the window.
-    let col_w = ((width - 2.0 - GAP * 2.0 * (cols as f32 - 1.0)) / cols as f32).floor();
+    let widths = super::widgets::even_widths(width - 2.0, cols, GAP * 2.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = GAP * 2.0;
-        for col in columns {
+        for (col, col_w) in columns.into_iter().zip(widths) {
             ui.allocate_ui_with_layout(
                 egui::vec2(col_w, 0.0),
                 egui::Layout::top_down(egui::Align::Min),

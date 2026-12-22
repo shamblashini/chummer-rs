@@ -136,7 +136,7 @@ impl RelationshipsPanel {
         rule(ui);
         let entries: Vec<Element> = contacts::of_type(ch, kind).into_iter().cloned().collect();
         crate::trace::time("linked contacts", || self.refresh_linked(ui.ctx(), ch.file.as_deref(), &entries));
-        egui::ScrollArea::both().id_salt(("relationships", self.tab)).auto_shrink(false).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("relationships", self.tab)).auto_shrink(false).show(ui, |ui| {
             if entries.is_empty() {
                 let (title, hint) = match kind {
                     ContactType::Enemy => (lang.tr("No enemies"), lang.tr("Enemies are people who want your character gone; Add Enemy records one.")),
@@ -159,6 +159,7 @@ impl RelationshipsPanel {
                     let margin = egui::Margin::symmetric(2, 5);
                     egui::Frame::new().fill(fill).corner_radius(5).inner_margin(margin).show(ui, |ui| {
                         ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = GAP;
                             changed |= self.order_handle(ui, ch, &guid, i, count, lang);
                             ui.vertical(|ui| {
                                 changed |= match kind {
@@ -225,7 +226,7 @@ impl RelationshipsPanel {
     /// The Workspace toolbar: add, add from file, expand all and reload.
     fn ws_toolbar(&mut self, ui: &mut egui::Ui, ch: &mut Doc, kind: ContactType, lang: &Language, _status: &mut Status) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let add = match kind {
                 ContactType::Contact => "Add Contact",
@@ -317,7 +318,9 @@ impl RelationshipsPanel {
         let read_only = c.child("readonly").is_some_and(|r| !r.text().trim().eq_ignore_ascii_case("false"));
         let lists = self.lists.clone().expect("lists loaded");
         let mut changed = false;
+        let cols = Cols::of(ui.available_width());
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
             let open = self.expanded.contains(&guid);
             let toggle = {
                 widgets::icon_button(ui, if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, 22.0)
@@ -329,28 +332,36 @@ impl RelationshipsPanel {
                     self.expanded.insert(guid.clone());
                 }
             }
-            self.mugshot(ui, &guid, 26.0);
             let max = chummer_core::chargen::connection_maximum(ch);
             let forced = contacts::forced(ch, c);
             let group = contacts::is_group(ch, c);
-            widgets::cell(ui, COL_NAME, 26.0, |ui| changed |= name_field(ui, ch, c, linked.as_ref(), lang, COL_NAME - 22.0));
-            widgets::cell(ui, COL_LOCATION, 26.0, |ui| changed |= text_field(ui, ch, &guid, c, "location", COL_LOCATION - 22.0, true));
-            widgets::cell(ui, COL_ROLE, 26.0, |ui| changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, COL_ROLE - 26.0, true));
-            widgets::cell(ui, COL_RATING, 26.0, |ui| changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang));
-            widgets::cell(ui, COL_RATING, 26.0, |ui| {
+            widgets::cell(ui, cols.name, 26.0, |ui| {
+                self.mugshot(ui, &guid, 24.0);
+                let w = ui.available_width();
+                changed |= name_field(ui, ch, c, linked.as_ref(), lang, w);
+            });
+            if cols.location > 0.0 {
+                widgets::cell(ui, cols.location, 26.0, |ui| changed |= text_field(ui, ch, &guid, c, "location", cols.location, true));
+            }
+            widgets::cell(ui, cols.role, 26.0, |ui| changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, cols.role, true));
+            widgets::cell(ui, cols.rating, 26.0, |ui| changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang));
+            widgets::cell(ui, cols.rating, 26.0, |ui| {
                 // Fixed by a group or a quality: what it counts as.
                 let fixed = read_only || group || forced.loyalty;
                 let r = int_field(ui, ch, &guid, c, "loyalty", 1..=6, !fixed, lang);
                 changed |= r;
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Link, notes, delete: left to right, Delete last.
-                widgets::cell(ui, 80.0, 26.0, |ui| changed |= self.buttons(ui, ch, c, kind, lang, status, read_only));
+                // Link, notes, delete: left to right, Delete last, its
+                // glyph on the card's edge (the button's own margin past it).
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ICONS_W, 26.0), egui::Sense::hover());
+                let mut icons = ui.new_child(egui::UiBuilder::new().max_rect(r.translate(egui::vec2(5.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                changed |= self.buttons(&mut icons, ch, c, kind, lang, status, read_only);
             });
         });
         ui.horizontal(|ui| {
             // Under the name, the flags as small check boxes.
-            ui.add_space(26.0);
+            ui.add_space(ARROW_W + GAP);
             ui.spacing_mut().item_spacing.x = 14.0;
             let forced = contacts::forced(ch, c);
             changed |= flag_field(ui, ch, &guid, c, "free", &lang.tr("Free"), !read_only && !forced.free);
@@ -361,28 +372,39 @@ impl RelationshipsPanel {
         });
         if self.expanded.contains(&guid) {
             ui.add_space(4.0);
-            egui::Grid::new("stat_block").num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
+            // Two label and field pairs, from the name's column to the
+            // buttons.
+            let fw = ((ui.available_width() - ARROW_W - GAP - 90.0 - 110.0 - 3.0 * 10.0) / 2.0).clamp(90.0, 220.0).floor();
+            ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(ARROW_W + GAP);
+            egui::Grid::new("stat_block").num_columns(4).spacing([10.0, 4.0]).min_col_width(90.0).show(ui, |ui| {
                 caption(ui, &lang.tr("Type"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "contacttype", &lists.fields["contacttype"], "contacts.xml", lang, 140.0, true));
+                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "contacttype", &lists.fields["contacttype"], "contacts.xml", lang, fw, true));
                 caption(ui, &lang.tr("Metatype"));
                 ui.horizontal(|ui| match &linked {
-                    Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), 158.0),
-                    None => changed |= metatype_field(ui, ch, &guid, c, &lists.metatypes, lang, 140.0),
+                    Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), fw),
+                    None => changed |= metatype_field(ui, ch, &guid, c, &lists.metatypes, lang, fw),
                 });
                 ui.end_row();
                 caption(ui, &lang.tr("Gender"));
-                ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "gender", linked.as_ref().map(|l| l.gender.clone()), &lists.fields["gender"], lang));
+                ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "gender", linked.as_ref().map(|l| l.gender.clone()), &lists.fields["gender"], lang, fw));
                 caption(ui, &lang.tr("Age"));
-                ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "age", linked.as_ref().map(|l| l.age.clone()), &lists.fields["age"], lang));
+                ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "age", linked.as_ref().map(|l| l.age.clone()), &lists.fields["age"], lang, fw));
                 ui.end_row();
                 caption(ui, &lang.tr("Personal Life"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "personallife", &lists.fields["personallife"], "contacts.xml", lang, 140.0, true));
+                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "personallife", &lists.fields["personallife"], "contacts.xml", lang, fw, true));
                 caption(ui, &lang.tr("Preferred Payment"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "preferredpayment", &lists.fields["preferredpayment"], "contacts.xml", lang, 140.0, true));
+                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "preferredpayment", &lists.fields["preferredpayment"], "contacts.xml", lang, fw, true));
                 ui.end_row();
                 caption(ui, &lang.tr("Hobbies/Vice"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "hobbiesvice", &lists.fields["hobbiesvice"], "contacts.xml", lang, 140.0, true));
+                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "hobbiesvice", &lists.fields["hobbiesvice"], "contacts.xml", lang, fw, true));
+                if cols.location == 0.0 {
+                    caption(ui, &lang.tr("Location"));
+                    ui.horizontal(|ui| changed |= text_field(ui, ch, &guid, c, "location", fw, true));
+                }
                 ui.end_row();
+            });
             });
         }
         changed
@@ -395,15 +417,18 @@ impl RelationshipsPanel {
         let linked = self.linked_of(&guid).cloned();
         let mut changed = false;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
             self.mugshot(ui, &guid, 48.0);
+            // (100: the two captions.)
+            let pw = ((ui.available_width() - 100.0 - ICONS_W - 5.0 * GAP) / 2.0).clamp(90.0, 220.0).floor();
             caption(ui, &lang.tr("Name"));
-            changed |= name_field(ui, ch, c, linked.as_ref(), lang, 180.0);
+            changed |= name_field(ui, ch, c, linked.as_ref(), lang, pw);
             caption(ui, &lang.tr("Metatype"));
             match &linked {
-                Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), 198.0),
+                Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), pw),
                 None => {
                     let lists = self.lists.clone().expect("lists loaded");
-                    changed |= metatype_field(ui, ch, &guid, c, &lists.critters, lang, 180.0);
+                    changed |= metatype_field(ui, ch, &guid, c, &lists.critters, lang, pw);
                 }
             }
             changed |= self.buttons(ui, ch, c, ContactType::Pet, lang, status, false);
@@ -421,7 +446,7 @@ impl RelationshipsPanel {
             let id = egui::Id::new(("contact_drag", guid));
             let handle = ui
                 .dnd_drag_source(id, DragContact(guid.to_owned()), |ui| {
-                    ui.add_sized([18.0, 16.0], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
+                    ui.add_sized([HANDLE_W, 26.0], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
                 })
                 .response;
             // The drag source only senses drags: a click area on top of it
@@ -664,13 +689,13 @@ fn import_contacts(ch: &mut Doc, f: &Path, xml: Result<String, String>, status: 
 fn name_field(ui: &mut egui::Ui, ch: &mut Doc, c: &Element, linked: Option<&LinkedCharacter>, lang: &Language, width: f32) -> bool {
     match linked {
         Some(l) => {
-            ui.add_enabled_ui(false, |ui| widgets::preset_input(ui, "name", &mut l.name.clone(), &[], "", width + 14.0)).inner.on_disabled_hover_text(l.path.display().to_string());
+            ui.add_enabled_ui(false, |ui| widgets::preset_input(ui, "name", &mut l.name.clone(), &[], "", width)).inner.on_disabled_hover_text(l.path.display().to_string());
             false
         }
         None => {
             let mut v = c.get("name");
             let r = {
-                widgets::preset_input(ui, "name", &mut v, &[], &lang.tr("Name"), width + 14.0)
+                widgets::preset_input(ui, "name", &mut v, &[], &lang.tr("Name"), width)
             };
             r.changed() && set_field(ch, &c.get("guid"), "name", v)
         }
@@ -684,7 +709,7 @@ fn set_field(ch: &mut Doc, guid: &str, key: &str, value: String) -> bool {
 fn text_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, width: f32, enabled: bool) -> bool {
     let mut v = c.get(key);
     let r = {
-        ui.add_enabled_ui(enabled, |ui| widgets::preset_input(ui, key, &mut v, &[], "", width + 14.0)).inner
+        ui.add_enabled_ui(enabled, |ui| widgets::preset_input(ui, key, &mut v, &[], "", width)).inner
     };
     r.changed() && set_field(ch, guid, key, v)
 }
@@ -747,18 +772,52 @@ fn sort_menu(ui: &mut egui::Ui, ch: &mut Doc, kind: ContactType, lang: &Language
 }
 
 
-const COL_NAME: f32 = 190.0;
-const COL_LOCATION: f32 = 150.0;
-const COL_ROLE: f32 = 170.0;
-const COL_RATING: f32 = 96.0;
+/// The drag handle before a row, and the expand arrow in it.
+const HANDLE_W: f32 = 18.0;
+const ARROW_W: f32 = 22.0;
+/// The gap between a row's parts.
+const GAP: f32 = 6.0;
+/// The link, notes and delete buttons.
+const ICONS_W: f32 = 3.0 * 24.0 + 2.0 * 2.0;
+
+/// The columns of the contact rows: what is left of the width after the
+/// arrow, the ratings and the buttons goes to the texts.
+#[derive(Clone, Copy)]
+struct Cols {
+    name: f32,
+    /// 0 on a narrow page: the location is in the stat block then.
+    location: f32,
+    role: f32,
+    rating: f32,
+}
+
+impl Cols {
+    /// For a row `width` wide after its drag handle.
+    fn of(width: f32) -> Cols {
+        let rating = 78.0;
+        let room = |n: f32| width - ARROW_W - ICONS_W - 2.0 * rating - GAP * (4.0 + n);
+        let all = room(3.0);
+        if all < 360.0 {
+            let text = room(2.0).max(200.0);
+            let name = (text * 0.53).floor();
+            return Cols { name, location: 0.0, role: (text - name).floor(), rating };
+        }
+        let (name, location) = ((all * 0.37).floor(), (all * 0.3).floor());
+        Cols { name, location, role: (all - name - location).floor(), rating }
+    }
+}
 
 /// The column captions over the contact rows (after the drag handle and
 /// the expand arrow), so the rows need no "Location:" labels.
 fn contact_header(ui: &mut egui::Ui, lang: &Language) {
     let ws = crate::theme::ws(ui);
     ui.horizontal(|ui| {
-        ui.add_space(2.0 + 18.0 + 6.0 + 22.0 + 6.0);
-        for (text, w) in [(lang.tr("Name"), COL_NAME), (lang.tr("Location"), COL_LOCATION), (lang.tr("Archetype"), COL_ROLE), (lang.tr("Connection"), COL_RATING), (lang.tr("Loyalty"), COL_RATING)] {
+        ui.spacing_mut().item_spacing.x = GAP;
+        // (2: the row's own margin at each side.)
+        ui.add_space(2.0 + HANDLE_W + GAP);
+        let cols = Cols::of(ui.available_width() - 2.0);
+        ui.add_space(ARROW_W + GAP);
+        for (text, w) in [(lang.tr("Name"), cols.name), (lang.tr("Location"), cols.location), (lang.tr("Archetype"), cols.role), (lang.tr("Connection"), cols.rating), (lang.tr("Loyalty"), cols.rating)] {
             widgets::cell(ui, w, 18.0, |ui| ui.label(widgets::overline(&text, &ws)));
         }
     });
@@ -793,18 +852,18 @@ fn combo_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &s
 #[allow(clippy::too_many_arguments)]
 fn preset_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, presets: &[(String, String)], width: f32, enabled: bool) -> bool {
     let mut v = c.get(key);
-    let r = ui.add_enabled_ui(enabled, |ui| widgets::preset_input(ui, key, &mut v, presets, "", width + 18.0)).inner;
+    let r = ui.add_enabled_ui(enabled, |ui| widgets::preset_input(ui, key, &mut v, presets, "", width)).inner;
     r.changed() && set_field(ch, guid, key, v)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn linked_or_combo(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, linked: Option<String>, choices: &[String], lang: &Language) -> bool {
+fn linked_or_combo(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, linked: Option<String>, choices: &[String], lang: &Language, width: f32) -> bool {
     match linked {
         Some(v) => {
-            read_only_field(ui, key, &v, 158.0);
+            read_only_field(ui, key, &v, width);
             false
         }
-        None => combo_field(ui, ch, guid, c, key, choices, "contacts.xml", lang, 140.0, true),
+        None => combo_field(ui, ch, guid, c, key, choices, "contacts.xml", lang, width, true),
     }
 }
 

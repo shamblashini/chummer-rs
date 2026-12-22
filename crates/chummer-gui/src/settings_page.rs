@@ -223,7 +223,7 @@ impl App {
                 }
                 _ => {
                     egui::ScrollArea::vertical().id_salt(("settings_part", part as u8)).auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(760.0);
+                        ui.set_max_width(ui.available_width().min(760.0));
                         self.settings_part(ui, part);
                     });
                 }

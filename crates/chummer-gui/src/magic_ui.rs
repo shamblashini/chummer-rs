@@ -304,23 +304,24 @@ impl MagicEditor {
                     };
                     (cur("extrachoice1", &set1), cur("extrachoice2", &set2))
                 });
-                egui::Grid::new(("mentor_choices", &guid)).num_columns(2).show(ui, |ui| {
+                {
                     for (label, set, value, n) in [(lang.tr("Choice 1"), &set1, &mut entry.0, 1), (lang.tr("Choice 2"), &set2, &mut entry.1, 2)] {
                         if set.is_empty() {
                             continue;
                         }
-                        note(ui, label);
+                        ui.horizontal(|ui| {
+                        crate::workspace::widgets::form_label(ui, &label);
                         crate::combo::Combo::from_id_salt(("mentor_choice", &guid, n))
                             .selected_text(if value.is_empty() { lang.tr("Choose…") } else { value.clone() })
-                            .width(360.0)
+                            .width(ui.available_width().min(360.0))
                             .show_ui(ui, |ui| {
                                 for c in set.iter() {
                                     crate::combo::selectable_value(ui, value, c.clone(), c);
                                 }
                             });
-                        ui.end_row();
+                        });
                     }
-                });
+                }
                 let (c1, c2) = entry.clone();
                 let saved_ok = m.get("extrachoice1") == c1 && m.get("extrachoice2") == c2;
                 let complete = (set1.is_empty() || !c1.is_empty()) && (set2.is_empty() || !c2.is_empty());
@@ -330,7 +331,6 @@ impl MagicEditor {
                     let r = ch.apply(cmd);
                     changed |= report(status, r, |_| format!("Mentor choices set for {}", m.get("name")));
                 }
-                ui.add_space(4.0);
             }
             for (qguid, qname, mtype) in &pending {
                 ui.horizontal(|ui| {
@@ -597,9 +597,9 @@ fn quicken_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, status: &mut Sta
     let mut karma: i32 = ui.data(|d| d.get_temp(karma_id)).unwrap_or(1);
     let mut changed = false;
     ui.horizontal(|ui| {
-        note(ui, lang.tr("Quicken a spell"));
+        crate::workspace::widgets::form_label(ui, &lang.tr("Quicken a spell"));
         let shown = spells.iter().find(|(g, _)| *g == pick).map_or_else(|| lang.tr("Spell…"), |(_, n)| n.clone());
-        crate::combo::Combo::from_id_salt("quicken_spell_combo").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+        crate::combo::Combo::from_id_salt("quicken_spell_combo").selected_text(shown).width((ui.available_width() - 200.0).clamp(100.0, 220.0)).show_ui(ui, |ui| {
             for (g, n) in &spells {
                 crate::combo::selectable_value(ui, &mut pick, g.clone(), n);
             }
@@ -773,7 +773,6 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(widgets::title(title, &ws));
     ui.add_space(2.0);
     ui.vertical(add);
-    ui.add_space(6.0);
 }
 
 /// A table of rows (`spec`: column widths, 0 for the one that takes the

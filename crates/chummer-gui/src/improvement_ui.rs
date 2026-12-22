@@ -108,14 +108,14 @@ impl ImprovementsPanel {
         let groups = custom::groups(ch);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Improvement"), Look::Primary, 26.0).clicked() {
+            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Improvement"), Look::Primary, 24.0).clicked() {
                 self.dialog = Some(Dialog::new(store, lang, ""));
             }
             ui.add_space(10.0);
             let r = widgets::preset_input(ui, "new_group", &mut self.new_group, &[], &lang.tr("Group"), 180.0);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let ok = !self.new_group.trim().is_empty();
-            let add = ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::FOLDER_PLUS), &lang.tr("Add Group"), Look::Secondary, 26.0)).inner.clicked();
+            let add = ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::FOLDER_PLUS), &lang.tr("Add Group"), Look::Secondary, 24.0)).inner.clicked();
             if ok && (add || enter) && ch.set(Command::AddImprovementGroup { name: self.new_group.clone() }) {
                 self.new_group.clear();
                 changed = true;
@@ -140,7 +140,10 @@ impl ImprovementsPanel {
             v
         };
         let sections: Vec<(String, Vec<usize>)> = std::iter::once(String::new()).chain(groups.iter().cloned()).map(|g| { let r = rows_of(&g); (g, r) }).collect();
-        for (g, rows) in &sections {
+        for (n, (g, rows)) in sections.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(8.0);
+            }
             let title = if g.is_empty() { lang.tr("Selected Improvements") } else { g.clone() };
             let open_id = ui.id().with(("imp_group_open", g.as_str()));
             let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
@@ -171,7 +174,8 @@ impl ImprovementsPanel {
             }
             widgets::table_frame(&ws).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let widths = widgets::table_columns(ui, &[18.0, 0.0, 170.0, 240.0, 96.0]);
+                // (The group button is there once there are groups.)
+                let widths = widgets::table_columns(ui, &[18.0, 0.0, 170.0, 240.0, if groups.is_empty() { 66.0 } else { 88.0 }]);
                 for &n in rows {
                     changed |= self.ws_row(ui, ch, store, lang, n, &groups, &widths);
                 }
@@ -192,7 +196,6 @@ impl ImprovementsPanel {
                     });
                 }
             }
-            ui.add_space(8.0);
         }
         changed
     }

@@ -190,23 +190,34 @@ fn copy_button(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, dir: &Pat
 /// Settings → Files & backups: each folder with its path, Open and Copy
 /// path.
 pub(crate) fn folders_ui(ui: &mut egui::Ui, lang: &chummer_core::lang::Language) -> Option<PathBuf> {
+    use crate::workspace::{icons, widgets};
     let mut open = None;
     ui.label(theme::strong(ui, lang.tr("Folders")));
     ui.weak(lang.tr("Your own files live here; nothing in the program's folder needs editing."));
     ui.add_space(4.0);
-    egui::Grid::new("prefs_folders").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-        for (label, dir) in folder_list(lang) {
-            ui.label(label);
-            ui.add(egui::Label::new(egui::RichText::new(dir.display().to_string()).monospace().small()).wrap_mode(egui::TextWrapMode::Extend));
-            ui.horizontal(|ui| {
-                if open_button(ui, lang, "Open").clicked() {
-                    open = Some(dir.clone());
-                }
-                copy_button(ui, lang, &dir);
+    let list = folder_list(lang);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size);
+    // Name, path (what is left of the width, "…" when it is longer), buttons.
+    let name_w = list.iter().map(|(l, _)| widgets::text_width(ui, l, &body)).fold(0.0, f32::max).ceil();
+    let open_w = widgets::button_width(ui, Some(icons::FOLDER_OPEN), &lang.tr("Open"), 24.0).ceil();
+    let copy_w = widgets::button_width(ui, Some(icons::COPY), &lang.tr("Copy path"), 24.0).ceil();
+    for (label, dir) in list {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let path_w = (ui.available_width() - name_w - open_w - copy_w - 3.0 * 12.0).max(60.0);
+            widgets::cell(ui, name_w, 24.0, |ui| ui.label(label));
+            let path = dir.display().to_string();
+            widgets::cell(ui, path_w, 24.0, |ui| {
+                let shown = widgets::fit_text(ui, &path, &small, path_w);
+                ui.label(egui::RichText::new(shown).font(small.clone())).on_hover_text(&path);
             });
-            ui.end_row();
-        }
-    });
+            if open_button(ui, lang, "Open").clicked() {
+                open = Some(dir.clone());
+            }
+            copy_button(ui, lang, &dir);
+        });
+    }
     open
 }
 

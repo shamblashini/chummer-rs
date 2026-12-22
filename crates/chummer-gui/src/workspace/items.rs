@@ -464,6 +464,7 @@ impl CharacterView {
             title: lang.tr_fmt("No {0} yet", &[&kind_noun(lang, sec.label)]),
             sub: if kinds.is_empty() { lang.tr("Build one from its components.") } else { lang.tr("Buy from the catalog; it opens next to this list.") },
             button: if kinds.is_empty() { lang.tr("Build custom drug…") } else { lang.tr("Buy…") },
+            glyph: icons::PLUS,
         };
         // (A dialog about an item has the keys: its Esc closes it only.)
         let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();

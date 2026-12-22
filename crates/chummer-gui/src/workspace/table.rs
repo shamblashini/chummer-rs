@@ -431,6 +431,8 @@ pub struct EmptyCard {
     pub title: String,
     pub sub: String,
     pub button: String,
+    /// The button's icon.
+    pub glyph: &'static str,
 }
 
 // ----- pure parts: column layout, sorting, sums -----
@@ -1105,7 +1107,7 @@ impl<'a> Table<'a> {
                                         if k == 0 {
                                             let indent = if self.tree { (l.depth as f32 + 1.0) * INDENT } else { 0.0 };
                                             let card = Rect::from_min_max(egui::pos2(full.left() + EDGE + indent, full.top() + 6.0), egui::pos2(full.right() - EDGE - 4.0, full.bottom() - 6.0));
-                                            if empty_card(ui, &ws, card, &v.name, &v.note, v.add_into.as_deref()) {
+                                            if empty_card(ui, &ws, card, &v.name, &v.note, v.add_into.as_deref().map(|b| (icons::PLUS, b))) {
                                                 events.push(Event::AddInto(key.to_owned()));
                                             }
                                         }
@@ -1283,7 +1285,7 @@ impl<'a> Table<'a> {
                 if let Some(e) = &self.empty {
                     let top = start.y + HEADER_H + 8.0;
                     let card = Rect::from_min_max(egui::pos2(start.x + EDGE + 4.0, top), egui::pos2(start.x + width - EDGE - 4.0, top + EMPTY_H - 12.0));
-                    if empty_card(ui, &ws, card, &e.title, &e.sub, Some(&e.button)) {
+                    if empty_card(ui, &ws, card, &e.title, &e.sub, Some((e.glyph, &e.button))) {
                         events.push(Event::AddInto(String::new()));
                     }
                 }
@@ -1966,21 +1968,23 @@ fn action_button(ui: &mut Ui, ws: &WsPalette, a: &Action, key: &str, selected: b
 
 /// A dashed card with a title, a line and a button. Returns whether the
 /// button was clicked.
-fn empty_card(ui: &mut Ui, ws: &WsPalette, card: Rect, title: &str, sub: &str, button: Option<&str>) -> bool {
+fn empty_card(ui: &mut Ui, ws: &WsPalette, card: Rect, title: &str, sub: &str, button: Option<(&str, &str)>) -> bool {
     let p = ui.painter();
     dashed_rect(p, card, ws.control);
     let mid = card.center().y;
     icons::paint(p, Rect::from_min_size(egui::pos2(card.left() + 12.0, mid - 8.0), egui::vec2(16.0, 16.0)), icons::CIRCLE_DASHED, 16.0, ws.muted);
     let tx = card.left() + 12.0 + 16.0 + 10.0;
+    let room = card.right() - 12.0 - tx - button.map_or(0.0, |(g, b)| widgets::button_width(ui, Some(g), b, 24.0) + 8.0);
+    let (title, sub) = (widgets::fit_text(ui, title, &FontId::proportional(12.0), room), widgets::fit_text(ui, sub, &FontId::proportional(11.0), room));
     if sub.is_empty() {
         p.text(egui::pos2(tx, mid), Align2::LEFT_CENTER, title, FontId::proportional(12.0), ws.text);
     } else {
         p.text(egui::pos2(tx, mid - 7.0), Align2::LEFT_CENTER, title, FontId::proportional(12.0), ws.text);
         p.text(egui::pos2(tx, mid + 8.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), ws.muted);
     }
-    let Some(b) = button else { return false };
+    let Some((glyph, b)) = button else { return false };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink2(egui::vec2(12.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    widgets::button(&mut child, Some(icons::PLUS), b, widgets::Look::Ghost, 24.0).clicked()
+    widgets::button(&mut child, Some(glyph), b, widgets::Look::Ghost, 24.0).clicked()
 }
 
 fn dashed_rect(p: &egui::Painter, r: Rect, color: Color32) {

@@ -1,6 +1,6 @@
 //! Searchable drop-down lists.
 //!
-//! [`Combo`] is a drop-in for `egui::ComboBox`: a list with more than a
+//! [`Combo`] is a drop-in for `egui::ComboBox`, drawn as the app's drop-down: a list with more than a
 //! handful of entries gets a search field at the top that has focus when the
 //! list opens, so typing filters it right away and Enter picks the first
 //! match. Entries go through [`selectable_value`] and [`selectable_label`],
@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::hash::Hash;
 
 use eframe::egui::{
-    self, response::Flags, Atoms, Button, Id, InnerResponse, IntoAtoms, Key, PopupCloseBehavior, Response, Sense, Ui, Widget,
+    self, response::Flags, Atoms, Button, Id, InnerResponse, IntoAtoms, Key, Response, Sense, Ui, Widget,
     WidgetText,
 };
 
@@ -41,43 +41,53 @@ struct State {
     focused: bool,
 }
 
+/// Drawn as a [`crate::workspace::widgets::dropdown`]: the same frame,
+/// caret and height wherever a list is picked from.
 pub struct Combo {
-    inner: egui::ComboBox,
     salt: Id,
+    text: WidgetText,
+    /// The text's colour, when it is not the ordinary one.
+    ink: Option<egui::Color32>,
+    width: Option<f32>,
     /// The list's height when set with [`Combo::height`].
     height: Option<f32>,
 }
 
 impl Combo {
     pub fn from_id_salt(salt: impl Hash) -> Self {
-        let salt = Id::new(salt);
-        Combo { inner: egui::ComboBox::from_id_salt(salt), salt, height: None }
+        Combo { salt: Id::new(salt), text: WidgetText::default(), ink: None, width: None, height: None }
     }
 
     pub fn selected_text(self, text: impl Into<WidgetText>) -> Self {
-        Combo { inner: self.inner.selected_text(text), ..self }
+        Combo { text: text.into(), ..self }
+    }
+
+    pub fn ink(self, ink: Option<egui::Color32>) -> Self {
+        Combo { ink, ..self }
     }
 
     pub fn width(self, width: f32) -> Self {
-        Combo { inner: self.inner.width(width), ..self }
+        Combo { width: Some(width), ..self }
     }
 
     pub fn height(self, height: f32) -> Self {
-        Combo { inner: self.inner.height(height), height: Some(height), ..self }
+        Combo { height: Some(height), ..self }
     }
 
-    pub fn show_ui<R>(mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
-        if self.height.is_none() {
-            // The list may be as tall as the app window has room above or
-            // below the button, not egui's 200 points: a long list in a
-            // small window is not squeezed.
-            self.inner = self.inner.height(list_height(ui.ctx().content_rect(), ui.cursor()));
-        }
-        let key = ui.make_persistent_id(self.salt).with("search");
+    pub fn show_ui<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
+        use crate::workspace::widgets;
+        // The list may be as tall as the app window has room above or
+        // below the button: a long list in a small window is not squeezed.
+        let height = self.height.unwrap_or_else(|| list_height(ui.ctx().content_rect(), ui.cursor()));
+        let id = ui.make_persistent_id(self.salt);
+        let key = id.with("search");
         let mut state: State = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+        let text = self.text.text().to_owned();
+        let width = self.width.unwrap_or_else(|| widgets::dropdown_width(ui, None, &text).max(100.0));
+        let mut out = None;
         // Clicks inside the list must not close it (the search field);
         // picking an entry closes it instead.
-        let r = self.inner.close_behavior(PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        let response = widgets::dropdown(ui, id, None, "", &text, self.ink, "", egui::vec2(width, widgets::CONTROL_H), |ui| {
             let mut pick_first = false;
             if state.total > SEARCH_FROM || !state.text.is_empty() {
                 let field = ui.add(
@@ -92,20 +102,19 @@ impl Combo {
             }
             let scope = Scope { needle: state.text.trim().to_lowercase(), pick_first, total: 0, shown: 0 };
             let outer = SCOPE.with(|s| s.replace(Some(scope)));
-            let out = contents(ui);
+            out = Some(egui::ScrollArea::vertical().max_height(height).show(ui, contents).inner);
             let scope = SCOPE.with(|s| s.replace(outer)).expect("combo scope");
             if scope.total > 0 && scope.shown == 0 {
                 ui.weak("—");
             }
             state.total = scope.total;
-            out
         });
-        if r.inner.is_none() {
+        if out.is_none() {
             state.text.clear();
             state.focused = false;
         }
         ui.data_mut(|d| d.insert_temp(key, state));
-        r
+        InnerResponse::new(out, response)
     }
 }
 

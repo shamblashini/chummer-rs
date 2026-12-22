@@ -24,6 +24,9 @@ fn text_area(ui: &mut egui::Ui, id: &str, text: &mut String, rows: usize) -> egu
     r.expect("drawn")
 }
 
+/// The label column of the Character Info cards.
+const DETAIL_LABEL: f32 = 104.0;
+
 type El = chummer_core::xml::Element;
 
 /// Every element of the character that has a guid, by its guid
@@ -94,12 +97,8 @@ impl CharacterView {
         if self.doc.mag_enabled() {
             cards.push((lang.tr("Astral"), s.limit_astral));
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (label, v) in &cards {
-                widgets::tile(ui, label, &v.to_string(), true, 130.0);
-            }
-        });
+        let cards: Vec<(String, String, bool)> = cards.into_iter().map(|(l, v)| (l, v.to_string(), true)).collect();
+        widgets::tile_rows(ui, &cards, 110.0, 4, 8.0);
         ui.add_space(4.0);
         widgets::heading(ui, &lang.tr("Limit Modifiers"), "", 13.0, |_| {});
         let imps = &self.doc.improvements;
@@ -154,13 +153,13 @@ impl CharacterView {
             ui.add_space(4.0);
             let gap = 16.0;
             let per_row = ((ui.available_width() + gap) / (280.0 + gap)).floor().clamp(1.0, 4.0) as usize;
-            let col = (ui.available_width() - gap * (per_row - 1) as f32) / per_row as f32;
+            let cols = widgets::even_widths(ui.available_width(), per_row, gap);
             for chunk in INFO_FIELDS.chunks(per_row) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
-                    for (key, label) in chunk {
+                    for ((key, label), &col) in chunk.iter().zip(&cols) {
                         widgets::cell(ui, col, 30.0, |ui| {
-                            widgets::cell(ui, 90.0, 30.0, |ui| ui.label(RichText::new(lang.tr(label)).size(12.0).color(ws.muted)));
+                            widgets::cell(ui, DETAIL_LABEL, 30.0, |ui| ui.label(RichText::new(lang.tr(label)).size(12.0).color(ws.muted)));
                             let mut v = self.doc.field(key);
                             // The metatype is chosen in creation (Change
                             // Metatype…), not typed: plain text here, not a
@@ -168,7 +167,7 @@ impl CharacterView {
                             if matches!(*key, "metatype" | "metavariant") {
                                 let shown = if v.is_empty() { "—".to_owned() } else { lang.data_name("metatypes.xml", "", &v) };
                                 ui.label(RichText::new(shown).size(13.0).color(ws.text)).on_hover_text(lang.tr("Set by the metatype chosen in creation"));
-                            } else if widgets::text_field(ui, &mut v, "", col - 100.0).changed() {
+                            } else if widgets::text_field(ui, &mut v, "", col - DETAIL_LABEL - 6.0).changed() {
                                 changed |= self.doc.set(Command::SetField { key: (*key).to_owned(), value: v });
                             }
                         });
@@ -180,17 +179,25 @@ impl CharacterView {
             ui.set_width(ui.available_width());
             ui.label(widgets::title(&lang.tr("Reputation"), &ws));
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for (key, label) in [("streetcred", lang.tr("Street Cred")), ("notoriety", lang.tr("Notoriety")), ("publicawareness", lang.tr("Public Awareness"))] {
-                    ui.label(RichText::new(&label).size(12.0).color(ws.muted));
-                    let mut v = self.doc.doc.get_i32(key).unwrap_or(0);
-                    if widgets::stepper(ui, key, &mut v, 0, 100, &lang.tr_fmt("Lower {0}", &[&label]), &lang.tr_fmt("Raise {0}", &[&label])) {
-                        changed |= self.doc.set(Command::SetField { key: key.to_owned(), value: v.to_string() });
+            // The same columns as the details above.
+            let gap = 16.0;
+            let per_row = ((ui.available_width() + gap) / (280.0 + gap)).floor().clamp(1.0, 4.0) as usize;
+            let cols = widgets::even_widths(ui.available_width(), per_row, gap);
+            let values = [("streetcred", lang.tr("Street Cred")), ("notoriety", lang.tr("Notoriety")), ("publicawareness", lang.tr("Public Awareness"))];
+            for chunk in values.chunks(per_row) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for ((key, label), &col) in chunk.iter().zip(&cols) {
+                        widgets::cell(ui, col, 30.0, |ui| {
+                            widgets::cell(ui, DETAIL_LABEL, 30.0, |ui| ui.label(RichText::new(label).size(12.0).color(ws.muted)));
+                            let mut v = self.doc.doc.get_i32(key).unwrap_or(0);
+                            if widgets::stepper(ui, key, &mut v, 0, 100, &lang.tr_fmt("Lower {0}", &[label]), &lang.tr_fmt("Raise {0}", &[label])) {
+                                changed |= self.doc.set(Command::SetField { key: (*key).to_owned(), value: v.to_string() });
+                            }
+                        });
                     }
-                    ui.add_space(10.0);
-                }
-            });
+                });
+            }
         });
         let mut subs: Vec<(&'static str, String)> = vec![("description", lang.tr("Description")), ("background", lang.tr("Background")), ("concept", lang.tr("Concept")), ("notes", lang.tr("Character Notes"))];
         if !self.doc.created {
@@ -264,7 +271,7 @@ impl CharacterView {
                     widgets::cell(ui, widths[0], 32.0, |ui| ui.label(RichText::new(w.label()).size(12.5).color(ws.text)));
                     widgets::cell(ui, widths[1], 32.0, |ui| {
                         let mut notes = w.notes.clone();
-                        if widgets::text_field(ui, &mut notes, "", widths[1] - 4.0).changed() {
+                        if widgets::text_field(ui, &mut notes, "", widths[1]).changed() {
                             edits.push(Command::SetWeekNotes { week: w.guid.clone(), notes });
                         }
                     });
@@ -301,7 +308,7 @@ impl CharacterView {
         let guids = Guids::of(&self.doc);
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &[190.0, 0.0, 52.0, 44.0, 64.0, 230.0, 110.0]);
+            let widths = widgets::table_columns_room(ui, &[190.0, 0.0, 52.0, 44.0, 64.0, 230.0, 110.0], 120.0, &[(5, 150.0), (0, 150.0), (4, 0.0), (3, 0.0), (6, 80.0), (5, 120.0), (0, 130.0)]);
             let caps = lang.tr_all(["Type", "Target", "Value", "Aug", "Min/Max", "Source", "Condition"]);
             let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
             widgets::table_header(ui, &caps, &widths);

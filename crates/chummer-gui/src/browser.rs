@@ -65,7 +65,7 @@ impl DataBrowser {
                     crate::combo::selectable_value(ui, &mut self.kind, i, lang.tr(l));
                 }
             });
-            crate::workspace::widgets::text_field(ui, &mut self.search, &lang.tr("Search name, category or source"), 320.0);
+            crate::workspace::dialog::search(ui, &mut self.search, &lang.tr("Search name, category or source"), 320.0);
             if !self.search.is_empty() && crate::workspace::widgets::button(ui, Some(crate::workspace::icons::X), &lang.tr("Clear"), crate::workspace::widgets::Look::Ghost, 24.0).clicked() {
                 self.search.clear();
             }

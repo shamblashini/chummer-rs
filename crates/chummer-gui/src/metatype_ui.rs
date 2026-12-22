@@ -297,10 +297,10 @@ pub(crate) const GRID_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attribut
 
 /// A list for a grid cell: up to three whole, else the first two and
 /// "+N more" (the whole list is the cell's hover).
-fn short_list(items: &[String], lang: &Language) -> String {
+fn short_list(items: &[String]) -> String {
     match items.len() {
         0..=3 => items.join(", "),
-        n => format!("{}  {}", items[..2].join(", "), lang.tr_fmt("+{0} more", &[&(n - 2)])),
+        n => format!("{}, {}", items[..2].join(", "), format!("+{}", n - 2)),
     }
 }
 
@@ -314,19 +314,26 @@ fn cell_text(engine: &Engine, settings: &CharacterSettings, lang: &Language, cat
             let mut h = chargen::heritage_options(&engine.store, settings, letter);
             const CORE: [&str; 5] = ["Human", "Elf", "Dwarf", "Ork", "Troll"];
             h.sort_by_key(|o| CORE.iter().position(|c| *c == o.metatype).unwrap_or(CORE.len()));
-            let all: Vec<String> = h.iter().map(|o| format!("{} {}", o.metatype, o.special)).collect();
-            let line = short_list(&all, lang);
+            let all: Vec<String> = h.iter().map(|o| format!("{}\u{a0}{}", o.metatype, o.special)).collect();
+            let line = short_list(&all);
             (line, format!("{}\n{}", lang.tr("Metatypes, with their special attribute points:"), all.join("\n")))
         }
         "Talent" => {
             let t = chargen::talent_options(&engine.store, settings, letter);
             let names: Vec<String> = t.iter().map(|o| lang.tr(&o.value)).collect();
             let full: Vec<String> = t.iter().map(|o| o.display.clone()).collect();
-            (short_list(&names, lang), full.join("\n"))
+            (short_list(&names), full.join("\n"))
         }
         _ => {
             let d = describe(engine, settings, lang, cat, letter);
-            (d.clone(), d)
+            // The row's name says what the points are for.
+            let n = chargen::priority_node(&engine.store, settings, cat, letter);
+            let line = match (cat, n) {
+                ("Skills", Some(n)) => format!("{}\n{}", lang.tr_fmt("{0} points", &[&n.get("skills")]), lang.tr_fmt("{0} for groups", &[&n.get("skillgroups")])),
+                ("Attributes", Some(n)) => lang.tr_fmt("{0} points", &[&n.get("attributes")]),
+                _ => d.clone(),
+            };
+            (line, d)
         }
     }
 }
@@ -352,11 +359,24 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
     // Narrow (a side-by-side page, a small window): each row's name
     // above its cells, which then have the whole width.
     // (What is in view: a row above may have widened the page.)
-    let room = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 2.0);
+    let room = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left());
     let narrow = room < 640.0;
     let label_w = if narrow { 0.0 } else { 150.0 };
     let gap = 4.0;
-    let cell_w = ((room - label_w - gap * if narrow { 4.0 } else { 5.0 }) / 5.0).clamp(56.0, 230.0);
+    let grid_w = (room - if narrow { 0.0 } else { label_w + gap }).clamp(5.0 * 56.0, 5.0 * 230.0);
+    let cells = widgets::even_widths(grid_w, 5, gap);
+    let left_of = |i: usize| cells[..i.min(5)].iter().sum::<f32>() + gap * i as f32;
+    // A cell's text: in the middle of it, "…" when it is longer.
+    let pad = if narrow { 5.0 } else { 8.0 };
+    let put = |ui: &egui::Ui, rect: egui::Rect, line: String, color: egui::Color32, check_w: f32| {
+        let text_rect = rect.shrink2(egui::vec2(pad, 4.0)).with_max_x(rect.right() - check_w);
+        let font = egui::FontId::proportional(11.5);
+        let line_h = ui.painter().layout_no_wrap("X".into(), font.clone(), color).size().y.max(1.0);
+        let mut job = egui::text::LayoutJob::simple(line, font, color, text_rect.width());
+        job.wrap.max_rows = ((text_rect.height() / line_h).floor() as usize).max(1);
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(egui::pos2(text_rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
+    };
     let row_h = if narrow { 56.0 } else { 42.0 };
     // Room on the right of the text for the check.
     let check_w = if narrow { 12.0 } else { 20.0 };
@@ -365,10 +385,10 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
             ui.add_space(label_w + gap);
         }
         for (k, l) in LETTERS.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(cell_w, 18.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(cells[k], 18.0), Sense::hover());
             let note = if sum_to_ten { format!("{l} ({})", Priorities::sum_to_ten_value(*l)) } else { l.to_string() };
             let offered = sum_to_ten || array.contains(l);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, note, widgets::bold(12.5), if offered { ws.text } else { ws.muted.gamma_multiply(0.6) });
+            ui.painter().text(egui::pos2(r.left() + pad, r.center().y), egui::Align2::LEFT_CENTER, note, widgets::bold(12.5), if offered { ws.text } else { ws.muted.gamma_multiply(0.6) });
             if k < 4 {
                 ui.add_space(gap - ui.spacing().item_spacing.x);
             }
@@ -394,7 +414,7 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
             }
             let mut first_cell = egui::Rect::NOTHING;
             for (col, l) in LETTERS.iter().enumerate() {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(cell_w, row_h), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(cells[col], row_h), Sense::hover());
                 let resp = ui.interact(rect, cell_id(row, col), if editable { Sense::click() } else { Sense::hover() });
                 let focused = resp.has_focus();
                 if focused {
@@ -430,9 +450,10 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
                 ui.painter().rect(rect, egui::CornerRadius::same(6), if hovered && !on { ws.hover } else if offered { ws.raised } else { ws.well }, egui::Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
                 // (The chosen cell's fill is drawn after the row, where its
                 // mark slides to.)
-                let text_rect = rect.shrink2(egui::vec2(if narrow { 5.0 } else { 8.0 }, 5.0)).with_max_x(rect.right() - check_w);
-                let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), if on { ws.text } else if offered { ws.muted } else { ws.muted.gamma_multiply(0.5) }, text_rect.width());
-                ui.painter().with_clip_rect(text_rect).galley(text_rect.left_top(), galley, ws.text);
+                // (The row's own cell: written over the mark, below.)
+                if !on {
+                    put(ui, rect, line, if offered { ws.muted } else { ws.muted.gamma_multiply(0.5) }, check_w);
+                }
                 if focused {
                     ui.painter().rect_stroke(rect.expand(1.0), egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, ws.primary), egui::StrokeKind::Outside);
                 }
@@ -450,15 +471,15 @@ pub fn priority_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, priorities: &m
             // The mark of the row's letter: it slides to a new column.
             let target = LETTERS.iter().position(|x| *x == current).unwrap_or(0) as f32;
             let x = ui.ctx().animate_value_with_time(id.with(("mark", row)), target, 0.22);
-            let mark = egui::Rect::from_min_size(egui::pos2(first_cell.left() + x * (cell_w + gap), first_cell.top()), first_cell.size());
+            let (at, part) = (x.floor() as usize, x.fract());
+            let left = left_of(at) + (left_of(at + 1) - left_of(at)) * part;
+            let mark = egui::Rect::from_min_size(egui::pos2(first_cell.left() + left, first_cell.top()), egui::vec2(cells[at.min(4)], first_cell.height()));
             ui.painter().rect(mark, egui::CornerRadius::same(6), ws.selection.gamma_multiply(0.55), egui::Stroke::new(1.5_f32, ws.primary), egui::StrokeKind::Inside);
             if (x - target).abs() < 0.01 {
                 // At rest: the cell's text again over the mark.
                 let (line, _) = cell_text(engine, settings, lang, cat, current);
                 // (Room on the right for the check.)
-                let text_rect = mark.shrink2(egui::vec2(if narrow { 5.0 } else { 8.0 }, 5.0)).with_max_x(mark.right() - check_w);
-                let galley = ui.painter().layout(line, egui::FontId::proportional(11.5), ws.text, text_rect.width());
-                ui.painter().with_clip_rect(text_rect).galley(text_rect.left_top(), galley, ws.text);
+                put(ui, mark, line, ws.text, check_w);
                 ui.painter().text(mark.right_top() + egui::vec2(if narrow { -3.0 } else { -8.0 }, 6.0), egui::Align2::RIGHT_TOP, icons::CHECK, egui::FontId::proportional(if narrow { 10.0 } else { 11.0 }), ws.accent);
             } else {
                 ui.ctx().request_repaint();

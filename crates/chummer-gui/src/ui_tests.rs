@@ -218,6 +218,9 @@ struct Harness {
     /// Textures and the last frame's meshes, for [`Harness::shot`].
     raster: raster::Raster,
     prims: Vec<egui::epaint::ClippedPrimitive>,
+    /// The last frame's shapes, kept when asked for (`keep_shapes`).
+    shapes: Vec<egui::epaint::ClippedShape>,
+    keep_shapes: bool,
     /// Modifier keys held down (Ctrl, Shift...) for the frames drawn.
     mods: Modifiers,
 }
@@ -246,7 +249,7 @@ impl Harness {
         app.online.set_secret(chummer_net::SecretKey::generate());
         // Local campaigns run on a server in the app, as the app ships
         // (a folder of its own: `Harness::host`).
-        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
+        let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), shapes: Vec::new(), keep_shapes: false, mods: Modifiers::NONE };
         h.host();
         h.frame(Vec::new());
         h
@@ -279,6 +282,9 @@ impl Harness {
             collect_text(&cs.shape, cs.clip_rect, &mut self.texts);
         }
         self.raster.apply(&out.textures_delta);
+        if self.keep_shapes {
+            self.shapes = out.shapes.clone();
+        }
         // Tessellation catches bad geometry (NaN rectangles and the like).
         self.prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
     }
@@ -3100,7 +3106,7 @@ fn priority_swap_and_change_metatype() {
     };
     assert_eq!(letters(&h), (Some('B'), Some('C')));
     // The grid: Attributes' C cell (Skills has C, and takes the B).
-    h.click_where("Attributes at C", |t| t == "16 attribute points");
+    h.click_where("Attributes at C", |t| t == "16 points");
     h.frames(30);
     assert_eq!(letters(&h), (Some('C'), Some('B')), "{:?}", h.app.status);
     h.key(Key::Z, Modifiers::COMMAND);
@@ -3136,7 +3142,7 @@ fn priority_grid_keyboard() {
     h.app.wizard = Some(crate::wizard::Wizard::with_preset(&engine, chummer_core::settings::STANDARD_ID, None, false));
     h.frames(4);
     // Tab to the first cell (Metatype at A, the row above Attributes at A).
-    let cell = h.find_where(|t| t == "24 attribute points").expect("the cell");
+    let cell = h.find_where(|t| t == "24 points").expect("the cell");
     let first = cell.center() - Vec2::new(0.0, 46.0);
     let mut reached = false;
     for _ in 0..40 {
@@ -3156,7 +3162,7 @@ fn priority_grid_keyboard() {
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(20);
     // Attributes now B; Skills (which had B) took the A.
-    assert!(h.find_where(|t| t == "20 attribute points").is_some());
+    assert!(h.find_where(|t| t == "20 points").is_some());
     let p = h.app.wizard.as_ref().unwrap().priorities();
     assert_eq!((p[2], p[3]), ('B', 'A'), "{p:?}");
 }
@@ -3217,7 +3223,7 @@ fn command_line_tab_and_theme() {
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let files = vec![own_copy(&fixture("Munin.chum5")), own_copy(&fixture("fixer-chummer.chum5lz"))];
     let app = App::new(&cc, Engine::load().unwrap(), files, Tab::parse("skills"), Some(kind), None);
-    let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), mods: Modifiers::NONE };
+    let mut h = Harness { ctx, app, size: WIDE, time: 0.0, texts: Vec::new(), raster: Default::default(), prims: Vec::new(), shapes: Vec::new(), keep_shapes: false, mods: Modifiers::NONE };
     h.wait_loaded(2);
     assert_eq!(h.app.appearance.kind(), kind, "--theme");
     assert_eq!(h.app.views.len(), 2);
@@ -3784,6 +3790,7 @@ fn campaign_default_preset_starts_the_wizards() {
 }
 
 // GUI frame times for the performance suite (ignored here).
+mod alignment;
 mod boards;
 mod catalog_panel;
 mod inventory_org;

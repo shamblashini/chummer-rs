@@ -46,11 +46,46 @@ pub fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(text).font(FontId::monospace(size)).color(color)
 }
 
+/// The height of a control on a page or in a card: text field, stepper,
+/// drop-down, button (R48). A toolbar's are [`super::controls::H`].
+pub const CONTROL_H: f32 = 24.0;
+
+/// Mark this `ui`'s left and right edges as the content's: a frameless
+/// button that starts (or, from the right, ends) there puts its ink on the
+/// edge, as the text and cards above and below it do, and only its hover
+/// fill goes past it (R48). [`heading`] and [`cell`] mark theirs.
+pub fn flush(ui: &Ui) {
+    let edges = ui.max_rect().x_range();
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ws_flush"), (pass, edges)));
+}
+
+/// Take `size` for a frameless button whose ink is `pad` inside it: at a
+/// [`flush`] edge the room taken is the ink's.
+fn allocate_flush(ui: &mut Ui, size: Vec2, pad: f32) -> (egui::Rect, Response) {
+    let from_right = ui.layout().prefer_right_to_left();
+    let at = if from_right { ui.cursor().right() } else { ui.cursor().left() };
+    let now = ui.ctx().cumulative_pass_nr();
+    // (Laid out from the right, the first thing of a row is on the edge.)
+    let first = from_right && (ui.max_rect().right() - at).abs() < 0.5;
+    let flush = first || ui.ctx().data(|d| d.get_temp::<(u64, egui::Rangef)>(egui::Id::new("ws_flush"))).is_some_and(|(pass, e)| pass == now && (if from_right { e.max } else { e.min } - at).abs() < 0.5);
+    if !flush {
+        return ui.allocate_exact_size(size, Sense::click());
+    }
+    let (ink, own) = ui.allocate_exact_size(egui::vec2(size.x - pad, size.y), Sense::hover());
+    let rect = if from_right { egui::Rect::from_min_size(ink.min, size) } else { egui::Rect::from_min_size(ink.min - egui::vec2(pad, 0.0), size) };
+    // (Its own id: a second, unfocusable widget with it takes the keys away.)
+    let resp = ui.interact(rect, own.id.with("ink"), Sense::click());
+    (rect, resp)
+}
+
 /// A square, frameless icon button (`size` 22, 24 or 26). Add the tooltip
 /// with `on_hover_text` (`on_disabled_hover_text` when disabled).
 pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32) -> Response {
     let ws = theme::ws(ui);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let ink = (size * 0.58).round();
+    // (A row of icons starts where it did: only its end is on the edge.)
+    let (rect, resp) = if ui.layout().prefer_right_to_left() { allocate_flush(ui, Vec2::splat(size), ((size - ink) / 2.0).round()) } else { ui.allocate_exact_size(Vec2::splat(size), Sense::click()) };
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let hovered = enabled && resp.hovered();
@@ -58,7 +93,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32) -> Response {
             ui.painter().rect_filled(rect, CornerRadius::same(5), ws.hover);
         }
         let color = if !enabled { ws.muted.gamma_multiply(0.45) } else if hovered { ws.text } else { ws.muted };
-        icons::paint(ui.painter(), rect, glyph, (size * 0.58).round(), color);
+        icons::paint(ui.painter(), rect, glyph, ink, color);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -132,8 +167,8 @@ pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: 
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let icon_w = if glyph.is_some() { 14.0 + 6.0 } else { 0.0 };
     let pad = 10.0;
-    let width = (pad * 2.0 + icon_w + galley.size().x).ceil();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let size = egui::vec2((pad * 2.0 + icon_w + galley.size().x).ceil(), height);
+    let (rect, resp) = if matches!(look, Look::Ghost | Look::Danger) { allocate_flush(ui, size, pad) } else { ui.allocate_exact_size(size, Sense::click()) };
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let hovered = enabled && resp.hovered();
@@ -368,10 +403,13 @@ pub fn nav_item(ui: &mut Ui, selected: bool, glyph: &str, label: &str, badge: Op
             right = pill.left() - 6.0;
         }
         let text_left = icon_rect.right() + 9.0;
-        let galley = painter.layout(label.to_owned(), FontId::proportional(12.5), ws.text, (right - text_left).max(10.0));
-        let galley = if galley.rows.len() > 1 { painter.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), ws.text) } else { galley };
-        let clip = egui::Rect::from_min_max(egui::pos2(text_left, rect.top()), egui::pos2(right, rect.bottom()));
-        painter.with_clip_rect(clip).galley(egui::pos2(text_left, rect.center().y - galley.size().y / 2.0), galley, ws.text);
+        let font = FontId::proportional(12.5);
+        let shown = fit_text(ui, label, &font, (right - text_left).max(10.0));
+        let galley = painter.layout_no_wrap(shown.clone(), font, ws.text);
+        painter.galley(egui::pos2(text_left, rect.center().y - galley.size().y / 2.0), galley, ws.text);
+        if shown != label {
+            return resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -859,10 +897,14 @@ pub fn roll_tile(ui: &mut Ui, label: &str, value: &str, width: f32, height: f32)
         painter.rect(rect, CornerRadius::same(5), if hovered { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if hovered { ws.control } else { ws.divider }), StrokeKind::Inside);
         let v = painter.layout_no_wrap(value.to_owned(), FontId::monospace(12.5), ws.accent);
         let vx = rect.right() - 9.0 - v.size().x;
-        let l = painter.layout_no_wrap(label.to_owned(), FontId::proportional(if height <= 26.0 { 12.0 } else { 12.5 }), ws.text);
-        let clip = egui::Rect::from_min_max(rect.min, egui::pos2(vx - 4.0, rect.bottom()));
-        painter.with_clip_rect(clip).galley(egui::pos2(rect.left() + 9.0, rect.center().y - l.size().y / 2.0), l, ws.text);
+        let font = FontId::proportional(if height <= 26.0 { 12.0 } else { 12.5 });
+        let shown = fit_text(ui, label, &font, vx - 4.0 - (rect.left() + 9.0));
+        let l = painter.layout_no_wrap(shown.clone(), font, ws.text);
+        painter.galley(egui::pos2(rect.left() + 9.0, rect.center().y - l.size().y / 2.0), l, ws.text);
         painter.galley(egui::pos2(vx, rect.center().y - v.size().y / 2.0), v, ws.accent);
+        if shown != label {
+            return resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1027,6 +1069,14 @@ mod tests {
     }
 
     #[test]
+    fn narrow_tables_give_up_columns() {
+        let spec = [0.0, 50.0, 100.0];
+        assert_eq!(columns_room(400.0, &spec, 10.0, 120.0, &[(2, 0.0), (1, 30.0)]), [230.0, 50.0, 100.0]);
+        assert_eq!(columns_room(240.0, &spec, 10.0, 120.0, &[(2, 0.0), (1, 30.0)]), [180.0, 50.0, 0.0]);
+        assert_eq!(columns_room(170.0, &spec, 10.0, 120.0, &[(2, 0.0), (1, 30.0)]), [130.0, 30.0, 0.0]);
+    }
+
+    #[test]
     fn edge_spends_and_regains() {
         // 3 of 4 available: clicking the 3rd spends it, the 4th regains it.
         assert_eq!(edge_click(3, 3), 2);
@@ -1040,10 +1090,18 @@ mod tests {
 
 /// Widths of a table's columns: `spec` gives fixed widths, with `0.0`
 /// for the one column that takes what is left of `total` (at least 80).
+/// When that would be little (a narrow page), the wide columns (over
+/// 120: text, cut with "…") give it room.
 pub fn columns(total: f32, spec: &[f32], gap: f32) -> Vec<f32> {
+    const LEAST: f32 = 120.0;
     let fixed: f32 = spec.iter().sum::<f32>() + gap * spec.len().saturating_sub(1) as f32;
-    let flex = (total - fixed).max(80.0);
-    spec.iter().map(|w| if *w == 0.0 { flex } else { *w }).collect()
+    let missing = if spec.contains(&0.0) { (LEAST - (total - fixed)).max(0.0) } else { 0.0 };
+    let wide: f32 = spec.iter().filter(|w| **w > LEAST).sum();
+    let keep = if wide > 0.0 { 1.0 - (missing / wide).min(0.6) } else { 1.0 };
+    let mut out: Vec<f32> = spec.iter().map(|w| if *w > LEAST { (w * keep).floor() } else { *w }).collect();
+    let flex = (total - out.iter().sum::<f32>() - gap * spec.len().saturating_sub(1) as f32).max(80.0);
+    out.iter_mut().zip(spec).filter(|(_, s)| **s == 0.0).for_each(|(w, _)| *w = flex);
+    out
 }
 
 /// Gap between table columns.
@@ -1061,15 +1119,79 @@ pub fn table_columns(ui: &Ui, spec: &[f32]) -> Vec<f32> {
     columns(ui.available_width() - 2.0 * ROW_PAD, spec, COL_GAP)
 }
 
-/// One cell `width` wide, its contents centred vertically.
+/// [`table_columns`] for a page that may be narrow: while the column that
+/// takes the rest would get less than `least`, the columns in `give` (index,
+/// smaller width) give up room in that order. A column of width 0 is left
+/// out (its [`cell`]s take no space).
+pub fn table_columns_room(ui: &Ui, spec: &[f32], least: f32, give: &[(usize, f32)]) -> Vec<f32> {
+    columns_room(ui.available_width() - 2.0 * ROW_PAD, spec, COL_GAP, least, give)
+}
+
+fn columns_room(total: f32, spec: &[f32], gap: f32, least: f32, give: &[(usize, f32)]) -> Vec<f32> {
+    let mut out = spec.to_vec();
+    let flex = spec.iter().position(|w| *w == 0.0);
+    let rest = |out: &[f32]| {
+        let shown = out.iter().enumerate().filter(|(i, w)| Some(*i) == flex || **w > 0.0).count();
+        total - out.iter().sum::<f32>() - gap * shown.saturating_sub(1) as f32
+    };
+    for (i, w) in give {
+        if rest(&out) >= least {
+            break;
+        }
+        out[*i] = *w;
+    }
+    if let Some(i) = flex {
+        let w = rest(&out).max(80.0);
+        out[i] = w;
+    }
+    out
+}
+
+/// One cell `width` wide, its contents centred vertically. Width 0: a
+/// column left out ([`table_columns_room`]), nothing shows.
 pub fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if width <= 0.0 {
+        return add(&mut ui.new_child(egui::UiBuilder::new().invisible()));
+    }
     ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_size(egui::vec2(width, height));
         ui.set_max_width(width);
         ui.spacing_mut().item_spacing.x = 6.0;
+        flush(ui);
         add(ui)
     })
     .inner
+}
+
+/// The label column of a card's or page's form: every field starts at one x.
+pub const FORM_LABEL: f32 = 104.0;
+/// The gap after it.
+pub const FORM_GAP: f32 = 8.0;
+
+/// A line that folds what is under it: its caret at the left edge.
+/// Returns whether it is open.
+pub fn fold_line(ui: &mut Ui, id: egui::Id, text: &str) -> bool {
+    let ws = theme::ws(ui);
+    let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    let hit = egui::Rect::from_min_size(rect.min, Vec2::new(22.0 + text_width(ui, text, &FontId::proportional(12.0)), rect.height()));
+    let r = ui.interact(hit, id.with("line"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if r.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let ink = if r.hovered() { ws.text } else { ws.muted };
+    icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 6.0, rect.center().y), Vec2::new(12.0, 12.0)), if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, 12.0, ink);
+    ui.painter().text(egui::pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), ink);
+    open
+}
+
+/// A form row's label, `FORM_LABEL` wide (muted; "…" when it is longer);
+/// the field follows it in the same row.
+pub fn form_label(ui: &mut Ui, text: &str) -> Response {
+    let ws = theme::ws(ui);
+    ui.spacing_mut().item_spacing.x = FORM_GAP;
+    cell(ui, FORM_LABEL, CONTROL_H, |ui| ui.add(egui::Label::new(RichText::new(text).size(12.0).color(ws.muted)).truncate()))
 }
 
 /// A table's header row: small uppercase captions, a line under it.
@@ -1095,6 +1217,16 @@ pub fn table_header_aligned(ui: &mut Ui, captions: &[&str], widths: &[f32], righ
     hline(ui, ws.divider);
 }
 
+/// In a wrapping row: a new row when `width` does not fit what is left of
+/// this one. For what egui does not wrap by itself (a disabled button, a
+/// group in its own scope).
+pub fn wrap_for(ui: &mut Ui, width: f32) {
+    let left = ui.available_size_before_wrap().x;
+    if left < width && left < ui.max_rect().width() - 1.0 {
+        ui.end_row();
+    }
+}
+
 /// A 1px line across the `ui`.
 pub fn hline(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
@@ -1112,7 +1244,8 @@ pub fn table_row(ui: &mut Ui, id: impl std::hash::Hash, selected: bool, height: 
     let resp = ui.interact(rect, ui.id().with(("table row", id)), Sense::click());
     let bg = ui.painter().add(egui::Shape::Noop);
     ui.horizontal(|ui| {
-        ui.set_min_height(height);
+        // (The whole width: a table without a header is as wide as one with.)
+        ui.set_min_size(egui::vec2(width, height));
         // A click on the text selects the row, not the text.
         ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.x = COL_GAP;
@@ -1163,6 +1296,37 @@ pub fn cost_button(ui: &mut Ui, text: &str, affordable: bool, tip: &str, short_t
     r.on_hover_text(tip).on_disabled_hover_text(short_tip)
 }
 
+/// [`cost_button`] as wide as its table cell (`width`), so the buttons
+/// of a column are one width.
+pub fn cost_cell(ui: &mut Ui, width: f32, text: &str, affordable: bool, tip: &str, short_tip: &str) -> Response {
+    ui.set_max_width(width);
+    let r = ui.add_enabled_ui(affordable, |ui| wide_button(ui, Some(icons::ARROW_UP), text, Look::Secondary, CONTROL_H)).inner;
+    r.on_hover_text(tip).on_disabled_hover_text(short_tip)
+}
+
+/// [`tile`]s in rows that fill the width: as many to a row as fit at
+/// `least` wide, at most `most`.
+pub fn tile_rows(ui: &mut Ui, tiles: &[(String, String, bool)], least: f32, most: usize, gap: f32) {
+    let total = ui.available_width();
+    let mut per_row = (((total + gap) / (least + gap)).floor() as usize).clamp(1, most.max(1));
+    // No row with a lone tile: 4 go 2 and 2, not 3 and 1.
+    while per_row > 2 && tiles.len() > per_row && tiles.len() % per_row == 1 {
+        per_row -= 1;
+    }
+    let widths = even_widths(total, per_row.min(tiles.len().max(1)), gap);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        for row in tiles.chunks(per_row) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for ((caption, value, accent), w) in row.iter().zip(&widths) {
+                    tile(ui, caption, value, *accent, *w);
+                }
+            });
+        }
+    });
+}
+
 /// An issue mark: a warning (or error) icon with the messages as tooltip.
 pub fn issue_mark(ui: &mut Ui, error: bool, tip: &str) -> Response {
     let ws = theme::ws(ui);
@@ -1177,20 +1341,46 @@ pub fn heading(ui: &mut Ui, text: &str, note: &str, size: f32, right: impl FnOnc
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(RichText::new(text).font(bold(size)).color(ws.text));
-        if !note.is_empty() {
-            ui.label(RichText::new(note).size(11.5).color(ws.muted));
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(2.0);
+            flush(ui);
             right(ui);
+            // The note takes what is left between the title and them.
+            if !note.is_empty() && ui.available_width() > 24.0 {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(note).size(11.5).color(ws.muted)).truncate()));
+            }
         });
     });
 }
 
+/// A [`mini_cards`] card: its caption and its rows (label, value, accent).
+pub type MiniCard = (String, Vec<(String, String, bool)>);
+
+/// The widths of `n` equal columns `gap` apart that fill `total`: whole
+/// pixels, the first ones a pixel wider when it does not divide, so the
+/// last one ends on the edge.
+pub fn even_widths(total: f32, n: usize, gap: f32) -> Vec<f32> {
+    let n = n.max(1);
+    let room = (total - gap * (n - 1) as f32).max(0.0).floor() as usize;
+    (0..n).map(|i| (room / n + usize::from(i < room % n)) as f32).collect()
+}
+
+/// [`mini_card`]s side by side, `gap` apart, one for each of `widths`,
+/// all as tall as the one with the most rows.
+pub fn mini_cards(ui: &mut Ui, cards: &[MiniCard], gap: f32, widths: &[f32]) {
+    let rows = cards.iter().map(|c| c.1.len()).max().unwrap_or(0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for ((caption, r), w) in cards.iter().zip(widths) {
+            mini_card(ui, caption, r, rows, *w);
+        }
+    });
+}
+
 /// A small card with an uppercase caption and label/value rows (the
-/// derived values under the attributes). `rows`: (label, value, accent).
-pub fn mini_card(ui: &mut Ui, caption: &str, rows: &[(String, String, bool)], width: f32) {
+/// derived values under the attributes). `rows`: (label, value, accent);
+/// it is as tall as with `least` of them.
+fn mini_card(ui: &mut Ui, caption: &str, rows: &[(String, String, bool)], least: usize, width: f32) {
     let ws = theme::ws(ui);
     egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(CornerRadius::same(7)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
         ui.set_width((width - 22.0).max(0.0));
@@ -1200,6 +1390,9 @@ pub fn mini_card(ui: &mut Ui, caption: &str, rows: &[(String, String, bool)], wi
             ui.add_space(2.0);
             for (label, value, accent) in rows {
                 stat_row(ui, label, value, *accent);
+            }
+            for _ in rows.len()..least {
+                stat_row(ui, "", "", false);
             }
         });
     });
@@ -1233,8 +1426,8 @@ pub fn advance_card(ui: &mut Ui, glyph: &str, title: &str, detail: &str, value: 
         let right = rect.right() - 10.0 - v.size().x - 8.0;
         let left = rect.left() + 32.0;
         let clip = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(right, rect.bottom()));
-        let t = painter.layout_no_wrap(title.to_owned(), FontId::proportional(12.5), ink);
-        let d = painter.layout_no_wrap(detail.to_owned(), FontId::proportional(11.0), ws.muted);
+        let t = painter.layout_no_wrap(fit_text(ui, title, &FontId::proportional(12.5), right - left), FontId::proportional(12.5), ink);
+        let d = painter.layout_no_wrap(fit_text(ui, detail, &FontId::proportional(11.0), right - left), FontId::proportional(11.0), ws.muted);
         let top = rect.center().y - (t.size().y + d.size().y) / 2.0;
         painter.with_clip_rect(clip).galley(egui::pos2(left, top), t.clone(), ink);
         painter.with_clip_rect(clip).galley(egui::pos2(left, top + t.size().y), d, ws.muted);
@@ -1247,27 +1440,58 @@ pub fn advance_card(ui: &mut Ui, glyph: &str, title: &str, detail: &str, value: 
     }
 }
 
-/// A text field in the Workspace style (well, control border).
+/// A text field in the Workspace style (well, control border), as tall as
+/// a stepper and a drop-down: 24.
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    text_field_inner(ui, None, text, hint, width, 3)
+    text_field_inner(ui, None, text, hint, width)
 }
 
 /// [`text_field`] with a stable id (to give it the keys).
 pub fn text_field_with_id(ui: &mut Ui, id: egui::Id, text: &mut String, hint: &str, width: f32) -> Response {
-    text_field_inner(ui, Some(id), text, hint, width, 3)
+    text_field_inner(ui, Some(id), text, hint, width)
 }
 
-fn text_field_inner(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, hint: &str, width: f32, pad: i8) -> Response {
+fn text_field_inner(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, hint: &str, width: f32) -> Response {
+    boxed_field(ui, id, None, text, hint, width)
+}
+
+/// A one-line text box exactly `width` by [`CONTROL_H`], with `glyph`
+/// before the text (a search).
+pub(super) fn boxed_field(ui: &mut Ui, id: Option<egui::Id>, glyph: Option<&str>, text: &mut String, hint: &str, width: f32) -> Response {
     let ws = theme::ws(ui);
-    let mut r = None;
-    egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, pad)).show(ui, |ui| {
-        let mut te = egui::TextEdit::singleline(text).frame(false).hint_text(hint).desired_width(width - 14.0);
-        if let Some(id) = id {
-            te = te.id(id);
-        }
-        r = Some(ui.add(te));
-    });
-    r.expect("drawn")
+    let width = width.max(40.0);
+    let id = id.unwrap_or_else(|| ui.next_auto_id().with("field"));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL_H), Sense::hover());
+    let focused = ui.memory(|m| m.has_focus(id));
+    let enabled = ui.is_enabled();
+    ui.painter().rect(rect, CornerRadius::same(5), ws.well, Stroke::new(1.0_f32, if focused { ws.primary } else if enabled { ws.control } else { ws.divider }), StrokeKind::Inside);
+    let mut inner = rect.shrink2(egui::vec2(7.0, 0.0));
+    if let Some(g) = glyph {
+        icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(inner.left(), rect.center().y - 7.0), Vec2::splat(14.0)), g, 14.0, ws.muted);
+        inner.min.x += 14.0 + 5.0;
+    }
+    let long = !focused && long_text(ui, text, inner.width());
+    let color = if long { Color32::TRANSPARENT } else { ws.text };
+    let hint = fit_text(ui, hint, &egui::TextStyle::Body.resolve(ui.style()), inner.width());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let te = egui::TextEdit::singleline(text).id(id).frame(false).margin(egui::Margin::ZERO).desired_width(inner.width()).text_color(color).hint_text(RichText::new(hint).color(ws.muted));
+    let resp = child.add(te);
+    if long { elide(ui, resp, text, inner, if enabled { ws.text } else { ws.muted }) } else { resp }
+}
+
+/// Whether a box's text is wider than its room.
+fn long_text(ui: &Ui, text: &str, width: f32) -> bool {
+    text_width(ui, text, &egui::TextStyle::Body.resolve(ui.style())) > width + 0.5
+}
+
+/// A box without the keys whose text is too long for it: the start of it
+/// with "…" in `rect`, all of it on hover (typing in it scrolls as ever).
+fn elide(ui: &Ui, resp: Response, text: &str, rect: egui::Rect, color: Color32) -> Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let shown = fit_text(ui, text, &font, rect.width());
+    let g = ui.painter().layout_no_wrap(shown, font, color);
+    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, color);
+    resp.on_hover_text(text)
 }
 
 /// A one-line text field that fills `rect` (in place of the text it
@@ -1311,7 +1535,7 @@ pub fn keys_free(ctx: &egui::Context) -> bool {
 /// Width of a stepper's − and + buttons.
 const STEP_BUTTON: f32 = 18.0;
 /// Height of a stepper.
-const STEP_HEIGHT: f32 = 24.0;
+const STEP_HEIGHT: f32 = CONTROL_H;
 
 /// Characters a stepper's field is sized for: the widest of the range's
 /// ends (at most 4, so a large range does not make a wide field) and the
@@ -1564,9 +1788,12 @@ pub fn preset_input_pick(ui: &mut Ui, id: impl std::hash::Hash, text: &mut Strin
     let text_rect = egui::Rect::from_min_max(rect.min + egui::vec2(7.0, 0.0), egui::pos2(chevron.left() - 2.0, rect.bottom()));
     let mut edit = {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt(id.with("child")));
+        let long = !focused && long_text(&child, text, text_rect.width());
         let mut te = egui::TextEdit::singleline(text).id(edit_id).frame(false).margin(egui::Margin::ZERO).desired_width(text_rect.width());
-        te = te.text_color(ws.text).hint_text(RichText::new(hint).color(ws.muted));
-        child.add(te)
+        let hint = fit_text(&child, hint, &egui::TextStyle::Body.resolve(child.style()), text_rect.width());
+        te = te.text_color(if long { Color32::TRANSPARENT } else { ws.text }).hint_text(RichText::new(hint).color(ws.muted));
+        let r = child.add(te);
+        if long { elide(&child, r, text, text_rect, if enabled { ws.text } else { ws.muted }) } else { r }
     };
     if edit.changed() && has_list {
         state.open = true;
@@ -1915,15 +2142,15 @@ pub fn choice_caption(prompt: &str, item: &str) -> String {
 pub fn answer_picker(ui: &mut Ui, id: impl std::hash::Hash, choice: &chummer_core::bonus::Choice, answer: &mut String, hint: &str, width: f32) -> Response {
     let ws = theme::ws(ui);
     if choice.options.is_empty() {
-        // (As tall as the steppers it stands beside.)
-        return text_field_inner(ui, None, answer, &choice.prompt, width, 1);
+        return text_field(ui, answer, &choice.prompt, width);
     }
     if choice.options.len() == 1 && answer.is_empty() {
         answer.clone_from(&choice.options[0]);
     }
-    let shown = if answer.is_empty() { RichText::new(hint).color(ws.warning) } else { RichText::new(answer.as_str()) };
+    let (shown, ink) = if answer.is_empty() { (hint, Some(ws.warning)) } else { (answer.as_str(), None) };
+    let shown = shown.to_owned();
     let mut changed = false;
-    let mut r = crate::combo::Combo::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, |ui| {
+    let mut r = crate::combo::Combo::from_id_salt(id).selected_text(shown).ink(ink).width(width).show_ui(ui, |ui| {
         for o in &choice.options {
             if crate::combo::selectable_label(ui, *answer == *o, o).clicked() && *answer != *o {
                 answer.clone_from(o);

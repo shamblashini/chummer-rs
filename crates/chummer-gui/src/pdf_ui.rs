@@ -84,7 +84,7 @@ impl SourcesWindow {
         let mut changed = self.poll(ui, lib);
 
         ui.horizontal(|ui| {
-            ui.label(lang.tr("PDF viewer"));
+            crate::workspace::widgets::form_label(ui, &lang.tr("PDF viewer"));
             // The command line, with the viewers found installed as presets.
             // (Looked up once: finding them searches the PATH.)
             let presets: Vec<(String, String)> = ui.data_mut(|d| {
@@ -239,7 +239,9 @@ impl SourcesWindow {
         ui.horizontal_wrapped(|ui| {
             let importing = crate::bg::busy(IMPORT);
             for pfx in self.prefixes.clone() {
-                if ui.add_enabled_ui(!importing, |ui| widgets::button(ui, Some(icons::DOWNLOAD_SIMPLE), &lang.tr_fmt("Import from Chummer5a ({0})", &[&prefix_label(&pfx)]), Look::Secondary, 26.0)).inner.on_hover_text(pfx.display().to_string()).clicked() {
+                let label = lang.tr_fmt("Import from Chummer5a ({0})", &[&prefix_label(&pfx)]);
+                widgets::wrap_for(ui, widgets::button_width(ui, Some(icons::DOWNLOAD_SIMPLE), &label, 26.0));
+                if ui.add_enabled_ui(!importing, |ui| widgets::button(ui, Some(icons::DOWNLOAD_SIMPLE), &label, Look::Secondary, 26.0)).inner.on_hover_text(pfx.display().to_string()).clicked() {
                     // Reading Chummer5a's settings runs on its own thread.
                     crate::bg::spawn(ui.ctx(), IMPORT, lang.tr("Importing sourcebooks…"), move || {
                         let r = sources::import_from_wine(&pfx).map_err(|e| e.to_string());
@@ -249,12 +251,15 @@ impl SourcesWindow {
             }
             let scanning = self.scan.is_some();
             let label = if scanning { lang.tr("Scanning…") } else { lang.tr("Scan a Folder for PDF Files…") };
+            widgets::wrap_for(ui, widgets::button_width(ui, Some(icons::FOLDER_OPEN), &label, 26.0));
             if ui.add_enabled_ui(!scanning, |ui| widgets::button(ui, Some(icons::FOLDER_OPEN), &label, Look::Secondary, 26.0)).inner.clicked() {
                 crate::bg::dialog(ui.ctx(), PICK_FOLDER, || rfd::FileDialog::new().pick_folder());
             }
             let can_detect = sources::can_read_pdfs();
             let busy = self.detect.is_some();
-            let r = ui.add_enabled_ui(can_detect && !busy, |ui| widgets::button(ui, None, &if busy { lang.tr("Detecting offsets…") } else { lang.tr("Detect page offsets") }, Look::Secondary, 26.0)).inner;
+            let label = if busy { lang.tr("Detecting offsets…") } else { lang.tr("Detect page offsets") };
+            widgets::wrap_for(ui, widgets::button_width(ui, None, &label, 26.0));
+            let r = ui.add_enabled_ui(can_detect && !busy, |ui| widgets::button(ui, None, &label, Look::Secondary, 26.0)).inner;
             let r = if can_detect { r.on_hover_text(lang.tr("Reads each PDF to find where printed page numbers start")) } else { r.on_disabled_hover_text(lang.tr("Reading PDFs needs pdfium (tools/fetch-pdfium) or Poppler (pdftotext)")) };
             if r.clicked() {
                 self.start_detect(lib);

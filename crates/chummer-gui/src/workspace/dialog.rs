@@ -176,16 +176,7 @@ pub fn text_input(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egu
 
 /// The search field of a picker (with a magnifier in the Workspace).
 pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    let pal = theme::ws(ui);
-    let mut r = None;
-    egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(icons::icon(icons::MAGNIFYING_GLASS, 13.0, pal.muted));
-            r = Some(ui.add(egui::TextEdit::singleline(text).frame(false).hint_text(hint).desired_width(width - 32.0)));
-        });
-    });
-    r.expect("drawn")
+    widgets::boxed_field(ui, None, Some(icons::MAGNIFYING_GLASS), text, hint, width)
 }
 
 /// A multi-line text input, its text in `color`.

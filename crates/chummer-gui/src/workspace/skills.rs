@@ -43,7 +43,11 @@ enum Edit {
 
 const ROW: f32 = 32.0;
 /// Width of the specialization column.
-const SPEC_W: f32 = 170.0;
+const SPEC_W: f32 = 180.0;
+/// The same on a narrow page.
+const SPEC_SHORT: f32 = 120.0;
+/// The Advance column: its buttons are one width.
+const ADVANCE_W: f32 = 110.0;
 
 impl CharacterView {
     #[allow(clippy::too_many_arguments)]
@@ -54,8 +58,7 @@ impl CharacterView {
         // Filter and totals.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(icons::icon(icons::MAGNIFYING_GLASS, 14.0, ws.muted));
-            widgets::text_field(ui, &mut self.skill_filter, &lang.tr("Filter skills"), 200.0);
+            crate::workspace::dialog::search(ui, &mut self.skill_filter, &lang.tr("Filter skills"), 220.0);
             widgets::check(ui, &mut self.only_rated, &lang.tr("Only skills with a rating"));
         });
         let note = if career_mode {
@@ -154,13 +157,18 @@ impl CharacterView {
         // in a remove button.
         let (last, last_w) = if knowledge { (lang.tr("Specialization"), SPEC_W + 28.0) } else { (lang.tr("Specialization"), SPEC_W) };
         let (captions, spec): (Vec<String>, Vec<f32>) = if career_mode {
-            (vec![first, second, lang.tr("Rating"), String::new(), lang.tr("Pool"), lang.tr("Advance"), last], vec![0.0, if knowledge { 76.0 } else { 44.0 }, 44.0, 96.0, 64.0, 118.0, last_w])
+            (vec![first, second, lang.tr("Rating"), String::new(), lang.tr("Pool"), lang.tr("Advance"), last], vec![0.0, if knowledge { 76.0 } else { 44.0 }, 44.0, 96.0, 64.0, ADVANCE_W, last_w])
         } else {
             (vec![first, second, lang.tr("Points"), lang.tr("Karma"), lang.tr("Rating"), String::new(), lang.tr("Pool"), last], vec![0.0, if knowledge { 76.0 } else { 44.0 }, 84.0, 84.0, 44.0, 96.0, 64.0, last_w])
         };
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &spec);
+            // Narrow: the pips go first (the rating says it), then the
+            // specialization box gets shorter.
+            let last = spec.len() - 1;
+            let short = last_w - SPEC_W + SPEC_SHORT;
+            let widths = widgets::table_columns_room(ui, &spec, 150.0, &[(last - if career_mode { 3 } else { 2 }, 0.0), (last, short), (1, 0.0)]);
+            let spec_w = widths[last] - (last_w - SPEC_W) - 8.0;
             let caps: Vec<&str> = captions.iter().map(String::as_str).collect();
             widgets::table_header(ui, &caps, &widths);
             for s in rows {
@@ -179,7 +187,13 @@ impl CharacterView {
                         if let Some((msg, err)) = marks.get(&s.guid) {
                             widgets::issue_mark(ui, *err, msg);
                         }
-                        let r = ui.label(RichText::new(&s.name).size(12.5).color(ink));
+                        // A specialization after it keeps some room.
+                        let spec = self.doc.skills.iter().find(|x| x.guid == s.guid).map(|x| !x.specs.is_empty()).or_else(|| self.doc.knowledge_skills.iter().find(|x| x.guid == s.guid).map(|x| !x.specs.is_empty())).unwrap_or(false);
+                        let font = egui::FontId::proportional(12.5);
+                        let name = widgets::fit_text(ui, &s.name, &font, ui.available_width() - if spec { 64.0 } else { 0.0 });
+                        let cut = name != s.name;
+                        let r = ui.label(RichText::new(name).font(font).color(ink));
+                        let r = if cut { r.on_hover_text(&s.name) } else { r };
                         if let Some(src) = SourceRef::new(&s.source, &s.page) {
                             r.on_hover_text(if s.group.is_empty() { src.to_string() } else { format!("{src} ({})", s.group) });
                         }
@@ -230,7 +244,7 @@ impl CharacterView {
                         widgets::cell(ui, next(), ROW, |ui| match cost {
                             Some(c) => {
                                 let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&s.name, &(s.rating + 1), &c]);
-                                if widgets::cost_button(ui, &format!("+1 ({})", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                                if widgets::cost_cell(ui, ADVANCE_W, &format!("+1 ({})", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                                     edits.push(Edit::Action(CareerAction::RaiseSkill(s.guid.clone())));
                                 }
                             }
@@ -244,14 +258,14 @@ impl CharacterView {
                         });
                     }
                     widgets::cell(ui, next(), ROW, |ui| {
-                        match self.spec_box(ui, engine, lang, s, SPEC_W - 8.0) {
+                        match self.spec_box(ui, engine, lang, s, spec_w) {
                             Some(SpecEdit::Set(c)) => edits.push(Edit::Run(c)),
                             Some(SpecEdit::Buy(a)) => edits.push(Edit::Action(a)),
                             None => {}
                         }
                         if knowledge {
                             if s.native {
-                                ui.add_space(SPEC_W - 8.0 + ui.spacing().item_spacing.x);
+                                ui.add_space(spec_w + ui.spacing().item_spacing.x);
                             }
                             if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove")).clicked() {
                                 edits.push(Edit::Set(Command::RemoveKnowledgeSkill { skill: s.guid.clone() }));
@@ -321,6 +335,9 @@ impl CharacterView {
             Some(c) => lang.tr_fmt("Specialization ({0} karma)", &[&c]),
             None => lang.tr("Specialization"),
         };
+        // (A narrow box: what it is, without the cost; the tooltip has it.)
+        let full = hint.clone();
+        let hint = if widgets::text_width(ui, &hint, &egui::TextStyle::Body.resolve(ui.style())) > width - 28.0 { lang.tr("Specialization") } else { hint };
         let id = egui::Id::new(("spec_box", &s.guid));
         let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
         let presets = if can { self.spec_presets(engine, lang, &s.guid) } else { Default::default() };
@@ -331,6 +348,8 @@ impl CharacterView {
             r.on_disabled_hover_text(lang.tr_fmt("{0} needs a rating before it can have a specialization", &[&s.name]))
         } else if career_mode && cost.is_some_and(|c| self.doc.karma < c) {
             r.on_disabled_hover_text(lang.tr("Not enough karma"))
+        } else if hint != full {
+            r.on_hover_text(full)
         } else {
             r
         };
@@ -363,8 +382,17 @@ impl CharacterView {
             return None;
         }
         let names: Vec<String> = specs.iter().map(|p| p.name.clone()).collect();
-        ui.add(egui::Label::new(RichText::new(format!("{} +{}", names.join(", "), s.spec_bonus)).size(11.0).color(ws.muted)).truncate());
-        let own = specs.iter().find(|p| !p.free).filter(|_| !self.doc.created)?;
+        let own = specs.iter().find(|p| !p.free).filter(|_| !self.doc.created);
+        let text = format!("{} +{}", names.join(", "), s.spec_bonus);
+        let font = egui::FontId::proportional(11.0);
+        let room = ui.available_width() - if own.is_some() { 18.0 + ui.spacing().item_spacing.x } else { 0.0 };
+        let shown = widgets::fit_text(ui, &text, &font, room);
+        let cut = shown != text;
+        let r = ui.label(RichText::new(shown).font(font).color(ws.muted));
+        if cut {
+            r.on_hover_text(text);
+        }
+        let own = own?;
         let tip = lang.tr_fmt("Remove the specialization {0}", &[&own.name]);
         widgets::icon_button(ui, icons::X, 18.0).on_hover_text(tip).clicked().then(|| Command::SetSpecialization { skill: s.guid.clone(), name: String::new() })
     }
@@ -376,13 +404,13 @@ impl CharacterView {
         let cap = if career_mode { self.rules.max_skill_rating_career } else { self.rules.max_skill_rating_create };
         let karma = self.doc.karma;
         let (captions, spec): (Vec<String>, Vec<f32>) = if career_mode {
-            (vec![lang.tr("Group"), lang.tr("Rating"), String::new(), lang.tr("Advance")], vec![0.0, 44.0, 96.0, 118.0])
+            (vec![lang.tr("Group"), lang.tr("Rating"), String::new(), lang.tr("Advance")], vec![0.0, 44.0, 96.0, ADVANCE_W])
         } else {
             (vec![lang.tr("Group"), lang.tr("Points"), lang.tr("Karma"), lang.tr("Rating"), String::new()], vec![0.0, 84.0, 84.0, 44.0, 96.0])
         };
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &spec);
+            let widths = widgets::table_columns_room(ui, &spec, 120.0, &[(if career_mode { 2 } else { 4 }, 0.0)]);
             let caps: Vec<&str> = captions.iter().map(String::as_str).collect();
             widgets::table_header(ui, &caps, &widths);
             for g in &self.doc.skill_groups {
@@ -409,7 +437,7 @@ impl CharacterView {
                         widgets::cell(ui, next(), ROW, |ui| {
                             if let Some(c) = cost {
                                 let tip = lang.tr_fmt("Raise {0} to {1} for {2} karma", &[&g.name, &(g.rating() + 1), &c]);
-                                if widgets::cost_button(ui, &format!("+1 ({})", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
+                                if widgets::cost_cell(ui, ADVANCE_W, &format!("+1 ({})", k(c)), karma >= c, &tip, &lang.tr("Not enough karma")).clicked() {
                                     edits.push(Edit::Action(CareerAction::RaiseGroup(g.name.clone())));
                                 }
                             }
@@ -459,13 +487,13 @@ impl CharacterView {
         let gap = 6.0;
         let total = ui.available_width();
         let per_row = ((total + gap) / (220.0 + gap)).floor().clamp(1.0, 3.0) as usize;
-        let w = (total - gap * (per_row - 1) as f32) / per_row as f32;
+        let widths = widgets::even_widths(total, per_row, gap);
         let mut picked = None;
         for chunk in cards.chunks(per_row) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for (glyph, title, detail, value, enabled, click) in chunk {
-                    if widgets::advance_card(ui, glyph, title, detail, value, *enabled, w).clicked() {
+                for ((glyph, title, detail, value, enabled, click), w) in chunk.iter().zip(&widths) {
+                    if widgets::advance_card(ui, glyph, title, detail, value, *enabled, *w).clicked() {
                         picked = Some(match click {
                             Click::Action(a) => Click::Action(a.clone()),
                             Click::Select(t) => Click::Select(t),

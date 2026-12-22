@@ -173,15 +173,13 @@ fn ws_banner(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language
         ui.add_space(6.0);
     } else if show_row {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(icons::icon(icons::SLIDERS_HORIZONTAL, 14.0, ws.muted));
-            ui.label(RichText::new(lang.tr("Settings file")).size(12.0).color(ws.muted));
+            // (One label column with the page's own first rows.)
+            widgets::form_label(ui, &lang.tr("Settings file"));
             // Chummer's old default: the built-in it meant, with the
             // character's books (nothing is missing).
             let meant = lib.find_for(ch).is_none().then(|| lib.resolve_for(ch).map(|p| lang.tr_fmt("{0}, with the file's books", &[&p.name()]))).flatten();
             picked = picker(ui, ch, engine, lang, lib.find_for(ch), meant);
         });
-        ui.add_space(6.0);
     }
     if let Some(text) = missing_custom_data(ch, engine, lang) {
         ui.horizontal_top(|ui| {

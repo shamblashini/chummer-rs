@@ -510,7 +510,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R46)
+## 6. Screens, tables and actions (R15 to R48)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -958,3 +958,27 @@ start a second band on the same grid. The left edge is the text edge of
 the list above, the right edge its end (`table::INSET`). Values are tiles
 (`widgets::tiles`), choices are drop-downs (`widgets::dropdown`), so the
 same thing looks the same in every block.
+
+### R48. Everything ends on the edge, and nothing is cut at it
+
+- **Ink on the edge.** A card, a heading and a button under each other
+  start and end at one x. A frameless button puts its glyph or words on
+  the edge, not its padding; only its hover fill goes past
+  (`widgets::flush`; from the right it is automatic).
+- **Columns fill the width.** Equal cards or tiles in a row come from
+  `widgets::even_widths` (`tile_rows`, `mini_cards`): the last one ends on
+  the edge, and all are as tall as the tallest.
+- **One height per line.** Controls on a page or in a card are 24
+  (`CONTROL_H`), in a toolbar 26 (`controls::H`). A width given to a field
+  is its outer width.
+- **One label column per form** (`widgets::form_label`), so every field
+  starts at one x.
+- **Nothing is cut at an edge.** Text that is longer than its room ends in
+  "…" with the whole on hover (`widgets::fit_text`); a table on a narrow
+  page makes its wide columns smaller and leaves out the least needed ones
+  (`table_columns_room`); a button that does not fit goes to the next row
+  (`wrap_for`).
+
+*Test:* `pages_cut_nothing` opens the pages at 853 (1280 at 150 %), 1000,
+1280 and 1600 px. It fails on text or a box cut at the left or right, and
+on edges in one card that miss each other by 1 to 3 px.

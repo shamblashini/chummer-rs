@@ -94,12 +94,17 @@ fn fingerprint(issues: &[&Issue]) -> u64 {
 
 /// One clickable issue line: a mark and the message.
 fn issue_row(ui: &mut egui::Ui, lang: &Language, i: &Issue) -> bool {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    let ws = crate::theme::ws(ui);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // The mark is in the middle of the message's first line, and all
+        // marks start on the heading's edge.
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        let (slot, _) = ui.allocate_exact_size(egui::vec2(12.0, line), egui::Sense::hover());
         if i.severity == Severity::Info {
-            ui.add_sized([14.0, 14.0], egui::Label::new(RichText::new("ℹ").weak()));
+            crate::workspace::icons::paint(ui.painter(), slot, crate::workspace::icons::INFO, 12.0, ws.muted);
         } else {
-            crate::theme::warning_mark(ui, i.is_error());
+            crate::theme::paint_mark(ui.painter(), slot, &crate::theme::current(ui.ctx()), i.is_error());
         }
         let text = RichText::new(message(lang, i));
         let text = match i.severity {

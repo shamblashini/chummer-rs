@@ -138,27 +138,19 @@ impl CharacterView {
         if !cards.is_empty() {
             // As wide as fit side by side.
             let gap = 8.0;
-            let n = cards.len() as f32;
-            let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor().clamp(120.0, 220.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (caption, rows) in &cards {
-                    widgets::mini_card(ui, caption, rows, w);
-                }
-            });
+            let widths: Vec<f32> = widgets::even_widths(ui.available_width(), cards.len(), gap).into_iter().map(|w| w.min(220.0)).collect();
+            widgets::mini_cards(ui, &cards, gap, &widths);
         }
         changed
     }
 
     /// The tradition picker.
     fn ws_tradition(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status) -> bool {
-        let ws = theme::ws(ui);
         let current = self.doc.doc.child("tradition").map(|t| t.get("name")).unwrap_or_default();
         let mut pick: Option<String> = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(lang.tr("Tradition")).font(widgets::bold(13.0)).color(ws.text));
-            crate::combo::Combo::from_id_salt("ws_tradition").selected_text(if current.is_empty() { lang.tr("Choose…") } else { current.clone() }).width(240.0).show_ui(ui, |ui| {
+            widgets::form_label(ui, &lang.tr("Tradition"));
+            crate::combo::Combo::from_id_salt("ws_tradition").selected_text(if current.is_empty() { lang.tr("Choose…") } else { current.clone() }).width(ui.available_width().min(240.0)).show_ui(ui, |ui| {
                 if let Ok(doc) = self.store.doc("traditions.xml") {
                     for r in data::records(&doc, "traditions", "tradition") {
                         if crate::combo::selectable_label(ui, current == r.name(), r.name()).clicked() {

@@ -2049,8 +2049,9 @@ impl CharacterView {
                 title: if search.is_empty() { lang.tr("Nothing matches.") } else { lang.tr_fmt("Nothing here matches “{0}”.", &[&search]) },
                 sub: format!("{what}."),
                 button: lang.tr("Show everything"),
+                glyph: icons::X,
             },
-            None => table::EmptyCard { title: lang.tr("Nothing matches."), sub: lang.tr("Clear a filter or change the search."), button: lang.tr("Clear filters") },
+            None => table::EmptyCard { title: lang.tr("Nothing matches."), sub: lang.tr("Clear a filter or change the search."), button: lang.tr("Clear filters"), glyph: icons::X },
         };
         let row_h = if stacked { 30.0 } else { 36.0 };
         let mut strip_add = false;
@@ -2837,24 +2838,6 @@ fn comes_with_ui(ui: &mut egui::Ui, r: Record<'_>, lang: &Language) {
     }
 }
 
-/// A line that folds what is under it: its caret at the left edge.
-/// Returns whether it is open.
-fn fold_line(ui: &mut egui::Ui, id: egui::Id, text: &str) -> bool {
-    let ws = theme::ws(ui);
-    let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
-    let hit = egui::Rect::from_min_size(rect.min, egui::vec2(22.0 + widgets::text_width(ui, text, &FontId::proportional(12.0)), rect.height()));
-    let r = ui.interact(hit, id.with("line"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if r.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    let ink = if r.hovered() { ws.text } else { ws.muted };
-    icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(rect.left() + 6.0, rect.center().y), egui::vec2(12.0, 12.0)), if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, 12.0, ink);
-    ui.painter().text(egui::pos2(rect.left() + 18.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(12.0), ink);
-    open
-}
-
 /// "Cyber" for Cyberware in the kind switch.
 fn short_kind(lang: &Language, label: &str) -> String {
     match label {
@@ -3594,7 +3577,7 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
     }
 
     // The record's data, folded.
-    if fold_line(ui, egui::Id::new("ws_catalog_card_data"), &lang.tr("All data")) {
+    if widgets::fold_line(ui, egui::Id::new("ws_catalog_card_data"), &lang.tr("All data")) {
         egui::ScrollArea::vertical().id_salt("ws_catalog_card_data_scroll").max_height(220.0).show(ui, |ui| {
             crate::browser::record_fields(ui, r.el(), 0);
         });
