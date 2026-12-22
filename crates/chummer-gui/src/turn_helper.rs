@@ -8,8 +8,6 @@
 //! One component: At the table opens it from Initiative, the battle
 //! map's action ring from "More actions…" (combat only).
 
-use std::sync::OnceLock;
-
 use chummer_core::calc::Sheet;
 use chummer_core::character::Character;
 use chummer_core::knowledge;
@@ -19,12 +17,6 @@ use eframe::egui::{self, RichText};
 
 use crate::workspace::widgets::{self, Look};
 use crate::workspace::{dialog, icons};
-
-/// The book's actions, read once.
-fn book() -> &'static [BookAction] {
-    static ALL: OnceLock<Vec<BookAction>> = OnceLock::new();
-    ALL.get_or_init(|| chummer_core::data::shared_store().map(actions::all).unwrap_or_default())
-}
 
 /// A roll asked for from the drawer: its label and pool.
 pub struct Ask {
@@ -108,7 +100,7 @@ impl TurnHelper {
         let show_all = self.show_all;
         let mine = |a: &&BookAction| show_all || a.open_to(can, &learned);
         // The places, those with an action for the character.
-        let places: Vec<Context> = Context::ALL.into_iter().filter(|c| book().iter().filter(mine).any(|a| a.context == *c)).collect();
+        let places: Vec<Context> = Context::ALL.into_iter().filter(|c| actions::shared().iter().filter(mine).any(|a| a.context == *c)).collect();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             if widgets::all_pill(ui, &lang.tr("All"), self.context.is_none()).clicked() {
@@ -127,7 +119,7 @@ impl TurnHelper {
         });
         ui.add_space(4.0);
         let needle = self.search.trim().to_lowercase();
-        let shown: Vec<&BookAction> = book()
+        let shown: Vec<&BookAction> = actions::shared()
             .iter()
             .filter(mine)
             .filter(|a| self.context.is_none_or(|c| a.context == c))

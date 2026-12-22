@@ -259,10 +259,10 @@ impl GmScreen {
         if characters.is_empty() {
             characters = self.campaign.members.iter().filter(|m| m.is_player()).map(|m| m.name.clone()).collect();
         }
-        let mut targets = chummer_core::roll_targets::common();
+        let mut targets: Vec<(String, String)> = chummer_core::roll_targets::common().into_iter().map(|t| (t.key, t.label)).collect();
         for m in self.campaign.members.iter().filter(|m| m.is_player()) {
-            if let Some(l) = self.live.get(&m.id) {
-                for t in chummer_core::roll_targets::targets(&l.sheet) {
+            if let (Some(l), Some(d)) = (self.live.get(&m.id), super::doc_ref(&self.live, env.views, m.id)) {
+                for t in chummer_core::roll_targets::targets(d, &l.sheet) {
                     if !targets.iter().any(|(k, _)| *k == t.key) {
                         targets.push((t.key, t.label));
                     }
@@ -273,8 +273,8 @@ impl GmScreen {
         // Everyone else, for /rn; their roll types join the list.
         let npcs: Vec<String> = self.campaign.members.iter().filter(|m| !m.is_player()).map(|m| m.name.clone()).collect();
         for m in self.campaign.members.iter().filter(|m| !m.is_player()) {
-            if let Some(l) = self.live.get(&m.id) {
-                for t in chummer_core::roll_targets::targets(&l.sheet) {
+            if let (Some(l), Some(d)) = (self.live.get(&m.id), super::doc_ref(&self.live, env.views, m.id)) {
+                for t in chummer_core::roll_targets::targets(d, &l.sheet) {
                     if !targets.iter().any(|(k, _)| *k == t.key) {
                         targets.push((t.key, t.label));
                     }
@@ -299,6 +299,7 @@ impl GmScreen {
             members: self.chat.members_or_known(self.online.as_ref().map(|o| super::chat::members(&o.session)).unwrap_or_default()),
             players: self.online.as_ref().map(|o| super::chat::players(&o.session)).unwrap_or_default(),
             edge_ats: self.edge_ready(env.views),
+            soaks: self.soaks(),
         };
         // An attack that wants a counter roll.
         let mut ask_defense: Option<Vec<String>> = None;
@@ -369,11 +370,11 @@ impl GmScreen {
             ChatDo::NpcRoll { npcs, key, label, roll } => {
                 for n in npcs {
                     let Some(m) = self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(&n)).map(|m| (m.id, m.name.clone())) else { continue };
-                    let Some(live) = self.live.get(&m.0) else {
+                    let (Some(live), Some(doc)) = (self.live.get(&m.0), super::doc_ref(&self.live, env.views, m.0)) else {
                         self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr_fmt("{0} is not loaded, so it cannot roll.", &[&m.1])) });
                         continue;
                     };
-                    let t = Some(chummer_core::roll_targets::resolve_any(&live.sheet, &key));
+                    let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(doc, &live.sheet), &key, &label));
                     let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                     let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                     let text = if roll.note.is_empty() { label.clone() } else { format!("{label} ({})", roll.note) };
@@ -403,6 +404,7 @@ impl GmScreen {
             },
             ChatDo::Init => self.roll_initiative(env.views),
             ChatDo::Edge { at, kind } => self.edge_after(at, kind, env.views),
+            ChatDo::Apply(at) => self.apply_soak(at, env.views, env.status),
         }
     }
 
@@ -1776,7 +1778,7 @@ impl GmScreen {
         // The member's last roll.
         if let Some(r) = self.last_roll(id) {
             ui.add_space(6.0);
-            super::rolls::roll_card(ui, lang, r, true);
+            super::rolls::roll_card(ui, lang, r, true, None, super::rolls::SoakDo::Shown);
         }
         // Weapons, with how they roll (Edge, shown to players).
         let (edge_left, _) = self.edge_left(id, env.views);

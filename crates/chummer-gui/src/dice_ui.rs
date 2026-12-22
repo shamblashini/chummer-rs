@@ -31,6 +31,8 @@ pub struct Entry {
     pub edge: Option<u32>,
     /// Edge spent after another roll: this entry holds the dice added.
     pub follow: Option<dice::Follow>,
+    /// The damage it resists.
+    pub soak: Option<dice::Soaking>,
     pub outcome: Outcome,
     /// Unix ms.
     pub at: i64,
@@ -39,7 +41,7 @@ pub struct Entry {
 impl Entry {
     /// The roll as the campaign logs it; `None` for a note.
     pub fn record(&self) -> Option<dice::RollRecord> {
-        let base = dice::RollRecord { at: self.at, label: self.label.clone(), pool: self.pool, edge: self.edge, limit: self.limit, rule_of_six: self.rule_of_six, follow: self.follow.clone(), ..Default::default() };
+        let base = dice::RollRecord { at: self.at, label: self.label.clone(), pool: self.pool, edge: self.edge, limit: self.limit, rule_of_six: self.rule_of_six, follow: self.follow.clone(), soak: self.soak, ..Default::default() };
         match &self.outcome {
             Outcome::Hits(r) => Some(dice::RollRecord { dice: r.dice.clone(), ..base }),
             Outcome::Initiative { score, dice } => {
@@ -132,7 +134,7 @@ impl DiceRoller {
 
     /// Log a roll made another way (a soak roll).
     pub fn logged(&mut self, label: &str, pool: u32, r: dice::Roll) {
-        self.push(Entry { follow: None, edge: None, label: label.to_owned(), pool, limit: None, rule_of_six: false, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { follow: None, soak: None, edge: None, label: label.to_owned(), pool, limit: None, rule_of_six: false, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
 
@@ -145,7 +147,7 @@ impl DiceRoller {
             self.limit = l;
         }
         let r = dice::roll(&mut self.rng, pool, self.rule_of_six, limit);
-        self.push(Entry { follow: None, edge: None, label: label.to_owned(), pool, limit, rule_of_six: self.rule_of_six, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { follow: None, soak: None, edge: None, label: label.to_owned(), pool, limit, rule_of_six: self.rule_of_six, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
 
@@ -153,14 +155,17 @@ impl DiceRoller {
     /// exploding, no limit (the Edge point is spent by the caller).
     pub fn roll_pushed(&mut self, label: &str, pool: u32, edge: u32) {
         let r = dice::roll(&mut self.rng, pool + edge, true, None);
-        self.push(Entry { follow: None, edge: Some(edge), label: label.to_owned(), pool, limit: None, rule_of_six: true, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { follow: None, soak: None, edge: Some(edge), label: label.to_owned(), pool, limit: None, rule_of_six: true, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
-    /// Log a roll made another way, as it was made (Edge spent after a
-    /// roll).
+    /// Log a roll made another way, as it was made (a chat command's,
+    /// Edge spent after a roll).
     pub fn log_record(&mut self, rec: dice::RollRecord) {
-        let r = dice::evaluate(rec.dice.clone(), 5);
-        self.push(Entry { follow: rec.follow, edge: rec.edge, label: rec.label, pool: rec.pool, limit: rec.limit, rule_of_six: rec.rule_of_six, outcome: Outcome::Hits(r), at: rec.at });
+        let outcome = match rec.score() {
+            Some(score) => Outcome::Initiative { score, dice: rec.dice.clone() },
+            None => Outcome::Hits(rec.outcome()),
+        };
+        self.push(Entry { follow: rec.follow, soak: rec.soak, edge: rec.edge, label: rec.label, pool: rec.pool, limit: rec.limit, rule_of_six: rec.rule_of_six, outcome, at: rec.at });
     }
 
     /// Edge spent after the logged roll at `at` (SR5 p. 56): the
@@ -187,13 +192,13 @@ impl DiceRoller {
     /// and the dice.
     pub fn initiative(&mut self, label: &str, base: i32, dice: u32) -> (i32, Vec<u8>) {
         let (score, rolled) = dice::initiative(&mut self.rng, base, dice);
-        self.push(Entry { follow: None, edge: None, label: label.to_owned(), pool: dice, limit: None, rule_of_six: false, outcome: Outcome::Initiative { score, dice: rolled.clone() }, at: chummer_core::campaign::now_ms() });
+        self.push(Entry { follow: None, soak: None, edge: None, label: label.to_owned(), pool: dice, limit: None, rule_of_six: false, outcome: Outcome::Initiative { score, dice: rolled.clone() }, at: chummer_core::campaign::now_ms() });
         (score, rolled)
     }
 
     /// Log something that is not a roll (damage taken).
     pub fn note(&mut self, label: &str, text: String) {
-        self.push(Entry { follow: None, edge: None, label: label.to_owned(), pool: 0, limit: None, rule_of_six: false, outcome: Outcome::Note(text), at: chummer_core::campaign::now_ms() });
+        self.push(Entry { follow: None, soak: None, edge: None, label: label.to_owned(), pool: 0, limit: None, rule_of_six: false, outcome: Outcome::Note(text), at: chummer_core::campaign::now_ms() });
     }
 
     /// The random source, for rolls logged another way (a soak roll).

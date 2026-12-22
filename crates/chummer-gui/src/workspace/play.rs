@@ -524,16 +524,7 @@ impl CharacterView {
     /// The initiatives the character has: (kind, its name, base, dice):
     /// physical, astral (awakened), Matrix (with a device).
     fn init_kinds(&self, lang: &Language) -> Vec<(usize, String, i32, i32)> {
-        let s = &self.sheet;
-        let mut kinds: Vec<(usize, String, i32, i32)> = vec![(0, lang.tr("Physical"), s.initiative, s.initiative_dice)];
-        if s.attr("MAG") > 0 {
-            kinds.push((1, lang.tr("Astral"), s.astral_initiative, s.astral_initiative_dice));
-        }
-        if matrix::shown_device(&self.doc).is_some() || self.doc.is_ai() {
-            kinds.push((2, lang.tr("Cold-sim"), s.matrix_cold_initiative, s.matrix_cold_dice));
-            kinds.push((3, lang.tr("Hot-sim"), s.matrix_hot_initiative, s.matrix_hot_dice));
-        }
-        kinds
+        chummer_core::roll_targets::initiatives(&self.doc, &self.sheet).into_iter().map(|(k, base, dice)| (k as usize, lang.tr(k.label()), base, dice)).collect()
     }
 
     /// Roll initiative (the kind the Initiative card has chosen) into the
@@ -1509,9 +1500,9 @@ impl CharacterView {
         }
         let rolls = self.play.table.as_ref().map(|t| t.1.clone()).unwrap_or_default();
         // This character's roll types, for /rs.
-        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
+        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.doc, &self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session), players: crate::gm_screen::chat::players(&session), edge_ats: self.edge_ready() };
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session), players: crate::gm_screen::chat::players(&session), edge_ats: self.edge_ready(), soaks: self.soaks() };
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         let (private, to) = (self.play.chat.private, self.play.chat.to.clone());
@@ -1526,7 +1517,7 @@ impl CharacterView {
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
             }
             Some(ChatDo::SkillRoll { key, label, roll }) => {
-                let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
+                let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&self.doc, &self.sheet), &key, &label));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
@@ -1534,7 +1525,7 @@ impl CharacterView {
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
             }
             Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
-                let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
+                let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&self.doc, &self.sheet), &key, &label));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + modifier).max(0) as u32;
                 let limit = t.and_then(|t| t.limit).map(|l| l.max(0) as u32);
                 self.play.answering = Some(seq);
@@ -1552,6 +1543,7 @@ impl CharacterView {
             }
             Some(ChatDo::Init) => self.roll_initiative(lang),
             Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
+            Some(ChatDo::Apply(at)) => self.apply_soak(at, lang),
             Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
         }
     }
@@ -1589,6 +1581,26 @@ impl CharacterView {
         if self.doc.set(Command::SpendEdge) {
             self.play.roller.edge_after(at, kind, rating);
         }
+    }
+
+    /// The soak rolls (times) made here, whose damage can be applied.
+    fn soaks(&self) -> Vec<i64> {
+        self.play.roller.history().iter().filter(|e| e.soak.is_some()).map(|e| e.at).collect()
+    }
+
+    /// The damage the soak roll made at `at` left, onto the condition
+    /// monitors.
+    fn apply_soak(&mut self, at: i64, lang: &Language) {
+        let records: Vec<_> = self.play.roller.history().iter().filter_map(crate::dice_ui::Entry::record).collect();
+        let roll = |r: &chummer_core::dice::RollRecord| GmRoll::new("", None, r.clone());
+        let Some(r) = records.iter().find(|r| r.at == at) else { return };
+        let follow = records.iter().find(|f| f.follow.as_ref().is_some_and(|x| x.of == at)).map(roll);
+        let Some((boxes, physical)) = crate::gm_screen::rolls::soak_left(&roll(r), follow.as_ref()) else { return };
+        for c in campaign_ui::boxes_commands(&self.doc, &self.sheet, boxes, physical) {
+            self.doc.set(c);
+        }
+        let took = if physical { lang.tr_fmt("{0} Physical", &[&boxes]) } else { lang.tr_fmt("{0} Stun", &[&boxes]) };
+        self.play.roller.note(&lang.tr("Damage"), took);
     }
 
     /// The pool builder's character parts: the dice modifier and what
@@ -1659,9 +1671,9 @@ impl CharacterView {
             _ => None,
         }).collect();
         self.play.chat.local.extend(notes);
-        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
+        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.doc, &self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
         let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new(), players: Vec::new(), edge_ats: self.edge_ready() };
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new(), players: Vec::new(), edge_ats: self.edge_ready(), soaks: self.soaks() };
         self.play.chat.keyed(format!("local:{}", self.ws_id()));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));
@@ -1673,7 +1685,7 @@ impl CharacterView {
                 self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
             }
             Some(ChatDo::SkillRoll { key, label, roll }) => {
-                let t = Some(chummer_core::roll_targets::resolve_any(&self.sheet, &key));
+                let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&self.doc, &self.sheet), &key, &label));
                 let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
                 let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
                 let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
@@ -1682,6 +1694,7 @@ impl CharacterView {
             Some(ChatDo::Emote(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Emote(t) }),
             Some(ChatDo::Init) => self.roll_initiative(lang),
             Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
+            Some(ChatDo::Apply(at)) => self.apply_soak(at, lang),
             _ => {}
         }
     }

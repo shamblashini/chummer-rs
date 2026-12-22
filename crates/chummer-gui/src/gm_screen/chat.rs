@@ -25,6 +25,7 @@ use chummer_sync::msg::{Audience, ChatBody, ChatLine, RollAsk};
 use chummer_sync::CharacterId;
 use eframe::egui::{self, Color32, RichText};
 
+use super::rolls::SoakDo;
 use super::GmRoll;
 use crate::theme;
 use crate::workspace::{icons, widgets};
@@ -70,6 +71,11 @@ pub(crate) struct ChatState {
     /// The members last known (a frame where the session is busy has
     /// none): whispers name them.
     members: Vec<(chummer_net::EndpointId, String)>,
+    /// When this chat was first shown: only soak rolls made since offer
+    /// their damage (an older one may have been dealt with).
+    born: i64,
+    /// The soak rolls whose damage was applied here.
+    applied: std::collections::BTreeSet<i64>,
     /// The players among them, last known.
     players: Vec<chummer_net::EndpointId>,
 }
@@ -180,6 +186,9 @@ pub(crate) enum ChatDo {
     Init,
     /// Spend Edge after the roll made at `at` (SR5 p. 56).
     Edge { at: i64, kind: chummer_core::dice::EdgeAfter },
+    /// Put the damage the soak roll made at this time left on the
+    /// character's condition monitor.
+    Apply(i64),
 }
 
 /// What the chat shows and offers.
@@ -217,6 +226,8 @@ pub(crate) struct ChatCtx<'a> {
     /// The rolls (their times) whose cards offer Edge after the roll:
     /// the user's own, with Edge left (the GM: any character's).
     pub edge_ats: Vec<i64>,
+    /// The soak rolls (their times) whose damage the user may apply.
+    pub soaks: Vec<i64>,
 }
 
 /// The campaign's other players (not the GM), whom a message may be
@@ -515,7 +526,11 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
         st.members.clone_from(&ctx.members);
         st.players.clone_from(&ctx.players);
     }
+    if st.born == 0 {
+        st.born = chummer_core::campaign::now_ms();
+    }
     let members = st.members.clone();
+    let (applied, born) = (st.applied.clone(), st.born);
     let mut todo = None;
     // A roll's Edge follow-up shows on the roll's card, not as one of its own.
     let mut items: Vec<Item> = ctx.lines.iter().map(Item::Line).chain(ctx.rolls.iter().filter(|r| r.rec.follow.is_none()).map(Item::Roll)).chain(st.local.iter().map(Item::Local)).collect();
@@ -554,7 +569,7 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
                     }
                 }
                 Item::Roll(r) => {
-                    if let Some(d) = roll_ui(ui, r, ctx) {
+                    if let Some(d) = roll_ui(ui, r, ctx, soak_state(&applied, born, ctx, r)) {
                         todo = Some(d);
                     }
                 }
@@ -570,6 +585,9 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
     if let Some(d) = composer_ui(ui, st, ctx) {
         todo = Some(d);
     }
+    if let Some(ChatDo::Apply(at)) = todo {
+        st.applied.insert(at);
+    }
     let h = ui.min_rect().bottom() - top;
     if (h - st.composer_h).abs() > 0.5 {
         // Suggestions came or went: lay out again with the new height.
@@ -577,6 +595,17 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
         ui.ctx().request_discard("chat composer height");
     }
     todo
+}
+
+/// What the card of roll `r` offers for the damage it resisted.
+fn soak_state(applied: &std::collections::BTreeSet<i64>, born: i64, ctx: &ChatCtx, r: &GmRoll) -> SoakDo {
+    if applied.contains(&r.rec.at) {
+        SoakDo::Applied
+    } else if ctx.soaks.contains(&r.rec.at) && r.rec.at >= born {
+        SoakDo::Offer
+    } else {
+        SoakDo::Shown
+    }
 }
 
 /// The leading words of `rest` that make a dice count (digits, `d`, `+`,
@@ -814,13 +843,12 @@ fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, 
 /// A pool roll as a chat card.
 /// A roll's card; under it, the Edge spent after it (what was rolled and
 /// the hits now), or the Edge it can still take.
-fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, ctx: &ChatCtx) -> Option<ChatDo> {
+fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, ctx: &ChatCtx, soak: SoakDo) -> Option<ChatDo> {
     use chummer_core::dice::EdgeAfter;
     let ws = theme::ws(ui);
     let lang = ctx.lang;
-    super::rolls::roll_card(ui, lang, r, false);
     let follow = ctx.rolls.iter().find(|f| f.rec.follow.as_ref().is_some_and(|x| x.of == r.rec.at) && f.who == r.who);
-    let mut todo = None;
+    let mut todo = super::rolls::roll_card(ui, lang, r, false, follow, soak).then_some(ChatDo::Apply(r.rec.at));
     if let Some(f) = follow {
         let kind = f.rec.follow.as_ref().map(|x| x.kind);
         let (what, tip) = match kind {
@@ -838,7 +866,7 @@ fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, ctx: &ChatCtx) -> Option<ChatDo> {
             let hits = if now == 1 { lang.tr("hit") } else { lang.tr("hits") };
             ui.label(RichText::new(format!("{before} \u{2192} {now} {hits}")).font(widgets::bold(12.5)).color(ws.text));
         });
-    } else if ctx.edge_ats.contains(&r.rec.at) && r.rec.takes_edge_after() {
+    } else if ctx.edge_ats.contains(&r.rec.at) && r.rec.takes_edge_after() && soak != SoakDo::Applied {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
             ui.add_space(8.0);
@@ -1171,6 +1199,7 @@ mod tests {
             members: Vec::new(),
             players: Vec::new(),
             edge_ats: Vec::new(),
+            soaks: Vec::new(),
         }
     }
 

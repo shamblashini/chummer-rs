@@ -85,6 +85,8 @@ pub struct BookAction {
     /// The test, as the game data writes it ("{AGI} + {Throwing Weapons}
     /// v. {Action: Ranged Defense}").
     pub test: String,
+    /// Its limit, the same way ("{Icon: Sleaze}", "{Spell: Force}").
+    pub limit: String,
     pub source: Option<SourceRef>,
     /// Only for those who learned it (a martial-art technique).
     pub unlock: bool,
@@ -161,10 +163,17 @@ pub fn all(store: &DataStore) -> Vec<BookAction> {
             context,
             summary,
             test,
+            limit: e.child("test").map(|t| t.get("limit")).unwrap_or_default(),
             source: SourceRef::of(e),
         });
     }
     out
+}
+
+/// [`all`] of the shared data, read once.
+pub fn shared() -> &'static [BookAction] {
+    static ALL: std::sync::OnceLock<Vec<BookAction>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| data::shared_store().map(all).unwrap_or_default())
 }
 
 /// What a character can do at all: magic, the Matrix, rigging.
@@ -243,13 +252,30 @@ impl BookAction {
         }
         match skill {
             Some(s) if s.disabled => return None,
-            Some(s) if s.rating > 0 => total += attr + s.rating,
+            // The sheet's pool with this attribute for its own (its
+            // modifiers stay; wounds and sustained spells are added once).
+            Some(s) if s.rating > 0 => total += attr + s.pool - sheet.attr(&s.attribute) - sheet.dice_modifier(),
             Some(s) if s.default => total += attr - 1,
             Some(_) => return None,
             None if named_skill => return None,
             None => total += attr,
         }
         Some((total + sheet.dice_modifier()).max(0))
+    }
+
+    /// The limit of its test: the character's own, or its device's Matrix
+    /// attribute. `None` when it has none or it is chosen (a Force).
+    pub fn limit_of(&self, ch: &Character, sheet: &Sheet) -> Option<i32> {
+        match self.limit.trim_matches(['{', '}']) {
+            "Physical" => Some(sheet.limit_physical),
+            "Mental" => Some(sheet.limit_mental),
+            "Social" => Some(sheet.limit_social),
+            "Astral" => Some(sheet.limit_astral),
+            l => {
+                let of = l.strip_prefix("Icon: ")?;
+                super::matrix::shown_device(ch).map(|d| super::matrix::total(d, of))
+            }
+        }
     }
 }
 

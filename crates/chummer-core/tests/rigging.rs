@@ -55,7 +55,7 @@ fn drone_pools_follow_the_control_mode() {
     let soak = sheet.drones.iter().find(|d| d.vehicle == guid && d.test == Test::Soak).unwrap();
     assert_eq!(soak.dice, st.body + st.armor);
     // The drones are roll targets.
-    let t = chummer_core::roll_targets::resolve(&sheet, &hot.key).expect("a roll target");
+    let t = chummer_core::roll_targets::resolve(&ch, &sheet, &hot.key).expect("a roll target");
     assert_eq!(t.pool, hot.dice);
 }
 

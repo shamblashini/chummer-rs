@@ -195,6 +195,26 @@ pub struct RollRecord {
     /// Edge spent after another roll ([`RollRecord::follow_up`]): this
     /// record holds the dice that added.
     pub follow: Option<Follow>,
+    /// Damage resisted with this roll: what came in, after armor.
+    pub soak: Option<Soaking>,
+}
+
+/// The damage a roll resists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Soaking {
+    /// The damage value and its kind as they came ("8P", AP -4).
+    pub dv: i32,
+    pub physical: bool,
+    pub ap: i32,
+    /// Physical damage the armor turned into Stun.
+    pub to_stun: bool,
+}
+
+impl Soaking {
+    /// The boxes left after `hits`, and whether they are Physical.
+    pub fn left(&self, hits: u32) -> (i32, bool) {
+        ((self.dv - i32::try_from(hits).unwrap_or(i32::MAX)).max(0), self.physical && !self.to_stun)
+    }
 }
 
 /// Edge spent after a roll (SR5 p. 56): which use, on which roll.
@@ -306,7 +326,7 @@ impl RollRecord {
             EdgeAfter::PushTheLimit => (0, Some(edge), true),
         };
         let r = roll(rng, pool + extra.unwrap_or(0), six, None);
-        RollRecord { at, label: self.label.clone(), pool, edge: extra, rule_of_six: six, limit: None, initiative: None, dice: r.dice, follow: Some(Follow { of: self.at, kind }) }
+        RollRecord { at, label: self.label.clone(), pool, edge: extra, rule_of_six: six, limit: None, initiative: None, dice: r.dice, follow: Some(Follow { of: self.at, kind }), soak: None }
     }
 
     /// This roll with its follow-up `f`: the hits of both (Second Chance

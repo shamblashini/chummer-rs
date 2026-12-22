@@ -262,17 +262,29 @@ pub fn resolve(rng: &mut Rng, a: Attack, d: Defender, t: Tracks, roll_soak: bool
 /// and armor, onto its condition monitors. Returns the tracks before and
 /// what happened.
 pub fn damage_character(rng: &mut Rng, a: Attack, ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet, roll_soak: bool) -> (Tracks, DamageResult) {
-    // Sustained spells cost soak dice too (SR5 p. 281); wounds do not.
-    let d = Defender { body: chummer_core::calc::soak_body(ch, sheet), armor: sheet.armor, bonus: sheet.sustain_modifier };
-    let t = Tracks {
+    let d = chummer_core::roll_targets::defender(ch, sheet);
+    let t = tracks(ch, sheet);
+    let r = resolve(rng, a, d, t, roll_soak);
+    (t, r)
+}
+
+/// The commands that put `boxes` of damage on a character's condition
+/// monitors (the damage a soak roll left).
+pub fn boxes_commands(ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet, boxes: i32, physical: bool) -> Vec<Command> {
+    let t = tracks(ch, sheet);
+    let (physical_filled, stun_filled) = damage::apply(t, boxes, physical);
+    damage_commands(&t, &DamageResult { physical_filled, stun_filled, text: String::new(), soak: None })
+}
+
+/// A character's condition monitors as they are.
+fn tracks(ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet) -> Tracks {
+    Tracks {
         physical: sheet.physical_cm,
         stun: sheet.stun_cm,
         overflow: sheet.cm_overflow,
         physical_filled: chummer_core::play::ai::physical_filled(ch),
         stun_filled: chummer_core::play::ai::stun_filled(ch),
-    };
-    let r = resolve(rng, a, d, t, roll_soak);
-    (t, r)
+    }
 }
 
 /// The commands that put a damage result on the condition monitors.
@@ -331,21 +343,20 @@ pub struct Pool {
 /// included), Damage Resistance (Body + armor), Composure, Judge
 /// Intentions, then the `skills` active skills with the biggest pools.
 pub fn quick_pools(ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet, lang: &Language, skills: usize) -> Vec<Pool> {
-    // Wounds and sustained spells on every test but the damage
-    // resistance (SR5 p. 169, p. 281).
-    let m = sheet.dice_modifier();
-    let rea_int = sheet.attr("REA") + sheet.attr("INT") + m;
-    // Damage resistance: sustained spells only (SR5 p. 281).
-    let soak = (chummer_core::calc::soak_body(ch, sheet) + sheet.armor + sheet.sustain_modifier).max(0);
-    let fixed = [("Defense", rea_int), ("Damage Resistance", soak), ("Composure", (sheet.composure + m).max(0)), ("Judge Intentions", (sheet.judge_intentions + m).max(0))];
-    let mut out: Vec<Pool> = fixed.into_iter().map(|(l, p)| Pool { label: lang.tr(l), pool: p, spec: None }).collect();
-    let mut best: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
-    best.sort_by(|a, b| b.pool.cmp(&a.pool).then(a.name.cmp(&b.name)));
-    out.extend(best.into_iter().take(skills).map(|s| Pool {
-        label: lang.data_name("skills.xml", "", &s.name),
-        pool: s.pool,
-        spec: (!s.specs.is_empty() && s.spec_bonus > 0).then_some(s.pool + s.spec_bonus),
-    }));
+    // (The one list of everything to roll; a specialisation shows on its
+    // skill's tile.)
+    let mut out: Vec<Pool> = Vec::new();
+    for t in chummer_core::roll_targets::quick(ch, sheet, skills) {
+        match t.key.strip_prefix("skill:") {
+            Some(k) if k.contains('/') => {
+                if let Some(p) = out.last_mut() {
+                    p.spec = Some(t.pool);
+                }
+            }
+            Some(name) => out.push(Pool { label: lang.data_name("skills.xml", "", name), pool: t.pool, spec: None }),
+            None => out.push(Pool { label: lang.tr(&t.label), pool: t.pool, spec: None }),
+        }
+    }
     out
 }
 

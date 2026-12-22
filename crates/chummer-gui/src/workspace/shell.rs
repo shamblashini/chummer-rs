@@ -123,7 +123,7 @@ impl App {
         use crate::gm_screen::GmRoll;
         use chummer_sync::msg::ChatBody;
         let rolls: Vec<GmRoll> = self.dice.history().iter().filter_map(|e| e.record().map(|r| GmRoll { open: true, ..GmRoll::new("", None, r) })).collect();
-        let ctx = ChatCtx { lang: &self.lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets: Vec::new(), mine: Vec::new(), names: Vec::new(), modifier: None, edge: None, members: Vec::new(), players: Vec::new(), edge_ats: Vec::new() };
+        let ctx = ChatCtx { lang: &self.lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets: Vec::new(), mine: Vec::new(), names: Vec::new(), modifier: None, edge: None, members: Vec::new(), players: Vec::new(), edge_ats: Vec::new(), soaks: Vec::new() };
         let now = chummer_core::campaign::now_ms();
         match chat::chat_ui(ui, &mut self.dice_chat, &ctx, height) {
             Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {

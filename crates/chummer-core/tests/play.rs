@@ -299,10 +299,10 @@ fn sustained_spells_cost_dice_once() {
     let mut s = Session::new(fixture("Munin_Career.chum5"));
     let spell = |s: &Session, n: &str| s.ch().items("spells", "spell").into_iter().find(|x| x.get("name") == n).unwrap().get("guid");
     let pistols = |sh: &calc::Sheet| sh.skills.iter().find(|x| x.name == "Pistols").unwrap().pool;
-    let target = |sh: &calc::Sheet| chummer_core::roll_targets::resolve(sh, "skill:Pistols").unwrap().pool;
-    let attr = |sh: &calc::Sheet| chummer_core::roll_targets::resolve(sh, "attr:AGI").unwrap().pool;
+    let target = |s: &Session, sh: &calc::Sheet| chummer_core::roll_targets::resolve(s.ch(), sh, "skill:Pistols").unwrap().pool;
+    let attr = |s: &Session, sh: &calc::Sheet| chummer_core::roll_targets::resolve(s.ch(), sh, "attr:AGI").unwrap().pool;
     let before = engine.sheet(s.ch());
-    assert_eq!(target(&before), pistols(&before), "a skill's target is its pool");
+    assert_eq!(target(&s, &before), pistols(&before), "a skill's target is its pool");
 
     let inv = spell(&s, "Invisibility");
     s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 4, focus: None }).unwrap();
@@ -311,8 +311,8 @@ fn sustained_spells_cost_dice_once() {
     assert_eq!(on.sustained.len(), 1);
     assert_eq!((on.sustained[0].name.as_str(), on.sustained[0].force), ("Invisibility", 4));
     assert_eq!(pistols(&on), pistols(&before) - 2);
-    assert_eq!(target(&on), pistols(&on), "counted once");
-    assert_eq!(attr(&on), attr(&before) - 2);
+    assert_eq!(target(&s, &on), pistols(&on), "counted once");
+    assert_eq!(attr(&s, &on), attr(&s, &before) - 2);
     // A second one: cumulative.
     let shape = spell(&s, "Shapechange");
     s.apply(&engine, Command::SustainSpell { spell: shape, force: 2, focus: None }).unwrap();
@@ -320,7 +320,7 @@ fn sustained_spells_cost_dice_once() {
     // Wounds too, once.
     s.apply(&engine, Command::SetStunDamage { filled: 6 }).unwrap();
     let hurt = engine.sheet(s.ch());
-    assert_eq!(target(&hurt), pistols(&hurt));
+    assert_eq!(target(&s, &hurt), pistols(&hurt));
     assert_eq!(pistols(&hurt), pistols(&before) - 4 + hurt.wound_modifier.min(0));
     // Not sustained: refused; no focus here: refused.
     let bolt = spell(&s, "Lightning Bolt");
@@ -359,14 +359,14 @@ fn focused_concentration_frees_one_spell() {
     let engine = chummer_core::engine::Engine::load().unwrap();
     let mut s = Session::new(fixture("Munin_Career.chum5"));
     let spell = |s: &Session, n: &str| s.ch().items("spells", "spell").into_iter().find(|x| x.get("name") == n).unwrap().get("guid");
-    let soak = |sh: &calc::Sheet| chummer_core::roll_targets::resolve(sh, "test:soak").unwrap().pool;
-    let soak0 = soak(&engine.sheet(s.ch()));
+    let soak = |s: &Session, sh: &calc::Sheet| chummer_core::roll_targets::resolve(s.ch(), sh, "test:soak").unwrap().pool;
+    let soak0 = soak(&s, &engine.sheet(s.ch()));
     let (inv, shape) = (spell(&s, "Invisibility"), spell(&s, "Shapechange"));
     s.apply(&engine, Command::SustainSpell { spell: inv.clone(), force: 5, focus: None }).unwrap();
     s.apply(&engine, Command::SustainSpell { spell: shape.clone(), force: 2, focus: None }).unwrap();
     let sh = engine.sheet(s.ch());
     assert_eq!(sh.sustain_modifier, -4);
-    assert_eq!(soak(&sh), soak0 - 4, "soak loses them too");
+    assert_eq!(soak(&s, &sh), soak0 - 4, "soak loses them too");
     // Rating 3.
     let p = Purchase { qty: 1.0, rating: 3, cost_multiplier: 1.0, free: true, ..Default::default() };
     s.apply(&engine, Command::AddItem { tag: "quality".into(), record: RecordRef { id: String::new(), name: sustain::CONCENTRATION.into() }, purchase: p }).unwrap();

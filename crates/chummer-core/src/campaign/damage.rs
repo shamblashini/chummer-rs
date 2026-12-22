@@ -14,7 +14,7 @@
 /// full. SR5's carry-over rate; a table that plays 1:1 changes it here.
 pub const STUN_PER_PHYSICAL: i32 = 2;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attack {
     /// Damage value after net hits.
     pub dv: i32,

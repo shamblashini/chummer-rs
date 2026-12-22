@@ -51,6 +51,8 @@ pub(crate) struct GmRoll {
     pub private: bool,
     /// Sent to these players only (and the GM): their names.
     pub to: Vec<String>,
+    /// The GM rolled it for a player's character.
+    pub by_gm: bool,
 }
 
 /// The names of members `ids`, as `m` knows them ("you" for oneself;
@@ -69,15 +71,15 @@ fn names_of(you: Option<chummer_net::EndpointId>, members: &[(chummer_net::Endpo
 
 impl GmRoll {
     pub fn new(who: &str, member: Option<MemberId>, rec: RollRecord) -> GmRoll {
-        GmRoll { id: String::new(), who: who.to_owned(), member, player: None, open: false, waiting: false, roll: rec.outcome(), rec, request: None, private: false, to: Vec::new() }
+        GmRoll { id: String::new(), who: who.to_owned(), member, player: None, open: false, waiting: false, roll: rec.outcome(), rec, request: None, private: false, to: Vec::new(), by_gm: false }
     }
 
-    /// A roll of the campaign's roll log; `member` from its character.
     /// A roll of the campaign's roll log; `m`: the membership, to name
     /// who a roll to chosen players went to.
     pub fn from_table(t: &chummer_sync::msg::TableRoll, player: Option<String>, m: Option<&chummer_sync::msg::Membership>, lang: Option<&Language>) -> GmRoll {
         let member = t.character.as_ref().and_then(super::online::member_id);
-        GmRoll { id: t.id.to_string(), player, open: t.open, request: t.request, to: member_names(m, &t.to, lang), private: !t.open && t.author_role == chummer_net::invite::Role::Player, ..GmRoll::new(&t.who, member, t.roll.clone()) }
+        let by_gm = t.author_role == chummer_net::invite::Role::Gm && t.character.as_ref().is_some_and(|c| m.is_some_and(|m| m.characters.iter().any(|x| x.id == *c && x.owner.is_some_and(|o| o != t.author))));
+        GmRoll { id: t.id.to_string(), player, by_gm, open: t.open, request: t.request, to: member_names(m, &t.to, lang), private: !t.open && t.author_role == chummer_net::invite::Role::Player, ..GmRoll::new(&t.who, member, t.roll.clone()) }
     }
 
     pub fn from_logged(l: &LoggedRoll) -> GmRoll {
@@ -372,6 +374,26 @@ impl GmScreen {
         self.spend_edge(Some(m), views);
     }
 
+    /// The soak rolls (their times) whose damage the GM can apply: those
+    /// rolled here, for a loaded character.
+    pub(crate) fn soaks(&self) -> Vec<i64> {
+        self.rolls.iter().filter(|r| r.rec.soak.is_some() && r.player.is_none() && r.member.is_some_and(|m| self.live.contains_key(&m))).map(|r| r.rec.at).collect()
+    }
+
+    /// The damage left by the soak roll made at `at`, onto the
+    /// character's condition monitors.
+    pub(crate) fn apply_soak(&mut self, at: i64, views: &mut [CharacterView], status: &mut super::Status) {
+        let Some(r) = self.rolls.iter().find(|r| r.rec.at == at && r.rec.soak.is_some()) else { return };
+        let follow = self.rolls.iter().find(|f| f.rec.follow.as_ref().is_some_and(|x| x.of == at));
+        let (Some((boxes, physical)), Some(m)) = (soak_left(r, follow), r.member) else { return };
+        let Some(sheet) = self.live.get(&m).map(|l| l.sheet.clone()) else { return };
+        let Some(doc) = super::doc_mut(&mut self.live, views, m) else { return };
+        for c in crate::campaign_ui::boxes_commands(doc, &sheet, boxes, physical) {
+            doc.run(c, status);
+        }
+        self.campaign.note(Some(m), super::AUTHOR, format!("took {boxes} {}", if physical { "Physical" } else { "Stun" }));
+    }
+
     /// Edge a member has left to push the limit with: (left, rating).
     pub(crate) fn edge_left(&self, m: MemberId, views: &[CharacterView]) -> (i32, i32) {
         let rating = self.live.get(&m).map_or(0, |l| l.sheet.attr("EDG").max(0));
@@ -380,7 +402,8 @@ impl GmScreen {
     }
 }
 
-/// The rolls of a list: the newest as a card, then rows (the Play
+/// The chip that says who sees the GM's next roll, from
+/// [`GmScreen::open_state`]:
 /// the new choice when it was changed (for [`GmScreen::set_next_open`]).
 pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (open, setting): (bool, bool)) -> Option<bool> {
     // The chip (R45): who sees the next roll.
@@ -390,14 +413,60 @@ pub(crate) fn open_check(ui: &mut egui::Ui, lang: &Language, (open, setting): (b
     widgets::visibility_chip(ui, "gm_roll_open", &now, widgets::Words::Roll, &[], [&gm, &all, ""], lang).map(|s| s.shared())
 }
 
-/// A roll as a card: who and what, the dice (hits filled, ones outlined
-/// red), the hits large, the glitch, and Push the Limit. `newest`: the
+/// What a roll's card can do about the damage it resisted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoakDo {
+    /// Only shown (another's roll, an old one).
+    Shown,
+    /// Offers Apply.
+    Offer,
+    /// It is on the condition monitors.
+    Applied,
+}
+
+/// The damage a soak roll leaves, with its Edge follow-up `f`: boxes, and
+/// whether they are Physical.
+pub(crate) fn soak_left(r: &GmRoll, f: Option<&GmRoll>) -> Option<(i32, bool)> {
+    let hits = f.map_or(r.roll.hits, |f| r.rec.with_follow(&f.rec).hits);
+    r.rec.soak.map(|s| s.left(hits))
+}
+
+/// The width of a card's focal number: two digits, whatever it shows, so
+/// the cards' titles stand on one line (three digits widen it).
+pub(crate) fn focal_width(ui: &egui::Ui, number: &str) -> f32 {
+    let w = |t: &str| widgets::text_width(ui, t, &widgets::font(widgets::Role::Display));
+    w("00").max(w(number)).ceil()
+}
+
+/// Dice and their notation: beside each other, the notation on the right
+/// edge, when all dice fit in one row; else the notation goes under them.
+pub(crate) fn dice_and_note(ui: &mut egui::Ui, n: usize, note: &str, dice: impl FnOnce(&mut egui::Ui)) {
+    let ws = theme::ws(ui);
+    let font = egui::FontId::monospace(11.0);
+    let gap = (20.0_f32 * 0.28).max(3.0);
+    let need = n as f32 * (20.0 + gap) - gap;
+    let room = ui.available_width();
+    if note.is_empty() {
+        dice(ui);
+    } else if need + 8.0 + widgets::text_width(ui, note, &font) <= room {
+        ui.allocate_ui_with_layout(egui::vec2(room, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(note).font(font).color(ws.muted));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), dice);
+        });
+    } else {
+        dice(ui);
+        ui.add(egui::Label::new(RichText::new(note).font(font).color(ws.muted)).wrap());
+    }
+}
+
 /// A roll as a card (the chat, the GM's roll tray), laid out as
 /// docs/design/ui-guidelines.md has it: the result top-left (Display,
 /// the verdict's colour) with its unit; the label (Title) and the meta
 /// (flags, who, time) on the first line; the dice and their notation on
-/// the second; the status pills below. `newest`: outlined.
-pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: bool) {
+/// the second; the status pills below. `newest`: outlined. A soak roll
+/// says what damage is left (`follow`: Edge spent after it) and, with
+/// [`SoakDo::Offer`], has the button that applies it: true when clicked.
+pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: bool, follow: Option<&GmRoll>, soak: SoakDo) -> bool {
     let ws = theme::ws(ui);
     let key = r.key();
     let n = r.rec.dice.len();
@@ -438,6 +507,9 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
     if r.player.is_some() {
         flags.push((icons::USER, lang.tr(PLAYER_DICE)));
     }
+    if r.by_gm {
+        flags.push((icons::USER_GEAR, lang.tr("Rolled by the GM")));
+    }
     let who_tip = match &r.player {
         Some(p) if *p != r.who => lang.tr_fmt("{0}, rolled by {1}", &[&r.who, p]),
         _ => String::new(),
@@ -447,6 +519,7 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
     if r.waiting {
         flags.push((icons::CLOCK, lang.tr("Sending")));
     }
+    let mut apply = false;
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -454,8 +527,8 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
             ui.spacing_mut().item_spacing.x = 8.0;
             // Focal: the result and its unit.
             let big = r.rec.score().unwrap_or(r.roll.hits as i32);
-            let unit = if initiative { lang.tr("initiative") } else if r.roll.hits == 1 { lang.tr("hit") } else { lang.tr("hits") };
-            let w = ui.painter().layout_no_wrap(big.to_string(), widgets::font(widgets::Role::Display), ws.text).size().x.max(32.0);
+            let unit = if initiative { lang.tr("score") } else if r.roll.hits == 1 { lang.tr("hit") } else { lang.tr("hits") };
+            let w = focal_width(ui, &big.to_string());
             ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 crate::dice_anim::result(ui, &key, n, &big.to_string(), 28.0, r.focal_color(&ws, lang), r.at());
@@ -474,22 +547,13 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
                         });
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let mut note = Vec::new();
-                    if !title_is_notation {
-                        note.push(notation.clone());
-                    }
-                    note.extend(limit.clone());
-                    let note = note.join("  ");
-                    let nw = ui.painter().layout_no_wrap(note.clone(), egui::FontId::monospace(11.0), ws.muted).size().x;
-                    let room = (ui.available_width() - nw - 8.0).max(60.0);
-                    ui.allocate_ui_with_layout(egui::vec2(room, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                        crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, 20.0, r.at(), !initiative);
-                    });
-                    if !note.is_empty() {
-                        ui.label(RichText::new(note).font(egui::FontId::monospace(11.0)).color(ws.muted));
-                    }
+                let mut note = Vec::new();
+                if !title_is_notation {
+                    note.push(notation.clone());
+                }
+                note.extend(limit.clone());
+                dice_and_note(ui, n, &note.join("  "), |ui| {
+                    crate::dice_anim::sr_dice(ui, &key, &r.rec.dice, 20.0, r.at(), !initiative);
                 });
             });
         });
@@ -502,13 +566,55 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
                 }
             });
         }
+        if let (Some(s), Some((boxes, physical))) = (r.rec.soak, soak_left(r, follow)) {
+            if !crate::dice_anim::rolling(ui.ctx(), &key, n) {
+                apply = soak_row(ui, lang, &s, boxes, physical, soak);
+            }
+        }
         // The rules of the roll (soak, defense, Edge …), folded; the newest
         // open with the learning aids on.
         let edge = r.rec.edge.is_some() || r.rec.follow.is_some();
         crate::rules_help::roll_chips(ui, lang, &r.rec.label, edge, r.at(), newest && crate::rules_help::learning());
     });
+    apply
 }
 
+/// The end of a soak roll's card: the damage left, what it came from,
+/// and Apply.
+fn soak_row(ui: &mut egui::Ui, lang: &Language, s: &dice::Soaking, boxes: i32, physical: bool, state: SoakDo) -> bool {
+    let ws = theme::ws(ui);
+    let mut apply = false;
+    widgets::hline(ui, ws.divider);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        match state {
+            SoakDo::Offer if boxes > 0 => {
+                apply = widgets::button(ui, None, &lang.tr("Apply"), widgets::Look::Primary, 24.0).on_hover_text(lang.tr("Put this damage on the condition monitor")).clicked();
+            }
+            SoakDo::Applied => {
+                ui.label(widgets::text(lang.tr("Applied"), widgets::Role::Caption, ws.muted));
+                ui.label(icons::icon(icons::CHECK, 12.0, ws.muted));
+            }
+            _ => {}
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let left = match (boxes, physical) {
+                (0, _) => lang.tr("No damage"),
+                (b, true) => lang.tr_fmt("{0} Physical", &[&b]),
+                (b, false) => lang.tr_fmt("{0} Stun", &[&b]),
+            };
+            let color = if boxes == 0 { ws.muted } else if physical { ws.physical } else { ws.stun };
+            widgets::dot(ui, color, 8.0);
+            ui.label(RichText::new(left).font(widgets::bold(13.0)).color(ws.text));
+            let code = format!("{}{}{}", s.dv, if s.physical { "P" } else { "S" }, if s.ap == 0 { String::new() } else { format!(" AP {:+}", s.ap).replace('-', "\u{2212}") });
+            let from = ui.add(egui::Label::new(widgets::text(lang.tr_fmt("of {0}", &[&code]), widgets::Role::Caption, ws.muted)).truncate());
+            if s.to_stun {
+                from.on_hover_text(lang.tr("Stun: the damage value is below the modified armor"));
+            }
+        });
+    });
+    apply
+}
 
 /// The last roll on an encounter row: "3" with a die, in the glitch's
 /// colour when it glitched. Hover: the whole roll.
