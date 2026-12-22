@@ -96,6 +96,34 @@ pub enum Look {
     Danger,
 }
 
+/// The width [`button`] takes: reserve it before laying out the rest.
+pub fn button_width(ui: &Ui, glyph: Option<&str>, text: &str, height: f32) -> f32 {
+    let icon_w = if glyph.is_some() { 20.0 } else { 0.0 };
+    (20.0 + icon_w + text_width(ui, text, &FontId::proportional(if height <= 22.0 { 11.5 } else { 12.0 }))).ceil()
+}
+
+/// The width of `text` on one line.
+pub fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x
+}
+
+/// `text` as far as it fits in `width`, ending in "…" when it is cut
+/// (show it whole on hover then, R30).
+pub fn fit_text(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
+    if text_width(ui, text, font) <= width {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t = format!("{}…", chars.iter().collect::<String>().trim_end());
+        if text_width(ui, &t, font) <= width {
+            return t;
+        }
+    }
+    "…".to_owned()
+}
+
 /// A text button with an optional leading icon, `height` 22–28.
 pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: f32) -> Response {
     let ws = theme::ws(ui);
@@ -104,7 +132,7 @@ pub fn button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, height: 
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let icon_w = if glyph.is_some() { 14.0 + 6.0 } else { 0.0 };
     let pad = 10.0;
-    let width = pad * 2.0 + icon_w + galley.size().x;
+    let width = (pad * 2.0 + icon_w + galley.size().x).ceil();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
@@ -148,11 +176,23 @@ pub struct InbuiltSwitch<'a> {
 /// stay usable while the action is disabled). Returns the action's
 /// response.
 pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: &mut [InbuiltSwitch<'_>], height: f32) -> Response {
+    split_button_as(ui, Look::Primary, glyph, text, enabled, parts, height)
+}
+
+/// The width of a [`split_button_as`] with `n` switches.
+pub fn split_button_width(ui: &Ui, look: Look, text: &str, n: usize, height: f32) -> f32 {
+    let font = if look == Look::Primary { bold(12.0) } else { FontId::proportional(12.0) };
+    (10.0 * 2.0 + 20.0 + text_width(ui, text, &font)).ceil() + (height + 2.0) * n as f32
+}
+
+/// [`split_button`] as a primary or a secondary button.
+pub fn split_button_as(ui: &mut Ui, look: Look, glyph: &str, text: &str, enabled: bool, parts: &mut [InbuiltSwitch<'_>], height: f32) -> Response {
     let ws = theme::ws(ui);
     let r = 5;
-    let font = bold(12.0);
+    let primary = look == Look::Primary;
+    let font = if primary { bold(12.0) } else { FontId::proportional(12.0) };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-    let width = 10.0 * 2.0 + 20.0 + galley.size().x;
+    let width = split_button_width(ui, look, text, 0, height);
     let part_w = height + 2.0;
     // The whole control in one piece, laid out left to right inside it
     // (in a right-to-left row, separate pieces would land reversed).
@@ -160,10 +200,14 @@ pub fn split_button(ui: &mut Ui, glyph: &str, text: &str, enabled: bool, parts: 
     let rect = egui::Rect::from_min_size(whole.min, egui::vec2(width, height));
     let resp = ui.interact(rect, own.id.with("split_main"), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && resp.hovered();
-    let (fill, color) = if enabled { (if hovered { ws.primary.gamma_multiply(0.9) } else { ws.primary }, ws.on_primary) } else { (ws.raised, ws.muted) };
+    let (fill, edge, color) = match (enabled, primary) {
+        (false, _) => (ws.raised, ws.divider, ws.muted),
+        (true, true) => (if hovered { ws.primary.gamma_multiply(0.9) } else { ws.primary }, ws.primary, ws.on_primary),
+        (true, false) => (if hovered { ws.hover } else { ws.raised }, if hovered { ws.control } else { ws.divider }, ws.text),
+    };
     let left = if parts.is_empty() { CornerRadius::same(r) } else { CornerRadius { nw: r, sw: r, ne: 0, se: 0 } };
     let p = ui.painter();
-    p.rect(rect, left, fill, Stroke::new(1.0_f32, if enabled { ws.primary } else { ws.divider }), StrokeKind::Inside);
+    p.rect(rect, left, fill, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
     icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 14.0, color);
     p.galley(egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, color);
     let strip = egui::Rect::from_min_max(egui::pos2(rect.right(), rect.top()), whole.max);
@@ -743,7 +787,9 @@ pub fn small_track(ui: &mut Ui, id: impl std::hash::Hash, boxes: i32, filled: i3
     let mut out = None;
     ui.push_id(id, |ui| {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(if size < 16.0 { 2.0 } else { GAP });
+            ui.spacing_mut().item_spacing = Vec2::splat(if size < 16.0 { 2.0 } else if size < TRACK_BOX { GAP } else { TRACK_GAP });
+            // (Rows as tall as their boxes: the gap is the same both ways.)
+            ui.spacing_mut().interact_size.y = size;
             let per_row = per_row.max(1);
             let mut n = 1;
             while n <= boxes {
@@ -765,24 +811,21 @@ pub fn small_track(ui: &mut Ui, id: impl std::hash::Hash, boxes: i32, filled: i3
     out
 }
 
-/// A track with its overline and its count beside it ("CONDITION",
-/// rows of boxes, "3/12"), rows as wide as the room allows (at most
-/// ten). Returns the new count when a box was clicked.
-pub fn labeled_track(ui: &mut Ui, id: impl std::hash::Hash, overline_text: &str, boxes: i32, filled: i32, color: Color32, tip: &str) -> Option<i32> {
-    let ws = theme::ws(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(overline(overline_text, &ws));
-        let per_row = ((ui.available_width() - 50.0) / 16.0).floor().clamp(4.0, 10.0) as i32;
-        let out = small_track(ui, id, boxes, filled, per_row, 14.0, color, tip);
-        ui.label(mono(format!("{filled}/{boxes}"), 11.0, ws.muted));
-        out
-    })
-    .inner
+/// The size of a [`track`] of `boxes`: two rows, as tall as a tile.
+pub fn track_size(boxes: i32) -> Vec2 {
+    let per_row = ((boxes + 1) / 2).max(1) as f32;
+    egui::vec2(per_row * (TRACK_BOX + TRACK_GAP) - TRACK_GAP, TILE_H)
 }
 
-/// A small rounded chip of text ("Firewall 4"), its own size, so a
-/// wrapped row breaks between chips.
+const TRACK_BOX: f32 = 20.0;
+const TRACK_GAP: f32 = 4.0;
+
+/// A condition monitor in a block: its boxes in two rows. Returns the
+/// new count when a box was clicked.
+pub fn track(ui: &mut Ui, id: impl std::hash::Hash, boxes: i32, filled: i32, color: Color32, tip: &str) -> Option<i32> {
+    small_track(ui, id, boxes, filled, (boxes + 1) / 2, TRACK_BOX, color, tip)
+}
+
 /// Peer facts on one line without separators: each its own slot, with
 /// room between them (R5). Wraps when narrow.
 pub fn facts(ui: &mut Ui, parts: &[String], size: f32, color: Color32) {
@@ -794,6 +837,8 @@ pub fn facts(ui: &mut Ui, parts: &[String], size: f32, color: Color32) {
     });
 }
 
+/// A small rounded chip of text ("Firewall 4"), its own size, so a
+/// wrapped row breaks between chips.
 pub fn small_chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let ws = theme::ws(ui);
     let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.5), color);
@@ -919,38 +964,6 @@ pub fn wide_button(ui: &mut Ui, glyph: Option<&str>, text: &str, look: Look, hei
 pub fn rating_stepper(ui: &mut Ui, value: &mut i32, min: i32, max: i32, lower_tip: &str, raise_tip: &str) -> Response {
     let id = ui.next_auto_id();
     num_stepper(ui, id, value, min, max, lower_tip, raise_tip)
-}
-
-/// A 24px line: a muted label, a monospace value in `color`, and an
-/// optional small note after it ("was 8 + 1d6", "≤ 12 ok").
-pub fn value_row(ui: &mut Ui, label: &str, value: &str, color: Color32, note: &str) {
-    let ws = theme::ws(ui);
-    // Too long for one line: the value under its label, wrapped (never
-    // over the label, never cut).
-    let width = |t: &str, f: FontId| ui.painter().layout_no_wrap(t.to_owned(), f, Color32::PLACEHOLDER).size().x;
-    let need = width(label, FontId::proportional(12.5)) + width(value, FontId::monospace(12.5)) + if note.is_empty() { 0.0 } else { width(note, FontId::proportional(11.0)) + 8.0 } + 16.0;
-    if need > ui.available_width() {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(label).size(12.5).color(ws.muted));
-            ui.add(egui::Label::new(mono(value, 12.5, color)).wrap());
-            if !note.is_empty() {
-                ui.label(RichText::new(note).size(11.0).color(ws.muted));
-            }
-        });
-        ui.add_space(2.0);
-        return;
-    }
-    ui.horizontal(|ui| {
-        ui.set_min_height(22.0);
-        ui.label(RichText::new(label).size(12.5).color(ws.muted));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !note.is_empty() {
-                ui.label(RichText::new(note).size(11.0).color(ws.muted));
-            }
-            ui.label(mono(value, 12.5, color));
-        });
-    });
 }
 
 /// A thin horizontal rule in the divider colour.
@@ -1257,6 +1270,15 @@ fn text_field_inner(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, hint: 
     r.expect("drawn")
 }
 
+/// A one-line text field that fills `rect` (in place of the text it
+/// edits).
+pub fn field_in(ui: &mut Ui, rect: egui::Rect, id: egui::Id, text: &mut String, hint: &str) -> Response {
+    let ws = theme::ws(ui);
+    ui.painter().rect(rect, CornerRadius::same(5), ws.well, Stroke::new(1.0_f32, ws.primary), StrokeKind::Inside);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(5.0, 1.0))));
+    child.centered_and_justified(|ui| ui.add(egui::TextEdit::singleline(text).id(id).frame(false).margin(egui::Margin::ZERO).font(FontId::proportional(13.0)).hint_text(hint).vertical_align(egui::Align::Center).desired_width(f32::INFINITY))).inner
+}
+
 /// Give text box `id` the keys with its `chars` characters selected, so
 /// typing replaces them.
 pub fn focus_select_all(ctx: &egui::Context, id: egui::Id, chars: usize) {
@@ -1301,6 +1323,12 @@ pub fn stepper_chars(min: &str, max: &str, value: &str) -> usize {
 /// Width of a stepper's value field for `chars` characters `char_w` wide.
 pub fn stepper_field_width(chars: usize, char_w: f32) -> f32 {
     (chars.max(1) as f32 * char_w + 8.0).ceil()
+}
+
+/// The width a stepper takes for its range and value, as text.
+pub fn stepper_width(ui: &Ui, min: &str, max: &str, value: &str) -> f32 {
+    let char_w = text_width(ui, "0", &FontId::monospace(12.5));
+    STEP_BUTTON * 2.0 + stepper_field_width(stepper_chars(min, max, value), char_w) + 2.0
 }
 
 /// One of a stepper's − / + buttons: `STEP_BUTTON` wide, `height` tall.
@@ -1941,8 +1969,9 @@ pub enum Picked {
 /// right (an inbuilt part) is on only when the text names nothing in the
 /// list, and makes that. Enter takes the highlighted entry: the first
 /// match, or "Create …" when nothing matches (↑/↓ move it); Esc leaves
-/// it as it was.
-pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickOption<'_>], create_label: &str, width: f32) -> Option<Picked> {
+/// it as it was. `glyph` leads the field.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_or_create(ui: &mut Ui, id: egui::Id, glyph: &str, current: &str, options: &[PickOption<'_>], create_label: &str, width: f32, height: f32) -> Option<Picked> {
     #[derive(Clone, Default)]
     struct State {
         text: String,
@@ -1954,9 +1983,6 @@ pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickO
     let mut st: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let focused = ui.memory(|m| m.has_focus(text_id));
     let open = egui::Popup::is_id_open(ui.ctx(), list_id);
-    if !focused && !open {
-        st.text = current.to_owned();
-    }
     let needle = st.text.trim().to_lowercase();
     let typing = focused || open;
     let matches: Vec<usize> = (0..options.len()).filter(|i| !typing || needle.is_empty() || options[*i].label.to_lowercase().contains(&needle) || crate::combo::matches(options[*i].label, &needle)).collect();
@@ -1973,33 +1999,44 @@ pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickO
     }
     st.hi = st.hi.min(rows.saturating_sub(1));
     let mut out = None;
-    let height = 26.0;
-    let part_w = height + 2.0;
+    // Idle it is a drop-down with a caret; typing, its last part is the
+    // "+" that makes what is typed.
+    let part_w = if typing { height + 2.0 } else { 0.0 };
+    let end = if typing { 0 } else { 5 };
+    ui.spacing_mut().interact_size.y = height;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let field_w = (width - part_w).max(60.0);
-        let frame = egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, if focused { ws.primary } else { ws.control })).corner_radius(CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }).inner_margin(egui::Margin::symmetric(8, 0));
-        let inner = frame.show(ui, |ui| {
-            ui.set_width(field_w - 16.0);
-            ui.set_height(height - 2.0);
-            ui.centered_and_justified(|ui| ui.add(egui::TextEdit::singleline(&mut st.text).id(text_id).frame(false).hint_text(current).desired_width(f32::INFINITY))).inner
-        });
-        let edit = inner.inner;
-        let field = inner.response;
+        // (Drawn as a [`dropdown`]: the same icon, text and caret places.)
+        let (rect, field) = ui.allocate_exact_size(egui::vec2(field_w, height), Sense::hover());
+        ui.painter().rect(rect, CornerRadius { nw: 5, sw: 5, ne: end, se: end }, ws.well, Stroke::new(1.0_f32, if focused { ws.primary } else { ws.control }), StrokeKind::Inside);
+        icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 13.0, ws.muted);
+        let slot = egui::Rect::from_min_max(egui::pos2(rect.left() + 27.0, rect.top() + 1.0), egui::pos2(rect.right() - if typing { 6.0 } else { 26.0 }, rect.bottom() - 1.0));
+        let font = FontId::proportional(12.5);
+        if !typing {
+            st.text = fit_text(ui, current, &font, slot.width());
+        }
+        let mut tu = ui.new_child(egui::UiBuilder::new().max_rect(slot));
+        let edit = tu.centered_and_justified(|ui| ui.add(egui::TextEdit::singleline(&mut st.text).id(text_id).frame(false).margin(egui::Margin::ZERO).font(font).hint_text(current).vertical_align(egui::Align::Center).desired_width(f32::INFINITY))).inner;
+        let edit = if !typing && st.text != current { edit.on_hover_text(current) } else { edit };
         if edit.gained_focus() {
             // Typing starts from nothing (what it is now is the hint).
             st.text.clear();
             st.hi = 0;
         }
-        if ui.interact(field.rect, id.with("frame"), Sense::click()).clicked() {
+        if ui.interact(egui::Rect::from_min_max(egui::pos2(slot.right(), rect.top()), rect.max), id.with("frame"), Sense::click()).clicked() {
             edit.request_focus();
         }
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
         // The "+": on when the text names nothing in the list.
         let mut plus = false;
-        let mut parts = [InbuiltSwitch { on: &mut plus, glyph: icons::PLUS, tip: if can_create { format!("{create_label} “{}”", st.text.trim()) } else { create_label.to_owned() }, usable: can_create }];
-        inbuilt_switches(ui, &mut parts, height);
+        if typing {
+            let mut parts = [InbuiltSwitch { on: &mut plus, glyph: icons::PLUS, tip: if can_create { format!("{create_label} “{}”", st.text.trim()) } else { create_label.to_owned() }, usable: can_create }];
+            inbuilt_switches(ui, &mut parts, height);
+        } else {
+            icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(field.rect.right() - 14.0, field.rect.center().y), Vec2::splat(14.0)), icons::CARET_DOWN, 11.0, ws.muted);
+        }
         if plus && can_create {
             out = Some(Picked::Create(st.text.trim().to_owned()));
         }
@@ -2009,9 +2046,10 @@ pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickO
         // The list, under the field while typing.
         let open_cmd = focused.then_some(egui::SetOpenCommand::Bool(true));
         let screen = ui.ctx().content_rect();
-        let max_h = (screen.bottom() - field.rect.bottom() - 24.0).clamp(120.0, 320.0);
-        egui::Popup::from_response(&field).id(list_id).open_memory(open_cmd).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(width).show(|ui| {
-            ui.set_width(width - 12.0);
+        // (Above the field when there is more room there.)
+        let max_h = ((screen.bottom() - field.rect.bottom()).max(field.rect.top() - screen.top()) - 24.0).clamp(120.0, 320.0);
+        egui::Popup::from_response(&field).id(list_id).open_memory(open_cmd).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(width.max(220.0)).show(|ui| {
+            ui.set_width(width.max(220.0) - 12.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
                 let row = |ui: &mut Ui, k: usize, icon: &str, label: &str, note: &str, accent: bool| -> bool {
@@ -2056,6 +2094,11 @@ pub fn pick_or_create(ui: &mut Ui, id: egui::Id, current: &str, options: &[PickO
     out
 }
 
+/// The width [`toggle_pill`] takes.
+pub fn toggle_pill_width(ui: &Ui, on: bool, label: &str) -> f32 {
+    (text_width(ui, label, &FontId::proportional(12.0)) + 20.0 + if on { 16.0 } else { 0.0 }).ceil()
+}
+
 /// An on/off option in a bar of controls: a pill with its name, outlined
 /// when off, filled with a check when on (R9, R20: it looks like what it
 /// does). Returns its response; the caller flips the value on a click.
@@ -2064,7 +2107,7 @@ pub fn toggle_pill(ui: &mut Ui, on: bool, label: &str) -> Response {
     let font = FontId::proportional(12.0);
     let g = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let icon_w = if on { 16.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 20.0 + icon_w, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2((g.size().x + 20.0 + icon_w).ceil(), 24.0), Sense::click());
     let hov = resp.hovered();
     let (fill, stroke, ink) = if on { (ws.selection, ws.primary, ws.accent) } else if hov { (ws.hover, ws.control, ws.text) } else { (Color32::TRANSPARENT, ws.control, ws.text) };
     ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
@@ -2075,81 +2118,306 @@ pub fn toggle_pill(ui: &mut Ui, on: bool, label: &str) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// One tile of [`mount_map`]: a mount and what sits on it.
-pub struct MountTile {
-    /// "Top", "Under"… or "Internal".
-    pub mount: String,
-    /// What is on it: (guid, name); `None` when free.
-    pub by: Option<(String, String)>,
-    /// It came with the weapon and stays.
-    pub integral: bool,
-    /// An accessory added this mount (a rail).
-    pub added: bool,
+// ----- blocks side by side, and the tiles in them -----
+
+/// The height of a tile, and of a block's content that is not taller:
+/// everything in a band of blocks shares it (R8).
+pub const TILE_H: f32 = 44.0;
+/// The room between tiles.
+const TILE_GAP: f32 = 6.0;
+/// A name on a tile is cut after this; a value never is (R30).
+const TILE_NAME_W: f32 = 200.0;
+/// A block's caption, and the room under it.
+const CAPTION_H: f32 = 14.0;
+const CAPTION_GAP: f32 = 6.0;
+/// The room between two blocks, and between two bands of them.
+const BLOCK_GAP: f32 = 24.0;
+const BAND_GAP: f32 = 12.0;
+
+/// The height of one band whose blocks are no taller than a tile.
+pub const BAND_H: f32 = CAPTION_H + CAPTION_GAP + TILE_H;
+
+/// One block of a [`BlockRow`]: a caption over its content.
+#[derive(Default)]
+pub struct Block {
+    pub caption: String,
+    /// Beside the caption, muted monospace: a count ("3/12").
+    pub note: String,
+    /// The caption's hover text.
+    pub tip: String,
+    /// Its content's size.
+    pub size: Vec2,
+    /// It takes the width its band has left; `size.x` is the least it
+    /// needs. The last block of a row.
+    pub grow: bool,
 }
 
-/// A weapon's mounts as a row of tiles: the mount's name over what sits
-/// on it. A free mount is a dashed outline; a taken one is filled, a lock
-/// on what came with the weapon. Hovering a taken tile lifts it; a click
-/// returns the guid of what is on it (to select it). The row wraps.
-pub fn mount_map(ui: &mut Ui, id: impl std::hash::Hash, tiles: &[MountTile], free_word: &str, integral_tip: &str, added_tip: &str) -> Option<String> {
-    let ws = theme::ws(ui);
-    let id = egui::Id::new(id);
-    let mut clicked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        for (i, t) in tiles.iter().enumerate() {
-            let head = t.mount.to_uppercase();
-            let body = t.by.as_ref().map_or(free_word.to_owned(), |(_, n)| n.clone());
-            let head_font = FontId::proportional(9.5);
-            let body_font = FontId::proportional(12.0);
-            let lock_w = if t.integral { 14.0 } else { 0.0 };
-            let w_head = ui.painter().layout_no_wrap(head.clone(), head_font.clone(), Color32::PLACEHOLDER).size().x;
-            let w_body = ui.painter().layout_no_wrap(body.clone(), body_font.clone(), Color32::PLACEHOLDER).size().x + lock_w;
-            let w = (w_head.max(w_body) + 16.0).clamp(56.0, 220.0);
-            let sense = if t.by.is_some() { Sense::click() } else { Sense::hover() };
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 38.0), sense);
-            let lift = ui.ctx().animate_bool_with_time(id.with(i), r.hovered() && t.by.is_some(), 0.12);
-            let rect = rect.translate(egui::vec2(0.0, -1.5 * lift));
+/// Blocks side by side in bands: in each band the captions share one
+/// line, the contents start on the next, and blocks that do not fit wrap
+/// to a band under it. Measured first ([`BlockRow::new`], `height`), so
+/// a panel can take exactly the room they need, then drawn.
+pub struct BlockRow {
+    blocks: Vec<Block>,
+    /// Each block's band, left edge and width.
+    spots: Vec<(usize, f32, f32)>,
+    /// The least a band's content is tall.
+    least: f32,
+}
+
+impl BlockRow {
+    /// Lay `blocks` out in `width`; a band's content is at least `least`
+    /// tall ([`TILE_H`] keeps a dock of one band the same height for
+    /// everything).
+    pub fn new(ui: &Ui, mut blocks: Vec<Block>, width: f32, least: f32) -> BlockRow {
+        let width = width.floor();
+        let (mut band, mut x) = (0, 0.0);
+        let mut spots = Vec::with_capacity(blocks.len());
+        for b in &mut blocks {
+            // Never narrower than its caption.
+            let note = if b.note.is_empty() { 0.0 } else { 8.0 + text_width(ui, &b.note, &FontId::monospace(11.0)) };
+            let caption = text_width(ui, &b.caption.to_uppercase(), &font(Role::Overline)) + note;
+            b.size = egui::vec2(b.size.x.max(caption).min(width).ceil(), b.size.y.max(least).ceil());
+            if x > 0.0 && x + b.size.x > width {
+                band += 1;
+                x = 0.0;
+            }
+            let w = if b.grow { width - x } else { b.size.x };
+            spots.push((band, x, w));
+            x += w + BLOCK_GAP;
+        }
+        BlockRow { blocks, spots, least }
+    }
+
+    /// The width block `i` got.
+    pub fn width(&self, i: usize) -> f32 {
+        self.spots[i].2
+    }
+
+    /// Block `i`'s content is `height` tall at the width it got.
+    pub fn set_height(&mut self, i: usize, height: f32) {
+        self.blocks[i].size.y = height.max(self.least).ceil();
+    }
+
+    /// Each band's content height.
+    fn bands(&self) -> Vec<f32> {
+        let mut out: Vec<f32> = Vec::new();
+        for (b, (band, _, _)) in self.blocks.iter().zip(&self.spots) {
+            out.resize(out.len().max(band + 1), self.least);
+            out[*band] = out[*band].max(b.size.y);
+        }
+        out
+    }
+
+    /// The height of all bands.
+    pub fn height(&self) -> f32 {
+        let bands = self.bands();
+        bands.iter().map(|h| CAPTION_H + CAPTION_GAP + h).sum::<f32>() + BAND_GAP * bands.len().saturating_sub(1) as f32
+    }
+
+    /// Draw them from the top left of `ui`; `add` draws the content of
+    /// block `i` in a `ui` of its size.
+    pub fn show(&self, ui: &mut Ui, id: impl std::hash::Hash, mut add: impl FnMut(&mut Ui, usize)) {
+        let ws = theme::ws(ui);
+        let id = egui::Id::new(id);
+        let at = ui.cursor().min.round();
+        let bands = self.bands();
+        let tops: Vec<f32> = bands
+            .iter()
+            .scan(at.y, |y, h| {
+                let top = *y;
+                *y += CAPTION_H + CAPTION_GAP + h + BAND_GAP;
+                Some(top)
+            })
+            .collect();
+        for (i, (b, (band, x, w))) in self.blocks.iter().zip(&self.spots).enumerate() {
+            let min = egui::pos2(at.x + x, tops[*band]);
+            let mid = min.y + CAPTION_H / 2.0;
             let p = ui.painter();
-            let radius = CornerRadius::same(6);
-            match &t.by {
-                None => {
-                    // A dashed outline: room to fill.
-                    let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
-                    for s in pts.windows(2) {
-                        p.add(egui::Shape::dashed_line(&[s[0], s[1]], Stroke::new(1.0_f32, ws.divider), 4.0, 3.0));
-                    }
-                }
-                Some(_) => {
-                    let fill = if lift > 0.0 { lerp_color(ws.well, ws.hover, lift) } else { ws.well };
-                    p.rect(rect, radius, fill, Stroke::new(1.0_f32, ws.control), egui::StrokeKind::Inside);
-                }
+            let r = p.text(egui::pos2(min.x, mid), Align2::LEFT_CENTER, b.caption.to_uppercase(), font(Role::Overline), ws.muted);
+            if !b.note.is_empty() {
+                p.text(egui::pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, &b.note, FontId::monospace(11.0), ws.muted);
             }
-            let x = rect.left() + 8.0;
-            p.text(egui::pos2(x, rect.top() + 5.0), egui::Align2::LEFT_TOP, &head, head_font, if t.added { ws.accent } else { ws.muted });
-            let mut bx = x;
-            if t.integral {
-                p.text(egui::pos2(bx, rect.bottom() - 6.0), egui::Align2::LEFT_BOTTOM, crate::workspace::icons::LOCK_SIMPLE, FontId::proportional(11.0), ws.muted);
-                bx += lock_w;
+            if !b.tip.is_empty() {
+                ui.interact(r, id.with(("caption", i)), Sense::hover()).on_hover_text(&b.tip);
             }
-            let color = if t.by.is_some() { ws.text } else { ws.muted };
-            let galley = p.layout(body, body_font, color, rect.right() - bx - 6.0);
-            p.galley(egui::pos2(bx, rect.bottom() - 6.0 - galley.size().y), galley, color);
-            let mut r = r;
-            if t.integral {
-                r = r.on_hover_text(integral_tip);
-            } else if t.added {
-                r = r.on_hover_text(added_tip);
-            }
-            if t.by.is_some() {
-                r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            if r.clicked() {
-                clicked = t.by.as_ref().map(|(g, _)| g.clone());
+            let rect = egui::Rect::from_min_size(egui::pos2(min.x, min.y + CAPTION_H + CAPTION_GAP), egui::vec2(*w, b.size.y));
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id.with(("block", i))).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+            child.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            // (A row is as tall as its controls, so they start at its top.)
+            child.spacing_mut().interact_size.y = 24.0;
+            add(&mut child, i);
+        }
+        let width = self.spots.iter().map(|(_, x, w)| x + w).fold(0.0, f32::max);
+        ui.allocate_rect(egui::Rect::from_min_size(at, egui::vec2(width, self.height())), Sense::hover());
+    }
+}
+
+/// A muted line under a control in a block: a control and this are as
+/// tall as a tile.
+pub fn under_note(ui: &mut Ui, text: &str) -> Response {
+    let ws = theme::ws(ui);
+    let f = font(Role::Caption);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), Sense::hover());
+    let shown = fit_text(ui, text, &f, rect.width() + 0.5);
+    let r = if shown == text { r } else { r.on_hover_text(text) };
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, shown, f, ws.muted);
+    r
+}
+
+/// How a [`Tile`] looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TileLook {
+    /// A fact, or a thing in its place.
+    #[default]
+    Filled,
+    /// Room for a thing: a dashed outline.
+    Empty,
+    /// A button.
+    Action,
+}
+
+/// A small box with a label over its content: a fact (DV, 8P), what sits
+/// on a weapon's mount, the drone in a rack, a button. All are
+/// [`TILE_H`] tall.
+#[derive(Default)]
+pub struct Tile {
+    /// The label; without one the content is centred.
+    pub head: String,
+    /// The label in the accent colour (a mount an accessory adds).
+    pub head_accent: bool,
+    pub body: String,
+    /// The content is a value: monospace, never cut.
+    pub value: bool,
+    /// The content's colour (`None`: text, muted when empty).
+    pub color: Option<Color32>,
+    /// Before the content, with its colour.
+    pub glyph: Option<(&'static str, Color32)>,
+    pub look: TileLook,
+    pub tip: String,
+    /// It takes clicks.
+    pub click: bool,
+    /// A × that takes it out, with this hover text.
+    pub remove: Option<String>,
+    /// A dragged row may be dropped here.
+    pub drop: bool,
+}
+
+/// What happened on a tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileHit {
+    Click,
+    Remove,
+    Drop,
+}
+
+fn tile_width(ui: &Ui, t: &Tile) -> f32 {
+    let head = text_width(ui, &t.head, &FontId::proportional(10.5));
+    let body = text_width(ui, &t.body, &tile_font(t)) + if t.glyph.is_some() { 18.0 } else { 0.0 };
+    let w = head.max(body) + 16.0 + if t.remove.is_some() { 20.0 } else { 0.0 };
+    if t.value { w.max(48.0).ceil() } else { w.clamp(56.0, TILE_NAME_W).ceil() }
+}
+
+fn tile_font(t: &Tile) -> FontId {
+    if t.value { FontId::monospace(12.5) } else { FontId::proportional(12.5) }
+}
+
+/// Where each tile goes in `width`, and the size of all.
+fn tile_flow(ui: &Ui, tiles: &[Tile], width: f32) -> (Vec<egui::Rect>, Vec2) {
+    let (mut x, mut y, mut most) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let mut out = Vec::with_capacity(tiles.len());
+    for t in tiles {
+        let w = tile_width(ui, t).min(width);
+        if x > 0.0 && x + w > width {
+            x = 0.0;
+            y += TILE_H + TILE_GAP;
+        }
+        out.push(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, TILE_H)));
+        most = most.max(x + w);
+        x += w + TILE_GAP;
+    }
+    (out, egui::vec2(most, y + TILE_H))
+}
+
+/// The size [`tiles`] take in at most `width`.
+pub fn tiles_size(ui: &Ui, tiles: &[Tile], width: f32) -> Vec2 {
+    tile_flow(ui, tiles, width).1
+}
+
+/// Tiles in a row (more rows when they do not fit). Hovering one that
+/// takes clicks lifts it. Returns the tile and what happened on it.
+pub fn tiles(ui: &mut Ui, id: impl std::hash::Hash, tiles: &[Tile]) -> Option<(usize, TileHit)> {
+    let id = egui::Id::new(id);
+    let (spots, size) = tile_flow(ui, tiles, ui.available_width().round());
+    let at = ui.cursor().min.round().to_vec2();
+    let mut out = None;
+    for (i, (t, spot)) in tiles.iter().zip(spots).enumerate() {
+        let rect = spot.translate(at);
+        let r = ui.interact(rect, id.with(i), if t.click { Sense::click() } else { Sense::hover() });
+        let shown = draw_tile(ui, rect, t, r.hovered());
+        // Its × lies on it (R20).
+        if let Some(tip) = &t.remove {
+            let x = egui::Rect::from_center_size(egui::pos2(shown.right() - 14.0, shown.center().y), Vec2::splat(20.0));
+            let mut xu = ui.new_child(egui::UiBuilder::new().id_salt(id.with(("remove", i))).max_rect(x));
+            if icon_button(&mut xu, icons::X, 20.0).on_hover_text(tip).clicked() {
+                out = Some((i, TileHit::Remove));
             }
         }
-    });
-    clicked
+        // (`hovered` is off while something is dragged.)
+        if t.drop && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_released()) {
+            out = Some((i, TileHit::Drop));
+        }
+        let cut = !t.value && text_width(ui, &t.body, &tile_font(t)) > shown.width() - 16.0 - if t.glyph.is_some() { 18.0 } else { 0.0 } - if t.remove.is_some() { 20.0 } else { 0.0 };
+        let tip = [if cut { t.body.as_str() } else { "" }, t.tip.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+        let r = if t.click { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
+        if r.clicked() {
+            out = Some((i, TileHit::Click));
+        }
+    }
+    ui.allocate_rect(egui::Rect::from_min_size(at.to_pos2(), size), Sense::hover());
+    out
+}
+
+/// Paint a tile in `rect`; returns where it shows (lifted when hovered).
+fn draw_tile(ui: &Ui, rect: egui::Rect, t: &Tile, hovered: bool) -> egui::Rect {
+    let ws = theme::ws(ui);
+    let lit = t.drop && ui.rect_contains_pointer(rect);
+    let lift = ui.ctx().animate_bool_with_time(egui::Id::new(("tile_lift", rect.min.x as i32, rect.min.y as i32, t.body.as_str())), (hovered && t.click) || lit, 0.12);
+    let rect = rect.translate(egui::vec2(0.0, -(2.0 * lift).round()));
+    let p = ui.painter();
+    let radius = CornerRadius::same(6);
+    match t.look {
+        _ if t.drop => {
+            p.rect(rect, radius, if lit { ws.accent.gamma_multiply(0.14) } else { Color32::TRANSPARENT }, Stroke::new(if lit { 2.0_f32 } else { 1.0 }, ws.accent), StrokeKind::Inside);
+        }
+        TileLook::Empty => {
+            let r = rect.shrink(0.5);
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            for s in pts.windows(2) {
+                p.add(egui::Shape::dashed_line(&[s[0], s[1]], Stroke::new(1.0_f32, ws.control), 4.0, 3.0));
+            }
+        }
+        TileLook::Filled => {
+            p.rect(rect, radius, if t.click { lerp_color(ws.well, ws.hover, lift) } else { ws.well }, Stroke::new(1.0_f32, if t.click { ws.control } else { ws.divider }), StrokeKind::Inside);
+        }
+        TileLook::Action => {
+            p.rect(rect, radius, if hovered { ws.hover } else { ws.raised }, Stroke::new(1.0_f32, if hovered { ws.control } else { ws.divider }), StrokeKind::Inside);
+        }
+    }
+    let ink = t.color.unwrap_or(if t.look == TileLook::Empty { ws.muted } else { ws.text });
+    let mut x = rect.left() + 8.0;
+    let mid = if t.head.is_empty() { rect.center().y } else { rect.bottom() - 14.0 };
+    if !t.head.is_empty() {
+        p.text(egui::pos2(x, rect.top() + 12.0), Align2::LEFT_CENTER, &t.head, FontId::proportional(10.5), if t.head_accent { ws.accent } else { ws.muted });
+    }
+    if let Some((g, c)) = t.glyph {
+        icons::paint(p, egui::Rect::from_min_size(egui::pos2(x, mid - 7.0), Vec2::splat(14.0)), g, 12.5, c);
+        x += 18.0;
+    }
+    let room = rect.right() - 8.0 - x - if t.remove.is_some() { 20.0 } else { 0.0 };
+    let body = if t.value { t.body.clone() } else { fit_text(ui, &t.body, &tile_font(t), room + 0.5) };
+    p.text(egui::pos2(x, mid), Align2::LEFT_CENTER, body, tile_font(t), ink);
+    rect
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -2157,90 +2425,100 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-/// One socket of [`rack_strip`]: a drone rack and the drone in it.
-pub struct RackSocket {
-    pub guid: String,
-    /// "Micro", "Small"…
-    pub size: String,
-    pub landing: bool,
-    /// (guid, name) of its drone.
-    pub drone: Option<(String, String)>,
-    /// That drone is out in the field.
-    pub out: bool,
+/// The least width of a [`dropdown`] that shows `text` whole.
+pub fn dropdown_width(ui: &Ui, glyph: Option<&str>, text: &str) -> f32 {
+    (text_width(ui, text, &FontId::proportional(12.5)) + 36.0 + if glyph.is_some() { 19.0 } else { 0.0 }).ceil()
 }
 
-/// What [`rack_strip`] was asked.
-pub enum RackOut {
-    /// A click on a filled socket: select its drone.
-    Select(String),
-    /// A dragged row dropped on socket (rack guid, dragged row key).
-    Drop(String, String),
-}
-
-/// A vehicle's drone racks as sockets: the rack's size over the drone in
-/// it (dashed when empty), a landing rack marked; a drone out in the
-/// field shows faded with an outward arrow, its socket kept. While a
-/// row is dragged, a socket `fits` takes lights in the accent colour (R46)
-/// and takes the drop; one it does not shows nothing.
+/// A field that opens a list: an optional icon, its value (cut with "…"
+/// when it does not fit, whole on hover) and a caret. With `head`, a tile
+/// with that label over the value. `menu` draws the list; it stays open
+/// until an entry closes it (`ui.close()`) or a click beside it.
 #[allow(clippy::too_many_arguments)]
-pub fn rack_strip(ui: &mut Ui, id: impl std::hash::Hash, sockets: &[RackSocket], fits: impl Fn(&str, &str) -> bool, empty_word: &str, landing_word: &str, landing_tip: &str, standard_tip: &str) -> Option<RackOut> {
+pub fn dropdown(ui: &mut Ui, id: impl std::hash::Hash, glyph: Option<&str>, head: &str, text: &str, ink: Option<Color32>, tip: &str, size: Vec2, menu: impl FnOnce(&mut Ui)) -> Response {
     let ws = theme::ws(ui);
     let id = egui::Id::new(id);
-    let payload = crate::workspace::table::dragging(ui.ctx());
-    let mut out = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        for (i, s) in sockets.iter().enumerate() {
-            let head = if s.landing { format!("{} {}", s.size.to_uppercase(), landing_word.to_uppercase()) } else { s.size.to_uppercase() };
-            let body = s.drone.as_ref().map_or(empty_word.to_owned(), |(_, n)| n.clone());
-            let body_font = FontId::proportional(12.0);
-            let w_body = ui.painter().layout_no_wrap(body.clone(), body_font.clone(), Color32::PLACEHOLDER).size().x + if s.out { 16.0 } else { 0.0 };
-            let w = (w_body + 18.0).clamp(64.0, 200.0);
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 40.0), Sense::click());
-            let p = ui.painter();
-            let target = payload.as_ref().filter(|d| fits(&s.guid, &d.key));
-            let hovered = r.hovered() || ui.rect_contains_pointer(rect);
-            let lift = ui.ctx().animate_bool_with_time(id.with(i), (hovered && s.drone.is_some() && payload.is_none()) || (target.is_some() && hovered), 0.12);
-            let rect = rect.translate(egui::vec2(0.0, -1.5 * lift));
-            if target.is_some() {
-                p.rect(rect, CornerRadius::same(6), if hovered { ws.accent.gamma_multiply(0.14) } else { Color32::TRANSPARENT }, Stroke::new(if hovered { 2.0_f32 } else { 1.0 }, ws.accent), StrokeKind::Inside);
-            } else if s.drone.is_some() {
-                p.rect(rect, CornerRadius::same(6), if lift > 0.0 { lerp_color(ws.well, ws.hover, lift) } else { ws.well }, Stroke::new(1.0_f32, ws.control), StrokeKind::Inside);
-            } else {
-                let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
-                for seg in pts.windows(2) {
-                    p.add(egui::Shape::dashed_line(&[seg[0], seg[1]], Stroke::new(1.0_f32, ws.divider), 4.0, 3.0));
-                }
-            }
-            p.text(egui::pos2(rect.left() + 8.0, rect.top() + 5.0), Align2::LEFT_TOP, &head, FontId::proportional(9.5), ws.muted);
-            let mut x = rect.left() + 8.0;
-            let ink = match (&s.drone, s.out) {
-                (None, _) => ws.muted,
-                (Some(_), true) => ws.muted,
-                (Some(_), false) => ws.text,
-            };
-            if s.out {
-                p.text(egui::pos2(x, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, icons::ARROW_SQUARE_OUT, FontId::proportional(11.0), ws.accent);
-                x += 16.0;
-            }
-            let g = p.layout(body, body_font, ink, rect.right() - x - 6.0);
-            p.galley(egui::pos2(x, rect.bottom() - 6.0 - g.size().y), g, ink);
-            let mut r = r.on_hover_text(if s.landing { landing_tip } else { standard_tip });
-            if s.drone.is_some() {
-                r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            if let (Some(d), true) = (target, hovered) {
-                if ui.input(|i| i.pointer.any_released()) {
-                    out = Some(RackOut::Drop(s.guid.clone(), d.key.clone()));
-                    egui::DragAndDrop::clear_payload(ui.ctx());
-                }
-            }
-            if r.clicked() {
-                if let Some((g, _)) = &s.drone {
-                    out = Some(RackOut::Select(g.clone()));
-                }
-            }
-        }
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let r = ui.interact(rect, id, Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), id.with("menu"));
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(if size.y > 30.0 { 6 } else { 5 }), if r.hovered() { ws.hover } else { ws.well }, Stroke::new(1.0_f32, if open { ws.primary } else { ws.control }), StrokeKind::Inside);
+    let mut x = rect.left() + 8.0;
+    let mid = if head.is_empty() { rect.center().y } else { rect.bottom() - 14.0 };
+    if !head.is_empty() {
+        p.text(egui::pos2(x, rect.top() + 12.0), Align2::LEFT_CENTER, head, FontId::proportional(10.5), ws.muted);
+    }
+    if let Some(g) = glyph {
+        icons::paint(p, egui::Rect::from_min_size(egui::pos2(x, mid - 7.0), Vec2::splat(14.0)), g, 13.0, ws.muted);
+        x += 19.0;
+    }
+    icons::paint(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), Vec2::splat(14.0)), icons::CARET_DOWN, 11.0, ws.muted);
+    let font = FontId::proportional(12.5);
+    let shown = fit_text(ui, text, &font, rect.right() - 27.5 - x);
+    let cut = shown != text;
+    p.text(egui::pos2(x, mid), Align2::LEFT_CENTER, shown, font, ink.unwrap_or(ws.text));
+    let tip = [if cut { text } else { "" }, tip].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let r = if tip.is_empty() || open { r } else { r.on_hover_text(tip) };
+    egui::Popup::menu(&r).id(id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_min_width((size.x - 12.0).max(180.0));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        menu(ui);
     });
-    out
+    r
+}
+
+/// An entry of a [`dropdown`]'s list: a check on what is set now (or an
+/// icon), its name, a muted note on the right. A click closes the list.
+pub fn menu_entry(ui: &mut Ui, on: bool, glyph: Option<&str>, text: &str, note: &str, enabled: bool) -> bool {
+    let ws = theme::ws(ui);
+    let (font, small) = (FontId::proportional(12.5), FontId::proportional(11.5));
+    let need = 26.0 + text_width(ui, text, &font) + if note.is_empty() { 0.0 } else { 16.0 + text_width(ui, note, &small) } + 8.0;
+    let w = ui.available_width().max(need).ceil();
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 26.0), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    if enabled && r.hovered() {
+        p.rect_filled(rect, CornerRadius::same(4), ws.hover);
+    }
+    if let Some(g) = if on { Some(icons::CHECK) } else { glyph } {
+        icons::paint(p, egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.center().y - 7.0), Vec2::splat(14.0)), g, 12.5, if on { ws.accent } else { ws.muted });
+    }
+    p.text(egui::pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, text, font, if enabled { ws.text } else { ws.muted });
+    if !note.is_empty() {
+        p.text(egui::pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, note, small, ws.muted);
+    }
+    let r = if enabled { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
+    if r.clicked() {
+        ui.close();
+    }
+    r.clicked()
+}
+
+const NOTES_FONT: f32 = 12.5;
+/// Longer notes scroll inside their field.
+const NOTES_MOST: f32 = 172.0;
+
+/// How tall [`notes_field`] is for `text` in `width`: a tile, more when
+/// the text has more lines.
+pub fn notes_height(ui: &Ui, text: &str, width: f32) -> f32 {
+    let g = ui.painter().layout(text.to_owned(), FontId::proportional(NOTES_FONT), Color32::PLACEHOLDER, (width - 18.0).max(40.0));
+    (g.size().y + 14.0).clamp(TILE_H, NOTES_MOST).ceil()
+}
+
+/// A notes field that fills `ui` (make it [`notes_height`] tall).
+pub fn notes_field(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, hint: &str) -> Response {
+    let ws = theme::ws(ui);
+    let id = egui::Id::new(id);
+    let rect = ui.max_rect();
+    let back = ui.interact(rect, id.with("back"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
+    let on = ui.memory(|m| m.has_focus(id));
+    ui.painter().rect(rect, CornerRadius::same(6), ws.well, Stroke::new(1.0_f32, if on { ws.primary } else { ws.control }), StrokeKind::Inside);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(9.0, 7.0))));
+    let r = egui::ScrollArea::vertical().id_salt(id.with("scroll")).auto_shrink([false, false]).show(&mut child, |ui| {
+        ui.add(egui::TextEdit::multiline(text).id(id).frame(false).margin(egui::Margin::ZERO).font(FontId::proportional(NOTES_FONT)).hint_text(hint).desired_rows(1).desired_width(f32::INFINITY))
+    });
+    if back.clicked() {
+        r.inner.request_focus();
+    }
+    r.inner
 }

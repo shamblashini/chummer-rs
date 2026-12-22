@@ -117,8 +117,8 @@ fn rack_strip_takes_a_drone() {
         h.frames(3);
         h.click_at(inventory_row(&h, "Chrysler-Nissan Bobcat").center());
         h.frames(4);
-        assert!(h.find_text("SMALL").is_some(), "the rack strip: {:?}", h.on_screen());
-        let socket = h.find_text("SMALL").unwrap();
+        assert!(h.find_text("Small").is_some(), "the rack strip: {:?}", h.on_screen());
+        let socket = h.find_text("Small").unwrap();
         let from = inventory_row(&h, "Festo Sewer Snake (Small)").center();
         let to = egui::pos2(socket.center().x, socket.center().y + 10.0);
         drag_to(&mut h, from, to);

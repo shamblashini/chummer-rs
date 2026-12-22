@@ -4,10 +4,9 @@
 use super::*;
 
 /// A drone on the Vehicles page: a click selects it and the dock under
-/// the table shows it (custom name, cost, mod slots); nothing above
-/// moves. A double click on another row from a selected one selects
-/// that row (the rows stay where they were). A custom name typed in the
-/// dock; the chevron folds it; Esc drops the selection. Then a ware item,
+/// the table shows it (condition, notes, what can be bought into
+/// it); nothing above moves. A double click on another row from a selected one selects
+/// that row (the rows stay where they were). The name renamed in place; the chevron folds it; Esc drops the selection. Then a ware item,
 /// and the light theme.
 #[test]
 fn item_details_in_the_dock() {
@@ -24,10 +23,10 @@ fn item_details_in_the_dock() {
     h.click_at(row.center());
     h.frames(4);
     assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()));
-    assert!(h.find_text("Custom name").is_some() && h.find_text("Mod slots").is_some(), "the dock shows it: {:?}", h.on_screen());
+    assert!(h.find_text("CONDITION").is_some() && h.find_text("Vehicle mod…").is_some(), "the dock shows it: {:?}", h.on_screen());
     assert!(h.find_text("Karma Summary").is_none(), "no side panel: {:?}", h.on_screen());
     assert_eq!(inventory_row(&h, "Ford Americar (Sedan)").min, row.min, "nothing moved");
-    let field = h.find_text("Custom name").unwrap();
+    let field = h.find_text("CONDITION").unwrap();
     assert!(field.top() > inventory_row(&h, "Dodge Scoot (Scooter)").bottom(), "the dock is under the table");
     h.shot("dark-item-details-vehicle");
     // A double click on another row: that row, selected; nothing moved.
@@ -38,30 +37,38 @@ fn item_details_in_the_dock() {
     h.frames(4);
     assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(bike.as_str()), "the double click selected the other row");
     assert_eq!(inventory_row(&h, "Dodge Scoot (Scooter)").min, other.min, "nothing moved");
-    // Back to the car; a custom name, typed in the dock.
+    // Back to the car; its name, clicked and typed over.
     h.frames(12);
     h.click_at(row.center());
     h.frames(3);
-    // The field, right of its caption (its hint is the vehicle's name).
-    let at = h.find_text("Custom name").unwrap();
-    h.click_at(Pos2::new(at.right() + 60.0, at.center().y));
+    // (The lowest one: the dock's title.)
+    let title = |h: &Harness, n: &str| h.texts.iter().filter(|(t, _)| t == n).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{n}: {:?}", h.on_screen()));
+    let at = title(&h, "Ford Americar (Sedan)");
+    // Esc leaves the name as it was (and the item selected).
+    h.click_at(at.center());
+    h.frames(2);
+    h.type_text("Nope");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(h.app.views[i].item_editor_guid().as_deref(), Some(car.as_str()), "Esc only left the name");
+    h.click_at(title(&h, "Ford Americar (Sedan)").center());
     h.frames(2);
     h.type_text("Old Faithful");
-    h.key(Key::Tab, Modifiers::NONE);
+    h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
     let name = h.app.views[i].ch().items("vehicles", "vehicle").iter().find(|v| v.get("guid") == car).map(|v| v.get("vehiclename")).unwrap_or_default();
     assert_eq!(name, "Old Faithful");
     // The chevron folds the dock to its head line (and opens it again).
-    // (The lowest chevron above the dock's fields.)
-    let field = h.find_text("Custom name").unwrap();
-    let fold = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && r.top() < field.top()).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the dock's chevron: {:?}", h.on_screen()));
+    // (The lowest chevron above the dock's blocks.)
+    let field = h.find_text("CONDITION").unwrap();
+    let fold = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && r.top() < field.top() && r.left() < field.left() + 20.0).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the dock's chevron: {:?}", h.on_screen()));
     h.click_at(fold.center());
     h.frames(3);
-    assert!(h.find_text("Mod slots").is_none(), "folded: {:?}", h.on_screen());
-    let open = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::CARET_RIGHT).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the folded chevron");
+    assert!(h.find_text("CONDITION").is_none(), "folded: {:?}", h.on_screen());
+    let open = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_RIGHT && r.left() > 210.0).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the folded chevron");
     h.click_at(open.center());
     h.frames(3);
-    assert!(h.find_text("Mod slots").is_some(), "open again");
+    assert!(h.find_text("CONDITION").is_some(), "open again");
     // Esc (keys not in a text box) drops the selection.
     h.click_at(inventory_row(&h, "Dodge Scoot (Scooter)").center());
     h.frames(2);
@@ -80,7 +87,7 @@ fn item_details_in_the_dock() {
     let ware = h.app.views[i].ch().items("cyberwares", "cyberware").first().map(|c| c.get("guid")).expect("Munin has ware");
     h.app.views[i].ws_open_details(&ware);
     h.frames(4);
-    assert!(h.find_text("Cost").is_some() && h.find_text("Essence").is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("NOTES").is_some(), "{:?}", h.on_screen());
     h.shot("light-item-details-ware");
 }
 
@@ -158,7 +165,7 @@ fn vehicle_weapon_ammo_comes_from_the_vehicle() {
     let ammo = buy_item(&mut h, i, "gear", "Ammo: Regular Ammo", None, Some("Heavy Pistols"));
     h.app.views[i].ws_open_details(&gun);
     h.frames(4);
-    let moved = h.app.lang.tr_fmt("Move into {0}", &[&"Steel Lynx Combat Drone (Large)"]);
+    let moved = h.app.lang.tr("Move into the vehicle");
     assert!(h.find_text(&moved).is_some(), "the move button: {:?}", h.on_screen());
     h.shot("dark-vehicle-weapon-ammo");
     h.click_text(&moved);
@@ -174,7 +181,7 @@ fn vehicle_weapon_ammo_comes_from_the_vehicle() {
 
 /// The place field: typing a new name and Enter makes that location
 /// and puts the item there; a vehicle's name and Enter stows gear in it;
-/// "Nowhere in particular" takes it out again.
+/// "No location" takes it out again.
 #[test]
 fn place_field_picks_or_creates() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -189,7 +196,7 @@ fn place_field_picks_or_creates() {
     h.app.views[i].ws_open_details(&ammo);
     h.frames(4);
     let place = |h: &Harness| chummer_core::items::place::place_of(h.app.views[i].ch(), &ammo).map(|p| p.label().to_owned());
-    let field = |h: &Harness| h.texts.iter().filter(|(t, _)| t == &h.app.lang.tr("Nowhere in particular") || t == "Stash" || t == "Steel Lynx Combat Drone (Large)").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the place field: {:?}", h.on_screen()));
+    let field = |h: &Harness| h.texts.iter().filter(|(t, _)| t == &h.app.lang.tr("No location") || t == "Stash" || t == "Steel Lynx Combat Drone (Large)").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the place field: {:?}", h.on_screen()));
     // A new name: Enter makes it.
     h.click_at(field(&h).center());
     h.frames(2);
@@ -208,13 +215,13 @@ fn place_field_picks_or_creates() {
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
     assert_eq!(parent_guid(&h, i, &ammo).as_deref(), Some(drone.as_str()), "stowed in the drone ({:?})", h.app.status);
-    // Back out: nowhere in particular.
+    // Back out: no location.
     h.app.views[i].ws_go(Section::Page(Tab::Vehicles));
     h.app.views[i].ws_open_details(&ammo);
     h.frames(4);
     h.click_at(field(&h).center());
     h.frames(2);
-    h.type_text("nowhere");
+    h.type_text("no loc");
     h.frames(2);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
@@ -353,7 +360,7 @@ fn weapon_mount_map() {
         h.click_at(inventory_row(&h, "Morrissey Alta").center());
         h.frames(4);
         let t = |h: &Harness, s: &str| h.find_text(s).is_some();
-        assert!(t(&h, "MOUNTS") && t(&h, "TOP") && t(&h, "BARREL") && t(&h, "free"), "the mount map: {:?}", h.on_screen());
+        assert!(t(&h, "MOUNTS") && t(&h, "Top") && t(&h, "Barrel") && t(&h, "free"), "the mount map: {:?}", h.on_screen());
         let name = if theme == ThemeKind::Dark { "dark-weapon-mounts" } else { "light-weapon-mounts" };
         h.shot(name);
     }

@@ -398,10 +398,11 @@ pub fn mount_map(weapon: &Element) -> Vec<MountSlot> {
     users.sort_by_key(|(m, _)| m.contains('/'));
     for (m, u) in users {
         let free = |slots: &mut Vec<MountSlot>, want: &str| slots.iter_mut().find(|s| s.mount == want && s.by.is_none()).map(|s| s.by = Some(u.clone())).is_some();
-        for want in m.split('/').filter(|w| !w.is_empty() && !matches!(*w, "Internal" | "None")) {
-            if free(&mut slots, want) {
-                break;
-            }
+        let wants: Vec<&str> = m.split('/').filter(|w| !w.is_empty() && !matches!(*w, "Internal" | "None")).collect();
+        // (An old file does not say which mounts the weapon has: those
+        // taken are there.)
+        if !wants.iter().any(|w| free(&mut slots, w)) && !wants.is_empty() && weapon.child("weaponslots").is_none() {
+            slots.push(MountSlot { mount: wants[0].to_owned(), by: Some(u.clone()), added: false });
         }
     }
     slots

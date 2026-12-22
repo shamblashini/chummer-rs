@@ -1870,7 +1870,7 @@ fn item_pages_hold_still() {
         h.frames(3);
         h.click_at(inventory_row(&h, "Coalfield Bellevue apartment").center());
         h.frames(3);
-        assert!(h.find_text(&h.app.lang.tr("Percentage paid")).is_some() || w < 1200.0, "{w}: the lifestyle's editor in its details: {:?}", h.on_screen());
+        assert!(h.find_text(&h.app.lang.tr("Percentage paid").to_uppercase()).is_some() || w < 1200.0, "{w}: the lifestyle's editor in its details: {:?}", h.on_screen());
     }
 }
 
@@ -2160,7 +2160,9 @@ fn clear_target(h: &mut Harness) {
     // Apart from any click just before (two quick clicks are a double
     // click).
     h.frames(12);
-    let chip = h.find_where(|t| t.ends_with(&target)).unwrap_or_else(|| panic!("the Target chip: {:?}", h.on_screen()));
+    // (In little room it is its icon only, beside the name.)
+    let icon = |h: &Harness| h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::ARROW_BEND_DOWN_RIGHT && r.left() > 210.0).map(|(_, r)| *r).min_by(|a, b| a.left().total_cmp(&b.left()));
+    let chip = h.find_where(|t| t.ends_with(&target)).or_else(|| icon(h)).unwrap_or_else(|| panic!("the Target chip: {:?}", h.on_screen()));
     h.click_at(chip.center());
     // A click on the selected row lets it go once no second click can
     // follow (the double-click window, 0.3 s).
@@ -3729,6 +3731,7 @@ fn campaign_default_preset_starts_the_wizards() {
 mod boards;
 mod inventory_org;
 mod item_details;
+mod item_dock;
 mod perf;
 mod raster;
 mod shots;

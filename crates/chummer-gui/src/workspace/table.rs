@@ -56,6 +56,9 @@ pub const INDENT: f32 = 16.0;
 pub const PAD: f32 = 5.0;
 /// Space left and right of the rows.
 pub const EDGE: f32 = 6.0;
+/// The table's edge to its first column's text (and its last column's end
+/// to the other edge): what is in the same card lines up with it (R8).
+pub const INSET: f32 = PAD + EDGE;
 /// The Name column never gets narrower than this while other columns
 /// are shown.
 pub const MIN_NAME: f32 = 200.0;
@@ -234,7 +237,7 @@ impl Cell {
         self
     }
     /// Whether it shows nothing worth folding into a name.
-    fn blank(&self) -> bool {
+    pub fn blank(&self) -> bool {
         let t = self.text.trim();
         t.is_empty() || t == "—" || t == "-"
     }
@@ -703,18 +706,6 @@ pub fn set_sort(ctx: &egui::Context, id: egui::Id, sort: Option<(String, bool)>)
 }
 
 /// The folded node keys of a table.
-/// Whether the table showed column `key` last frame (narrow tables
-/// drop some).
-/// The keys of the columns the table showed last frame (`None` before
-/// it was first drawn).
-pub fn shown_columns(ctx: &egui::Context, id: egui::Id) -> Option<Vec<String>> {
-    ctx.data(|d| d.get_temp::<Vec<String>>(id.with("shown_cols")))
-}
-
-pub fn shows_column(ctx: &egui::Context, id: egui::Id, key: &str) -> bool {
-    ctx.data(|d| d.get_temp::<Vec<String>>(id.with("shown_cols"))).is_some_and(|v| v.iter().any(|k| k == key))
-}
-
 pub fn closed_of(ctx: &egui::Context, id: egui::Id) -> HashSet<String> {
     ctx.data_mut(|d| d.get_persisted::<HashSet<String>>(closed_id(id))).unwrap_or_default()
 }
@@ -974,8 +965,6 @@ impl<'a> Table<'a> {
         let scrolled: bool = ctx.data(|d| d.get_temp(header_shadow_id)).unwrap_or(false);
         let footer_h = if self.footer.is_some() { FOOTER_H } else { 0.0 };
         let body_h = (self.height - HEADER_H - footer_h).max(self.row_h);
-        let shown_key: Vec<&str> = lay.shown.iter().map(|i| self.cols[*i].key).collect();
-        ctx.data_mut(|d| d.insert_temp(id.with("shown_cols"), shown_key.iter().map(|k| (*k).to_owned()).collect::<Vec<String>>()));
 
         let start = ui.cursor().min;
         let payload = dragging(&ctx);
@@ -990,7 +979,7 @@ impl<'a> Table<'a> {
             // let rows scrolled up show through the header's bottom.
             ui.visuals_mut().clip_rect_margin = 0.0;
             let mut tb = TableBuilder::new(ui)
-                .id_salt(("t", &shown_key))
+                .id_salt(("t", lay.shown.iter().map(|i| self.cols[*i].key).collect::<Vec<_>>()))
                 .striped(false)
                 .resizable(false)
                 .sense(if self.drag { Sense::click_and_drag() } else { Sense::click() })

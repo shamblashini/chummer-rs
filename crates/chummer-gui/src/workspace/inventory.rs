@@ -694,6 +694,9 @@ impl Ctx<'_> {
                 actions.push(Action::new("remove", icons::TRASH, lang.tr("Remove…")).menu_only());
             }
         }
+        if !guid.is_empty() {
+            actions.push(Action::new("data", icons::LIST_MAGNIFYING_GLASS, lang.tr("All data…")).menu_only());
+        }
         if !guid.is_empty() && tag != "lifestyle" {
             actions.push(Action::new("pin", icons::PUSH_PIN, lang.tr("Pin to board…")).menu_only());
         }
@@ -909,6 +912,7 @@ impl CharacterView {
                         let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();
                         self.sell_ask = Some(super::SellAsk { guid: k, name, percent: 50.0 });
                     }
+                    ("data", _) => self.data_ask = Some(k),
                     ("pin", _) => {
                         if let Some(e) = edit::find(&self.doc, &k) {
                             self.pin_request = Some(pin_card(sec, e, lang));
@@ -970,9 +974,6 @@ impl CharacterView {
         self.item_editor.as_ref().map(|(g, _)| g.clone())
     }
 
-    /// Select an owned item: it shows in the inspector; the catalog keeps
-    /// its search but drops its selection, and adds into the item when
-    /// it can hold the catalog's kind.
     /// Select an item, shown in the details dock, its row in view (going
     /// to it from elsewhere).
     pub(crate) fn ws_open_details(&mut self, guid: &str) {
@@ -980,6 +981,9 @@ impl CharacterView {
         self.ws_gear.scroll_to = Some(guid.to_owned());
     }
 
+    /// Select an owned item: it shows in the details dock; the catalog keeps
+    /// its search but drops its selection, and adds into the item when
+    /// it can hold the catalog's kind.
     pub(crate) fn ws_select_item(&mut self, page: Page, guid: &str) {
         self.item_editor = Some((guid.to_owned(), crate::item_editor::ItemEditor));
         self.ws_catalog_target(page, guid);

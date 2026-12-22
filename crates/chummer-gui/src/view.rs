@@ -136,6 +136,8 @@ pub struct CharacterView {
     /// "Holds items…": (gear guid, its name, the capacity typed; 0: no
     /// limit), while its dialog is open.
     pub(crate) holds_ask: Option<(String, String, i32)>,
+    /// The item whose data a dialog shows ("All data…").
+    data_ask: Option<String>,
     /// An item asked to be pinned to a board (the app takes it).
     pin_request: Option<crate::gm_screen::boards::PinCard>,
     /// Creation-mode budget, recomputed with the sheet.
@@ -346,6 +348,7 @@ impl CharacterView {
             confirm_remove: None,
             sell_ask: None,
             holds_ask: None,
+            data_ask: None,
             pin_request: None,
             budget: None,
             issues: Vec::new(),
@@ -576,6 +579,7 @@ impl CharacterView {
         let mut changed = self.confirm_dialog(ctx, lang);
         changed |= self.sell_dialog(ctx, lang, status);
         changed |= self.holds_dialog(ctx, lang, status);
+        self.data_dialog(ctx, lang);
         changed |= self.drug_builder.window(ctx, &mut self.doc, &self.store, lang, status);
         changed |= self.custom_improvements.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), lang);
         changed |= self.packs.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), &self.sheet, lang, status);

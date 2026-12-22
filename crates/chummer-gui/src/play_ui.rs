@@ -1,8 +1,9 @@
 //! In-play tracking at the table: the Edge boxes in the sidebar, and in
-//! the item pane a weapon's ammunition (clips, fire, reload, unload), a
-//! device's matrix attributes, matrix condition monitor and active
-//! commlink, and a vehicle's damage track; a shotgun's choke setting
-//! (also on the Play and GM screens, with the texts from here).
+//! the item details a weapon's ammunition (what is loaded, reload,
+//! unload, buy more), a device's matrix attributes and condition monitor,
+//! and a vehicle's damage track; a shotgun's choke setting (also on the
+//! Play and GM screens, with the texts from here). Firing is the Play
+//! screen's.
 //!
 //! All changes go through `chummer_core::play`; this file only draws.
 
@@ -16,7 +17,7 @@ use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
 use crate::workspace::icons;
-use crate::workspace::widgets::{self, Look};
+use crate::workspace::widgets::{self, Block, Look, Tile, TileLook};
 
 /// Height of the item pane's play buttons.
 const BUTTON_H: f32 = 24.0;
@@ -107,30 +108,39 @@ pub fn choke_code(c: Choke) -> &'static str {
     }
 }
 
-/// The item pane's choke row: one toggle per setting,
-/// each with its tooltip. Returns whether it changed.
-fn choke_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element) -> bool {
+/// What the choke set does, under its switch in the item details.
+fn choke_line(lang: &Language, w: &Element) -> String {
+    choke::choke(w).map_or_else(|| lang.tr("Not set (slugs)"), |c| choke_note(lang, c, None))
+}
+
+/// The choke block's caption and size, for a weapon with a choke.
+pub fn choke_block(ui: &egui::Ui, lang: &Language, w: &Element) -> Option<Block> {
+    choke::has_choke(w).then(|| {
+        let names: Vec<String> = Choke::ALL.iter().map(|c| lang.tr(c.short_label())).collect();
+        let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+        let line = widgets::text_width(ui, &choke_line(lang, w), &widgets::font(widgets::Role::Caption));
+        let size = egui::vec2(widgets::segmented_width(ui, &items, BUTTON_H).max(line), widgets::TILE_H);
+        Block { caption: lang.tr("Choke"), tip: lang.tr("Click the setting again to clear it (slugs)."), size, ..Default::default() }
+    })
+}
+
+/// The choke block: one toggle per setting, each with its tooltip, and
+/// what the one set does. Returns whether it changed.
+pub fn choke_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element) -> bool {
     let current = choke::choke(w);
     let mut changed = false;
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        let ws = crate::theme::ws(ui);
-        ui.label(widgets::overline(&lang.tr("Choke"), &ws)).on_hover_text(lang.tr("Click the setting again to clear it (slugs)."));
-        let names: Vec<String> = Choke::ALL.iter().map(|c| lang.tr(c.short_label())).collect();
-        let tips: Vec<String> = Choke::ALL.iter().map(|c| choke_tip(lang, *c, None)).collect();
-        let items: Vec<(&str, &str)> = names.iter().zip(&tips).map(|(n, t)| (n.as_str(), t.as_str())).collect();
-        let at = current.map_or(usize::MAX, |c| c as usize);
-        if let Some(i) = ui.push_id("choke", |ui| widgets::segmented(ui, &items, at, BUTTON_H)).inner {
-            changed |= ch.set(Command::SetChoke { weapon: w.get("guid"), choke: choke_click(current, i) });
-        }
-    });
-    if let Some(c) = current {
-        ui.label(RichText::new(choke_note(lang, c, None)).small().weak());
+    let names: Vec<String> = Choke::ALL.iter().map(|c| lang.tr(c.short_label())).collect();
+    let tips: Vec<String> = Choke::ALL.iter().map(|c| choke_tip(lang, *c, None)).collect();
+    let items: Vec<(&str, &str)> = names.iter().zip(&tips).map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    let at = current.map_or(usize::MAX, |c| c as usize);
+    if let Some(i) = ui.push_id("choke", |ui| widgets::segmented(ui, &items, at, BUTTON_H)).inner {
+        changed |= ch.set(Command::SetChoke { weapon: w.get("guid"), choke: choke_click(current, i) });
     }
+    widgets::under_note(ui, &choke_line(lang, w));
     changed
 }
 
-/// State of the item pane's play section between frames.
+/// A weapon's ammunition choices between frames (item details, Play).
 #[derive(Default)]
 pub struct PlayPanel {
     /// Weapon the choices below belong to.
@@ -147,7 +157,7 @@ pub struct PlayPanel {
     /// What the weapon fires, from the data (kept for the weapon):
     /// record ids, their names, the weapon category to buy for.
     fires: Option<Fires>,
-    /// "Buy ammunition" was clicked: the caller opens the catalog on it.
+    /// "Buy ammunition…" was clicked: the caller opens the catalog on it.
     pub buy_ammo: Option<BuyAmmo>,
 }
 
@@ -175,126 +185,227 @@ pub struct BuyAmmo {
     pub vehicle: Option<String>,
 }
 
+/// The ammunition block of a weapon's details.
+pub enum AmmoPart {
+    /// In play: what is loaded, a drop-down with everything about it.
+    Loaded { head: String, text: String },
+    /// In creation: what it takes, and buying it.
+    Takes(Vec<Tile>, Vec<AmmoDo>),
+}
+
+/// What a click on a tile of [`AmmoPart::Takes`] does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AmmoDo {
+    Nothing,
+    Buy,
+    /// Move the ammunition in the character's gear into the vehicle.
+    MoveIn,
+}
+
+/// The menu's width: its notes wrap in it.
+const MENU_W: f32 = 280.0;
+
 impl PlayPanel {
-    /// The play section of the item pane for item `guid`, if it has one.
-    pub fn ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, guid: &str, status: &mut Option<(String, bool)>) -> bool {
-        let Some(e) = chummer_core::items::edit::find(ch, guid).cloned() else { return false };
-        let mut changed = false;
-        if e.name == "vehicle" {
-            changed |= vehicle_track(ui, ch, lang, &e);
+    /// The ammunition block of weapon `w`, when it takes any.
+    pub fn ammo_block(&mut self, ui: &egui::Ui, ch: &Doc, store: &DataStore, lang: &Language, w: &Element) -> Option<(Block, AmmoPart)> {
+        if w.name != "weapon" {
+            return None;
         }
-        if e.name == "weapon" && ch.created && ammo::uses_ammo(&e) {
-            changed |= self.weapon_ui(ui, ch, store, lang, &e, status);
-        } else if e.name == "weapon" && ammo::requires_ammo(&e) {
-            // Creation: what it fires, and buying more (firing and
-            // reloading are for play).
-            self.for_weapon(&e.get("guid"));
-            self.find_fires(ch, store, lang, &e);
-            ui.add_space(6.0);
-            ui.label(widgets::overline(&lang.tr("Ammunition"), &crate::theme::ws(ui)));
-            ui.horizontal_wrapped(|ui| {
-                self.takes_label(ui, lang, &e);
-                self.buy_button(ui, lang, &e);
-            });
-            // On a vehicle, with its ammunition in the character's gear.
-            let guid = e.get("guid");
-            let vehicle = self.fires.as_ref().and_then(|f| f.vehicle.clone());
-            if vehicle.is_some() && ammo::reloadable(ch, Some(store), &guid).is_empty() {
-                let stowed = ammo::stowed_elsewhere(ch, Some(store), &guid);
-                ui.horizontal_wrapped(|ui| {
-                    changed |= missing_ammo(ui, ch, lang, &e, vehicle.as_ref(), &stowed, false, status);
-                });
+        self.for_weapon(&w.get("guid"));
+        if ch.created {
+            if !ammo::uses_ammo(w) {
+                return None;
+            }
+            let clips = ammo::clips(w);
+            if clips.is_empty() {
+                return None;
+            }
+            let fed = ammo::requires_ammo(w);
+            let (slot, left) = (ammo::active_slot(w), ammo::remaining(w));
+            let mut text = format!("{left} / {}", ammo::capacity(ch, w).max(left));
+            if fed {
+                text = format!("{text} {}", clip_name(ch, lang, w, &clips[slot - 1]));
+            }
+            // The clip when it has several, else the kind it takes.
+            let head = if clips.len() > 1 { lang.tr_fmt("Clip {0} of {1}", &[&slot, &clips.len()]) } else { w.get("ammo") };
+            let width = widgets::dropdown_width(ui, None, &text).clamp(120.0, 240.0);
+            let caption = if fed { lang.tr("Loaded") } else { lang.tr("Charges") };
+            return Some((Block { caption, size: egui::vec2(width, widgets::TILE_H), ..Default::default() }, AmmoPart::Loaded { head, text }));
+        }
+        if !ammo::requires_ammo(w) {
+            return None;
+        }
+        self.find_fires(ch, store, lang, w);
+        let f = self.fires.as_ref()?;
+        if f.ids.is_empty() && !ammo::uses_ammo(w) {
+            return None;
+        }
+        let mut tip = vec![f.names.join("\n")];
+        if let Some((_, v)) = &f.vehicle {
+            tip.insert(0, lang.tr_fmt("Reloads from the gear in {0}", &[v]));
+        }
+        let mut tiles = vec![Tile { head: lang.tr("Takes"), body: lang.data_name("weapons.xml", "", &f.category), tip: tip.join("\n"), ..Default::default() }];
+        let mut does = vec![AmmoDo::Nothing];
+        // On a vehicle, with its ammunition in the character's own gear.
+        if let Some((_, v)) = f.vehicle.as_ref().filter(|_| ammo::reloadable(ch, Some(store), &w.get("guid")).is_empty()) {
+            let stowed = ammo::stowed_elsewhere(ch, Some(store), &w.get("guid"));
+            if !stowed.is_empty() {
+                let tip = lang.tr_fmt("Move it into {0}'s gear, where {1} reloads from", &[v, &w.get("name")]);
+                tiles.push(Tile { head: lang.tr("In your gear"), body: lang.tr("Move into the vehicle"), tip: format!("{}\n{tip}", stowed_names(&stowed)), look: TileLook::Action, click: true, ..Default::default() });
+                does.push(AmmoDo::MoveIn);
             }
         }
-        if choke::has_choke(&e) {
-            changed |= choke_ui(ui, ch, lang, &e);
+        if let Some((_, tip)) = self.buying(lang, w) {
+            let ink = crate::theme::ws(ui).text;
+            tiles.push(Tile { body: lang.tr("Buy ammunition…"), glyph: Some((icons::SHOPPING_CART, ink)), tip, look: TileLook::Action, click: true, ..Default::default() });
+            does.push(AmmoDo::Buy);
         }
-        if matrix::has_matrix(&e) {
-            changed |= device_ui(ui, ch, lang, &e);
+        let size = widgets::tiles_size(ui, &tiles, f32::INFINITY);
+        Some((Block { caption: lang.tr("Ammunition"), size, ..Default::default() }, AmmoPart::Takes(tiles, does)))
+    }
+
+    /// Draw the ammunition block. Returns true if the character changed;
+    /// `buy_ammo` is set when more is to be bought.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ammo_ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, w: &Element, part: &AmmoPart, status: &mut Option<(String, bool)>) -> bool {
+        match part {
+            AmmoPart::Loaded { head, text } => {
+                let empty = (ammo::remaining(w) == 0).then(|| crate::theme::ws(ui).warning);
+                let mut changed = false;
+                let tip = lang.tr("Reload, unload or buy more");
+                widgets::dropdown(ui, ("ws_item_loaded", w.get("guid")), None, head, text, empty, &tip, ui.max_rect().size(), |ui| {
+                    changed = self.loaded_menu(ui, ch, store, lang, w, status);
+                });
+                changed
+            }
+            AmmoPart::Takes(tiles, does) => {
+                let Some((i, _)) = widgets::tiles(ui, ("ws_item_takes", w.get("guid")), tiles) else { return false };
+                match does[i] {
+                    AmmoDo::Buy => self.buy_ammo = self.buying(lang, w).map(|b| b.0),
+                    AmmoDo::MoveIn => return self.move_in(ch, store, w, status),
+                    AmmoDo::Nothing => {}
+                }
+                false
+            }
+        }
+    }
+
+    /// Everything about what is loaded: a kind to load, the clip in use,
+    /// unload, buy more; a weapon without ammunition, its charges.
+    fn loaded_menu(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, w: &Element, status: &mut Option<(String, bool)>) -> bool {
+        let ws = crate::theme::ws(ui);
+        ui.set_width(MENU_W);
+        // Notes wrap in the menu's width (the details' labels do not).
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let guid = w.get("guid");
+        if !ammo::requires_ammo(w) {
+            let changed = self.charges_ui(ui, ch, lang, w);
+            if changed {
+                ui.close();
+            }
+            return changed;
+        }
+        self.find_fires(ch, store, lang, w);
+        let mut changed = false;
+        let heading = |ui: &mut egui::Ui, t: String| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(MENU_W, 24.0), egui::Sense::hover());
+            ui.painter().text(egui::pos2(r.left() + 6.0, r.center().y), egui::Align2::LEFT_CENTER, t.to_uppercase(), widgets::font(widgets::Role::Overline), ws.muted);
+            r
+        };
+        let clips = ammo::clips(w);
+        if clips.len() > 1 {
+            heading(ui, lang.tr("Clip"));
+            let slot = ammo::active_slot(w);
+            for (i, c) in clips.iter().enumerate() {
+                let n = i + 1;
+                let label = match &c.owner {
+                    Some(o) => lang.tr_fmt("Clip {0} ({1})", &[&n, o]),
+                    None => lang.tr_fmt("Clip {0}", &[&n]),
+                };
+                if widgets::menu_entry(ui, n == slot, None, &label, &format!("{} {}", c.count, clip_name(ch, lang, w, c)), true) && n != slot {
+                    changed |= ch.set(Command::SetActiveClip { weapon: guid.clone(), slot: n as u32 });
+                }
+            }
+        }
+        let head = heading(ui, lang.tr("Load"));
+        let choices = ammo::reloadable(ch, Some(store), &guid);
+        let all = ammo::reload_counts(ch, w);
+        let external = all.iter().any(|c| c == "External Source");
+        let counts: Vec<String> = all.into_iter().filter(|c| c.trim().parse::<i32>().is_ok()).collect();
+        if !counts.contains(&self.count) {
+            self.count = counts.first().cloned().unwrap_or_default();
+        }
+        // Several ways to load it (6 in the cylinder, 30 in a clip): how
+        // many rounds, beside the heading.
+        if counts.len() > 1 {
+            let items: Vec<(&str, &str)> = counts.iter().map(|c| (c.as_str(), "")).collect();
+            let sw = widgets::segmented_width(ui, &items, 22.0);
+            let r = egui::Rect::from_min_size(egui::pos2(head.right() - sw, head.top() + 1.0), egui::vec2(sw, 22.0));
+            let at = counts.iter().position(|c| *c == self.count).unwrap_or(0);
+            let mut su = ui.new_child(egui::UiBuilder::new().id_salt("rounds").max_rect(r));
+            if let Some(i) = widgets::segmented(&mut su, &items, at, 22.0) {
+                self.count = counts[i].clone();
+            }
+        }
+        let n: i32 = self.count.trim().parse().unwrap_or(0);
+        let mut load = None;
+        for (g, name, have) in &choices {
+            if widgets::menu_entry(ui, false, Some(icons::ARROWS_CLOCKWISE), name.trim_start_matches("Ammo: "), &format!("×{}", chummer_core::improvement::fmt_num(*have)), n > 0) {
+                load = Some(Some(g.clone()));
+            }
+        }
+        if external && widgets::menu_entry(ui, false, Some(icons::ARROWS_CLOCKWISE), &lang.tr("External Source"), "", n > 0) {
+            load = Some(None);
+        }
+        if let Some(a) = load {
+            changed |= ch.run(Command::Reload { weapon: guid.clone(), ammo: a, count: n }, status).is_some();
+        }
+        if choices.is_empty() && !external {
+            let vehicle = self.fires.as_ref().and_then(|f| f.vehicle.clone());
+            let stowed = if vehicle.is_some() { ammo::stowed_elsewhere(ch, Some(store), &guid) } else { Vec::new() };
+            let text = match &vehicle {
+                Some((_, v)) if !stowed.is_empty() => lang.tr_fmt("Its ammunition is in your gear, not in {0}: {1}", &[v, &stowed_names(&stowed)]),
+                Some((_, v)) => lang.tr_fmt("There is no ammunition for {0} in {1}.", &[&w.get("name"), v]),
+                None => lang.tr_fmt("You do not have any Ammunition for {0} remaining!", &[&w.get("name")]),
+            };
+            egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 2, bottom: 6 }).show(ui, |ui| ui.label(RichText::new(text).size(11.5).color(ws.muted)));
+            if let Some((_, v)) = vehicle.filter(|_| !stowed.is_empty()) {
+                if widgets::menu_entry(ui, false, Some(icons::ARROW_BEND_DOWN_RIGHT), &lang.tr_fmt("Move into {0}", &[&v]), "", true) {
+                    changed |= self.move_in(ch, store, w, status);
+                }
+            }
+        }
+        ui.add_space(4.0);
+        widgets::rule(ui);
+        ui.add_space(4.0);
+        let can_unload = ammo::loaded(ch, w).is_some() && ammo::remaining(w) != 0;
+        if widgets::menu_entry(ui, false, Some(icons::TRAY_ARROW_UP), &lang.tr("Unload"), "", can_unload) {
+            changed |= ch.set(Command::Unload { weapon: guid.clone() });
+        }
+        if let Some((buy, tip)) = self.buying(lang, w) {
+            let r = ui.scope(|ui| widgets::menu_entry(ui, false, Some(icons::SHOPPING_CART), &lang.tr("Buy ammunition…"), "", true));
+            r.response.on_hover_text(tip);
+            if r.inner {
+                self.buy_ammo = Some(buy);
+            }
+        }
+        // What it takes; the kinds on hover.
+        if let Some((what, kinds)) = self.takes_text(lang, w) {
+            let r = egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 6, bottom: 2 }).show(ui, |ui| ui.label(RichText::new(what).size(11.5).color(ws.muted))).inner;
+            if !kinds.is_empty() {
+                r.on_hover_text(kinds);
+            }
         }
         changed
     }
 
-    fn weapon_ui(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, w: &Element, status: &mut Option<(String, bool)>) -> bool {
-        let guid = w.get("guid");
-        self.for_weapon(&guid);
+    /// Move the ammunition in the character's own gear into the vehicle
+    /// the weapon is on.
+    fn move_in(&self, ch: &mut Doc, store: &DataStore, w: &Element, status: &mut Option<(String, bool)>) -> bool {
+        let Some((v, _)) = self.fires.as_ref().and_then(|f| f.vehicle.clone()) else { return false };
         let mut changed = false;
-        let clips = ammo::clips(w);
-        if clips.is_empty() {
-            return false;
-        }
-        let slot = ammo::active_slot(w);
-        let left = ammo::remaining(w);
-        let loaded = ammo::loaded(ch, w).map(|g| g.get("name"));
-        let names: Vec<String> = clips
-            .iter()
-            .map(|c| {
-                let gear = c.ammo.as_deref().and_then(|id| chummer_core::items::edit::find(ch, id)).map(|g| g.get("name"));
-                gear.unwrap_or_else(|| lang.tr(if c.count > 0 { if ammo::requires_ammo(w) { "External Source" } else { "Internal" } } else { "None" }))
-            })
-            .collect();
-
-        // As the panel's other facts: an overline, then label and value
-        // rows (the clip picker when it has several).
-        let ws = crate::theme::ws(ui);
-        ui.add_space(6.0);
-        ui.label(widgets::overline(&lang.tr("Ammunition"), &ws));
-        if clips.len() > 1 {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(lang.tr("Ammo")).size(12.5).color(ws.muted));
-                let text = |i: usize, c: &ammo::Clip| format!("{}: {} ({})", lang.tr_fmt("Slot {0}", &[&(i + 1)]), names[i], c.count);
-                let mut pick = slot;
-                crate::combo::Combo::from_id_salt(("clip", &guid)).selected_text(text(slot - 1, &clips[slot - 1])).show_ui(ui, |ui| {
-                    for (i, c) in clips.iter().enumerate() {
-                        let mut t = text(i, c);
-                        if let Some(o) = &c.owner {
-                            t = format!("{t} – {o}");
-                        }
-                        crate::combo::selectable_value(ui, &mut pick, i + 1, t);
-                    }
-                });
-                if pick != slot {
-                    changed |= ch.set(Command::SetActiveClip { weapon: guid.clone(), slot: pick as u32 });
-                }
-            });
-        }
-        // (As wide as the facts column: label and value stay together.)
-        ui.scope(|ui| {
-            ui.set_max_width(ui.available_width().min(340.0));
-            widgets::value_row(ui, &lang.tr("Current Ammo"), &format!("{} × {}", left, loaded.unwrap_or_else(|| names[slot - 1].clone())), ws.text, "");
-            // What it fires: its capacity and the kind of ammunition, the
-            // kinds named on hover.
-            if ammo::requires_ammo(w) {
-                self.find_fires(ch, store, lang, w);
-                if let Some((what, kinds)) = self.takes_text(lang, w) {
-                    let r = ui.scope(|ui| widgets::value_row(ui, &lang.tr("Takes"), &what, ws.text, "")).response;
-                    if !kinds.is_empty() {
-                        r.on_hover_text(kinds);
-                    }
-                }
-            }
-        });
-
-        // Fire buttons (`cmsAmmoExpense`).
-        ui.horizontal_wrapped(|ui| {
-            for mode in ammo::FireMode::ALL {
-                if !ammo::allows(ch, w, mode) {
-                    continue;
-                }
-                let n = ammo::rounds(w, mode);
-                let unit = lang.tr(if n == 1 { "Bullet" } else { "Bullets" });
-                let b = ui.add_enabled_ui(left > 0 && self.confirm.is_none(), |ui| widgets::button(ui, None, &lang.tr_fmt(mode.label(), &[&n, &unit]), Look::Secondary, BUTTON_H)).inner;
-                if b.clicked() {
-                    changed |= self.fire(ch, lang, &guid, mode, status);
-                }
-            }
-        });
-        changed |= self.confirm_ui(ui, ch, lang, &guid);
-
-        if ammo::requires_ammo(w) {
-            changed |= self.reload_ui(ui, ch, store, lang, w, status);
-        } else {
-            changed |= self.charges_ui(ui, ch, lang, w);
+        for (g, _, _) in ammo::stowed_elsewhere(ch, Some(store), &w.get("guid")) {
+            changed |= ch.run(Command::MoveItem { item: g, to: chummer_core::items::place::Dest::Item(v.clone()) }, status).is_some();
         }
         changed
     }
@@ -369,15 +480,6 @@ impl PlayPanel {
         changed
     }
 
-    /// "15(c), ammunition for Heavy Pistols"; the kinds on hover.
-    fn takes_label(&self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
-        let Some((what, kinds)) = self.takes_text(lang, w) else { return };
-        let r = ui.label(what);
-        if !kinds.is_empty() {
-            r.on_hover_text(kinds);
-        }
-    }
-
     /// What it takes, and the kinds of ammunition (for a hover).
     fn takes_text(&self, lang: &Language, w: &Element) -> Option<(String, String)> {
         let f = self.fires.as_ref()?;
@@ -388,16 +490,22 @@ impl PlayPanel {
         Some((what, f.names.join("\n")))
     }
 
-    /// More of what it fires: the gear catalog, offering only that.
-    fn buy_button(&mut self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
+    /// Buying more of what it fires, and what that says on hover.
+    fn buying(&self, lang: &Language, w: &Element) -> Option<(BuyAmmo, String)> {
         let guid = w.get("guid");
-        let Some(f) = self.fires.as_ref().filter(|f| f.weapon == guid && !f.ids.is_empty()) else { return };
+        let f = self.fires.as_ref().filter(|f| f.weapon == guid && !f.ids.is_empty())?;
         let tip = match &f.vehicle {
             Some((_, v)) => lang.tr_fmt("Open the catalog buying into {0}, with only the ammunition {1} fires", &[v, &w.get("name")]),
             None => lang.tr_fmt("Open the gear catalog with only the ammunition {0} fires", &[&w.get("name")]),
         };
+        Some((BuyAmmo { ids: f.ids.clone(), category: f.category.clone(), weapon: w.get("name"), vehicle: f.vehicle.as_ref().map(|(g, _)| g.clone()) }, tip))
+    }
+
+    /// More of what it fires: the gear catalog, offering only that.
+    fn buy_button(&mut self, ui: &mut egui::Ui, lang: &Language, w: &Element) {
+        let Some((buy, tip)) = self.buying(lang, w) else { return };
         if widgets::button(ui, Some(icons::SHOPPING_CART), &lang.tr("Buy ammunition…"), Look::Secondary, BUTTON_H).on_hover_text(tip).clicked() {
-            self.buy_ammo = Some(BuyAmmo { ids: f.ids.clone(), category: f.category.clone(), weapon: w.get("name"), vehicle: f.vehicle.as_ref().map(|(g, _)| g.clone()) });
+            self.buy_ammo = Some(buy);
         }
     }
 
@@ -448,7 +556,7 @@ impl PlayPanel {
         };
         ui.horizontal_wrapped(|ui| {
             if choices.is_empty() && !external {
-                changed |= missing_ammo(ui, ch, lang, w, vehicle.as_ref(), &stowed, true, status);
+                changed |= missing_ammo(ui, ch, lang, w, vehicle.as_ref(), &stowed, status);
             } else {
                 let cur = self.ammo.clone().unwrap_or_default();
                 crate::combo::Combo::from_id_salt(("reload_ammo", &guid)).selected_text(label(&cur)).show_ui(ui, |ui| {
@@ -482,17 +590,32 @@ impl PlayPanel {
     }
 }
 
+/// "Ammo: APDS ×40, Ammo: Gel ×20".
+fn stowed_names(stowed: &[(String, String, f64)]) -> String {
+    stowed.iter().map(|s| format!("{} ×{}", s.1, chummer_core::improvement::fmt_num(s.2))).collect::<Vec<_>>().join(", ")
+}
+
+/// What is in a clip: its ammunition, "External Source", or "Empty".
+fn clip_name(ch: &Doc, lang: &Language, w: &Element, c: &ammo::Clip) -> String {
+    let gear = c.ammo.as_deref().and_then(|id| chummer_core::items::edit::find(ch, id)).map(|g| g.get("name"));
+    match gear {
+        Some(n) => n.trim_start_matches("Ammo: ").to_owned(),
+        None if c.count > 0 && ammo::requires_ammo(w) => lang.tr("External Source"),
+        None if c.count > 0 => lang.tr("Internal"),
+        None => lang.tr("Empty"),
+    }
+}
+
 /// No ammunition the weapon can reach: on a vehicle, what of it is in
 /// the character's own gear, with a button that moves it in (or that the
-/// vehicle has none); else, in play, that there is none left. Returns
+/// vehicle has none); else that there is none left. Returns
 /// true if the character changed.
 #[allow(clippy::too_many_arguments)]
-fn missing_ammo(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element, vehicle: Option<&(String, String)>, stowed: &[(String, String, f64)], play: bool, status: &mut Option<(String, bool)>) -> bool {
+fn missing_ammo(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element, vehicle: Option<&(String, String)>, stowed: &[(String, String, f64)], status: &mut Option<(String, bool)>) -> bool {
     let mut changed = false;
     match vehicle {
         Some((vg, vn)) if !stowed.is_empty() => {
-            let names: Vec<String> = stowed.iter().map(|s| format!("{} ×{}", s.1, chummer_core::improvement::fmt_num(s.2))).collect();
-            ui.weak(lang.tr_fmt("Its ammunition is in your gear, not in {0}: {1}", &[vn, &names.join(", ")]));
+            ui.weak(lang.tr_fmt("Its ammunition is in your gear, not in {0}: {1}", &[vn, &stowed_names(stowed)]));
             let tip = lang.tr_fmt("Move it into {0}'s gear, where {1} reloads from", &[vn, &w.get("name")]);
             if widgets::button(ui, Some(icons::ARROW_BEND_DOWN_RIGHT), &lang.tr_fmt("Move into {0}", &[vn]), Look::Secondary, BUTTON_H).on_hover_text(tip).clicked() {
                 for (g, _, _) in stowed {
@@ -503,58 +626,43 @@ fn missing_ammo(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, w: &Element, v
         Some((_, vn)) => {
             ui.weak(lang.tr_fmt("There is no ammunition for {0} in {1}.", &[&w.get("name"), vn]));
         }
-        None if play => {
+        None => {
             ui.weak(lang.tr_fmt("You do not have any Ammunition for {0} remaining!", &[&w.get("name")]));
         }
-        None => {}
     }
     changed
 }
 
-/// A vehicle's physical condition monitor.
-fn vehicle_track(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, v: &Element) -> bool {
-    let rules = ch.vehicle_rules();
-    let boxes = vehicle::condition_monitor(v, &rules);
-    let filled = vehicle::filled(v);
-    ui.add_space(6.0);
+/// A vehicle's physical condition monitor, or a device's matrix one:
+/// its boxes and how many are filled.
+pub fn condition_of(ch: &Doc, e: &Element, matrix_track: bool) -> (i32, i32) {
+    if matrix_track {
+        (matrix::condition_monitor(e), matrix::filled(e))
+    } else {
+        (vehicle::condition_monitor(e, &ch.vehicle_rules()), vehicle::filled(e))
+    }
+}
+
+/// The boxes of [`condition_of`]; a click sets the damage. Returns true
+/// if the character changed.
+pub fn condition_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, e: &Element, matrix_track: bool) -> bool {
     let ws = crate::theme::ws(ui);
-    match widgets::labeled_track(ui, ("vcm", v.get("guid")), &lang.tr("Condition"), boxes, filled, ws.physical, &lang.tr("Condition Monitor")) {
-        Some(filled) => ch.set(Command::SetVehicleDamage { vehicle: v.get("guid"), filled }),
+    let guid = e.get("guid");
+    let (boxes, filled) = condition_of(ch, e, matrix_track);
+    let (color, tip) = if matrix_track { (ws.accent, lang.tr("Matrix Condition Monitor")) } else { (ws.physical, lang.tr("Condition Monitor")) };
+    match widgets::track(ui, ("ws_item_track", matrix_track, &guid), boxes, filled, color, &tip) {
+        Some(filled) if matrix_track => ch.set(Command::SetMatrixDamage { device: guid, filled }),
+        Some(filled) => ch.set(Command::SetVehicleDamage { vehicle: guid, filled }),
         None => false,
     }
 }
 
-/// Matrix attributes, active commlink and matrix condition monitor of a
-/// device.
-fn device_ui(ui: &mut egui::Ui, ch: &mut Doc, lang: &Language, e: &Element) -> bool {
-    let guid = e.get("guid");
-    let mut changed = false;
-    let ws = crate::theme::ws(ui);
-    ui.add_space(6.0);
-    // The matrix attributes as chips, like a drone's tests.
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for l in ["Device Rating", "Attack", "Sleaze", "Data Processing", "Firewall"] {
-            widgets::small_chip(ui, &format!("{} {}", lang.tr(l), matrix::total(e, l)), ws.text);
-        }
-    });
-    if matrix::is_commlink(e) {
-        let mut on = e.get_bool("active").unwrap_or(false);
-        if widgets::check(ui, &mut on, &lang.tr("Active Commlink")).changed() {
-            changed |= ch.set(Command::SetActiveCommlink { device: guid.clone(), on });
-        }
-    }
-    // `chkGearHomeNode` & co.: only A.I.s have a home node.
-    if ch.is_ai() {
-        let mut on = e.get_bool("homenode").unwrap_or(false);
-        let depth = chummer_core::calc::attribute_values(ch, "DEP", &Default::default()).total;
-        let can = on || matrix::can_be_home_node(e, depth);
-        if ui.add_enabled_ui(can, |ui| widgets::check(ui, &mut on, &lang.tr("Home Node"))).inner.changed() {
-            changed |= ch.set(Command::SetHomeNode { device: guid.clone(), on });
-        }
-    }
-    if let Some(filled) = widgets::labeled_track(ui, ("mcm", &guid), &lang.tr("Matrix"), matrix::condition_monitor(e), matrix::filled(e), ws.accent, &lang.tr("Matrix Condition Monitor")) {
-        changed |= ch.set(Command::SetMatrixDamage { device: guid.clone(), filled });
-    }
-    changed
+/// A device's matrix attributes; not its Device Rating when its row in
+/// the table shows that (`rating` false).
+pub fn matrix_tiles(lang: &Language, e: &Element, rating: bool) -> Vec<Tile> {
+    ["Device Rating", "Attack", "Sleaze", "Data Processing", "Firewall"]
+        .into_iter()
+        .filter(|l| rating || *l != "Device Rating")
+        .map(|l| Tile { head: lang.tr(l), body: matrix::total(e, l).to_string(), value: true, ..Default::default() })
+        .collect()
 }

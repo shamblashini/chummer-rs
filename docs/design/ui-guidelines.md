@@ -723,8 +723,9 @@ A click must not move what is under the pointer, or the next click lands
 on something else. What a selection shows goes in a place of its own size
 that is always there, not in a block that opens between rows: on the item
 pages, the details dock under the table. It shows the selected item (or
-says to select one), keeps its height (dragged by its handle), and folds
-to its head line only when the person folds it. Its head line holds the
+says to select one), shows all of it without scrolling, has one height
+for nearly every item (it grows by whole bands when an item has more), and
+folds to its head line only when the person folds it. Its head line holds the
 item's name and what can be bought into it ("+ Accessory…"), so those
 stay in view however tall the details are.
 
@@ -749,7 +750,7 @@ paint a part in another surface to set it apart; weight comes from type
 (R6), not from a band. Selection and state colours stay with R9 and R17.
 
 *Mistake:* a table's footer and the catalog's key hints were painted in
-the frame colour, so with the details dock's handle they read as a thick
+the frame colour, so with the details dock's drag handle (now gone) they read as a thick
 dark border inside the card.
 
 
@@ -942,3 +943,14 @@ many pages go with it.
 *Mistake:* a notes page had its Delete in a ⋯ menu in the page header and
 its folder in a text field under the title. Now the tree's right-click
 menu renames and deletes, and a drag moves a page or a folder.
+
+### R47. Facts and controls side by side are blocks
+
+What a detail panel holds sits in a row of blocks (`widgets::BlockRow`): a
+small caption, and its content under it. All captions of a band share one
+line, all contents start on one line, and tiles, tracks and fields are one
+height (`TILE_H`; a control in a title line is 24). Blocks that do not fit
+start a second band on the same grid. The left edge is the text edge of
+the list above, the right edge its end (`table::INSET`). Values are tiles
+(`widgets::tiles`), choices are drop-downs (`widgets::dropdown`), so the
+same thing looks the same in every block.
