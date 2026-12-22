@@ -500,6 +500,8 @@ fn gear_categories(ch: &Character, store: &DataStore, el: &Element, guid: &str) 
             let saved = of(el);
             if saved.is_empty() { of(&data_of(store, el)) } else { saved }
         }
+        // A bag or rig: anything.
+        _ if edit::holds_items(el) => Vec::new(),
         _ => {
             let cats = edit::addon_categories(ch, store, guid);
             // A commlink or deck without a list: what runs on it.
@@ -572,6 +574,12 @@ impl Host {
         let category = data.get("category");
         match tag {
             "gear" => {
+                // On armor: what fits its capacity (`[n]` of armorcapacity:
+                // holsters, a commlink on the sleeve) or a custom item
+                // (`SelectGear.ShowArmorCapacityOnly`), not a medkit.
+                if ptag == "armor" && !data.get("armorcapacity").contains('[') && category != "Custom" && !super::custom::is_custom(data) {
+                    return Err(Misfit::Kind);
+                }
                 let restricted = !self.cats.is_empty() || !self.names.is_empty();
                 let by_cat = self.cats.iter().any(|c| c.eq_ignore_ascii_case(&category));
                 let by_name = self.names.iter().any(|n| *n == data.get("name"));

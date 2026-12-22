@@ -432,6 +432,17 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             changed()
         }
         SetSustainedNote { entry, note } => flag(crate::play::sustain::set_note(ch, entry, note)),
+        SetHoldsItems { guid, on, capacity } => flag(edit::set_holds_items(ch, guid, *on, *capacity).map_err(Rejected::new)?),
+        ReorderItem { item, before } => flag(edit::reorder(ch, item, before.as_deref()).map_err(Rejected::new)?),
+        SaveLoadout { name } => {
+            crate::items::loadout::save(ch, name).map_err(Rejected::new)?;
+            changed()
+        }
+        ApplyLoadout { loadout } => flag(crate::items::loadout::apply(ch, store, loadout).map_err(Rejected::new)?),
+        RenameLoadout { loadout, name } => flag(crate::items::loadout::rename(ch, loadout, name).map_err(Rejected::new)?),
+        RemoveLoadout { loadout } => flag(crate::items::loadout::remove(ch, loadout).map_err(Rejected::new)?),
+        DockDrone { drone, dock } => flag(crate::items::dock::set_dock(ch, drone, dock.as_deref()).map_err(Rejected::new)?),
+        SetDroneDeployed { drone, out } => flag(crate::items::dock::set_deployed(ch, drone, *out).map_err(Rejected::new)?),
         SetAccessoryMount { accessory, mount } => flag(crate::items::weapon::set_mount(ch, store, accessory, mount).map_err(Rejected::new)?),
         SetIgnoreRules { on } => {
             ch.set_field("ignorerules", if *on { "True" } else { "False" });
@@ -533,7 +544,13 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             valid_quantity(ch, guid, *qty)?;
             flag(edit::set_quantity(ch, guid, *qty))
         }
-        SetItemEquipped { guid, on } => flag(edit::set_equipped(ch, store, guid, *on)),
+        SetItemEquipped { guid, on } => {
+            let done = edit::set_equipped(ch, store, guid, *on);
+            if done {
+                crate::items::loadout::note_equipped(ch, guid, *on);
+            }
+            flag(done)
+        }
         SetItemWireless { guid, on } => flag(edit::set_wireless(ch, store, guid, *on)),
         SetItemText { guid, field, value } => {
             field_name(field)?;

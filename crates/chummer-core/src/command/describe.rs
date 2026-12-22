@@ -162,6 +162,20 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             let name = crate::play::sustain::list(a).into_iter().find(|s| s.guid == *entry).map(|s| s.name).unwrap_or_default();
             if note.is_empty() { format!("{name}: no target noted") } else { format!("{name} on {note}") }
         }
+        SetHoldsItems { guid, on: true, .. } => format!("{} holds items", item_name(b, guid)),
+        SetHoldsItems { guid, on: false, .. } => format!("{} no longer holds items", item_name(b, guid)),
+        ReorderItem { item, .. } => format!("Moved {} in the list", item_name(b, item)),
+        SaveLoadout { name } => format!("Saved the loadout {name}"),
+        ApplyLoadout { loadout } => format!("Switched to the loadout {}", loadout_name(a, loadout)),
+        RenameLoadout { loadout, name } => format!("Renamed the loadout {} to {name}", loadout_name(b, loadout)),
+        RemoveLoadout { loadout } => format!("Removed the loadout {}", loadout_name(b, loadout)),
+        DockDrone { drone, dock: Some(_) } => match crate::items::dock::dock_of(a, drone) {
+            Some((_, v, _)) => format!("Put {} in {v}", item_name(a, drone)),
+            None => format!("Docked {}", item_name(a, drone)),
+        },
+        DockDrone { drone, dock: None } => format!("Left {} at home", item_name(b, drone)),
+        SetDroneDeployed { drone, out: true } => format!("Launched {}", item_name(b, drone)),
+        SetDroneDeployed { drone, out: false } => format!("Recovered {}", item_name(b, drone)),
         SetAccessoryMount { accessory, mount } => format!("Moved {} to the {mount} mount", item_name(b, accessory)),
         SetIgnoreRules { on: true } => "Ignored the rules".into(),
         SetIgnoreRules { on: false } => "Applied the rules again".into(),
@@ -297,4 +311,8 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             None => format!("Cleared {} choke", item_name(b, weapon)),
         },
     }
+}
+
+fn loadout_name(ch: &Character, guid: &str) -> String {
+    crate::items::loadout::list(ch).into_iter().find(|l| l.guid == guid).map_or_else(|| "?".to_owned(), |l| l.name)
 }

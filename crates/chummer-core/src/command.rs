@@ -263,6 +263,24 @@ pub enum Command {
     /// it fits (a laser sight from Top to Under). Integral accessories
     /// keep theirs ([`crate::items::weapon::set_mount`]).
     SetAccessoryMount { accessory: String, mount: String },
+    /// Gear holds other gear (a backpack, a rig), `capacity` items at
+    /// most (`None`: no limit); off only when it holds nothing
+    /// ([`crate::items::edit::set_holds_items`]).
+    SetHoldsItems { guid: String, on: bool, capacity: Option<i32> },
+    /// Put an item just before its sibling `before` (`None`: last) in the
+    /// list that holds it ([`crate::items::edit::reorder`]).
+    ReorderItem { item: String, before: Option<String> },
+    /// A new loadout of what is equipped now ([`crate::items::loadout`]).
+    SaveLoadout { name: String },
+    /// Equip and unequip as a loadout says; it becomes the active one.
+    ApplyLoadout { loadout: String },
+    RenameLoadout { loadout: String, name: String },
+    RemoveLoadout { loadout: String },
+    /// A drone into a rack or vehicle, or home (`None`;
+    /// [`crate::items::dock`]).
+    DockDrone { drone: String, dock: Option<String> },
+    /// A drone out in the field (no battle map shows it), or back.
+    SetDroneDeployed { drone: String, out: bool },
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -310,6 +328,7 @@ impl Command {
             SetContactField { contact, key, .. } => format!("contact:{contact}:{key}"),
             SetWeekNotes { week, .. } => format!("week:{week}"),
             SetSustainedNote { entry, .. } => format!("sustained-note:{entry}"),
+            RenameLoadout { loadout, .. } => format!("loadout-name:{loadout}"),
             _ => return None,
         })
     }
@@ -327,6 +346,7 @@ impl Command {
             // The choke changes no sheet value, only the notes on a roll.
             SetChoke { .. } => false,
             SetSustainedNote { .. } => false,
+            ReorderItem { .. } | RenameLoadout { .. } | DockDrone { .. } | SetDroneDeployed { .. } => false,
             _ => true,
         }
     }
@@ -379,6 +399,14 @@ impl Command {
             ReleaseSpell { entry: g.clone() },
             SetSustainedNote { entry: g.clone(), note: s("the street samurai") },
             SetAccessoryMount { accessory: g.clone(), mount: s("Under") },
+            SetHoldsItems { guid: g.clone(), on: true, capacity: Some(6) },
+            ReorderItem { item: g.clone(), before: Some(g.clone()) },
+            SaveLoadout { name: s("Infiltration") },
+            ApplyLoadout { loadout: g.clone() },
+            RenameLoadout { loadout: g.clone(), name: s("Heavy") },
+            RemoveLoadout { loadout: g.clone() },
+            DockDrone { drone: g.clone(), dock: None },
+            SetDroneDeployed { drone: g.clone(), out: true },
             UndoExpense { entry: g.clone() },
             ManualExpense { karma: true, gain: true, expense: crate::career::ManualExpense { amount: 5.0, reason: s("Run"), date: None, refund: false, force_career_visible: false, exchange: false } },
             SpendEdge,

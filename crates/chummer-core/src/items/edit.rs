@@ -894,7 +894,7 @@ pub fn capacity(ch: &Character, guid: &str) -> Option<(f64, f64)> {
     let (total, used) = match e.name.as_str() {
         // Holding items: each takes 1 unless it says what it takes.
         "gear" if holds_items(e) => (
-            parse_capacity(&e.get("capacity"), rating).0,
+            e.get_f64("holdscapacity").unwrap_or_else(|| parse_capacity(&e.get("capacity"), rating).0),
             e.child("children").map(|c| c.children_named("gear").map(|k| parse_capacity(&k.get("capacity"), k.get_i32("rating").unwrap_or(0)).1.max(1.0)).sum()).unwrap_or(0.0),
         ),
         "gear" => (parse_capacity(&e.get("capacity"), rating).0, consumed("children", "gear", "capacity")),
@@ -1042,6 +1042,76 @@ pub fn is_matrix_host(e: &Element) -> bool {
 /// unless it says what it takes (`[n]`).
 pub fn holds_items(e: &Element) -> bool {
     e.get_bool("holdsitems").unwrap_or(false)
+}
+
+/// `SetHoldsItems`: make gear a container (any gear: a bought backpack),
+/// holding `capacity` items (`None`: no limit), or stop it being one
+/// (only when it holds nothing). Ok(false) when nothing changed.
+pub fn set_holds_items(ch: &mut Character, guid: &str, on: bool, capacity: Option<i32>) -> Result<bool, String> {
+    let e = find(ch, guid).filter(|e| e.name == "gear").ok_or("only gear holds items")?;
+    if !on && e.child("children").is_some_and(|c| c.children_named("gear").next().is_some()) {
+        return Err(format!("{} still holds items", e.get("name")));
+    }
+    let cap = capacity.filter(|c| *c > 0);
+    if holds_items(e) == on && e.get_i32("holdscapacity").filter(|c| *c > 0) == cap {
+        return Ok(false);
+    }
+    let e = find_mut(ch, guid).ok_or("no such item")?;
+    e.remove_children("holdsitems");
+    e.remove_children("holdscapacity");
+    if on {
+        e.push(Element::with_text("holdsitems", bool_str(true)));
+        if let Some(c) = cap {
+            e.push(Element::with_text("holdscapacity", c.to_string()));
+        }
+    }
+    ch.dirty = true;
+    Ok(true)
+}
+
+/// The list element that holds item `guid` directly (a `<gears>`, a
+/// gear's `<children>`…).
+fn list_of_mut<'a>(e: &'a mut Element, guid: &str) -> Option<&'a mut Element> {
+    let here = e.elements().any(|c| ITEM_TAGS.contains(&c.name.as_str()) && c.get_eq_ignore_case("guid", guid));
+    if here {
+        return Some(e);
+    }
+    e.elements_mut().find_map(|c| list_of_mut(c, guid))
+}
+
+/// `ReorderItem`: put item `guid` just before its sibling `before`
+/// (`None`: after the last), in the list that holds it, and number the
+/// list's `<sortorder>` 10, 20, 30… in the new order (Chummer shows
+/// that order). Ok(false) when it is there already.
+pub fn reorder(ch: &mut Character, guid: &str, before: Option<&str>) -> Result<bool, String> {
+    if before.is_some_and(|b| b.eq_ignore_ascii_case(guid)) {
+        return Ok(false);
+    }
+    let list = list_of_mut(&mut ch.doc, guid).ok_or("no such item")?;
+    let is = |n: &Node, g: &str| matches!(n, Node::Element(c) if ITEM_TAGS.contains(&c.name.as_str()) && c.get_eq_ignore_case("guid", g));
+    let from = list.children.iter().position(|n| is(n, guid)).ok_or("no such item")?;
+    if let Some(b) = before {
+        if !list.children.iter().any(|n| is(n, b)) {
+            return Err("those two are not in the same list".into());
+        }
+    }
+    let item = list.children.remove(from);
+    let to = match before {
+        Some(b) => list.children.iter().position(|n| is(n, b)).unwrap_or(list.children.len()),
+        None => list.children.iter().rposition(|n| matches!(n, Node::Element(_))).map_or(list.children.len(), |i| i + 1),
+    };
+    let moved = to != from;
+    list.children.insert(to, item);
+    if !moved {
+        return Ok(false);
+    }
+    let mut n = 0;
+    for c in list.elements_mut().filter(|c| ITEM_TAGS.contains(&c.name.as_str())) {
+        n += 10;
+        c.set_child_text("sortorder", n.to_string());
+    }
+    ch.dirty = true;
+    Ok(true)
 }
 
 /// Whether a gear item is a container: it holds gear already, holds
