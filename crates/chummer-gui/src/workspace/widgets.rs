@@ -1236,12 +1236,52 @@ pub fn advance_card(ui: &mut Ui, glyph: &str, title: &str, detail: &str, value: 
 
 /// A text field in the Workspace style (well, control border).
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    text_field_inner(ui, None, text, hint, width)
+}
+
+/// [`text_field`] with a stable id (to give it the keys).
+pub fn text_field_with_id(ui: &mut Ui, id: egui::Id, text: &mut String, hint: &str, width: f32) -> Response {
+    text_field_inner(ui, Some(id), text, hint, width)
+}
+
+fn text_field_inner(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, hint: &str, width: f32) -> Response {
     let ws = theme::ws(ui);
     let mut r = None;
     egui::Frame::new().fill(ws.well).stroke(Stroke::new(1.0_f32, ws.control)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-        r = Some(ui.add(egui::TextEdit::singleline(text).frame(false).hint_text(hint).desired_width(width - 14.0)));
+        let mut te = egui::TextEdit::singleline(text).frame(false).hint_text(hint).desired_width(width - 14.0);
+        if let Some(id) = id {
+            te = te.id(id);
+        }
+        r = Some(ui.add(te));
     });
     r.expect("drawn")
+}
+
+/// Give text box `id` the keys with its `chars` characters selected, so
+/// typing replaces them.
+pub fn focus_select_all(ctx: &egui::Context, id: egui::Id, chars: usize) {
+    ctx.memory_mut(|m| m.request_focus(id));
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars))));
+    state.store(ctx, id);
+}
+
+const TYPING_AT_START: &str = "ws_typing_at_frame_start";
+
+/// Call at the start of each frame, before anything is drawn: whether a
+/// text box had the keys then ([`keys_free`]).
+pub fn note_typing(ctx: &egui::Context) {
+    let typing = ctx.wants_keyboard_input();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(TYPING_AT_START), typing));
+}
+
+/// Whether a screen's own shortcuts (Enter adds, Del removes) may take the
+/// keys: no text box has them, and none had them when the frame began.
+/// A box that Enter just let go of (egui drops its focus while drawing
+/// it) keeps that Enter: it does not also buy, open or remove what is
+/// selected.
+pub fn keys_free(ctx: &egui::Context) -> bool {
+    !ctx.wants_keyboard_input() && !ctx.data(|d| d.get_temp::<bool>(egui::Id::new(TYPING_AT_START))).unwrap_or(false)
 }
 
 // ----- compact number steppers -----
@@ -2033,4 +2073,86 @@ pub fn toggle_pill(ui: &mut Ui, on: bool, label: &str) -> Response {
     }
     ui.painter().galley(egui::pos2(rect.left() + 10.0 + icon_w, rect.center().y - g.size().y / 2.0), g, ink);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One tile of [`mount_map`]: a mount and what sits on it.
+pub struct MountTile {
+    /// "Top", "Under"… or "Internal".
+    pub mount: String,
+    /// What is on it: (guid, name); `None` when free.
+    pub by: Option<(String, String)>,
+    /// It came with the weapon and stays.
+    pub integral: bool,
+    /// An accessory added this mount (a rail).
+    pub added: bool,
+}
+
+/// A weapon's mounts as a row of tiles: the mount's name over what sits
+/// on it. A free mount is a dashed outline; a taken one is filled, a lock
+/// on what came with the weapon. Hovering a taken tile lifts it; a click
+/// returns the guid of what is on it (to select it). The row wraps.
+pub fn mount_map(ui: &mut Ui, id: impl std::hash::Hash, tiles: &[MountTile], free_word: &str, integral_tip: &str, added_tip: &str) -> Option<String> {
+    let ws = theme::ws(ui);
+    let id = egui::Id::new(id);
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (i, t) in tiles.iter().enumerate() {
+            let head = t.mount.to_uppercase();
+            let body = t.by.as_ref().map_or(free_word.to_owned(), |(_, n)| n.clone());
+            let head_font = FontId::proportional(9.5);
+            let body_font = FontId::proportional(12.0);
+            let lock_w = if t.integral { 14.0 } else { 0.0 };
+            let w_head = ui.painter().layout_no_wrap(head.clone(), head_font.clone(), Color32::PLACEHOLDER).size().x;
+            let w_body = ui.painter().layout_no_wrap(body.clone(), body_font.clone(), Color32::PLACEHOLDER).size().x + lock_w;
+            let w = (w_head.max(w_body) + 16.0).clamp(56.0, 220.0);
+            let sense = if t.by.is_some() { Sense::click() } else { Sense::hover() };
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 38.0), sense);
+            let lift = ui.ctx().animate_bool_with_time(id.with(i), r.hovered() && t.by.is_some(), 0.12);
+            let rect = rect.translate(egui::vec2(0.0, -1.5 * lift));
+            let p = ui.painter();
+            let radius = CornerRadius::same(6);
+            match &t.by {
+                None => {
+                    // A dashed outline: room to fill.
+                    let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+                    for s in pts.windows(2) {
+                        p.add(egui::Shape::dashed_line(&[s[0], s[1]], Stroke::new(1.0_f32, ws.divider), 4.0, 3.0));
+                    }
+                }
+                Some(_) => {
+                    let fill = if lift > 0.0 { lerp_color(ws.well, ws.hover, lift) } else { ws.well };
+                    p.rect(rect, radius, fill, Stroke::new(1.0_f32, ws.control), egui::StrokeKind::Inside);
+                }
+            }
+            let x = rect.left() + 8.0;
+            p.text(egui::pos2(x, rect.top() + 5.0), egui::Align2::LEFT_TOP, &head, head_font, if t.added { ws.accent } else { ws.muted });
+            let mut bx = x;
+            if t.integral {
+                p.text(egui::pos2(bx, rect.bottom() - 6.0), egui::Align2::LEFT_BOTTOM, crate::workspace::icons::LOCK_SIMPLE, FontId::proportional(11.0), ws.muted);
+                bx += lock_w;
+            }
+            let color = if t.by.is_some() { ws.text } else { ws.muted };
+            let galley = p.layout(body, body_font, color, rect.right() - bx - 6.0);
+            p.galley(egui::pos2(bx, rect.bottom() - 6.0 - galley.size().y), galley, color);
+            let mut r = r;
+            if t.integral {
+                r = r.on_hover_text(integral_tip);
+            } else if t.added {
+                r = r.on_hover_text(added_tip);
+            }
+            if t.by.is_some() {
+                r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                clicked = t.by.as_ref().map(|(g, _)| g.clone());
+            }
+        }
+    });
+    clicked
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }

@@ -291,3 +291,70 @@ fn custom_quality_from_add_quality() {
     let q = h.app.views[i].doc().items("qualities", "quality").iter().find(|q| q.get("name") == "Owes the Yakuza").map(|q| q.get("bp"));
     assert!(q.is_some(), "on the sheet ({:?})", h.app.status);
 }
+
+/// "Make a custom gear…" gives the new item's name field the keys, its
+/// text selected: a name typed at once names it, and Enter takes the name
+/// without buying (it bought "Custom gear" before). The same in "Add
+/// Quality…".
+#[test]
+fn a_new_custom_item_takes_its_name_and_enter_does_not_buy() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.size = TALL;
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.views[i].ws_go(Section::Gear(0));
+    h.frames(2);
+    h.app.views[i].ws_open_catalog((Tab::StreetGear, 0), "gear");
+    h.frames(3);
+    let before = h.app.views[i].ch().items("gears", "gear").len();
+    h.click_where("the custom row", |t| t.starts_with("Make a custom"));
+    h.frames(4);
+    for c in "Mag Rig".chars() {
+        h.type_text(&c.to_string());
+        h.frames(1);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(4);
+    assert_eq!(h.app.views[i].ch().items("gears", "gear").len(), before, "nothing bought ({:?})", h.app.status);
+    assert!(h.find_text("Your custom item").is_some(), "the card stays: {:?}", h.on_screen());
+    assert!(h.texts.iter().any(|(t, _)| t == "Mag Rig"), "the name typed: {:?}", h.on_screen());
+    // A custom quality in "Add Quality…".
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.frames(2);
+    h.click_text(&h.app.lang.tr("Add Quality…"));
+    h.frames(2);
+    let qualities = h.app.views[i].doc().items("qualities", "quality").len();
+    h.click_where("Make a custom quality", |t| t.starts_with("Make a custom quality"));
+    h.frames(3);
+    for c in "Owes".chars() {
+        h.type_text(&c.to_string());
+        h.frames(1);
+    }
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(4);
+    assert_eq!(h.app.views[i].doc().items("qualities", "quality").len(), qualities, "no quality added on Enter ({:?})", h.app.status);
+    assert!(h.texts.iter().any(|(t, _)| t == "Owes"), "the quality's name typed: {:?}", h.on_screen());
+}
+
+/// A weapon's details show its mounts: what sits on each (a lock on what
+/// came with it), the free ones, what is inside. A click on a taken mount
+/// selects what is on it; the accessory's menu moves it to another free
+/// mount it fits.
+#[test]
+fn weapon_mount_map() {
+    for theme in [ThemeKind::Dark, ThemeKind::Light] {
+        let mut h = Harness::new(theme);
+        h.size = TALL;
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.views[i].ws_go(Section::Gear(2));
+        h.frames(2);
+        let gun = buy_item(&mut h, i, "weapon", "Morrissey Alta", None, None);
+        buy_item(&mut h, i, "accessory", "Silencer/Suppressor", Some(&gun), None);
+        h.frames(3);
+        h.click_at(inventory_row(&h, "Morrissey Alta").center());
+        h.frames(4);
+        let t = |h: &Harness, s: &str| h.find_text(s).is_some();
+        assert!(t(&h, "MOUNTS") && t(&h, "TOP") && t(&h, "BARREL") && t(&h, "free"), "the mount map: {:?}", h.on_screen());
+        let name = if theme == ThemeKind::Dark { "dark-weapon-mounts" } else { "light-weapon-mounts" };
+        h.shot(name);
+    }
+}

@@ -467,7 +467,7 @@ impl GmScreen {
             }
         }
         let mut todo: Option<(MemberId, RosterDo)> = None;
-        if let Some(id) = self.selected.filter(|_| self.renaming.is_none() && !ui.ctx().wants_keyboard_input() && !ui.ctx().is_popup_open()) {
+        if let Some(id) = self.selected.filter(|_| self.renaming.is_none() && super::widgets::keys_free(ui.ctx()) && !ui.ctx().is_popup_open()) {
             if ui.input(|i| i.key_pressed(egui::Key::F2)) && self.live.contains_key(&id) {
                 todo = Some((id, RosterDo::Rename));
             }

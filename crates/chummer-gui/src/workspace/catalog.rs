@@ -78,6 +78,8 @@ struct Row {
     rating: i32,
     /// The highest (0: not rated).
     rating_max: i32,
+    /// A commlink's or deck's Device Rating (it has no Rating to choose).
+    device: Option<i32>,
     ess: Option<f64>,
     avail: Option<Availability>,
     cost: Option<f64>,
@@ -336,6 +338,9 @@ pub struct Catalog {
     /// A custom item changed on the card: applied once the card is drawn
     /// (it holds the data the change replaces).
     custom_edit: Option<(usize, String, items::custom::CustomSpec)>,
+    /// A custom item was just made: its name field takes the keys, its
+    /// text selected, so what is typed next names it.
+    focus_custom_name: bool,
 }
 
 impl Catalog {
@@ -379,6 +384,7 @@ impl Catalog {
             spell: (false, false, false),
             custom_rev: 0,
             custom_edit: None,
+            focus_custom_name: false,
         })
     }
 
@@ -491,6 +497,7 @@ impl Catalog {
         self.selected = None;
         self.select(si, index, 0);
         self.scroll_card = true;
+        self.focus_custom_name = true;
     }
 
     /// What was given for the custom record `id`, if it is one.
@@ -940,7 +947,8 @@ impl CharacterView {
                         _ => column_text(f, r, lang),
                     })
                     .collect();
-                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: rating_max(r), ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
+                let device = if slot.kind.tag == "gear" { items::gear::device_rating(r.el(), rating) } else { None };
+                out.list.push(Row { slot: si, index: i, name, sub, rating, rating_max: rating_max(r), device, ess, avail, cost, extra, source: SourceRef::of(r.el()), find: crate::knowledge_ui::Find::record("", &r.id(), &r.name()), why, over: is_over, rank, owned, fits, mine });
             }
         }
         out.list.sort_by_key(|r| r.rank);
@@ -974,7 +982,7 @@ impl CharacterView {
         // stays, Esc closes.
         let search_id = egui::Id::new("ws_catalog_search");
         let search_focused = ui.ctx().memory(|m| m.has_focus(search_id));
-        let free = (self.ws_gear.focus_catalog && !ui.ctx().wants_keyboard_input()) || search_focused;
+        let free = (self.ws_gear.focus_catalog && widgets::keys_free(ui.ctx())) || search_focused;
         if free && !ui.ctx().is_popup_open() {
             use egui::{Key, Modifiers};
             let (down, up, enter_stay, enter, esc) = ui.input_mut(|i| {
@@ -1748,10 +1756,11 @@ impl CharacterView {
     }
 
     /// The results as table rows (kept until the rows or the sort change).
-    fn ws_catalog_table_rows(&mut self, cols: &[Col], sort: Option<(String, bool)>, stacked: bool) {
+    fn ws_catalog_table_rows(&mut self, cols: &[Col], sort: Option<(String, bool)>, stacked: bool, lang: &Language) {
+        let device_tip = lang.tr("Device rating");
         let Some(c) = self.ws_gear.catalog.as_mut() else { return };
         let Some((rows_key, rows)) = &c.rows else { return };
-        let key = hash_of((rows_key, &sort, stacked, cols.len()));
+        let key = hash_of((rows_key, &sort, stacked, cols.len(), &lang.code));
         if c.table.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
@@ -1769,6 +1778,11 @@ impl CharacterView {
                 };
                 // The range it comes in; the card's stepper picks one.
                 set("rating", match (r.rating, r.rating_max) {
+                    // A commlink, a deck: its Device Rating.
+                    (_, 0) if r.device.is_some() => {
+                        let d = r.device.unwrap_or(0);
+                        Cell::num(d.to_string(), Some(d as f64)).tip(device_tip.clone())
+                    }
                     (_, 0) => Cell::text("—").tone(Tone::Muted),
                     (lo, hi) if hi > lo => Cell::num(format!("{lo}–{hi}"), Some(hi as f64)),
                     (lo, _) => Cell::num(lo.to_string(), Some(lo as f64)),
@@ -1853,7 +1867,7 @@ impl CharacterView {
         };
         let id = table::table_id(salt);
         let sort = table::sort_of(ui.ctx(), id);
-        self.ws_catalog_table_rows(&cols, sort, stacked);
+        self.ws_catalog_table_rows(&cols, sort, stacked, lang);
         let c = self.ws_gear.catalog.as_mut()?;
         let (key, mut rows) = c.table.take()?;
         // "Custom …" first, for each kind shown that has custom items
@@ -2473,7 +2487,23 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
             capacity(&mut out, "armorcapacity");
         }
         "mod" | "weaponmount" => slots(&mut out),
-        "gear" | "cyberware" | "bioware" => capacity(&mut out, "capacity"),
+        "gear" => {
+            // A commlink, a deck, an RCC: its Device Rating and Matrix
+            // attributes (a deck's array is assigned when used).
+            if let Some(d) = items::gear::device_rating(r.el(), rating) {
+                out.push(Stat { key: "device", label: lang.tr("Device rating"), text: d.to_string(), num: Some(f64::from(d)), better: Some(Higher) });
+                let array = get("attributearray");
+                if array.is_empty() {
+                    field(&mut out, "dataprocessing", "dataprocessing", "Data processing", Some(Higher), true);
+                    field(&mut out, "firewall", "firewall", "Firewall", Some(Higher), true);
+                } else {
+                    out.push(Stat::new("attributearray", lang.tr("Attribute array"), array.split(',').map(str::trim).collect::<Vec<_>>().join(" "), None));
+                }
+                field(&mut out, "programs", "programs", "Programs", Some(Higher), true);
+            }
+            capacity(&mut out, "capacity");
+        }
+        "cyberware" | "bioware" => capacity(&mut out, "capacity"),
         // Lifestyle points to spend on its qualities (Run Faster).
         "lifestyle" => {
             if let Some(lp) = r.el().get_i32("lp").filter(|lp| *lp > 0) {
@@ -2773,7 +2803,8 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 v.dedup();
                 v
             };
-            if let Some(new) = custom_form(ui, tag, &spec, &cats, file, lang, true) {
+            let focus = std::mem::take(&mut c.focus_custom_name);
+            if let Some(new) = custom_form(ui, tag, &spec, &cats, file, lang, true, focus) {
                 // Shown at once; its record is made again after drawing.
                 if let Some(x) = c.customs.iter_mut().find(|(i, _)| i.eq_ignore_ascii_case(&r.id())) {
                     x.1 = new.clone();
@@ -2964,7 +2995,21 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
             caption(ui, &cap);
             let w = (ui.available_width() - 4.0).clamp(140.0, 340.0);
             let mut text = c.purchase.answer.clone().unwrap_or_default();
-            if widgets::answer_picker(ui, "ws_catalog_card_choice", ch, &mut text, &lang.tr("Choose…"), w).changed() || c.purchase.answer.as_deref().unwrap_or("") != text {
+            // An accessory's mount: the free mounts it fits, side by side
+            // (the first until another is picked).
+            if ch.node == "mount" && !ch.options.is_empty() && ch.options.len() <= 6 {
+                let shown: Vec<String> = ch.options.iter().map(|o| lang.tr(o)).collect();
+                let items: Vec<(&str, &str)> = shown.iter().map(|o| (o.as_str(), "")).collect();
+                let at = ch.options.iter().position(|o| *o == text).unwrap_or(0);
+                if let Some(i) = widgets::segmented(ui, &items, at, 24.0) {
+                    text = ch.options[i].clone();
+                } else if text.is_empty() {
+                    text = ch.options[0].clone();
+                }
+                if c.purchase.answer.as_deref() != Some(text.as_str()) {
+                    c.purchase.answer = Some(text);
+                }
+            } else if widgets::answer_picker(ui, "ws_catalog_card_choice", ch, &mut text, &lang.tr("Choose…"), w).changed() || c.purchase.answer.as_deref().unwrap_or("") != text {
                 c.purchase.answer = (!text.trim().is_empty()).then_some(text);
             }
         });
@@ -3429,7 +3474,10 @@ fn compare_table(ui: &mut egui::Ui, c: &mut Catalog, lang: &Language) {
 /// The fields of a custom item on its card: its name and category, then
 /// its kind's parameters (two to a line), what is missing under them.
 /// Returns the spec when something changed.
-pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, cats: &[String], file: &str, lang: &Language, header: bool) -> Option<items::custom::CustomSpec> {
+/// `focus`: the name field takes the keys, its text selected (the item
+/// was just made).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::CustomSpec, cats: &[String], file: &str, lang: &Language, header: bool, focus: bool) -> Option<items::custom::CustomSpec> {
     use items::custom::{check_field, fields, FieldKind};
     let ws = theme::ws(ui);
     let mut s = spec.clone();
@@ -3451,7 +3499,11 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
     };
     ui.horizontal(|ui| {
         caption(ui, &lang.tr("Name"));
-        changed |= widgets::text_field(ui, &mut s.name, &lang.tr("Name"), field_w).changed();
+        let r = widgets::text_field_with_id(ui, egui::Id::new(("ws_custom_name", tag)), &mut s.name, &lang.tr("Name"), field_w);
+        if focus {
+            widgets::focus_select_all(ui.ctx(), r.id, s.name.chars().count());
+        }
+        changed |= r.changed();
         ui.add_space(10.0);
         caption(ui, &lang.tr(if tag == "quality" { "Type" } else { "Category" }));
         let shown = if s.category.is_empty() { lang.tr("None") } else { lang.data_name(file, "", &s.category) };
@@ -3475,6 +3527,26 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
                 let mut v = s.get(fl.key).to_owned();
                 let bad = check_field(fl, &v).is_some();
                 match fl.kind {
+                    // Several: a toggle pill each (at least one stays on).
+                    FieldKind::Several(opts) => {
+                        let on: Vec<&str> = v.split('/').filter(|x| !x.is_empty()).collect();
+                        let mut now: Vec<&str> = on.clone();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for o in opts.iter().copied() {
+                                let is = on.contains(&o);
+                                if widgets::toggle_pill(ui, is, &lang.tr(o)).clicked() {
+                                    if is && now.len() > 1 {
+                                        now.retain(|x| *x != o);
+                                    } else if !is {
+                                        now.push(o);
+                                    }
+                                }
+                            }
+                        });
+                        now.sort_by_key(|x| opts.iter().position(|o| o == x));
+                        v = now.join("/");
+                    }
                     FieldKind::Choice(opts) => {
                         let items: Vec<(&str, &str)> = opts.iter().map(|o| (*o, "")).collect();
                         let at = opts.iter().position(|o| *o == v).unwrap_or(0);

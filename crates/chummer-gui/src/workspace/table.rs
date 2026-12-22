@@ -898,7 +898,7 @@ impl<'a> Table<'a> {
         let mut scroll_to: Option<usize> = states.scroll_to.and_then(|k| lines.iter().position(|l| l.node.key == k));
         let rename_id = id.with("rename");
         let mut renaming: Option<(String, String)> = ctx.data(|d| d.get_temp(rename_id));
-        if self.focused && !ctx.wants_keyboard_input() && renaming.is_none() && !ctx.is_popup_open() {
+        if self.focused && super::widgets::keys_free(&ctx) && renaming.is_none() && !ctx.is_popup_open() {
             use egui::{Key, Modifiers};
             let sel = states.selected.and_then(|s| lines.iter().position(|l| l.node.key == s));
             let menu_key = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10));

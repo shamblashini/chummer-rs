@@ -844,6 +844,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         frame_cap::wait();
         trace::begin_frame(frame.info().cpu_usage);
+        // Whether a text box has the keys before anything is drawn (an
+        // Enter it takes is not also a screen's shortcut).
+        workspace::widgets::note_typing(ctx);
         // A panic: copy the unsaved characters to the recovery folder and exit.
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ctx))) {
             self.safety_crashed(panic);

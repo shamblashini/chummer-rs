@@ -550,11 +550,11 @@ impl CharacterView {
             }
         }
         // Esc drops the selection (when no text box has the keys).
-        if selected.is_some() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if selected.is_some() && focused && !popup_was_open && super::widgets::keys_free(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close_details = true;
         }
         // Esc with nothing selected: stop buying into a location.
-        if selected.is_none() && focused && !popup_was_open && !ui.ctx().wants_keyboard_input() && self.ws_gear.catalog.as_ref().is_some_and(|c| c.location.is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if selected.is_none() && focused && !popup_was_open && super::widgets::keys_free(ui.ctx()) && self.ws_gear.catalog.as_ref().is_some_and(|c| c.location.is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.ws_catalog_leave_into();
         }
         if close_details {

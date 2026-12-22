@@ -323,9 +323,13 @@ impl Ctx<'_> {
                         cell
                     }
                     None if rating > 0 => Cell::num(rating.to_string(), Some(rating as f64)),
-                    // Unrated (a vehicle, a weapon): left empty, not a
-                    // column of dashes.
-                    None => Cell::default(),
+                    // A commlink or deck: its Device Rating (not chosen).
+                    None => match (el.name == "gear").then(|| chummer_core::items::gear::device_rating(el, rating)).flatten() {
+                        Some(d) => Cell::num(d.to_string(), Some(d as f64)).tone(Tone::Muted).tip(lang.tr("Device rating")),
+                        // Unrated (a vehicle, a weapon): left empty, not
+                        // a column of dashes.
+                        None => Cell::default(),
+                    },
                 },
                 "grade" => {
                     let g = el.get("grade");
@@ -538,7 +542,12 @@ impl Ctx<'_> {
         if el.name == "accessory" {
             let mount: Vec<String> = [el.get("mount"), el.get("extramount")].into_iter().filter(|m| !m.is_empty() && m != "None").collect();
             if !mount.is_empty() {
-                tags.push(Tag::text(mount.iter().map(|m| lang.tr(m)).collect::<Vec<_>>().join(" + "), Tone::Muted));
+                // What came with the weapon keeps its mount: a lock.
+                let mut t = Tag::text(mount.iter().map(|m| lang.tr(m)).collect::<Vec<_>>().join(" + "), Tone::Muted);
+                if included {
+                    t.icon = Some(icons::LOCK_SIMPLE);
+                }
+                tags.push(t);
             }
             for (f, label) in [("rc", "RC"), ("accuracy", "Acc")] {
                 // The RC column already shows an accessory's.
@@ -592,6 +601,13 @@ impl Ctx<'_> {
         if !top && !guid.is_empty() && !included && place::check(ch, &v.store, place::Candidate::Owned(&guid), &place::Dest::Top, false).is_ok() {
             let from = edit::parent(ch, &guid).map(|p| display_name(self.sec, p, lang)).unwrap_or_default();
             moves.push(("out".into(), lang.tr_fmt("Move out of {0}", &[&from])));
+        }
+        // An accessory: the other free mounts it fits on its weapon.
+        if el.name == "accessory" && !guid.is_empty() {
+            for m in chummer_core::items::weapon::remount_options(ch, &v.store, &guid) {
+                let label = lang.tr_fmt("Move to the {0} mount", &[&lang.tr(&m)]);
+                moves.push((format!("mount:{m}"), label));
+            }
         }
         if !self.career && !moves.is_empty() {
             actions.push(Action::new("more", icons::ARROWS_OUT_CARDINAL, lang.tr("Move…")).menu(moves.clone()).menu_only());
@@ -798,6 +814,10 @@ impl CharacterView {
                         let loc = c.trim_start_matches("move:").to_owned();
                         let to = if loc.is_empty() { place::Dest::Top } else { place::Dest::Location(loc) };
                         out.changed |= self.doc.run(Command::MoveItem { item: k, to }, status).is_some();
+                    }
+                    ("more", Some(c)) if c.starts_with("mount:") => {
+                        let mount = c.trim_start_matches("mount:").to_owned();
+                        out.changed |= self.doc.run(Command::SetAccessoryMount { accessory: k, mount }, status).is_some();
                     }
                     ("more", Some(c)) if c == "out" => out.changed |= self.doc.run(Command::MoveItem { item: k, to: place::Dest::Top }, status).is_some(),
                     ("sell", _) => {

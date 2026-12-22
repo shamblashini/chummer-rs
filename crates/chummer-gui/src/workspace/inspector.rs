@@ -500,10 +500,6 @@ impl WsItemEditor {
             let n = items::armor::rating_value(&e.get("slots"), e.get_i32("rating").unwrap_or(0));
             widgets::value_row(ui, &lang.tr("Takes mod slots"), &chummer_core::improvement::fmt_num(n), ws.text, "");
         }
-        if tag == "weapon" && !e.get("weaponslots").is_empty() {
-            let free = edit::free_mounts(ch, guid);
-            widgets::value_row(ui, &lang.tr("Free mounts"), &if free.is_empty() { lang.tr("none") } else { free.join(", ") }, ws.text, "");
-        }
 
     }
 
@@ -511,6 +507,10 @@ impl WsItemEditor {
     #[allow(clippy::too_many_arguments)]
     fn play_notes(&mut self, ui: &mut egui::Ui, ch: &mut Doc, store: &DataStore, lang: &Language, guid: &str, e: &chummer_core::xml::Element, res: &mut EditorResult) {
         let ws = theme::ws(ui);
+        // A weapon: its mounts and what sits on each.
+        if e.name == "weapon" {
+            mounts(ui, e, guid, lang, res);
+        }
         // At the table: ammunition, matrix, vehicle damage.
         // In a horizontal scroll area: its tables would widen the inspector.
         let play = &mut self.play;
@@ -651,4 +651,40 @@ fn all_data(ui: &mut egui::Ui, e: &chummer_core::xml::Element, lang: &Language) 
     egui::CollapsingHeader::new(RichText::new(lang.tr("All data")).size(11.5).color(ws.muted)).id_salt(("ws_item_all_data", e.get("guid"))).show(ui, |ui| {
         crate::browser::record_fields(ui, &shown, 1);
     });
+}
+
+/// A weapon's accessory mounts (`weapon::mount_map`): each mount it has,
+/// what sits there (a lock on what came with it), the free ones dashed,
+/// and what is inside it. A click on a taken mount selects what is on
+/// it; free mounts are where "+ Accessory…" can go.
+fn mounts(ui: &mut egui::Ui, e: &chummer_core::xml::Element, guid: &str, lang: &Language, res: &mut EditorResult) {
+    use chummer_core::items::weapon;
+    let ws = theme::ws(ui);
+    let map = weapon::mount_map(e);
+    let inside = weapon::internal(e);
+    if map.is_empty() && inside.is_empty() {
+        return;
+    }
+    let mut tiles: Vec<widgets::MountTile> = Vec::new();
+    // The book's order (Top, Under, Barrel, Stock, Side), rails after.
+    let rank = |m: &str| weapon::MOUNT_ORDER.iter().position(|o| *o == m).unwrap_or(weapon::MOUNT_ORDER.len());
+    let mut map = map;
+    map.sort_by_key(|s| (s.added, rank(&s.mount)));
+    for s in &map {
+        tiles.push(widgets::MountTile {
+            mount: lang.tr(&s.mount),
+            by: s.by.as_ref().map(|u| (u.guid.clone(), u.name.clone())),
+            integral: s.by.as_ref().is_some_and(|u| u.integral),
+            added: s.added,
+        });
+    }
+    for u in &inside {
+        tiles.push(widgets::MountTile { mount: lang.tr("Internal"), by: Some((u.guid.clone(), u.name.clone())), integral: u.integral, added: false });
+    }
+    ui.label(widgets::overline(&lang.tr("Mounts"), &ws));
+    let picked = widgets::mount_map(ui, ("ws_mounts", guid), &tiles, &lang.tr("free"), &lang.tr("Came with the weapon: it stays on this mount"), &lang.tr("A mount an accessory adds"));
+    if let Some(g) = picked {
+        res.select = Some(g);
+    }
+    ui.add_space(4.0);
 }
