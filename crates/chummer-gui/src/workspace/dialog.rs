@@ -55,6 +55,12 @@ pub fn with_footer<R>(ui: &mut Ui, id: impl std::hash::Hash, footer: impl FnOnce
 /// can be resized and fits the app window ([`fit`]); `fills` dialogs lay
 /// out and scroll their contents themselves, the others scroll as a whole.
 pub fn window<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, open: &mut bool, size: Vec2, fills: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    window_with(ctx, id, title, open, size, fills, |_| {}, add)
+}
+
+/// A [`window`] with `tools`, icon buttons left of its close button.
+#[allow(clippy::too_many_arguments)]
+pub fn window_with<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, open: &mut bool, size: Vec2, fills: bool, tools: impl FnOnce(&mut Ui), add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let id = egui::Id::new(id);
     let auto_height = size.y <= 0.0;
     let min = egui::vec2(size.x.min(320.0), if fills { 240.0 } else { 80.0 });
@@ -100,6 +106,7 @@ pub fn window<R>(ctx: &egui::Context, id: impl std::hash::Hash, title: &str, ope
                 if widgets::icon_button(ui, icons::X, 24.0).on_hover_text("Esc").clicked() {
                     close = true;
                 }
+                tools(ui);
             });
         });
         widgets::hline(ui, pal.divider);

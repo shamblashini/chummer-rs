@@ -1925,7 +1925,7 @@ fn chat_whisper_emote_and_completion() {
         };
         assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
         frames_until(&mut h, "Anna in the membership", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna"))));
-        h.click_text("Message, /r 2d6, /rr name roll…");
+        h.click_text("Message, or / for commands");
         h.type_text("/w An");
         frames_until(&mut h, "the name offered", |h| h.find_text("Anna").is_some());
         h.key(Key::Tab, Modifiers::NONE);
@@ -1937,7 +1937,7 @@ fn chat_whisper_emote_and_completion() {
         frames_until(&mut h, "both on the server", |_| gm.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(l.body, ChatBody::Whisper { .. })) && r.chat().iter().any(|l| matches!(l.body, ChatBody::Emote(_)))));
         frames_until(&mut h, "both shown", |h| h.find_where(|t| t.starts_with("To Anna")).is_some() && h.find_where(|t| t.contains("counts the nuyen")).is_some());
         // The chip (an icon in the narrow composer): to chosen players.
-        let field = h.find_text("Message, /r 2d6, /rr name roll…").expect("the field");
+        let field = h.find_text("Message, or / for commands").expect("the field");
         assert!(h.find_text("To everyone").is_none(), "the narrow composer's chip is its icon");
         let caret = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::CARET_DOWN && (r.center().y - field.center().y).abs() < 12.0 && r.left() > field.left()).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("the chip: {:?}", h.on_screen()));
         h.click_at(caret.center());
@@ -1947,13 +1947,13 @@ fn chat_whisper_emote_and_completion() {
         h.click_text("Anna");
         h.click_text("To Anna");
         h.frames(2);
-        h.click_text("Message, /r 2d6, /rr name roll…");
+        h.click_text("Message, or / for commands");
         h.type_text("only for you");
         h.key(Key::Enter, Modifiers::NONE);
         frames_until(&mut h, "the chosen line on the server", |_| gm.try_replica().is_some_and(|r| r.chat().iter().any(|l| matches!(&l.body, ChatBody::Text(t) if t == "only for you") && matches!(&l.audience, chummer_sync::msg::Audience::Members(m) if m.len() == 1))));
         h.type_text("/");
         h.frames(2);
-        assert!(h.find_text("/w").is_some() && h.find_text("/init").is_some(), "the commands: {:?}", h.on_screen());
+        assert!(h.find_text("/w").is_some() && h.find_text("/ask").is_some(), "the commands: {:?}", h.on_screen());
         h.shot(&format!("{tag}-chat-commands"));
         // The Players page: the GM suggests the learning aids to Anna.
         h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Players;

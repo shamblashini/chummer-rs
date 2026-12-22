@@ -117,25 +117,26 @@ impl App {
     }
 
     /// The Dice Roller: the chat in roll-log mode (no character): the
-    /// rolls made here, the pool builder, `/r` and `/help`.
+    /// rolls made here, `/r` and `/help`.
     pub(crate) fn dice_chat(&mut self, ui: &mut egui::Ui, height: f32) {
         use crate::gm_screen::chat::{self, ChatCtx, ChatDo, LocalLine};
         use crate::gm_screen::GmRoll;
         use chummer_sync::msg::ChatBody;
         let rolls: Vec<GmRoll> = self.dice.history().iter().filter_map(|e| e.record().map(|r| GmRoll { open: true, ..GmRoll::new("", None, r) })).collect();
-        let ctx = ChatCtx { lang: &self.lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets: Vec::new(), mine: Vec::new(), names: Vec::new(), modifier: None, edge: None, members: Vec::new(), players: Vec::new(), edge_ats: Vec::new(), soaks: Vec::new() };
+        // (Nobody's sheet: just dice.)
+        let cast = crate::gm_screen::command::Cast::default();
+        let ctx = ChatCtx { lang: &self.lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, cast: &cast, mine: Vec::new(), names: Vec::new(), members: Vec::new(), players: Vec::new(), edge_ats: Vec::new(), soaks: Vec::new() };
         let now = chummer_core::campaign::now_ms();
         match chat::chat_ui(ui, &mut self.dice_chat, &ctx, height) {
-            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                let keep = self.dice.rule_of_six;
-                self.dice.rule_of_six = edge;
-                self.dice.roll_as(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit);
-                self.dice.rule_of_six = keep;
+            Some(ChatDo::Roll { orders, .. }) => {
+                for o in orders {
+                    let rec = o.ready.roll(self.dice.rng(), now, None);
+                    self.dice.log_record(rec);
+                }
             }
             Some(ChatDo::Expr(r)) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::Dice(r) }),
             Some(ChatDo::Text(t)) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::Text(t) }),
             Some(ChatDo::Emote(t)) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::Emote(t) }),
-            Some(ChatDo::Init | ChatDo::SkillRoll { .. }) => self.dice_chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(self.lang.tr("That rolls for a character: use the chat on its page.")) }),
             _ => {}
         }
     }
@@ -1258,7 +1259,7 @@ impl App {
                 return;
             }
             let title = self.views[i].ws_chat_title(&self.lang);
-            egui::Frame::new().inner_margin(Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if widgets::icon_button(ui, icons::CARET_DOUBLE_LEFT, 22.0).on_hover_text(self.lang.tr("Fold the chat")).clicked() {
@@ -1937,13 +1938,6 @@ impl App {
     /// window.
     pub(crate) fn ws_out(&self, panel: PanelId) -> bool {
         self.ws.pops.is_out(PopKey::new(DocKey::Home, panel))
-    }
-
-    /// The pop-out button at the top of a tool window.
-    pub(crate) fn ws_pop_button(&self, ui: &mut egui::Ui) -> bool {
-        // A row of its own: a bare right-to-left layout would take the
-        // window's whole height and push the tool below it.
-        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(self.lang.tr("Pop out into its own window")).clicked()).inner).inner
     }
 
     /// Pop a tool panel out when its button was clicked.

@@ -461,6 +461,7 @@ impl GmScreen {
             let session = self.online.as_ref().map(|o| o.session.clone());
             let view_players = self.view_players;
             let aiming = self.combat.aiming();
+            let before = self.state(kind).canvas.selection.clone();
             let st = self.state(kind);
             st.pings.retain(|(_, t)| now - t < 3000);
             st.canvas.pings = crate::canvas::remote::pings(session.as_ref(), open, &st.pings, now);
@@ -483,6 +484,12 @@ impl GmScreen {
             st.canvas.read_only = false;
             let wanted = std::mem::take(&mut st.canvas.portrait_wanted);
             let joining = std::mem::take(&mut st.canvas.join_wanted);
+            // A character's token picked: the selected character (what the
+            // chat's /r rolls for).
+            let picked = match st.canvas.selection.as_slice() {
+                [id] if st.canvas.selection != before => scene.get(*id).and_then(chummer_core::campaign::scene::token_identity).and_then(|(m, _)| m.parse::<chummer_core::campaign::MemberId>().ok()),
+                _ => None,
+            };
             if let Some(at) = out.ping {
                 st.pings.push((at, now));
                 if let Some(s) = &session {
@@ -490,6 +497,9 @@ impl GmScreen {
                 }
             }
             let mut out = out;
+            if let Some(m) = picked.filter(|m| self.live.contains_key(m)) {
+                self.selected = Some(m);
+            }
             // The library: what the map kept in it, or took out.
             if !out.library_put.is_empty() || !out.library_drop.is_empty() {
                 for a in std::mem::take(&mut out.library_put) {

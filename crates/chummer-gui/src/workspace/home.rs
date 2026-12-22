@@ -351,6 +351,7 @@ impl App {
     /// rolls, the GM's requests with Roll buttons, and the composer.
     pub(super) fn ws_joined_chat(&mut self, ui: &mut egui::Ui, k: u64, height: f32) {
         use crate::gm_screen::chat::{self, ChatCtx, ChatDo};
+        use crate::gm_screen::command::{Actor, Cast, Order};
         use crate::gm_screen::GmRoll;
         use chummer_sync::msg::ChatBody;
         let Some(i) = self.joined_index(k) else { return };
@@ -378,13 +379,24 @@ impl App {
                 mine = m.characters.iter().filter(|c| c.owner.is_some() && c.owner == me).map(|c| (c.id.clone(), c.name.clone())).collect();
             }
         }
-        // /rs rolls your character (the first, when you have several).
-        let sheet = mine.first().and_then(|(id, _)| session.try_replica().and_then(|r| r.character(id).map(|ch| (self.engine.sheet(ch), ch.clone()))));
-        let targets: Vec<(String, String)> = sheet.as_ref().map(|(s, ch)| chummer_core::roll_targets::targets(ch, s).into_iter().map(|t| (t.key, t.label)).collect()).unwrap_or_default();
+        // Your characters roll here (the first when none is named).
+        let own: Vec<(String, u64, chummer_core::calc::Sheet, chummer_core::character::Character)> = session
+            .try_replica()
+            .map(|r| {
+                let version = |id: &chummer_sync::CharacterId| r.membership().and_then(|m| m.characters.iter().find(|c| c.id == *id)).map_or(0, |c| c.version);
+                mine.iter().filter_map(|(id, n)| r.character(id).map(|ch| (n.clone(), version(id), self.engine.sheet(ch), ch.clone()))).collect()
+            })
+            .unwrap_or_default();
         let lang = &self.lang;
         let chat_key = format!("campaign:{}", session.link().campaign);
         let st = self.ws.joined_chat.entry(k).or_default();
         st.keyed(chat_key);
+        let edge = |s: &chummer_core::calc::Sheet, ch: &chummer_core::character::Character| {
+            let rating = s.attr("EDG").max(0);
+            (rating as u32, (rating - ch.doc.get_i32("edgeused").unwrap_or(0)).clamp(0, rating) as u32)
+        };
+        let actors = own.iter().map(|(name, rev, sheet, ch)| Actor { name: name.clone(), ch, sheet, rev: *rev, edge: edge(sheet, ch), played: true, asked: false }).collect();
+        let cast = Cast { actors, own: own.first().map(|o| o.0.clone()), fighting: Vec::new(), cache: st.targets.clone() };
         let mut todo_chat = None;
         let title = self.online.joined[i].name();
         let ws = theme::ws(ui);
@@ -405,7 +417,7 @@ impl App {
         });
         let used = 34.0;
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
-            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, characters: Vec::new(), npcs: Vec::new(), targets, mine: mine.clone(), names, modifier: None, edge: None, members: chat::members(&session), players: chat::players(&session), edge_ats: Vec::new(), soaks: rolls.iter().filter(|r| r.rec.soak.is_some() && r.player.is_none()).map(GmRoll::at).collect() };
+            let ctx_chat = ChatCtx { lang, gm: false, online: true, lines: &lines, rolls: &rolls, pending, cast: &cast, mine: mine.clone(), names, members: chat::members(&session), players: chat::players(&session), edge_ats: Vec::new(), soaks: rolls.iter().filter(|r| r.rec.soak.is_some() && r.player.is_none()).map(GmRoll::at).collect() };
             todo_chat = chat::chat_ui(ui, st, &ctx_chat, (height - used - 6.0).max(160.0));
         });
         if fold {
@@ -414,9 +426,14 @@ impl App {
         let st = self.ws.joined_chat.entry(k).or_default();
         let (private, to) = (st.private, st.to.clone());
         let mut rng = chummer_core::dice::Rng::from_time();
-        let roll = |rng: &mut chummer_core::dice::Rng, label: String, pool: u32, limit: Option<u32>, edge: bool| {
-            let r = chummer_core::dice::roll(rng, pool, edge, None);
-            chummer_core::dice::RollRecord { at: chummer_core::campaign::now_ms(), label, pool, rule_of_six: edge, limit, dice: r.dice, ..Default::default() }
+        // Rolled for one of your characters (or just dice): Push the
+        // Limit spends its Edge, as an edit of yours.
+        let mut roll = |o: &Order, private: bool, to: Vec<chummer_net::EndpointId>, request: Option<u64>| {
+            let id = o.who.as_ref().and_then(|n| mine.iter().find(|m| m.1 == *n)).map(|m| m.0.clone());
+            let rating = o.who.as_ref().and_then(|n| cast.actor(n)).filter(|a| o.ready.edge && a.edge.1 > 0).map(|a| a.edge.0);
+            let edge = rating.filter(|_| id.as_ref().is_some_and(|id| session.edit_now(id, chummer_core::command::Command::SpendEdge).is_ok()));
+            let rec = o.ready.roll(&mut rng, chummer_core::campaign::now_ms(), edge);
+            session.roll_to(id, None, rec, private, to, request);
         };
         match todo_chat {
             Some(ChatDo::Text(t)) => {
@@ -425,26 +442,15 @@ impl App {
             Some(ChatDo::Expr(r)) => {
                 session.post_to(None, private, to, ChatBody::Dice(r));
             }
-            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                session.roll_to(None, None, roll(&mut rng, chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge), private, to.clone(), None);
-            }
-            Some(ChatDo::SkillRoll { key, label, roll: tail }) => match (mine.first(), sheet.as_ref()) {
-                (Some((id, _)), Some((sheet, ch))) => {
-                    let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(ch, sheet), &key, &label));
-                    let pool = (t.as_ref().map_or(0, |t| t.pool) + tail.modifier).max(0) as u32;
-                    let limit = tail.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                    let text = if tail.note.is_empty() { label } else { format!("{label} ({})", tail.note) };
-                    session.roll_to(Some(id.clone()), None, roll(&mut rng, chummer_core::dice::label_with_threshold(&text, tail.threshold), pool, limit, tail.edge), private, to.clone(), None);
+            Some(ChatDo::Roll { orders, .. }) => {
+                for o in &orders {
+                    roll(o, private, to.clone(), None);
                 }
-                _ => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("You have no character in this campaign yet: bring one (right) or ask the GM for one.")) }),
-            },
-            Some(ChatDo::Answer { seq, character, key, modifier, label, private }) => {
-                let sheet = session.try_replica().and_then(|r| r.character(&character).map(|ch| (self.engine.sheet(ch), ch.clone())));
-                if let Some((sheet, ch)) = sheet {
-                    let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&ch, &sheet), &key, &label));
-                    let pool = (t.as_ref().map_or(0, |t| t.pool) + modifier).max(0) as u32;
-                    let limit = t.and_then(|t| t.limit).map(|l| l.max(0) as u32);
-                    session.roll_as(Some(character), None, roll(&mut rng, label, pool, limit, false), private, Some(seq));
+            }
+            Some(ChatDo::Answer { seq, character, ask, private }) => {
+                let name = mine.iter().find(|m| m.0 == character).map(|m| m.1.clone()).unwrap_or_default();
+                if let Some(o) = cast.answer(&name, &ask) {
+                    roll(&o, private, Vec::new(), Some(seq));
                 }
             }
             Some(ChatDo::Whisper { to, text }) => {
@@ -456,8 +462,7 @@ impl App {
             Some(ChatDo::Emote(t)) => {
                 session.post_to(None, private, to, ChatBody::Emote(t));
             }
-            Some(ChatDo::Init) => self.ws.joined_chat.entry(k).or_default().local.push(chat::LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(self.lang.tr("Open your character to roll its initiative: /init in its chat panel.")) }),
-            Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. } | ChatDo::Edge { .. }) | None => {}
+            Some(ChatDo::Ask { .. } | ChatDo::Edge { .. }) | None => {}
             Some(ChatDo::Apply(at)) => {
                 // Onto the character, as an edit of its player.
                 let found = rolls.iter().find(|r| r.at() == at).and_then(|r| Some((mine.iter().find(|(_, n)| *n == r.who)?.0.clone(), crate::gm_screen::rolls::soak_left(r, None)?)));

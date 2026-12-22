@@ -169,7 +169,7 @@ async fn a_campaign_on_a_server_end_to_end() -> Result<()> {
     assert!(gm.replica().chat().iter().any(|l| matches!(&l.body, ChatBody::Dice(r) if r.total() == roll.total())));
 
     // ----- a roll request, answered -----
-    gm.post(None, false, ChatBody::Request(RollAsk { characters: vec![pc.clone()], key: "attr:AGI".into(), label: "Agility".into(), modifier: 0, note: String::new() }));
+    gm.post(None, false, ChatBody::Request(RollAsk { characters: vec![pc.clone()], key: "attr:AGI".into(), label: "Agility".into(), modifier: 0, note: String::new(), threshold: Some(2), limit: None, damage: None }));
     until("Anna to get the request", || anna.replica().chat().iter().any(|l| matches!(l.body, ChatBody::Request(_)))).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!bob.replica().chat().iter().any(|l| matches!(l.body, ChatBody::Request(_))), "a request goes only to the players asked");

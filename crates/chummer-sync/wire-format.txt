@@ -1,4 +1,4 @@
 protocol 17
 sync 17
 types 288
-fingerprint cb5c2a1cf64cc446a86e92f2fe145427e8d58e17bd7c03b463c174a4364cea40
+fingerprint da04c9e7f4846ab40f6e0c39f90be78ba95106bf7ca8e785962b85f177f43cfd

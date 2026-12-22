@@ -82,7 +82,7 @@ fn gm_shots(kind: ThemeKind, tag: &str) {
     h.shot(&format!("{tag}-gm-screen"));
     // The chat with rolls of every kind, and the drawer's tabs.
     for cmd in ["/r 1d6 + 10", "/r 12d6 Pistols", "/r 8 t2 limit 3 Perception", "/r 4d6kh3", "hoi chummers"] {
-        h.click_text("Message, /r 2d6, /rr name roll…");
+        h.click_text("Message, or / for commands");
         h.type_text(cmd);
         h.key(egui::Key::Enter, egui::Modifiers::NONE);
         h.frames(2);
@@ -152,6 +152,80 @@ fn shots_roster() {
         }
         h.frames(2);
         h.shot(&format!("{tag}-roster-drag"));
+    }
+}
+
+/// The chat's commands: the blocks at each stage, what may go there, an
+/// error, the help window, the cards; wide and narrow.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_commands() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = roster_harness(kind);
+        let id = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+        h.app.gm.as_mut().unwrap().select_member(id);
+        h.frames(2);
+        for (name, text) in [
+            ("start", "/"),
+            ("roll-what", "/r "),
+            ("roll-typing", "/r pis"),
+            ("roll-ready", "/r Pistols "),
+            ("roll-full", "/r Pistols +2 t3 l6 @Ganger \"in the dark\""),
+            ("roll-who", "/r Pistols @"),
+            ("roll-error", "/r Pistls t2 "),
+            ("roll-pool", "/r 12 "),
+            ("roll-dice", "/r 2d6 + 3"),
+            ("roll-soak", "/r soak 8P -4"),
+            ("roll-everyone", "/r Perception @Ganger @Lieutenant @Hellhound"),
+            ("ask", "/ask @Ganger Perception t2"),
+            ("ask-who", "/ask "),
+            ("me", "/me looks around"),
+        ] {
+            h.click_text("Message, or / for commands");
+            h.type_text(text);
+            h.frames(3);
+            h.shot(&format!("{tag}-command-{name}"));
+            if name == "roll-error" {
+                h.key(Key::Enter, Modifiers::NONE);
+                h.frames(3);
+                h.shot(&format!("{tag}-command-roll-refused"));
+            }
+            h.key(Key::A, Modifiers::COMMAND);
+            h.key(Key::Backspace, Modifiers::NONE);
+            h.frames(2);
+        }
+        for text in ["/r Pistols +2 t3", "/r 14 Sneaking past the guards", "/r soak 14P -4", "/r 2d6 + 3", "/r initiative @Ganger"] {
+            h.type_text(text);
+            h.key(Key::Enter, Modifiers::NONE);
+            h.frames(90);
+        }
+        h.shot(&format!("{tag}-command-cards"));
+        h.type_text("/help");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(4);
+        h.shot(&format!("{tag}-command-help"));
+        h.key(Key::Escape, Modifiers::NONE);
+        // The dice window beside it: its own field.
+        h.app.show_dice = true;
+        h.frames(4);
+        h.shot(&format!("{tag}-command-dice-window"));
+        h.app.show_dice = false;
+        {
+            let App { gm, views, .. } = &mut h.app;
+            for g in [chummer_core::campaign::RosterGroup::Players, chummer_core::campaign::RosterGroup::Named("Night Crew".into())] {
+                gm.as_mut().unwrap().add_group_to_encounter(&g, views);
+            }
+        }
+        h.click_text("Message, or / for commands");
+        for text in ["/r initiative @everyone", "/r 2d6 @everyone"] {
+            h.type_text(text);
+            h.key(Key::Enter, Modifiers::NONE);
+            h.frames(60);
+        }
+        h.shot(&format!("{tag}-command-encounter"));
+        h.app.show_initiative = true;
+        h.frames(4);
+        h.shot(&format!("{tag}-command-initiative-window"));
     }
 }
 

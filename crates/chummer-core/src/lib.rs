@@ -13,6 +13,7 @@ pub mod settings;
 pub mod dice;
 pub mod dice_expr;
 pub mod roll_targets;
+pub mod chat_command;
 pub mod improvement;
 pub mod custom_improvement;
 pub mod sections;

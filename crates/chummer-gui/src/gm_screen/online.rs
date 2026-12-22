@@ -686,6 +686,9 @@ impl GmScreen {
                 Event::Admin(AdminReply::Rules { unswitched }) if !unswitched.is_empty() => {
                     *status = Some((format!("Some characters could not switch to the campaign's settings: {}", unswitched.join("; ")), true));
                 }
+                // Added here while the campaign's file, which has it, was
+                // still going up: it is where it should be.
+                Event::Error(e) if e.starts_with(chummer_sync::hub::ALREADY) => {}
                 Event::Error(e) => {
                     *status = Some((e, true));
                     // A ruleset edit the server refused: back to its copy.

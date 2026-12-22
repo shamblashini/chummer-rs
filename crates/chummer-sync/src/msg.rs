@@ -488,7 +488,7 @@ pub enum ChatBody {
 pub struct RollAsk {
     /// The characters that should roll.
     pub characters: Vec<CharacterId>,
-    /// What to roll: a key of `chummer_core::play::targets` ("attr:AGI",
+    /// What to roll: a key of `chummer_core::roll_targets` ("attr:AGI",
     /// "skill:Pistols", "test:defense"...), worked out at the player's
     /// with their character.
     pub key: String,
@@ -498,6 +498,15 @@ pub struct RollAsk {
     pub modifier: i32,
     /// The GM's note ("against 4 hits").
     pub note: String,
+    /// The hits needed.
+    #[serde(default)]
+    pub threshold: Option<u32>,
+    /// The limit, in place of the sheet's.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// The damage to resist (a soak roll).
+    #[serde(default)]
+    pub damage: Option<chummer_core::campaign::damage::Attack>,
 }
 
 /// Who may see a chat line.

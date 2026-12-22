@@ -1,23 +1,15 @@
 //! The campaign chat: the GM screen's left column, and the Play screen's
 //! table panel on a player's online character.
 //!
-//! Messages are sent as typed; commands start with `/`:
-//! - `/r 12`, `/r 12d6 limit 4 edge Pistols` (also `/sr`): a Shadowrun
-//!   pool (hits on 5+, glitches);
-//! - `/r 1d6 + 10`, `/roll 2d20kh1`: other rolls add up the dice;
-//! - `/rr Anna's Munin, Raven Agility +2 note`: (GM) asks the players of
-//!   those characters for a roll; names and roll types complete with Tab;
-//! - `/rn Nick, Ganger 2 Perception +2 t3`: (GM) those NPCs roll from
-//!   their sheets;
-//! - `/rs Pistols t3 edge`: (player) your character rolls from its sheet;
-//! - a threshold (`t3`, `vs 3`, `threshold 3`) on any pool roll gives net
-//!   hits, success or failure, and a critical success at 4+ net hits;
-//! - `/help`.
+//! Messages are sent as typed; commands start with `/` and are read by
+//! `chummer_core::chat_command` (one table for the parser, the strip of
+//! blocks above the composer and the help window; `super::command`).
 //!
 //! The switch next to the field sends to everyone or to the GM only
 //! (private). The GM's roll requests reach only the players asked, as a
 //! card with Roll buttons (public or private).
 
+use chummer_core::chat_command::{self as cc, Cmd, Known, Read, What};
 use chummer_core::dice_expr::{self, ExprRoll, Term};
 use chummer_core::lang::Language;
 use chummer_net::invite::Role;
@@ -25,6 +17,7 @@ use chummer_sync::msg::{Audience, ChatBody, ChatLine, RollAsk};
 use chummer_sync::CharacterId;
 use eframe::egui::{self, Color32, RichText};
 
+use super::command::{self, Cast, Help, Order, Strip, StripDo};
 use super::rolls::SoakDo;
 use super::GmRoll;
 use crate::theme;
@@ -53,8 +46,22 @@ pub(crate) struct ChatState {
     /// Sent texts, for Up/Down.
     sent: Vec<String>,
     back: Option<usize>,
-    /// Put the cursor at the end of the text (after a completion).
-    to_end: bool,
+    /// The suggestion was chosen with the arrows: Enter takes it.
+    picked: bool,
+    /// Select this part of the text (bytes; after a completion, a click
+    /// on a block), next frame.
+    select: Option<std::ops::Range<usize>>,
+    /// Esc hid the blocks for this text.
+    hidden: Option<String>,
+    /// Enter was refused for this text: what is missing shows as wrong.
+    refused: Option<String>,
+    /// Where the blocks were shown last frame (a click on them must not
+    /// hide them first).
+    strip: Option<egui::Rect>,
+    /// The help window.
+    help: Help,
+    /// What each character can roll, kept.
+    pub targets: command::TargetCache,
     /// The composer's height last frame: the lines take the rest, so the
     /// field sits at the bottom.
     composer_h: f32,
@@ -66,8 +73,6 @@ pub(crate) struct ChatState {
     /// Which chat this is (a campaign), for the fold kept between
     /// sessions; `None`: not kept.
     key: Option<String>,
-    /// The pool builder beside the field: open, and what it holds.
-    pub builder: Builder,
     /// The members last known (a frame where the session is busy has
     /// none): whispers name them.
     members: Vec<(chummer_net::EndpointId, String)>,
@@ -78,24 +83,6 @@ pub(crate) struct ChatState {
     applied: std::collections::BTreeSet<i64>,
     /// The players among them, last known.
     players: Vec<chummer_net::EndpointId>,
-}
-
-/// The pool builder's settings (a dice count, a limit, Push the Limit,
-/// the character's modifiers on or off).
-#[derive(Debug, Clone)]
-pub(crate) struct Builder {
-    pub open: bool,
-    pub dice: i32,
-    pub use_limit: bool,
-    pub limit: i32,
-    pub push: bool,
-    pub modifiers: bool,
-}
-
-impl Default for Builder {
-    fn default() -> Self {
-        Builder { open: false, dice: 6, use_limit: false, limit: 6, push: false, modifiers: true }
-    }
 }
 
 /// Where each chat was `/clear`ed (chat key -> time), kept between
@@ -165,25 +152,20 @@ impl ChatState {
 pub(crate) enum ChatDo {
     Text(String),
     Expr(ExprRoll),
-    /// A Shadowrun pool (`threshold`: the test's, for net hits).
-    Pool { pool: u32, limit: Option<u32>, edge: bool, label: String, threshold: Option<u32> },
-    /// (GM) These NPCs (by name) roll a roll type from their sheets.
-    NpcRoll { npcs: Vec<String>, key: String, label: String, roll: RollTail },
-    /// (Player) The character rolls a roll type from its sheet.
-    SkillRoll { key: String, label: String, roll: RollTail },
-    /// The GM asks these characters (by name) for a roll.
-    Request { characters: Vec<String>, key: String, label: String, modifier: i32, note: String },
+    /// Rolls, one per character (or just dice). `round`: a new round of
+    /// the encounter's initiative instead (`/r initiative @everyone`).
+    Roll { orders: Vec<Order>, round: bool },
+    /// (GM) Ask the players of `characters` (by name) for a roll; `here`:
+    /// those no player has, rolled at once.
+    Ask { characters: Vec<String>, ask: RollAsk, here: Vec<Order> },
     /// A player answers request `seq` for `character`.
-    Answer { seq: u64, character: CharacterId, key: String, modifier: i32, label: String, private: bool },
+    Answer { seq: u64, character: CharacterId, ask: RollAsk, private: bool },
     /// `/w <member> <text>`: to that member only (the GM sees it too).
     Whisper { to: chummer_net::EndpointId, text: String },
     /// `/gm <text>`: to the GM only.
     ToGm(String),
     /// `/me <text>`: an emote.
     Emote(String),
-    /// `/init`: roll initiative (the character's, into its turn; the
-    /// GM's: the encounter's).
-    Init,
     /// Spend Edge after the roll made at `at` (SR5 p. 56).
     Edge { at: i64, kind: chummer_core::dice::EdgeAfter },
     /// Put the damage the soak roll made at this time left on the
@@ -203,22 +185,13 @@ pub(crate) struct ChatCtx<'a> {
     pub rolls: &'a [GmRoll],
     /// Posts not taken by the server yet.
     pub pending: usize,
-    /// Character names for `/rr` (the GM's players' characters first).
-    pub characters: Vec<String>,
-    /// (GM) The NPCs' names, for `/rn`.
-    pub npcs: Vec<String>,
-    /// Roll types for `/rr`, `/rn` and `/rs`: (key, label).
-    pub targets: Vec<(String, String)>,
+    /// Who can roll here, and what.
+    pub cast: &'a Cast<'a>,
     /// Our own characters (a player's): requests naming them get Roll
     /// buttons.
     pub mine: Vec<(CharacterId, String)>,
     /// Whose roll an answer to a request is (id -> name).
     pub names: Vec<(CharacterId, String)>,
-    /// The character's dice modifier on its tests (wounds, sustained
-    /// spells) and what makes it up, for the pool builder.
-    pub modifier: Option<(i32, String)>,
-    /// The character's Edge (rating, points left), for Push the Limit.
-    pub edge: Option<(u32, u32)>,
     /// The campaign's other members (id, name), for `/w`; empty offline.
     pub members: Vec<(chummer_net::EndpointId, String)>,
     /// The other players (not the GM), whom a message may go to.
@@ -240,259 +213,6 @@ pub(crate) fn players(session: &chummer_sync::PlayerSession) -> Vec<chummer_net:
 /// for `/w`.
 pub(crate) fn members(session: &chummer_sync::PlayerSession) -> Vec<(chummer_net::EndpointId, String)> {
     session.try_replica().and_then(|r| r.membership().map(|m| m.members.iter().filter(|x| x.id != m.you && !x.name.is_empty()).map(|x| (x.id, x.name.clone())).collect())).unwrap_or_default()
-}
-
-/// What `text` asks for; `Err` with what is wrong.
-pub(crate) fn parse(text: &str, ctx: &ChatCtx) -> Result<Option<ChatDo>, String> {
-    let t = text.trim();
-    if t.is_empty() {
-        return Ok(None);
-    }
-    if !t.starts_with('/') {
-        return Ok(Some(ChatDo::Text(t.to_owned())));
-    }
-    let (cmd, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
-    let rest = rest.trim();
-    match cmd.to_ascii_lowercase().as_str() {
-        "/r" | "/roll" => {
-            // A count of dice is a Shadowrun pool (hits, glitches): `12`,
-            // `12 + 2`, `20d6`, `8d6 limit 4 edge Pistols`. Dice with a
-            // number (`1d6 + 10`, initiative) or other dice add up.
-            let (lead, words) = split_lead(rest);
-            if let Some(pool) = pool_count(&lead) {
-                return Ok(Some(pool_do(pool, words)));
-            }
-            dice_expr::roll(rest).map(|r| Some(ChatDo::Expr(r))).map_err(|e| e.to_string())
-        }
-        "/sr" | "/pool" | "/p" => {
-            let (lead, words) = split_lead(rest);
-            let pool = pool_count(&lead).ok_or("say how many dice: /sr 12")?;
-            Ok(Some(pool_do(pool, words)))
-        }
-        "/rr" | "/request" => {
-            if !ctx.gm {
-                return Err("only the GM asks for rolls".into());
-            }
-            let (characters, after) = names_at(rest, &ctx.characters);
-            if characters.is_empty() {
-                return Err("name a character: /rr <character>, <character> <roll type>".into());
-            }
-            let after = after.trim();
-            let Some((key, label, tail)) = target_or_free(after, &ctx.targets) else {
-                return Err(format!("no roll type \"{after}\" (Tab lists them)"));
-            };
-            let mut tail = tail.trim();
-            let mut modifier = 0;
-            if let Some(m) = tail.split_whitespace().next().filter(|w| w.starts_with(['+', '-'])).and_then(|w| w.parse::<i32>().ok()) {
-                modifier = m;
-                tail = tail.split_once(char::is_whitespace).map_or("", |(_, r)| r).trim();
-            }
-            Ok(Some(ChatDo::Request { characters, key, label, modifier, note: tail.to_owned() }))
-        }
-        "/rn" | "/npc" => {
-            if !ctx.gm {
-                return Err("only the GM rolls for NPCs (use /rs for your character)".into());
-            }
-            let (npcs, after) = names_at(rest, &ctx.npcs);
-            if npcs.is_empty() {
-                return Err("name an NPC: /rn <NPC>, <NPC> <roll type> (Tab lists them)".into());
-            }
-            let after = after.trim();
-            let Some((key, label, tail)) = target_or_free(after, &ctx.targets) else {
-                return Err(format!("no roll type \"{after}\" (Tab lists them)"));
-            };
-            Ok(Some(ChatDo::NpcRoll { npcs, key, label, roll: roll_tail(tail) }))
-        }
-        "/rs" | "/rc" | "/skill" => {
-            if ctx.gm {
-                return Err("/rs rolls for a player's own character; as the GM use /rn <NPC> <roll type>".into());
-            }
-            let Some((key, label, tail)) = target_or_free(rest, &ctx.targets) else {
-                return Err(format!("no roll type \"{rest}\" (Tab lists them)"));
-            };
-            Ok(Some(ChatDo::SkillRoll { key, label, roll: roll_tail(tail) }))
-        }
-        "/w" | "/whisper" | "/msg" => {
-            if !ctx.online {
-                return Err("whispers need an online campaign".into());
-            }
-            // The longest member name the text starts with.
-            let lower = rest.to_lowercase();
-            let mut found: Option<&(chummer_net::EndpointId, String)> = None;
-            for m in &ctx.members {
-                let n = m.1.to_lowercase();
-                if lower.starts_with(&n) && rest[n.len()..].starts_with(char::is_whitespace) && found.is_none_or(|f| f.1.len() < m.1.len()) {
-                    found = Some(m);
-                }
-            }
-            let Some((to, name)) = found else {
-                return Err("name someone in the campaign: /w <name> <message> (Tab lists them)".into());
-            };
-            let text = rest[name.len()..].trim();
-            if text.is_empty() {
-                return Err(format!("say something to {name}: /w {name} <message>"));
-            }
-            Ok(Some(ChatDo::Whisper { to: *to, text: text.to_owned() }))
-        }
-        "/gm" => {
-            if ctx.gm {
-                return Err("you are the GM: use /w <name> for one player, or the lock beside the field".into());
-            }
-            if !ctx.online {
-                return Err("/gm needs an online campaign".into());
-            }
-            if rest.is_empty() {
-                return Err("say something to the GM: /gm <message>".into());
-            }
-            Ok(Some(ChatDo::ToGm(rest.to_owned())))
-        }
-        "/me" | "/em" => {
-            if rest.is_empty() {
-                return Err("say what you do: /me <action>".into());
-            }
-            Ok(Some(ChatDo::Emote(rest.to_owned())))
-        }
-        "/init" | "/initiative" => Ok(Some(ChatDo::Init)),
-        "/help" | "/?" => Err(HELP.into()),
-        other => Err(format!("unknown command {other} (/help lists them)")),
-    }
-}
-
-/// The chat's commands, one per line (R5: a list, not a run of dots).
-const HELP: &str = "/r 12 or /r 12d6 [t3] [limit 4] [edge] [label]: a Shadowrun pool (hits on 5+; t3 is a threshold of 3)
-/sr 12 [t3] [limit 4] [edge] [label]: the same, always a Shadowrun pool
-/r 1d6 + 10, 2d20kh1, d100: dice that add up
-/rs <roll type> [+2] [t3]: your character's skill or attribute
-/rn <NPC>, <NPC> <roll type> [+2] [t3]: NPCs roll (GM)
-/rr <character>, <character> <roll type> [+2] [note]: ask players for a roll (GM)
-/w <name> <message>: to one member only (the GM sees it too)
-/gm <message>: to the GM only
-/me <action>: an emote, shown as your name and the action
-/init: roll initiative (your character's; the GM: the encounter's)
-/clear: fold the messages so far into one line at the top (they are kept; only for you)
-Enter or Tab takes a suggestion; the switch right of the field sends to everyone or to the GM only";
-
-/// The character names at the start of `s` (comma separated), longest
-/// match first; and what follows.
-fn names_at<'s>(s: &'s str, names: &[String]) -> (Vec<String>, &'s str) {
-    let mut sorted: Vec<&String> = names.iter().collect();
-    sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
-    let mut out = Vec::new();
-    let mut rest = s.trim_start();
-    while let Some(n) = sorted.iter().find(|n| rest.len() >= n.len() && rest.is_char_boundary(n.len()) && rest[..n.len()].eq_ignore_ascii_case(n) && rest[n.len()..].chars().next().is_none_or(|c| c == ',' || c.is_whitespace())) {
-        out.push((*n).clone());
-        rest = rest[n.len()..].trim_start();
-        match rest.strip_prefix(',') {
-            Some(r) => rest = r.trim_start(),
-            None => break,
-        }
-    }
-    (out, rest)
-}
-
-/// The roll type at the start of `s` (by label or key, longest first):
-/// key, label, and what follows.
-fn target_at<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(String, String, &'s str)> {
-    let mut best: Option<(usize, &(String, String))> = None;
-    for t in targets {
-        for cand in [&t.1, &t.0] {
-            let n = cand.len();
-            if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(cand) && s[n..].chars().next().is_none_or(char::is_whitespace) && best.is_none_or(|(b, _)| n > b) {
-                best = Some((n, t));
-            }
-        }
-    }
-    best.map(|(n, t)| (t.0.clone(), t.1.clone(), &s[n..]))
-}
-
-/// The roll type at the start of `s`, or, when none is known, the words
-/// before what may follow a roll (`+2`, `t3`, `edge`...) as a skill:
-/// a character without it still rolls (with what its sheet gives).
-fn target_or_free<'s>(s: &'s str, targets: &[(String, String)]) -> Option<(String, String, &'s str)> {
-    if let Some(t) = target_at(s, targets) {
-        return Some(t);
-    }
-    let s = s.trim_start();
-    let mut end = 0;
-    for w in s.split_whitespace() {
-        let lw = w.to_ascii_lowercase();
-        let tail = lw.starts_with(['+', '-']) || matches!(lw.as_str(), "limit" | "l" | "vs" | "threshold" | "th" | "edge" | "e" | "!") || (lw.len() > 1 && lw.starts_with('t') && lw[1..].parse::<u32>().is_ok());
-        if tail {
-            break;
-        }
-        end = s.find(w).map_or(end, |i| i + w.len());
-    }
-    let name = s[..end].trim();
-    (!name.is_empty()).then(|| (format!("skill:{name}"), name.to_owned(), &s[end..]))
-}
-
-/// What Tab would complete the composer's text with: (what to show,
-/// the whole new text).
-#[cfg(test)]
-pub(crate) fn completions(text: &str, ctx: &ChatCtx) -> Vec<(String, String)> {
-    completions_with(text, ctx, &ctx.members)
-}
-
-/// [`completions`] with the members as last known (a frame where the
-/// session was busy has none in `ctx`).
-fn completions_with(text: &str, ctx: &ChatCtx, members: &[(chummer_net::EndpointId, String)]) -> Vec<(String, String)> {
-    let lower = text.to_ascii_lowercase();
-    if text.starts_with('/') && !text.contains(char::is_whitespace) {
-        let cmds: &[&str] = match (ctx.gm, ctx.online) {
-            (true, true) => &["/r ", "/sr ", "/rn ", "/rr ", "/w ", "/me ", "/init", "/clear", "/help"],
-            (true, false) => &["/r ", "/sr ", "/rn ", "/rr ", "/me ", "/init", "/clear", "/help"],
-            (false, true) => &["/r ", "/rs ", "/sr ", "/w ", "/gm ", "/me ", "/init", "/clear", "/help"],
-            (false, false) => &["/r ", "/rs ", "/sr ", "/me ", "/init", "/clear", "/help"],
-        };
-        return cmds.iter().filter(|c| c.starts_with(&lower) && c.trim() != lower).map(|c| (c.trim().to_owned(), (*c).to_owned())).collect();
-    }
-    // A member's name: /w <name>.
-    for cmd in ["/w ", "/whisper ", "/msg "] {
-        if let Some(part) = lower.strip_prefix(cmd) {
-            if members.iter().any(|(_, n)| part.starts_with(&format!("{} ", n.to_lowercase()))) {
-                return Vec::new();
-            }
-            return members.iter().filter(|(_, n)| n.to_lowercase().starts_with(part.trim_start())).take(8).map(|(_, n)| (n.clone(), format!("{}{n} ", &text[..cmd.len()]))).collect();
-        }
-    }
-    // A roll type alone: /rs <type>.
-    if let Some(rest) = lower.strip_prefix("/rs ").map(|_| &text[4..]) {
-        return complete_target(&text[..4], rest, ctx, false);
-    }
-    // Names, then a roll type: /rr and /rn.
-    let (cut, names) = if lower.starts_with("/rr ") {
-        (4, &ctx.characters)
-    } else if lower.starts_with("/rn ") {
-        (4, &ctx.npcs)
-    } else {
-        return Vec::new();
-    };
-    let rest = &text[cut..];
-    let (picked, after) = names_at(rest, names);
-    let head_len = text.len() - after.len();
-    let head = &text[..head_len];
-    // Still typing a name: after the command or after a comma.
-    let typing_name = picked.is_empty() || head.trim_end().ends_with(',');
-    if typing_name {
-        let part = after.trim_start().to_ascii_lowercase();
-        let base = if head.trim_end().ends_with(',') { format!("{} ", head.trim_end()) } else { head.to_owned() };
-        return names.iter().filter(|n| !picked.contains(n) && n.to_ascii_lowercase().contains(&part)).take(8).map(|n| (n.clone(), format!("{base}{n} "))).collect();
-    }
-    complete_target(&format!("{} ", head.trim_end()), after.trim_start(), ctx, true)
-}
-
-/// Roll types completing `part` after `base`; `another`: also offer a
-/// comma for another name.
-fn complete_target(base: &str, part: &str, ctx: &ChatCtx, another: bool) -> Vec<(String, String)> {
-    if target_at(part, &ctx.targets).is_some() {
-        return Vec::new();
-    }
-    let p = part.to_ascii_lowercase();
-    let mut list: Vec<(String, String)> = ctx.targets.iter().filter(|(k, l)| l.to_ascii_lowercase().starts_with(&p) || k.to_ascii_lowercase().contains(&p)).take(10).map(|(_, l)| (l.clone(), format!("{base}{l} "))).collect();
-    if another && p.is_empty() {
-        list.insert(0, (",  another one".into(), format!("{},", base.trim_end())));
-    }
-    list
 }
 
 /// One thing the chat shows.
@@ -590,7 +310,7 @@ pub(crate) fn chat_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx, heig
     }
     let h = ui.min_rect().bottom() - top;
     if (h - st.composer_h).abs() > 0.5 {
-        // Suggestions came or went: lay out again with the new height.
+        // Lay out again with the new height.
         st.composer_h = h;
         ui.ctx().request_discard("chat composer height");
     }
@@ -606,98 +326,6 @@ fn soak_state(applied: &std::collections::BTreeSet<i64>, born: i64, ctx: &ChatCt
     } else {
         SoakDo::Shown
     }
-}
-
-/// The leading words of `rest` that make a dice count (digits, `d`, `+`,
-/// `-`), joined; and the words after them.
-fn split_lead(rest: &str) -> (String, Vec<&str>) {
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    let n = words.iter().take_while(|w| w.chars().all(|c| c.is_ascii_digit() || matches!(c, 'd' | 'D' | '+' | '-'))).count();
-    (words[..n].concat(), words[n..].to_vec())
-}
-
-/// How many dice `lead` asks for as a Shadowrun pool: whole numbers
-/// (`12`, `12+2-1`) or only d6 terms (`20d6`, `8d6+2d6`). `None` when
-/// it mixes dice and numbers, has other dice, or is no count.
-fn pool_count(lead: &str) -> Option<u32> {
-    let s = lead.to_ascii_lowercase();
-    if s.is_empty() || s.starts_with(['+', '-']) {
-        return None;
-    }
-    let mut total: i64 = 0;
-    let (mut numbers, mut dice) = (false, false);
-    // Split into signed terms.
-    let mut sign = 1i64;
-    let mut cur = String::new();
-    let mut terms = Vec::new();
-    for c in s.chars().chain(std::iter::once('+')) {
-        if c == '+' || c == '-' {
-            if cur.is_empty() {
-                return None;
-            }
-            terms.push((sign, std::mem::take(&mut cur)));
-            sign = if c == '-' { -1 } else { 1 };
-        } else {
-            cur.push(c);
-        }
-    }
-    for (sign, t) in terms {
-        let n: i64 = match t.split_once('d') {
-            None => {
-                numbers = true;
-                t.parse().ok()?
-            }
-            Some((count, "6")) => {
-                dice = true;
-                if count.is_empty() { 1 } else { count.parse().ok()? }
-            }
-            Some(_) => return None,
-        };
-        total += sign * n;
-    }
-    if numbers && dice {
-        return None;
-    }
-    u32::try_from(total.clamp(1, 100)).ok()
-}
-
-/// A pool roll from its count and the words after it (`limit 4`, `edge`,
-/// the rest a label).
-fn pool_do(pool: u32, words: Vec<&str>) -> ChatDo {
-    let t = roll_tail(&words.join(" "));
-    ChatDo::Pool { pool: (pool as i32 + t.modifier).clamp(1, 100) as u32, limit: t.limit, edge: t.edge, label: t.note, threshold: t.threshold }
-}
-
-/// What may follow a roll: a dice modifier (`+2`), a limit (`limit 4`),
-/// a threshold (`t3`, `vs 3`, `threshold 3`), Edge (`edge`, `!`) and a
-/// note (any other words).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct RollTail {
-    pub modifier: i32,
-    pub limit: Option<u32>,
-    pub threshold: Option<u32>,
-    pub edge: bool,
-    pub note: String,
-}
-
-pub(crate) fn roll_tail(s: &str) -> RollTail {
-    let mut t = RollTail::default();
-    let mut note = Vec::new();
-    let mut words = s.split_whitespace();
-    while let Some(w) = words.next() {
-        let lw = w.to_ascii_lowercase();
-        let num = |x: &str| x.parse::<u32>().ok();
-        match lw.as_str() {
-            "limit" | "l" => t.limit = words.next().and_then(num),
-            "vs" | "threshold" | "th" => t.threshold = words.next().and_then(num),
-            "edge" | "e" | "!" => t.edge = true,
-            _ if lw.starts_with(['+', '-']) && lw[1..].parse::<u32>().is_ok() => t.modifier += lw.parse::<i32>().unwrap_or(0),
-            _ if lw.len() > 1 && lw.starts_with('t') && num(&lw[1..]).is_some() => t.threshold = num(&lw[1..]),
-            _ => note.push(w),
-        }
-    }
-    t.note = note.join(" ");
-    t
 }
 
 /// A message's header (R12): the author (a "GM" badge when the name does
@@ -809,7 +437,7 @@ fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let total = r.total().to_string();
-            let w = ui.painter().layout_no_wrap(total.clone(), widgets::font(widgets::Role::Display), ws.text).size().x.max(32.0);
+            let w = super::rolls::focal_width(ui, &total);
             ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 crate::dice_anim::result(ui, key, dice.len(), &total, 28.0, ws.text, at);
@@ -927,6 +555,11 @@ fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> 
                 });
             });
         });
+        // What the test asks beyond the pool.
+        let terms: Vec<String> = [ask.damage.map(|a| lang.tr_fmt("against {0}", &[&command::damage_text(a.dv, a.physical, a.ap)])), ask.threshold.map(|t| lang.tr_fmt("threshold {0}", &[&t])), ask.limit.map(|l| lang.tr_fmt("limit {0}", &[&l]))].into_iter().flatten().collect();
+        if !terms.is_empty() {
+            ui.label(widgets::text(terms.join(", "), widgets::Role::Caption, ws.muted));
+        }
         if !ask.note.is_empty() {
             ui.add(egui::Label::new(widgets::text(&ask.note, widgets::Role::Body, ws.text).italics()).wrap());
         }
@@ -951,10 +584,10 @@ fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> 
                     } else if ctx.mine.iter().any(|(m, _)| m == id) {
                         // The chip's words (R45): for the GM, or for everyone.
                         if widgets::icon_button(ui, icons::EYE_SLASH, controls_h()).on_hover_text(lang.tr("Roll for the GM: only the GM sees the result")).clicked() {
-                            todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: true });
+                            todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), ask: ask.clone(), private: true });
                         }
                         if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll"), widgets::Look::Primary, controls_h()).on_hover_text(lang.tr("Roll for everyone: the whole table sees the result")).clicked() {
-                            todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), key: ask.key.clone(), modifier: ask.modifier, label: ask.label.clone(), private: false });
+                            todo = Some(ChatDo::Answer { seq: l.seq, character: id.clone(), ask: ask.clone(), private: false });
                         }
                     } else {
                         ui.label(widgets::text(lang.tr("waiting"), widgets::Role::Caption, ws.muted));
@@ -967,117 +600,145 @@ fn request_ui(ui: &mut egui::Ui, l: &ChatLine, ask: &RollAsk, ctx: &ChatCtx) -> 
     todo
 }
 
-/// The pool builder: a dice count, a limit, Push the Limit (with the
-/// character's Edge), the character's modifiers, and Roll.
-fn builder_ui(ui: &mut egui::Ui, b: &mut Builder, ctx: &ChatCtx) -> Option<ChatDo> {
-    let ws = theme::ws(ui);
-    let lang = ctx.lang;
-    let mut todo = None;
-    egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            widgets::num_stepper(ui, "chat_builder_dice", &mut b.dice, 1, 60, &lang.tr("Fewer dice"), &lang.tr("More dice"));
-            ui.label(RichText::new(lang.tr("dice")).size(11.5).color(ws.muted));
-            widgets::check(ui, &mut b.use_limit, &lang.tr("Limit"));
-            if b.use_limit {
-                widgets::num_stepper(ui, "chat_builder_limit", &mut b.limit, 0, 30, &lang.tr("Lower"), &lang.tr("Raise"));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let mut modifier = 0;
-            if let Some((m, what)) = ctx.modifier.as_ref().filter(|(m, _)| *m != 0) {
-                if widgets::toggle_pill(ui, b.modifiers, what).on_hover_text(lang.tr("Your wounds and sustained spells, on this pool (SR5 p. 169, p. 281); a skill's or a quick roll's pool holds them already")).clicked() {
-                    b.modifiers = !b.modifiers;
-                }
-                if b.modifiers {
-                    modifier = *m;
-                }
-            }
-            let mut edge_dice = 0;
-            if let Some((rating, left)) = ctx.edge {
-                let r = ui.add_enabled_ui(left > 0, |ui| widgets::toggle_pill(ui, b.push && left > 0, &lang.tr_fmt("Push the Limit +{0}", &[&rating]))).inner;
-                let r = r.on_hover_text(lang.tr("Spend 1 Edge: add your Edge in dice, 6s explode, no limit (SR5 p. 56)")).on_disabled_hover_text(lang.tr("No Edge left"));
-                if r.clicked() {
-                    b.push = !b.push;
-                }
-                if b.push && left > 0 {
-                    edge_dice = rating as i32;
-                }
-            }
-            let total = (b.dice + modifier).max(0);
-            let label = if edge_dice > 0 { lang.tr_fmt("Roll {0} + {1}", &[&total, &edge_dice]) } else { lang.tr_fmt("Roll {0}", &[&total]) };
-            if widgets::button(ui, Some(icons::DICE_FIVE), &label, widgets::Look::Primary, 24.0).clicked() {
-                let push = edge_dice > 0;
-                todo = Some(ChatDo::Pool { pool: total as u32, limit: (b.use_limit && !push).then_some(b.limit.max(0) as u32), edge: push, label: String::new(), threshold: None });
-                // Edge is spent on one roll.
-                b.push = false;
-            }
-        });
-    });
-    todo
-}
-
 /// The toolbar control height.
 fn controls_h() -> f32 {
     crate::workspace::controls::H
 }
 
+/// The selection in the field `id` holding `text`, as bytes.
+fn selection(ctx: &egui::Context, id: egui::Id, text: &str) -> std::ops::Range<usize> {
+    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |x| x.0);
+    match egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()) {
+        Some(r) => {
+            let [a, b] = [r.primary.index, r.secondary.index];
+            byte(a.min(b))..byte(a.max(b))
+        }
+        None => text.len()..text.len(),
+    }
+}
+
+/// What a finished command does.
+fn command_do(line: &cc::Line, st: &ChatState, ctx: &ChatCtx) -> Option<ChatDo> {
+    let v = &line.values;
+    match line.spec.cmd {
+        Cmd::Roll => match &v.what {
+            Some(What::Dice(e)) => dice_expr::roll(e).ok().map(ChatDo::Expr),
+            Some(What::Target { key, .. }) if key == "init:physical" && v.who.iter().any(|w| w == cc::EVERYONE) => Some(ChatDo::Roll { orders: Vec::new(), round: true }),
+            _ => Some(ChatDo::Roll { orders: ctx.cast.orders(Cmd::Roll, v), round: false }),
+        },
+        Cmd::Ask => {
+            let (asked, here): (Vec<String>, Vec<String>) = ctx.cast.who(Cmd::Ask, &v.who).into_iter().partition(|n| ctx.cast.actor(n).is_some_and(|a| a.asked));
+            let here = if here.is_empty() { Vec::new() } else { ctx.cast.orders(Cmd::Ask, &cc::Values { who: here, ..v.clone() }) };
+            Some(ChatDo::Ask { characters: asked, ask: command::request(v)?, here })
+        }
+        Cmd::Whisper => {
+            let to = st.members.iter().find(|(_, n)| v.member.as_ref() == Some(n))?.0;
+            Some(ChatDo::Whisper { to, text: v.text.clone() })
+        }
+        Cmd::ToGm => Some(ChatDo::ToGm(v.text.clone())),
+        Cmd::Emote => Some(ChatDo::Emote(v.text.clone())),
+        Cmd::Clear | Cmd::Help => None,
+    }
+}
+
+impl ChatState {
+    /// Fold everything so far away (here only; nothing is deleted).
+    fn clear(&mut self) {
+        let now = chummer_core::campaign::now_ms();
+        self.folded_before = Some(now);
+        self.fold_open = false;
+        if let Some(k) = &self.key {
+            let mut f = folds();
+            f.retain(|(o, _)| o != k);
+            f.push((k.clone(), now));
+        }
+    }
+
+    /// Put `s` where the suggestion goes, the cursor after it.
+    fn take(&mut self, s: &cc::Suggestion) {
+        self.text.replace_range(s.replace.clone(), &s.insert);
+        let end = s.replace.start + s.insert.len();
+        self.select = Some(end..end);
+        (self.pick, self.picked) = (0, false);
+    }
+
+    /// Start a new text (an example, `/r`), keeping what was typed for
+    /// the Up key.
+    fn start(&mut self, text: String) {
+        let old = std::mem::replace(&mut self.text, text);
+        if !old.trim().is_empty() {
+            self.sent.push(old);
+        }
+        self.select = Some(self.text.len()..self.text.len());
+        self.hidden = None;
+    }
+}
+
+/// The composer's control height: its buttons, the field and the chip.
+const COMPOSER_H: f32 = 28.0;
+
 fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<ChatDo> {
-    let ws = theme::ws(ui);
     let lang = ctx.lang;
     let mut todo = None;
-    let choices = completions_with(&st.text, ctx, &st.members);
+    let id = ui.make_persistent_id("chat_composer");
+    let cast = ctx.cast;
+    let characters: Vec<String> = cast.actors.iter().map(|a| a.name.clone()).collect();
+    let members: Vec<String> = st.members.iter().map(|m| m.1.clone()).collect();
+    let targets = |who: &[String]| cast.targets(who);
+    let known = Known { gm: ctx.gm, online: ctx.online, characters: &characters, members: &members, own: cast.own.as_deref(), targets: &targets };
+    // The text as it stands: what it asks for, and what may go where the
+    // cursor is.
+    let egui_ctx = ui.ctx().clone();
+    let look = |st: &ChatState| {
+        let read = cc::read(&st.text, &known);
+        let sel = st.select.clone().unwrap_or_else(|| selection(&egui_ctx, id, &st.text));
+        let hidden = st.hidden.as_ref() == Some(&st.text);
+        let list = if hidden { Vec::new() } else { cc::suggest(&st.text, &read, sel.clone(), &known) };
+        (read, sel, list)
+    };
+    let (mut read, _, mut choices) = look(st);
     st.pick = st.pick.min(choices.len().saturating_sub(1));
-    // The suggestions, above the field.
-    if !choices.is_empty() {
-        egui::Frame::new().fill(ws.raised).stroke(egui::Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (i, (label, full)) in choices.iter().enumerate() {
-                // Justified: each row spans the list, as one click target.
-                let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| crate::combo::selectable_label(ui, i == st.pick, RichText::new(label).size(12.0))).inner;
-                if r.clicked() {
-                    st.text = full.clone();
-                    st.pick = 0;
-                    st.to_end = true;
-                    ui.memory_mut(|m| m.request_focus(egui::Id::new("chat_composer")));
-                }
-            }
-            ui.label(RichText::new(lang.tr("Tab completes, ↑↓ chooses")).size(10.0).color(ws.muted));
-        });
-    }
-    let id = egui::Id::new("chat_composer");
     // Keys the field would take, read first.
     let focused = ui.memory(|m| m.has_focus(id));
-    let (tab, up, down, enter) = if focused {
-        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Tab), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter) && !i.modifiers.shift))
+    let command = !matches!(read, Read::Message);
+    let (tab, up, down, enter, esc) = if focused {
+        ui.input_mut(|i| {
+            let key = |i: &mut egui::InputState, k| i.consume_key(egui::Modifiers::NONE, k);
+            (key(i, egui::Key::Tab), key(i, egui::Key::ArrowUp), key(i, egui::Key::ArrowDown), key(i, egui::Key::Enter), command && st.hidden.as_ref() != Some(&st.text) && key(i, egui::Key::Escape))
+        })
     } else {
-        (false, false, false, false)
+        (false, false, false, false, false)
     };
-    // Enter takes a suggestion too (and sends only once nothing is left
-    // to complete).
-    let complete = enter && choices.get(st.pick).is_some_and(|(_, full)| full.trim_end() != st.text.trim_end());
-    let tab = tab || complete;
-    if tab {
-        if let Some((_, full)) = choices.get(st.pick) {
-            st.text = full.clone();
-            st.pick = 0;
-            st.to_end = true;
-        }
+    if esc {
+        st.hidden = Some(st.text.clone());
+        choices.clear();
     }
-    if !choices.is_empty() {
-        if up {
-            st.pick = st.pick.saturating_sub(1);
-        }
-        if down {
-            st.pick = (st.pick + 1).min(choices.len() - 1);
-        }
+    let mut send = false;
+    // Enter takes a suggestion while the command is not finished (or one
+    // was chosen with the arrows); else it sends.
+    let unfinished = match &read {
+        Read::Command(l) => l.problem().is_some(),
+        Read::Name { .. } => true,
+        Read::Message => false,
+    };
+    if let Some(c) = choices.get(st.pick).filter(|_| tab || (enter && (unfinished || st.picked))).cloned() {
+        st.take(&c);
+        (read, _, choices) = look(st);
+        // A command without arguments is finished by its name.
+        send = enter && read.line().is_some_and(|l| l.spec.args.is_empty());
+    } else if enter {
+        send = true;
+    }
+    let mut scroll = false;
+    if !choices.is_empty() && (up || down) {
+        st.pick = if up { st.pick.saturating_sub(1) } else { (st.pick + 1).min(choices.len() - 1) };
+        st.picked = true;
+        scroll = true;
     } else if up && !st.sent.is_empty() {
         let i = st.back.map_or(st.sent.len() - 1, |b| b.saturating_sub(1));
         st.back = Some(i);
         st.text = st.sent[i].clone();
+        st.select = Some(st.text.len()..st.text.len());
     } else if down {
         if let Some(b) = st.back {
             if b + 1 < st.sent.len() {
@@ -1087,24 +748,18 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
                 st.back = None;
                 st.text.clear();
             }
+            st.select = Some(st.text.len()..st.text.len());
         }
     }
-    let mut send = false;
-    if std::mem::take(&mut st.to_end) {
-        // A completion: the cursor goes after it.
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-            let end = egui::text::CCursor::new(st.text.chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-            state.store(ui.ctx(), id);
-        }
+    if let Some(r) = st.select.take() {
+        let at = |b: usize| egui::text::CCursor::new(st.text.get(..b).map_or(0, |s| s.chars().count()));
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(r.start), at(r.end))));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
     }
-    if st.builder.open {
-        if let Some(d) = builder_ui(ui, &mut st.builder, ctx) {
-            todo = Some(d);
-        }
-        ui.add_space(4.0);
-    }
-    ui.horizontal(|ui| {
+    let across = ui.available_rect_before_wrap().x_range();
+    let row = ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), COMPOSER_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // Who sees it: the chip where the Send button was (Enter sends; R45).
         let audience = ctx.online;
@@ -1112,25 +767,25 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
         let share = st.share();
         // Exactly what the chip takes: the row never outgrows its panel.
         // A narrow composer: the chip as its icon, so the field keeps its width.
-        let compact = ui.available_width() < 320.0;
-        let right = if audience { widgets::share::chip_width(ui, lang, &share, widgets::Words::Chat, &players, compact) } else { 28.0 };
-        // The pool builder's button, left of the field.
-        if widgets::icon_toggle(ui, icons::DICE_FIVE, st.builder.open, 26.0).on_hover_text(lang.tr("Roll a pool: dice, limit, Edge")).clicked() {
-            st.builder.open = !st.builder.open;
+        let compact = ui.available_width() < 360.0;
+        // The first icon's ink stands on the cards' left edge.
+        ui.add_space(-6.0);
+        let right = if audience { widgets::share::chip_width(ui, lang, &share, widgets::Words::Chat, &players, compact) } else { COMPOSER_H };
+        if widgets::icon_button(ui, icons::DICE_FIVE, COMPOSER_H).on_hover_text(lang.tr("Roll dice, or anything on the sheet (/r)")).clicked() {
+            st.start("/r ".into());
+        }
+        if widgets::icon_toggle(ui, icons::QUESTION, st.help.open, COMPOSER_H).on_hover_text(lang.tr("The chat's commands")).clicked() {
+            st.help.open = !st.help.open;
         }
         // The field's width leaves room for its own margin (8 + 8) and
         // what is right of it, so the row never widens the panel.
         let w = (ui.available_width() - 16.0 - right - 4.0).max(40.0);
-        let hint = if ctx.gm { lang.tr("Message, /r 2d6, /rr name roll…") } else { lang.tr("Message, /r 2d6, /sr 8…") };
-        let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).margin(egui::Margin::symmetric(8, 6)).lock_focus(true));
-        if tab {
-            // Tab completed: stay in the field.
-            r.request_focus();
-        }
+        let hint = lang.tr("Message, or / for commands");
+        let r = ui.add(egui::TextEdit::singleline(&mut st.text).id(id).hint_text(hint).desired_width(w).min_size(egui::vec2(0.0, COMPOSER_H)).vertical_align(egui::Align::Center).margin(egui::Margin::symmetric(8, 5)).lock_focus(true));
         if r.changed() {
             st.back = None;
+            (st.pick, st.picked) = (0, false);
         }
-        send |= enter && r.lost_focus() && !complete;
         if audience {
             let tips = [lang.tr("Only the GM sees what you send"), lang.tr("The whole table sees what you send"), lang.tr("Only the players you tick (and the GM) see it. Rolls too.")];
             let tips = [tips[0].as_str(), tips[1].as_str(), tips[2].as_str()];
@@ -1139,164 +794,72 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
                 let members = st.members.clone();
                 st.set_share(new, &members);
             }
-        } else {
-            send |= widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 28.0).on_hover_text(lang.tr("Send (Enter)")).clicked();
-        }
-        if send {
-            r.request_focus();
+        } else if widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, COMPOSER_H).on_hover_text(lang.tr("Send (Enter)")).clicked() {
+            send = true;
         }
     });
-    if send && matches!(st.text.trim().to_ascii_lowercase().as_str(), "/clear" | "/cls") {
-        // Fold everything so far away (here only; nothing is deleted).
-        st.text.clear();
-        let now = chummer_core::campaign::now_ms();
-        st.folded_before = Some(now);
-        st.fold_open = false;
-        if let Some(k) = &st.key {
-            let mut f = folds();
-            f.retain(|(o, _)| o != k);
-            f.push((k.clone(), now));
+    if send && !st.text.trim().is_empty() {
+        let read = cc::read(&st.text, &known);
+        let (ready, _) = command::outcome(&read, cast, &known, lang, false);
+        match &read {
+            Read::Message => {
+                todo = Some(ChatDo::Text(st.text.trim().to_owned()));
+            }
+            Read::Command(l) if ready => match l.spec.cmd {
+                Cmd::Clear => {
+                    st.clear();
+                    st.text.clear();
+                }
+                Cmd::Help => {
+                    st.help.open = true;
+                    st.text.clear();
+                }
+                _ => todo = command_do(l, st, ctx),
+            },
+            // What is wrong shows on its block; the text stays.
+            _ => st.refused = Some(st.text.clone()),
         }
-        return todo;
+        if todo.is_some() {
+            st.sent.push(std::mem::take(&mut st.text));
+            st.back = None;
+        }
+        ui.memory_mut(|m| m.request_focus(id));
     }
-    if send {
-        let text = std::mem::take(&mut st.text);
-        match parse(&text, ctx) {
-            Ok(Some(d)) => {
-                st.sent.push(text);
-                st.back = None;
-                todo = Some(d);
+    // The blocks, while a command is typed (or they are clicked).
+    let pointer = ui.ctx().pointer_latest_pos();
+    let on_strip = st.strip.zip(pointer).is_some_and(|(r, p)| r.contains(p));
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (read, sel, choices) = look(st);
+    st.strip = None;
+    if !matches!(read, Read::Message) && st.hidden.as_ref() != Some(&st.text) && (focused || on_strip) {
+        st.pick = st.pick.min(choices.len().saturating_sub(1));
+        let strip = Strip { text: &st.text, read: &read, known: &known, cast, suggestions: &choices, pick: st.pick, scroll, cursor: sel.end, refused: st.refused.as_ref() == Some(&st.text), lang };
+        let (rect, act) = command::strip_ui(ui.ctx(), id.with("strip"), egui::Rect::from_x_y_ranges(across, row.response.rect.y_range()), &strip);
+        match act {
+            Some(StripDo::Take(i)) => {
+                if let Some(c) = choices.get(i) {
+                    st.take(c);
+                }
             }
-            Ok(None) => {}
-            Err(e) => {
-                st.text = if text.trim() == "/help" { String::new() } else { text };
-                st.local.push(LocalLine { at: chummer_core::campaign::now_ms(), who: String::new(), body: ChatBody::System(e) });
+            Some(StripDo::Select(r)) => st.select = Some(r),
+            Some(StripDo::Add(text, r)) => {
+                if !st.text.ends_with(char::is_whitespace) {
+                    st.text.push(' ');
+                }
+                let at = st.text.len();
+                st.text.push_str(&text);
+                st.select = Some(at + r.start..at + r.end);
             }
+            Some(StripDo::Help(c)) => st.help = Help { open: true, search: format!("/{}", cc::spec(c).name) },
+            None => {}
         }
+        if st.select.is_some() {
+            ui.ctx().request_repaint();
+        }
+        st.strip = Some(rect);
+    }
+    if let Some(e) = command::help_ui(ui.ctx(), id.with("help"), &mut st.help, &known, lang) {
+        st.start(e);
     }
     todo
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ctx(lang: &Language) -> ChatCtx<'_> {
-        ChatCtx {
-            lang,
-            gm: true,
-            online: true,
-            lines: &[],
-            rolls: &[],
-            pending: 0,
-            npcs: vec!["Nick".into(), "Ganger 2".into()],
-            characters: vec!["Munin".into(), "Raven Black".into(), "Raven".into()],
-            targets: vec![("attr:AGI".into(), "Agility".into()), ("test:defense".into(), "Defense".into()), ("skill:Pistols".into(), "Pistols".into())],
-            mine: Vec::new(),
-            names: Vec::new(),
-            modifier: None,
-            edge: None,
-            members: Vec::new(),
-            players: Vec::new(),
-            edge_ats: Vec::new(),
-            soaks: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn whisper_gm_emote_and_init() {
-        let lang = Language::default();
-        let anna = chummer_net::SecretKey::generate().public();
-        let raven = chummer_net::SecretKey::generate().public();
-        let mut c = ctx(&lang);
-        c.gm = false;
-        c.members = vec![(anna, "Anna".into()), (raven, "Raven Black".into())];
-        assert_eq!(parse("/w Raven Black meet me at the docks", &c), Ok(Some(ChatDo::Whisper { to: raven, text: "meet me at the docks".into() })));
-        assert_eq!(parse("/whisper anna hi", &c), Ok(Some(ChatDo::Whisper { to: anna, text: "hi".into() })));
-        assert!(parse("/w Nobody hi", &c).is_err());
-        assert!(parse("/w Anna", &c).is_err(), "nothing to say");
-        assert_eq!(parse("/gm I steal the chip", &c), Ok(Some(ChatDo::ToGm("I steal the chip".into()))));
-        assert_eq!(parse("/me waves", &c), Ok(Some(ChatDo::Emote("waves".into()))));
-        assert_eq!(parse("/init", &c), Ok(Some(ChatDo::Init)));
-        // Completion: the command, then the member's name.
-        assert!(completions("/", &c).iter().any(|(l, _)| l == "/w") && completions("/", &c).iter().any(|(l, _)| l == "/gm"));
-        assert_eq!(completions("/w ra", &c), vec![("Raven Black".to_owned(), "/w Raven Black ".to_owned())]);
-        // Offline: no whispers, no /gm.
-        c.online = false;
-        assert!(parse("/w Anna hi", &c).is_err() && parse("/gm hi", &c).is_err());
-        // The GM: /gm says to use /w.
-        let gm = ctx(&lang);
-        assert!(parse("/gm hi", &gm).is_err());
-    }
-
-    #[test]
-    fn commands() {
-        let lang = Language::default();
-        let c = ctx(&lang);
-        assert_eq!(parse("hoi", &c).unwrap(), Some(ChatDo::Text("hoi".into())));
-        assert_eq!(parse("  ", &c).unwrap(), None);
-        assert!(matches!(parse("/r 3d6 + 34", &c).unwrap(), Some(ChatDo::Expr(r)) if r.expr == "3d6 + 34"));
-        assert!(matches!(parse("/r 12", &c).unwrap(), Some(ChatDo::Pool { pool: 12, .. })));
-        // Only d6 counts are pools; dice with a number add up.
-        assert!(matches!(parse("/r 20d6", &c).unwrap(), Some(ChatDo::Pool { pool: 20, .. })));
-        assert!(matches!(parse("/r 12 + 2", &c).unwrap(), Some(ChatDo::Pool { pool: 14, .. })));
-        assert!(matches!(parse("/r 8d6+2d6 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 10, limit: Some(4), edge: true, label, .. }) if label == "Pistols"));
-        assert!(matches!(parse("/r 1d6 + 10", &c).unwrap(), Some(ChatDo::Expr(r)) if r.expr == "1d6 + 10"));
-        assert!(matches!(parse("/r 2d20kh1", &c).unwrap(), Some(ChatDo::Expr(_))));
-        assert!(matches!(parse("/r d20", &c).unwrap(), Some(ChatDo::Expr(_))));
-        assert!(matches!(parse("/sr 6d6 Sneaking", &c).unwrap(), Some(ChatDo::Pool { pool: 6, .. })));
-        // Thresholds.
-        assert!(matches!(parse("/r 12 t3 Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 12, threshold: Some(3), label, .. }) if label == "Pistols"));
-        assert!(matches!(parse("/sr 8 vs 2 edge", &c).unwrap(), Some(ChatDo::Pool { pool: 8, threshold: Some(2), edge: true, .. })));
-        // NPC rolls (GM).
-        match parse("/rn nick, Ganger 2 Agility +2 t3", &c).unwrap() {
-            Some(ChatDo::NpcRoll { npcs, key, roll, .. }) => {
-                assert_eq!((npcs, key.as_str()), (vec!["Nick".to_owned(), "Ganger 2".to_owned()], "attr:AGI"));
-                assert_eq!((roll.modifier, roll.threshold), (2, Some(3)));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(parse("/rn Nobody Agility", &c).is_err());
-        // A skill nobody listed still rolls (from the sheet, maybe no dice).
-        assert!(matches!(parse("/rn Nick Underwater Basket Weaving t2", &c).unwrap(), Some(ChatDo::NpcRoll { key, roll, .. }) if key == "skill:Underwater Basket Weaving" && roll.threshold == Some(2)));
-        assert!(parse("/rs Pistols", &c).is_err(), "the GM uses /rn");
-        let mut p = ctx(&lang);
-        p.gm = false;
-        assert!(matches!(parse("/rs pistols t2 edge", &p).unwrap(), Some(ChatDo::SkillRoll { key, roll, .. }) if key == "skill:Pistols" && roll.threshold == Some(2) && roll.edge));
-        assert!(parse("/rn Nick Agility", &p).is_err());
-        // Completions.
-        assert!(completions("/rn ni", &c).iter().any(|(l, _)| l == "Nick"));
-        assert!(completions("/rn Nick ag", &c).iter().any(|(l, full)| l == "Agility" && full == "/rn Nick Agility "));
-        assert!(completions("/rs pis", &p).iter().any(|(_, full)| full == "/rs Pistols "));
-        assert_eq!(parse("/sr 9 limit 4 edge Pistols", &c).unwrap(), Some(ChatDo::Pool { pool: 9, limit: Some(4), edge: true, label: "Pistols".into(), threshold: None }));
-        assert!(parse("/r 3x6", &c).is_err());
-        assert_eq!(
-            parse("/rr Munin, raven black Agility +2 against 3 hits", &c).unwrap(),
-            Some(ChatDo::Request { characters: vec!["Munin".into(), "Raven Black".into()], key: "attr:AGI".into(), label: "Agility".into(), modifier: 2, note: "against 3 hits".into() })
-        );
-        assert_eq!(parse("/rr Raven Defense", &c).unwrap(), Some(ChatDo::Request { characters: vec!["Raven".into()], key: "test:defense".into(), label: "Defense".into(), modifier: 0, note: String::new() }));
-        assert!(parse("/rr Nobody Agility", &c).is_err());
-        // A roll type nobody has still goes out (as a skill).
-        assert!(matches!(parse("/rr Munin Juggling", &c).unwrap(), Some(ChatDo::Request { key, .. }) if key == "skill:Juggling"));
-        let player = ChatCtx { gm: false, ..ctx(&lang) };
-        assert!(parse("/rr Munin Agility", &player).is_err(), "players do not ask for rolls");
-        assert!(parse("/nope", &c).is_err());
-    }
-
-    #[test]
-    fn tab_completes_names_then_roll_types() {
-        let lang = Language::default();
-        let c = ctx(&lang);
-        assert!(completions("/r", &c).iter().any(|(l, f)| l == "/rr" && f == "/rr "));
-        let names = completions("/rr Rav", &c);
-        assert_eq!(names.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Raven Black", "Raven"]);
-        assert_eq!(names[0].1, "/rr Raven Black ");
-        let types = completions("/rr Munin Ag", &c);
-        assert_eq!(types, vec![("Agility".to_owned(), "/rr Munin Agility ".to_owned())]);
-        let more = completions("/rr Munin, ", &c);
-        assert!(more.iter().all(|(l, _)| l != "Munin"), "a name is not offered twice");
-        assert!(more.iter().any(|(_, f)| f == "/rr Munin, Raven "), "{more:?}");
-        assert!(completions("/rr Munin Agility ", &c).is_empty());
-        assert!(completions("hello", &c).is_empty());
-    }
 }

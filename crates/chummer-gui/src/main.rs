@@ -941,8 +941,9 @@ impl App {
             let mut open = self.show_dice;
             let mut pop = false;
             if open {
-                workspace::dialog::window(ctx, "dice_roller", &self.lang.tr("Dice Roller"), &mut open, egui::vec2(380.0, 480.0), false, |ui| {
-                    pop = self.ws_pop_button(ui);
+                let (title, tip) = (self.lang.tr("Dice Roller"), self.lang.tr("Pop out into its own window"));
+                let tools = |ui: &mut egui::Ui| pop = workspace::widgets::icon_button(ui, workspace::icons::ARROW_SQUARE_OUT, 24.0).on_hover_text(&tip).clicked();
+                workspace::dialog::window_with(ctx, "dice_roller", &title, &mut open, egui::vec2(380.0, 480.0), false, tools, |ui| {
                     let h = (ui.available_height() - 8.0).clamp(240.0, 600.0);
                     self.dice_chat(ui, h)
                 });
@@ -1006,8 +1007,9 @@ impl App {
             // Only while it shows: the suggestions read every open character.
             let chars = if open { self.initiative_characters() } else { Vec::new() };
             if open {
-                workspace::dialog::window(ctx, "initiative_tracker", &self.lang.tr("Initiative tracker"), &mut open, egui::vec2(480.0, 420.0), false, |ui| {
-                    pop = self.ws_pop_button(ui);
+                let tip = self.lang.tr("Pop out into its own window");
+                let tools = |ui: &mut egui::Ui| pop = workspace::widgets::icon_button(ui, workspace::icons::ARROW_SQUARE_OUT, 24.0).on_hover_text(&tip).clicked();
+                workspace::dialog::window_with(ctx, "initiative_tracker", &self.lang.tr("Initiative tracker"), &mut open, egui::vec2(480.0, 420.0), false, tools, |ui| {
                     self.initiative.ui(ui, &self.lang, &chars)
                 });
             }

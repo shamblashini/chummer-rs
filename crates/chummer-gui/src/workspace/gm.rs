@@ -162,7 +162,7 @@ impl GmScreen {
         let lang = env.lang;
         let view = self.online_view(env.net);
         let start = ui.cursor().top();
-        egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -253,34 +253,32 @@ impl GmScreen {
                 }
             }
         }
-        // Who can be asked for a roll: the players' characters (else every
-        // player character).
-        let mut characters: Vec<String> = self.campaign.members.iter().filter(|m| m.owner.is_some()).map(|m| m.name.clone()).collect();
-        if characters.is_empty() {
-            characters = self.campaign.members.iter().filter(|m| m.is_player()).map(|m| m.name.clone()).collect();
-        }
-        let mut targets: Vec<(String, String)> = chummer_core::roll_targets::common().into_iter().map(|t| (t.key, t.label)).collect();
-        for m in self.campaign.members.iter().filter(|m| m.is_player()) {
-            if let (Some(l), Some(d)) = (self.live.get(&m.id), super::doc_ref(&self.live, env.views, m.id)) {
-                for t in chummer_core::roll_targets::targets(d, &l.sheet) {
-                    if !targets.iter().any(|(k, _)| *k == t.key) {
-                        targets.push((t.key, t.label));
-                    }
-                }
-            }
-        }
+        // Who can roll: every loaded character; those of players who are
+        // here can be asked (else every player's character, by the GM).
+        let here = online.is_some();
+        let views: &[crate::view::CharacterView] = env.views;
+        let live = &self.live;
+        let actors: Vec<super::command::Actor> = self
+            .campaign
+            .members
+            .iter()
+            .filter(|m| !m.archived)
+            .filter_map(|m| {
+                let l = live.get(&m.id)?;
+                let doc = super::doc_ref(live, views, m.id)?;
+                let (left, rating) = super::rolls::edge_left(live, m.id, views);
+                Some(super::command::Actor { name: m.name.clone(), ch: doc, sheet: &l.sheet, rev: l.seen.unwrap_or(0), edge: (rating as u32, left as u32), played: m.is_player(), asked: here && m.owner.is_some() })
+            })
+            .collect();
+        let cast = super::command::Cast {
+            own: self.selected.and_then(|id| self.campaign.member(id)).map(|m| m.name.clone()).filter(|n| actors.iter().any(|a| a.name == *n)),
+            fighting: self.campaign.encounters.get(self.encounter).map(|e| e.combatants.iter().filter_map(|c| c.member).filter_map(|id| self.campaign.member(id)).map(|m| m.name.clone()).collect()).unwrap_or_default(),
+            actors,
+            cache: self.chat.targets.clone(),
+        };
+        let asked: Vec<String> = cast.actors.iter().filter(|a| a.asked).map(|a| a.name.clone()).collect();
         let names: Vec<(chummer_sync::CharacterId, String)> = self.campaign.members.iter().map(|m| (super::online::character_id(m.id), m.name.clone())).collect();
-        // Everyone else, for /rn; their roll types join the list.
-        let npcs: Vec<String> = self.campaign.members.iter().filter(|m| !m.is_player()).map(|m| m.name.clone()).collect();
-        for m in self.campaign.members.iter().filter(|m| !m.is_player()) {
-            if let (Some(l), Some(d)) = (self.live.get(&m.id), super::doc_ref(&self.live, env.views, m.id)) {
-                for t in chummer_core::roll_targets::targets(d, &l.sheet) {
-                    if !targets.iter().any(|(k, _)| *k == t.key) {
-                        targets.push((t.key, t.label));
-                    }
-                }
-            }
-        }
+        let (edge_ats, soaks) = (self.edge_ready(env.views), self.soaks());
         let rolls = std::mem::take(&mut self.rolls);
         let ctx = super::chat::ChatCtx {
             lang,
@@ -289,17 +287,13 @@ impl GmScreen {
             lines: &self.chat_cache.1,
             rolls: &rolls,
             pending: self.chat_cache.2,
-            characters,
-            npcs,
-            targets,
+            cast: &cast,
             mine: Vec::new(),
             names,
-            modifier: None,
-            edge: None,
             members: self.chat.members_or_known(self.online.as_ref().map(|o| super::chat::members(&o.session)).unwrap_or_default()),
             players: self.online.as_ref().map(|o| super::chat::players(&o.session)).unwrap_or_default(),
-            edge_ats: self.edge_ready(env.views),
-            soaks: self.soaks(),
+            edge_ats,
+            soaks,
         };
         // An attack that wants a counter roll.
         let mut ask_defense: Option<Vec<String>> = None;
@@ -318,13 +312,13 @@ impl GmScreen {
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    for n in &ctx.characters {
+                    for n in &asked {
                         if widgets::button(ui, Some(icons::USER), n, Look::Secondary, 22.0).clicked() {
                             ask_defense = Some(vec![n.clone()]);
                         }
                     }
-                    if ctx.characters.len() > 1 && widgets::button(ui, Some(icons::USERS), &lang.tr("Everyone"), Look::Ghost, 22.0).clicked() {
-                        ask_defense = Some(ctx.characters.clone());
+                    if asked.len() > 1 && widgets::button(ui, Some(icons::USERS), &lang.tr("Everyone"), Look::Ghost, 22.0).clicked() {
+                        ask_defense = Some(asked.clone());
                     }
                 });
             });
@@ -337,7 +331,7 @@ impl GmScreen {
         let todo = super::chat::chat_ui(ui, &mut self.chat, &ctx, height - used);
         self.rolls = rolls;
         if let (Some(chars), Some((who, label, hits))) = (ask_defense, self.counter.take()) {
-            self.chat_do(super::chat::ChatDo::Request { characters: chars, key: "test:defense".into(), label: lang.tr("Defense"), modifier: 0, note: lang.tr_fmt("against {0}'s {1} ({2} hits)", &[&who, &label, &hits]) }, env);
+            self.chat_do(super::chat::ChatDo::Ask { characters: chars, ask: chummer_sync::msg::RollAsk { characters: Vec::new(), key: "test:defense".into(), label: "Defense".into(), modifier: 0, note: lang.tr_fmt("against {0}'s {1} ({2} hits)", &[&who, &label, &hits]), threshold: None, limit: None, damage: None }, here: Vec::new() }, env);
         }
         if let Some(d) = todo {
             self.chat_do(d, env);
@@ -366,29 +360,20 @@ impl GmScreen {
                 }
                 None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Dice(r) }),
             },
-            ChatDo::Pool { pool, limit, edge, label, threshold } => self.free_roll(&me, None, &chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge, private, to.clone()),
-            ChatDo::NpcRoll { npcs, key, label, roll } => {
-                for n in npcs {
-                    let Some(m) = self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(&n)).map(|m| (m.id, m.name.clone())) else { continue };
-                    let (Some(live), Some(doc)) = (self.live.get(&m.0), super::doc_ref(&self.live, env.views, m.0)) else {
-                        self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr_fmt("{0} is not loaded, so it cannot roll.", &[&m.1])) });
-                        continue;
-                    };
-                    let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(doc, &live.sheet), &key, &label));
-                    let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
-                    let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                    let text = if roll.note.is_empty() { label.clone() } else { format!("{label} ({})", roll.note) };
-                    self.free_roll(&m.1, Some(m.0), &chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge, private, to.clone());
+            ChatDo::Roll { round: true, .. } => self.roll_initiative(env.views),
+            ChatDo::Roll { orders, .. } => {
+                for o in orders {
+                    self.roll_order(&me, &o, private, to.clone(), env.views);
                 }
             }
-            ChatDo::SkillRoll { .. } => {}
-            ChatDo::Request { characters, key, label, modifier, note } => {
-                let Some(o) = &self.online else {
-                    self.chat.local.push(LocalLine { at: now, who: String::new(), body: ChatBody::System(env.lang.tr("Put the campaign online to ask players for rolls.")) });
-                    return;
-                };
-                let ids: Vec<chummer_sync::CharacterId> = characters.iter().filter_map(|n| self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(n))).map(|m| super::online::character_id(m.id)).collect();
-                o.session.post(None, false, ChatBody::Request(RollAsk { characters: ids, key, label, modifier, note }));
+            ChatDo::Ask { characters, ask, here } => {
+                if let (Some(o), false) = (&self.online, characters.is_empty()) {
+                    let ids: Vec<chummer_sync::CharacterId> = characters.iter().filter_map(|n| self.campaign.members.iter().find(|m| m.name.eq_ignore_ascii_case(n))).map(|m| super::online::character_id(m.id)).collect();
+                    o.session.post(None, false, ChatBody::Request(RollAsk { characters: ids, ..ask }));
+                }
+                for o in here {
+                    self.roll_order(&me, &o, private, to.clone(), env.views);
+                }
             }
             ChatDo::Answer { .. } | ChatDo::ToGm(_) => {}
             ChatDo::Whisper { to, text } => {
@@ -402,7 +387,6 @@ impl GmScreen {
                 }
                 None => self.chat.local.push(LocalLine { at: now, who: me, body: ChatBody::Emote(t) }),
             },
-            ChatDo::Init => self.roll_initiative(env.views),
             ChatDo::Edge { at, kind } => self.edge_after(at, kind, env.views),
             ChatDo::Apply(at) => self.apply_soak(at, env.views, env.status),
         }
@@ -2558,13 +2542,13 @@ fn encounter_row(ui: &mut egui::Ui, c: &chummer_core::campaign::Combatant, kind:
         row.set_opacity(0.6);
     }
     row.spacing_mut().item_spacing.x = 8.0;
+    // Fixed columns: the scores end on one line, the names start on one.
+    let (caret, _) = row.allocate_exact_size(egui::vec2(12.0, 20.0), egui::Sense::hover());
     if current {
-        row.label(icons::icon(icons::CARET_RIGHT, 11.0, ws.accent));
-    } else {
-        row.add_space(11.0);
+        icons::paint(row.painter(), caret, icons::CARET_RIGHT, 11.0, ws.accent);
     }
-    let (score_rect, _) = row.allocate_exact_size(egui::vec2(22.0, 20.0), egui::Sense::hover());
-    row.painter().text(score_rect.left_center(), egui::Align2::LEFT_CENTER, c.score.to_string(), egui::FontId::monospace(15.0), if current { ws.accent } else { ws.text });
+    let (score_rect, _) = row.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::hover());
+    row.painter().text(score_rect.right_center(), egui::Align2::RIGHT_CENTER, c.score.to_string(), egui::FontId::monospace(15.0), if current { ws.accent } else { ws.text });
     row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let menu = widgets::icon_button(ui, icons::DOTS_THREE_VERTICAL, 22.0).on_hover_text(lang.tr("Delay, seize or remove"));

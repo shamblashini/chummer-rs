@@ -12,6 +12,9 @@ use crate::init_adjust::{self, AdjustForm};
 use crate::workspace::icons;
 use crate::workspace::widgets::{self, Look};
 
+/// The height of the tracker's controls.
+const H: f32 = 24.0;
+
 /// An open character, for the tracker's quick add.
 pub struct OpenCharacter {
     pub name: String,
@@ -78,16 +81,17 @@ impl Tracker {
             if widgets::num_stepper(ui, "tracker_new_dice", &mut d, 1, 5, &lang.tr("Fewer dice"), &lang.tr("More dice")).changed() {
                 self.new_dice = d.clamp(1, 5) as u32;
             }
-            if ui.add_enabled_ui(!self.new_name.trim().is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 24.0)).inner.clicked() {
+            if ui.add_enabled_ui(!self.new_name.trim().is_empty(), |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, H)).inner.clicked() {
                 self.add(self.new_name.trim().to_owned(), self.new_base, self.new_dice, Vec::new());
                 self.new_name.clear();
             }
         });
         if !open_characters.is_empty() {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 ui.weak(lang.tr("Add an open character"));
                 for c in open_characters {
-                    if widgets::button(ui, None, &format!("+ {}", c.name), Look::Ghost, 22.0).clicked() {
+                    if widgets::button(ui, Some(icons::PLUS), &c.name, Look::Secondary, H).clicked() {
                         self.add(c.name.clone(), c.base, c.dice, c.boosts.clone());
                     }
                 }
@@ -95,13 +99,13 @@ impl Tracker {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), Look::Primary, 26.0).clicked() {
+            if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), Look::Primary, H).clicked() {
                 self.enc.new_round(&mut self.rng, |_| None);
             }
-            if ui.add_enabled_ui(self.enc.pass > 0 && self.enc.has_next_pass(), |ui| widgets::button(ui, None, &lang.tr("Next pass"), Look::Secondary, 26.0)).inner.clicked() {
+            if ui.add_enabled_ui(self.enc.pass > 0 && self.enc.has_next_pass(), |ui| widgets::button(ui, None, &lang.tr("Next pass"), Look::Secondary, H)).inner.clicked() {
                 self.enc.next_pass();
             }
-            if widgets::button(ui, Some(icons::TRASH), &lang.tr("Clear"), Look::Danger, 26.0).clicked() {
+            if widgets::button(ui, Some(icons::TRASH), &lang.tr("Clear"), Look::Danger, H).clicked() {
                 self.enc = Encounter::new("");
                 self.boosts.clear();
             }

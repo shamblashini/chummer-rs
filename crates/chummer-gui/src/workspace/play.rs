@@ -529,10 +529,11 @@ impl CharacterView {
 
     /// Roll initiative (the kind the Initiative card has chosen) into the
     /// turn and the roll log: a new combat turn (`/init`, the card's Roll).
-    fn roll_initiative(&mut self, lang: &Language) {
+    /// `bonus_typed`: added to the score for this roll (`/r initiative +2`).
+    fn roll_initiative(&mut self, lang: &Language, bonus_typed: i32) {
         let kinds = self.init_kinds(lang);
         let kind = kinds.iter().find(|k| k.0 == self.play.init_kind).cloned().unwrap_or_else(|| kinds[0].clone());
-        let (base, dice) = (kind.2, kind.3.max(1) as u32);
+        let (base, dice) = (kind.2.saturating_add(bonus_typed), kind.3.max(1) as u32);
         let i = &mut self.play.init;
         let (bonus, n) = i.start_turn(base, dice);
         let what = if kind.0 == 0 { lang.tr("Initiative") } else { format!("{} ({})", lang.tr("Initiative"), kind.1) };
@@ -613,7 +614,7 @@ impl CharacterView {
             });
         });
         if roll {
-            self.roll_initiative(lang);
+            self.roll_initiative(lang, 0);
         }
         if next {
             self.play.init.next_pass();
@@ -1499,12 +1500,15 @@ impl CharacterView {
             }
         }
         let rolls = self.play.table.as_ref().map(|t| t.1.clone()).unwrap_or_default();
-        // This character's roll types, for /rs.
-        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.doc, &self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
-        let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, characters: Vec::new(), npcs: Vec::new(), targets, mine, names, modifier, edge, members: crate::gm_screen::chat::members(&session), players: crate::gm_screen::chat::players(&session), edge_ats: self.edge_ready(), soaks: self.soaks() };
+        let who = self.doc.display_name();
+        let cast = chat_cast(&self.doc, &self.sheet, self.play.chat.targets.clone(), &who);
+        let ctx = ChatCtx { lang, gm: false, online: true, lines: &self.play.chat_lines.1, rolls: &rolls, pending: self.play.chat_lines.2, cast: &cast, mine, names, members: crate::gm_screen::chat::members(&session), players: crate::gm_screen::chat::players(&session), edge_ats: self.edge_ready(), soaks: self.soaks() };
         self.play.chat.keyed(format!("campaign:{}", session.link().campaign));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
+        let answer = match &todo {
+            Some(ChatDo::Answer { ask, .. }) => cast.answer(&who, ask),
+            _ => None,
+        };
         let (private, to) = (self.play.chat.private, self.play.chat.to.clone());
         match todo {
             Some(ChatDo::Text(t)) => {
@@ -1513,24 +1517,19 @@ impl CharacterView {
             Some(ChatDo::Expr(r)) => {
                 session.post_to(Some(me_char), private, to, ChatBody::Dice(r));
             }
-            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
+            Some(ChatDo::Roll { orders, .. }) => {
+                for o in orders {
+                    self.play.next_private = Some(private);
+                    self.roll_order(&o, lang);
+                    self.report_rolls();
+                }
             }
-            Some(ChatDo::SkillRoll { key, label, roll }) => {
-                let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&self.doc, &self.sheet), &key, &label));
-                let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
-                let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
-                self.play.next_private = Some(private);
-                self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
-            }
-            Some(ChatDo::Answer { seq, key, modifier, label, private, .. }) => {
-                let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&self.doc, &self.sheet), &key, &label));
-                let pool = (t.as_ref().map_or(0, |t| t.pool) + modifier).max(0) as u32;
-                let limit = t.and_then(|t| t.limit).map(|l| l.max(0) as u32);
-                self.play.answering = Some(seq);
-                self.play.next_private = Some(private);
-                self.play.roller.roll_as(&label, pool, limit);
+            Some(ChatDo::Answer { seq, private, .. }) => {
+                if let Some(o) = answer {
+                    self.play.answering = Some(seq);
+                    self.play.next_private = Some(private);
+                    self.roll_order(&o, lang);
+                }
             }
             Some(ChatDo::Whisper { to, text }) => {
                 session.post(Some(me_char), false, ChatBody::Whisper { to, text });
@@ -1541,23 +1540,26 @@ impl CharacterView {
             Some(ChatDo::Emote(t)) => {
                 session.post_to(Some(me_char), private, to, ChatBody::Emote(t));
             }
-            Some(ChatDo::Init) => self.roll_initiative(lang),
             Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
             Some(ChatDo::Apply(at)) => self.apply_soak(at, lang),
-            Some(ChatDo::Request { .. } | ChatDo::NpcRoll { .. }) | None => {}
+            Some(ChatDo::Ask { .. }) | None => {}
         }
     }
 
-    /// Roll `pool` dice for `label` into the roll log; `push`: Push the
-    /// Limit (1 Edge spent; Edge dice added, 6s explode, no limit), when
-    /// there is Edge left.
-    fn roll_pool(&mut self, label: &str, pool: u32, limit: Option<u32>, push: bool) {
-        let rating = self.sheet.attr("EDG").max(0) as u32;
-        if push && rating > 0 && self.doc.set(Command::SpendEdge) {
-            self.play.roller.roll_pushed(label, pool, rating);
-        } else {
-            self.play.roller.roll_as(label, pool, limit);
+    /// A roll from the chat, into the roll log: initiative into the turn
+    /// (its card then shows it); Push the Limit spends 1 Edge.
+    fn roll_order(&mut self, o: &crate::gm_screen::command::Order, lang: &Language) {
+        if let Some(k) = chummer_core::roll_targets::Init::from_key(&o.key) {
+            self.play.init_kind = k as usize;
+            let base = self.init_kinds(lang).iter().find(|x| x.0 == k as usize).map_or(0, |x| x.2);
+            self.roll_initiative(lang, o.ready.initiative.unwrap_or(base).saturating_sub(base));
+            return;
         }
+        let rating = self.sheet.attr("EDG").max(0) as u32;
+        let edge = (o.ready.edge && o.who.is_some() && rating > 0 && self.doc.set(Command::SpendEdge)).then_some(rating);
+        let at = chummer_core::campaign::now_ms().max(self.play.roller.history().first().map_or(0, |e| e.at + 1));
+        let rec = o.ready.roll(self.play.roller.rng(), at, edge);
+        self.play.roller.log_record(rec);
     }
 
     /// The rolls (times) whose cards offer Edge after the roll: the
@@ -1601,23 +1603,6 @@ impl CharacterView {
         }
         let took = if physical { lang.tr_fmt("{0} Physical", &[&boxes]) } else { lang.tr_fmt("{0} Stun", &[&boxes]) };
         self.play.roller.note(&lang.tr("Damage"), took);
-    }
-
-    /// The pool builder's character parts: the dice modifier and what
-    /// makes it up; Edge (rating, points left).
-    fn chat_extras(&self, lang: &Language) -> ChatExtras {
-        let s = &self.sheet;
-        let mut parts = Vec::new();
-        if s.wound_modifier < 0 {
-            parts.push(format!("{} {}", lang.tr("Wounds"), s.wound_modifier));
-        }
-        if s.sustain_modifier < 0 {
-            parts.push(format!("{} {}", lang.tr("Sustained spells"), s.sustain_modifier));
-        }
-        let modifier = (s.dice_modifier() != 0).then(|| (s.dice_modifier(), parts.join(", ")));
-        let rating = s.attr("EDG").max(0);
-        let used = self.doc.doc.get_i32("edgeused").unwrap_or(0).clamp(0, rating);
-        (modifier, (rating > 0).then_some((rating as u32, (rating - used) as u32)))
     }
 
     /// The character's chat session: its campaign's, on the player's or
@@ -1671,9 +1656,8 @@ impl CharacterView {
             _ => None,
         }).collect();
         self.play.chat.local.extend(notes);
-        let targets: Vec<(String, String)> = chummer_core::roll_targets::targets(&self.doc, &self.sheet).into_iter().map(|t| (t.key, t.label)).collect();
-        let (modifier, edge) = self.chat_extras(lang);
-        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, characters: Vec::new(), npcs: Vec::new(), targets, mine: Vec::new(), names: Vec::new(), modifier, edge, members: Vec::new(), players: Vec::new(), edge_ats: self.edge_ready(), soaks: self.soaks() };
+        let cast = chat_cast(&self.doc, &self.sheet, self.play.chat.targets.clone(), &who);
+        let ctx = ChatCtx { lang, gm: false, online: false, lines: &[], rolls: &rolls, pending: 0, cast: &cast, mine: Vec::new(), names: Vec::new(), members: Vec::new(), players: Vec::new(), edge_ats: self.edge_ready(), soaks: self.soaks() };
         self.play.chat.keyed(format!("local:{}", self.ws_id()));
         let todo = chat::chat_ui(ui, &mut self.play.chat, &ctx, height);
         self.play.chat.local.truncate(keep.min(self.play.chat.local.len()));
@@ -1681,18 +1665,12 @@ impl CharacterView {
         match todo {
             Some(ChatDo::Text(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Text(t) }),
             Some(ChatDo::Expr(r)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Dice(r) }),
-            Some(ChatDo::Pool { pool, limit, edge, label, threshold }) => {
-                self.roll_pool(&chummer_core::dice::label_with_threshold(&label, threshold), pool, limit, edge);
-            }
-            Some(ChatDo::SkillRoll { key, label, roll }) => {
-                let t = Some(chummer_core::roll_targets::find_any(&chummer_core::roll_targets::targets(&self.doc, &self.sheet), &key, &label));
-                let pool = (t.as_ref().map_or(0, |t| t.pool) + roll.modifier).max(0) as u32;
-                let limit = roll.limit.or_else(|| t.and_then(|t| t.limit).map(|l| l.max(0) as u32));
-                let text = if roll.note.is_empty() { label } else { format!("{label} ({})", roll.note) };
-                self.roll_pool(&chummer_core::dice::label_with_threshold(&text, roll.threshold), pool, limit, roll.edge);
+            Some(ChatDo::Roll { orders, .. }) => {
+                for o in orders {
+                    self.roll_order(&o, lang);
+                }
             }
             Some(ChatDo::Emote(t)) => self.play.chat.local.push(LocalLine { at: now, who, body: ChatBody::Emote(t) }),
-            Some(ChatDo::Init) => self.roll_initiative(lang),
             Some(ChatDo::Edge { at, kind }) => self.edge_after(at, kind),
             Some(ChatDo::Apply(at)) => self.apply_soak(at, lang),
             _ => {}
@@ -1700,9 +1678,14 @@ impl CharacterView {
     }
 }
 
-/// The pool builder's character parts: (the dice modifier, what makes it
-/// up); (Edge rating, points left).
-type ChatExtras = (Option<(i32, String)>, Option<(u32, u32)>);
+/// Who rolls in a character's chat: it alone.
+fn chat_cast<'a>(ch: &'a crate::doc::Doc, sheet: &'a chummer_core::calc::Sheet, cache: crate::gm_screen::command::TargetCache, name: &str) -> crate::gm_screen::command::Cast<'a> {
+    use crate::gm_screen::command::{Actor, Cast};
+    let rating = sheet.attr("EDG").max(0);
+    let used = ch.doc.get_i32("edgeused").unwrap_or(0).clamp(0, rating);
+    let actor = Actor { name: name.to_owned(), ch, sheet, rev: ch.revision(), edge: (rating as u32, (rating - used) as u32), played: true, asked: false };
+    Cast { actors: vec![actor], own: Some(name.to_owned()), fighting: Vec::new(), cache }
+}
 
 /// The sustained spells' modifier beside the wound modifier: a tag with
 /// the spells on hover (nothing when there are none).

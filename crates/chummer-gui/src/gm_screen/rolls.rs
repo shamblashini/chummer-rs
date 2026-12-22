@@ -262,18 +262,30 @@ impl GmScreen {
         }
     }
 
-    /// A roll from the chat (`/sr`): `pool` dice for `who`, with a
-    /// limit, Edge (Rule of Six) and a label; `private` keeps it from the
-    /// players.
-    #[allow(clippy::too_many_arguments)]
-    /// `to`: not private, shown to these players only (and the GM).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn free_roll(&mut self, who: &str, member: Option<MemberId>, label: &str, pool: u32, limit: Option<u32>, edge: bool, private: bool, to: Vec<chummer_net::EndpointId>) {
-        let r = dice::roll(&mut self.rng, pool, edge, None);
-        let rec = RollRecord { at: chummer_core::campaign::now_ms(), label: label.to_owned(), pool, edge: None, rule_of_six: edge, limit, dice: r.dice, ..Default::default() };
+    /// A roll from the chat (`/r`): `o` for its character, else for `me`
+    /// (just dice). Push the Limit spends a point of the character's
+    /// Edge. Initiative goes into the encounter when the character is in
+    /// it. `private` keeps it from the players; `to`: not private, shown
+    /// to these players only (and the GM).
+    pub(crate) fn roll_order(&mut self, me: &str, o: &super::command::Order, private: bool, to: Vec<chummer_net::EndpointId>, views: &mut [CharacterView]) {
+        let member = o.who.as_ref().and_then(|n| self.campaign.members.iter().find(|m| m.name == *n)).map(|m| m.id);
+        let at = chummer_core::campaign::now_ms().max(self.rolls.first().map_or(0, |r| r.at() + 1));
+        let rec = match member.and_then(|m| self.encounter_initiative(m, &o.ready, &o.key, at, views)) {
+            Some(rec) => rec,
+            None => {
+                let edge = member.map(|m| self.edge_left(m, views)).filter(|(left, _)| *left > 0).map(|e| e.1 as u32);
+                let rec = o.ready.roll(&mut self.rng, at, edge);
+                if rec.edge.is_some() {
+                    self.spend_edge(member, views);
+                }
+                rec
+            }
+        };
+        let who = o.who.as_deref().unwrap_or(me);
         let mut roll = GmRoll::new(who, member, rec);
         roll.open = !private;
         roll.private = private;
+        roll.by_gm = member.and_then(|m| self.campaign.member(m)).is_some_and(chummer_core::campaign::Member::is_player);
         if let Some(o) = &self.online {
             // (The chosen come from the membership: their names are there.)
             roll.to = o.session.replica().membership().map(|m| m.members.iter().filter(|x| to.contains(&x.id)).map(|x| x.name.clone()).collect()).unwrap_or_default();
@@ -281,6 +293,23 @@ impl GmScreen {
             roll.id = t.id.to_string();
         }
         self.add_roll(roll);
+    }
+
+    /// Initiative `ready` rolled by member `m` into the encounter, as its
+    /// row's own reroll does; `None` when it is something else, or `m` is
+    /// not in it.
+    fn encounter_initiative(&mut self, m: MemberId, ready: &chummer_core::chat_command::Ready, key: &str, at: i64, views: &[CharacterView]) -> Option<RollRecord> {
+        // (A vehicle's initiative is not its rider's.)
+        chummer_core::roll_targets::Init::from_key(key)?;
+        let base = ready.initiative?;
+        let stats = self.initiative_stats(views, m)?;
+        let e = self.campaign.encounters.get_mut(self.encounter)?;
+        let i = e.combatants.iter().position(|c| c.member == Some(m))?;
+        e.reroll(i, &mut self.rng, Some(chummer_core::campaign::InitStats { base, dice: ready.pool, ..stats }));
+        let c = &e.combatants[i];
+        let sum: i32 = c.rolled.iter().map(|d| i32::from(*d)).sum();
+        self.changed = true;
+        Some(RollRecord { at, label: ready.label.clone(), pool: c.rolled.len() as u32, initiative: Some(c.score - sum), dice: c.rolled.clone(), ..Default::default() })
     }
 
     /// Keeps a roll, newest arrival first: a play-by-post roll made
@@ -396,10 +425,15 @@ impl GmScreen {
 
     /// Edge a member has left to push the limit with: (left, rating).
     pub(crate) fn edge_left(&self, m: MemberId, views: &[CharacterView]) -> (i32, i32) {
-        let rating = self.live.get(&m).map_or(0, |l| l.sheet.attr("EDG").max(0));
-        let used = super::doc_ref(&self.live, views, m).filter(|d| d.created).and_then(|d| d.doc.get_i32("edgeused")).unwrap_or(0);
-        ((rating - used).max(0), rating)
+        edge_left(&self.live, m, views)
     }
+}
+
+/// [`GmScreen::edge_left`], of its characters alone.
+pub(super) fn edge_left(live: &std::collections::BTreeMap<MemberId, super::Live>, m: MemberId, views: &[CharacterView]) -> (i32, i32) {
+    let rating = live.get(&m).map_or(0, |l| l.sheet.attr("EDG").max(0));
+    let used = super::doc_ref(live, views, m).filter(|d| d.created).and_then(|d| d.doc.get_i32("edgeused")).unwrap_or(0);
+    ((rating - used).max(0), rating)
 }
 
 /// The chip that says who sees the GM's next roll, from
@@ -435,7 +469,8 @@ pub(crate) fn soak_left(r: &GmRoll, f: Option<&GmRoll>) -> Option<(i32, bool)> {
 /// the cards' titles stand on one line (three digits widen it).
 pub(crate) fn focal_width(ui: &egui::Ui, number: &str) -> f32 {
     let w = |t: &str| widgets::text_width(ui, t, &widgets::font(widgets::Role::Display));
-    w("00").max(w(number)).ceil()
+    // (The number pops in: `dice_anim::result` takes 4 more.)
+    w("00").max(w(number)).ceil() + 4.0
 }
 
 /// Dice and their notation: beside each other, the notation on the right

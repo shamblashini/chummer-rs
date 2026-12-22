@@ -447,7 +447,7 @@ Chummer 5.225.
   their own characters, which save themselves on the server with their
   full history. Every change is logged with its author and can be taken
   back. The GM screen has a campaign chat with dice (`/r 12` counts hits), roll
-  requests to players (`/rr`), a character drawer and a party strip.
+  requests to players (`/ask`), a character drawer and a party strip.
   Before 1.0 the server and the apps must use the same version of
   chummer-rs; the app warns when they do not. See
   [Online campaigns](#online-campaigns).
@@ -617,7 +617,7 @@ The parts of the window, for characters, campaigns and data:
   monitors, Edge, damage, Matrix and vehicle tracks, dice pools and
   weapons to roll, skills, gear, qualities, notes, the campaign entry,
   Open, Add Improvement); the campaign chat on the left (rolls land
-  there; `/r`, `/sr`, `/rr` requests to players); a party strip; and a
+  there; `/r` rolls, `/ask` requests to players); a party strip; and a
   drawer on the right with the characters (search, filters, players
   first, NPCs by kind and folder; a click opens a tab). The campaign's
   other pages are tabs beside the Table: Players (invites, Put
@@ -1007,25 +1007,28 @@ checks on every connection.
 ![GM screen: chat on the left, the party, the encounter and the card in the middle, the character drawer on the right](docs/screenshots/workspace-gm-chat-dark.png)
 
 - **Chat** (left): messages and every roll at the table land here. Type
-  to talk; commands start with `/`:
-  - `/r 12`, `/r 12d6`, `/r 12 + 2 limit 4 edge Perception`: a
-    Shadowrun pool: hits on 5+, glitches, the limit, Edge's Rule of Six
-    (`/sr` does the same);
-  - `/r 1d6 + 10`, `/r 2d20kh1`, `/r d100`: dice with a number, or
-    dice that are not d6, add up (initiative, other games);
-  - a threshold on any pool roll (`/r 12 t3`, `vs 3`, `threshold 3`):
-    the card says SUCCESS with the net hits, FAILED, or CRITICAL
-    SUCCESS at 4 or more net hits (a critical glitch fails);
-  - `/rs Pistols +2 t3 edge` (a player, on the Play screen's chat):
-    rolls that skill or attribute of your character, its pool and limit
-    from the sheet; **Tab** completes the roll types;
-  - `/rn Nick, Ganger 2 Perception t2` (GM): those NPCs roll from their
-    sheets; **Tab** completes the NPC names and the roll types;
-  - `/rr Anna's Munin, Raven Agility +2 against 3 hits`: asks the
-    players of those characters for a roll. **Tab** completes the
-    character names (comma for more) and the roll types (attributes,
-    skills, Defense, Soak, Composure...);
-  - `/help`. ↑ brings back what you sent.
+  to talk; commands start with `/`. While you type one, coloured blocks
+  over the field show its arguments, what the current one means, what
+  may go there and what Enter will do. **Tab** takes a suggestion; a
+  click on a block changes or adds it. The arguments go in any order:
+  - `/r 12` or `/r 12 +2 l4 edge`: a Shadowrun pool: hits on 5+,
+    glitches, the limit, Edge's Rule of Six;
+  - `/r 2d6 + 3`, `/r 2d20kh1`, `/r d100`: dice with a number, or dice
+    that are not d6, add up;
+  - `/r Pistols +2 t3 "in the dark"`: anything the character's sheet
+    works out: skills, attributes, weapons, defense, drain, matrix and
+    vehicle tests. A player's own character rolls; the GM's roll is for
+    the selected one, or for the names given: `/r Pistols @Nick @Ganger`,
+    `@everyone`;
+  - `/r initiative`: goes into the encounter; `/r soak 8P -4`: the card
+    offers the damage left with **Apply**;
+  - `t3`: a threshold: the card says SUCCESS with the net hits, FAILED,
+    or CRITICAL SUCCESS at 4 or more net hits (a critical glitch fails);
+  - `/ask @Munin Perception t2` (GM): asks the player for a roll; a
+    character no player has rolls at once;
+  - `/w @Anna text`, `/gm text`, `/me text`, `/clear`;
+  - `/help` or the **?** button: every command with its arguments, and
+    examples to click. ↑ brings back what you sent.
 
   The chip next to the field says who gets what you send: "To
   everyone", "To the GM", or chosen players ("To Anna"). A roll request

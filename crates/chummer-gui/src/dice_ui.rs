@@ -150,14 +150,6 @@ impl DiceRoller {
         self.push(Entry { follow: None, soak: None, edge: None, label: label.to_owned(), pool, limit, rule_of_six: self.rule_of_six, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
     }
 
-
-    /// Push the Limit (SR5 p. 56): `pool` dice and `edge` more, every 6
-    /// exploding, no limit (the Edge point is spent by the caller).
-    pub fn roll_pushed(&mut self, label: &str, pool: u32, edge: u32) {
-        let r = dice::roll(&mut self.rng, pool + edge, true, None);
-        self.push(Entry { follow: None, soak: None, edge: Some(edge), label: label.to_owned(), pool, limit: None, rule_of_six: true, outcome: Outcome::Hits(r), at: chummer_core::campaign::now_ms() });
-    }
-
     /// Log a roll made another way, as it was made (a chat command's,
     /// Edge spent after a roll).
     pub fn log_record(&mut self, rec: dice::RollRecord) {

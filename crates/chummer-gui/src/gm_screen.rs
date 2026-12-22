@@ -23,6 +23,7 @@ pub(crate) mod campaign_doc;
 pub(crate) mod chat;
 pub(crate) mod city;
 pub(crate) mod comm_inbox;
+pub(crate) mod command;
 pub(crate) mod drawer;
 pub(crate) mod online;
 pub(crate) mod rolls;

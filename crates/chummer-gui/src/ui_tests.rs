@@ -931,7 +931,7 @@ fn gm_puts_a_campaign_online_and_invites() {
 }
 
 /// An online campaign: a player's roll reaches the GM's chat with the
-/// player's name; the GM asks her for a roll with /rr (completed by
+/// player's name; the GM asks her for a roll with /ask (completed by
 /// name), she answers, and the GM's request card shows her hits.
 #[test]
 fn gm_chat_with_a_player_and_a_roll_request() {
@@ -966,10 +966,10 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     frames_until(&mut h, "her roll in the GM's chat", |h| h.find_where(|t| t.starts_with("Longarms + Agility")).is_some());
     let got = h.app.gm.as_ref().unwrap().rolls().iter().find(|r| r.rec.label == "Longarms + Agility").cloned().expect("the roll");
     assert_eq!((got.player.as_deref(), got.member), (Some("Anna"), Some(pc)));
-    // /rr, completed with Tab.
-    h.click_text("Message, /r 2d6, /rr name roll…");
+    // /ask, completed with Tab.
+    h.click_text("Message, or / for commands");
     let first = pc_name.chars().take(3).collect::<String>();
-    h.type_text(&format!("/rr {first}"));
+    h.type_text(&format!("/ask @{first}"));
     h.frames(2);
     h.key(Key::Tab, Modifiers::NONE);
     h.type_text("Agil");
@@ -997,6 +997,11 @@ fn gm_chat_with_a_player_and_a_roll_request() {
     let roll = hp.texts.iter().filter(|(t, _)| t.trim() == "Roll").map(|(_, r)| *r).find(|r| names.iter().any(|n| (n.center().y - r.center().y).abs() < 8.0)).expect("a Roll button on her row");
     hp.click_at(roll.center());
     frames_until(&mut hp, "the roll sent", |_| anna.try_replica().is_some_and(|r| r.table_rolls().iter().any(|t| t.request.is_some())));
+    // A command of hers rolls from her sheet, without a name.
+    hp.click_text("Message, or / for commands");
+    hp.type_text("/r t2 agility");
+    hp.key(Key::Enter, Modifiers::NONE);
+    frames_until(&mut hp, "her own roll", |_| anna.try_replica().is_some_and(|r| r.table_rolls().iter().any(|t| t.roll.title() == "Agility" && t.roll.threshold() == Some(2) && t.roll.pool > 0)));
     // Her side panel (dice, log, the campaign chat with the cards) keeps
     // the width it was dragged to.
     hp.app.ws.inspector = Some(true);
@@ -1026,26 +1031,75 @@ fn gm_chat_with_a_player_and_a_roll_request() {
 }
 
 /// The GM's chat on a campaign of this computer: /r rolls dice with the
-/// usual notation, /sr a Shadowrun pool, /help lists the commands.
+/// usual notation or a pool, a sheet's roll goes to the selected
+/// character, soak offers its damage, /help opens the window.
 #[test]
 fn gm_chat_local_rolls() {
-    let (mut h, _) = gm_with_campaign(ThemeKind::Dark);
-    h.click_text("Message, /r 2d6, /rr name roll…");
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.click_text("Message, or / for commands");
     h.type_text("/r 2d6 + 3");
     h.key(Key::Enter, Modifiers::NONE);
-    h.frames(2);
-    assert!(h.find_text("2d6 + 3").is_some(), "the expression: {:?}", h.on_screen());
-    h.click_text("Message, /r 2d6, /rr name roll…");
+    frames_until(&mut h, "the expression's card", |h| h.find_text("2d6 + 3").is_some());
+    h.click_text("Message, or / for commands");
     h.type_text("/sr 6 Perception");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     assert_eq!(h.app.gm.as_ref().unwrap().rolls().first().map(|r| (r.rec.pool, r.rec.label.as_str())), Some((6, "Perception")));
     assert!(h.find_text("6d6").is_some() && h.find_text("Perception").is_some(), "the pool card: {:?}", h.on_screen());
-    h.click_text("Message, /r 2d6, /rr name roll…");
+    h.click_text("Message, or / for commands");
     h.type_text("/help");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    assert!(h.find_where(|t| t.starts_with("/r 12 or /r 12d6")).is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("Chat commands").is_some() && h.find_text("Ask for a roll").is_some(), "{:?}", h.on_screen());
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    // Nobody selected: a roll from a sheet says so, and stays typed.
+    let gm = |h: &Harness| h.app.gm.as_ref().unwrap().rolls().first().cloned().unwrap();
+    let send = |h: &mut Harness, text: &str| {
+        h.type_text(text);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(2);
+    };
+    h.app.gm.as_mut().unwrap().selected = None;
+    h.click_text("Message, or / for commands");
+    send(&mut h, "/r Perception t2");
+    assert_eq!(gm(&h).rec.pool, 6, "not rolled");
+    assert!(h.find_where(|t| t.starts_with("Pick a character")).is_some(), "{:?}", h.on_screen());
+    // The selected character rolls, from its sheet; Edge is spent.
+    h.app.gm.as_mut().unwrap().select_member(members[0].0);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    let r = gm(&h);
+    assert_eq!((r.member, r.rec.title(), r.rec.threshold()), (Some(members[0].0), "Perception", Some(2)));
+    let left = |h: &Harness| h.app.gm.as_ref().unwrap().edge_left(members[0].0, &h.app.views).0;
+    let before = left(&h);
+    send(&mut h, "/r Perception edge");
+    assert!(gm(&h).rec.edge.is_some());
+    assert_eq!(left(&h), before - 1);
+    // Soak: the damage left, applied once.
+    let taken = |h: &mut Harness| {
+        let App { gm, views, .. } = &mut h.app;
+        chummer_core::play::ai::physical_filled(gm.as_mut().unwrap().member_doc_mut(views, members[0].0).unwrap())
+    };
+    let hurt = taken(&mut h);
+    send(&mut h, "/r soak 60P -4");
+    let (boxes, physical) = crate::gm_screen::rolls::soak_left(&gm(&h), None).unwrap();
+    assert!(physical && boxes > 0);
+    frames_until(&mut h, "the damage offered", |h| h.find_text("Apply").is_some());
+    h.click_text("Apply");
+    h.frames(2);
+    assert!(taken(&mut h) > hurt, "{boxes} boxes");
+    assert!(h.find_text("Applied").is_some() && h.find_text("Apply").is_none());
+    // Initiative goes into the encounter.
+    {
+        let App { gm, views, .. } = &mut h.app;
+        gm.as_mut().unwrap().add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
+    }
+    h.frames(2);
+    h.click_text("Message, or / for commands");
+    send(&mut h, "/r initiative");
+    let c = h.app.gm.as_ref().unwrap().campaign.encounters.iter().flat_map(|e| e.combatants.clone()).find(|c| c.member == Some(members[0].0)).unwrap();
+    assert_eq!((gm(&h).rec.score(), gm(&h).rec.dice), (Some(c.score), c.rolled));
     sizes(&mut h, FRAMES);
     assert!(h.app.close_campaign(true));
 }
@@ -1295,12 +1349,6 @@ fn gm_board_initiative_adjustments() {
 
 /// The initiative tracker: an open adept joins with its suggested
 /// Adrenaline Boost, which adds a chip.
-///
-/// GUI BUG: in the Workspace the tracker window (and the Dice Roller)
-/// shows only its pop-out button: `App::ws_pop_button` (shell.rs) lays
-/// the button out right to left, centred, which takes the window's whole
-/// height, so the contents below it are never visible. This test passed
-/// only in the removed Classic layout, which had no pop-out button.
 #[test]
 fn tracker_suggests_adrenaline_boost() {
     let mut h = Harness::new(ThemeKind::Dark);
@@ -1309,7 +1357,9 @@ fn tracker_suggests_adrenaline_boost() {
     let name = h.app.views[0].ch().display_name();
     h.app.show_initiative = true;
     h.frames(3);
-    h.click_text(&format!("+ {name}"));
+    let row = h.find_text("Add an open character").expect("the open characters").center().y;
+    let add = h.texts.iter().find(|(t, r)| t.ends_with(&name) && (r.center().y - row).abs() < 12.0).map(|(_, r)| r.center()).expect("its button");
+    h.click_at(add);
     h.frames(1);
     h.click_text("± Adjust");
     h.frames(2);
@@ -4821,7 +4871,7 @@ fn item_menu_pins_to_a_board() {
 }
 
 /// The Dice Roller is the chat in roll-log mode: `/r 6` rolls there,
-/// and the pool builder rolls too; both themes.
+/// and its dice button starts a command; both themes.
 #[test]
 fn dice_roller_is_a_roll_log() {
     for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
@@ -4829,16 +4879,19 @@ fn dice_roller_is_a_roll_log() {
         h.size = WIDE;
         h.app.show_dice = true;
         h.frames(3);
-        h.click_where("the composer", |t| t.starts_with("Message, /r 2d6"));
+        h.click_where("the composer", |t| t == "Message, or / for commands");
         h.type_text("/r 6 Perception");
         h.key(Key::Enter, Modifiers::NONE);
         h.frames(3);
         assert_eq!(h.app.dice.history().len(), 1, "rolled: {:?}", h.on_screen());
         assert!(h.find_text("Perception").is_some(), "its card: {:?}", h.on_screen());
-        let dice = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::DICE_FIVE).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the builder's button");
+        let dice = h.texts.iter().filter(|(t, _)| t == crate::workspace::icons::DICE_FIVE).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).expect("the dice button");
         h.click_at(dice.center());
         h.frames(2);
-        h.click_where("Roll 6", |t| t.starts_with("Roll 6"));
+        h.type_text("6 +2");
+        h.frames(2);
+        assert!(h.find_text("8 dice").is_some(), "the blocks say it: {:?}", h.on_screen());
+        h.key(Key::Enter, Modifiers::NONE);
         h.frames(3);
         assert_eq!(h.app.dice.history().len(), 2);
         h.shot(&format!("{tag}-dice-roller-chat"));
