@@ -21,6 +21,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use chummer_core::command::Command;
 use chummer_core::engine::Engine;
 use chummer_core::items::{edit, place};
 use chummer_core::lang::Language;
@@ -63,6 +64,9 @@ pub struct GearState {
     /// While a row is dragged: the inventory's drop targets
     /// (`ws_inventory_drops`), with the key they were computed for.
     pub(super) drops: Option<(u64, table::Drops)>,
+    /// While an inventory row is dragged: its siblings, which it may be
+    /// put before or after (none while a column sort is on).
+    pub(super) reorder: Option<HashSet<String>>,
     /// The kind last chosen for adding into an item, by the item's kind
     /// ("vehicle" → "weaponmount"), for this session.
     pub(super) into_kinds: std::collections::HashMap<String, &'static str>,
@@ -345,6 +349,11 @@ impl CharacterView {
         hu.label(icons::icon(glyph, 15.0, ws.accent));
         hu.label(widgets::title(&title, &ws));
         widgets::count_pill(&mut hu, &table::item_count(&rows).to_string(), ws.selection, ws.accent);
+        // The loadouts, where equipping is (gear, armor, weapons).
+        if chummer_core::items::loadout::LISTS.iter().any(|(c, _)| *c == sec.container) {
+            hu.add_space(6.0);
+            self.ws_loadout_pills(&mut hu, lang, status);
+        }
         hu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             table::columns_button(ui, id, &cols, lang);
@@ -463,7 +472,8 @@ impl CharacterView {
             // Buying into a location: its group is the target.
             let target = target.or_else(|| self.ws_gear.catalog.as_ref().and_then(|c| c.location.as_ref()).map(|(g, _)| format!("{}/loc/{g}", sec.container)));
             let drops = self.ws_gear.drops.take();
-            let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d) };
+            let reorder = self.ws_gear.reorder.clone();
+            let states = table::States { selected: sel.as_deref(), target: target.as_deref(), added: Some(&added), just_added: just.as_ref().map(|(g, t, c)| (g.as_str(), t.clone(), *c)), scroll_to: scroll.as_deref(), scroll_align: None, drops: drops.as_ref().map(|(_, d)| d), reorder: reorder.as_ref() };
             let t = table::Table::new(ws_inventory::table_salt(page), &cols).height(table_rect.height()).footer(footer).focused(focused).draggable().row_menu().select_only().books(pdfs);
             let t = t.empty(empty);
             events = t.show(&mut tu, shown_rows, &states, lang, |_, _| {});
@@ -674,4 +684,109 @@ fn strip_side(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash, label: &s
     let pos = egui::pos2(rect.center().x + galley.size().y / 2.0, rect.top() + 2.0 * strip + 6.0);
     p.add(egui::epaint::TextShape::new(pos, galley, ws.text).with_angle(std::f32::consts::FRAC_PI_2));
     resp
+}
+
+impl CharacterView {
+    /// The loadout switcher: a pill per loadout (the active one filled),
+    /// a click applies it; "+" names a new one from what is equipped now.
+    /// A pill's right-click menu renames it (in the pill: Enter takes it,
+    /// Esc leaves it) or deletes it (asked first).
+    fn ws_loadout_pills(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status) {
+        use chummer_core::items::loadout;
+        let ws = theme::ws(ui);
+        let edit_id = egui::Id::new("ws_loadout_edit");
+        let ask_id = egui::Id::new("ws_loadout_remove");
+        let list = loadout::list(&self.doc);
+        let active = loadout::active(&self.doc);
+        let mut editing: Option<(String, String)> = ui.ctx().data(|d| d.get_temp(edit_id));
+        let mut cmd: Option<Command> = None;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        // A text box in place of a pill (or of the "+"): Enter takes it.
+        let field = |ui: &mut egui::Ui, text: &mut String, hint: &str| -> (bool, bool) {
+            let id = egui::Id::new("ws_loadout_field");
+            let r = widgets::text_field_with_id(ui, id, text, hint, 130.0);
+            if !r.has_focus() && !r.lost_focus() {
+                r.request_focus();
+            }
+            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            (r.lost_focus() && enter, esc || (r.lost_focus() && !enter))
+        };
+        for l in &list {
+            if let Some((g, text)) = editing.as_mut().filter(|(g, _)| *g == l.guid) {
+                let (take, leave) = field(ui, text, &lang.tr("Name"));
+                if take && !text.trim().is_empty() {
+                    cmd = Some(Command::RenameLoadout { loadout: g.clone(), name: text.trim().to_owned() });
+                }
+                if take || leave {
+                    editing = None;
+                }
+                continue;
+            }
+            let on = active.as_deref() == Some(l.guid.as_str());
+            let r = widgets::toggle_pill(ui, on, &l.name).on_hover_text(if on { lang.tr("The loadout you carry; equipping changes it") } else { lang.tr("Switch to this loadout: what it leaves out stays at home") });
+            if r.clicked() && !on {
+                cmd = Some(Command::ApplyLoadout { loadout: l.guid.clone() });
+            }
+            r.context_menu(|ui| {
+                if ui.button(lang.tr("Rename")).clicked() {
+                    editing = Some((l.guid.clone(), l.name.clone()));
+                    ui.close();
+                }
+                if ui.button(lang.tr("Delete…")).clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(ask_id, (l.guid.clone(), l.name.clone())));
+                    ui.close();
+                }
+            });
+        }
+        if let Some((_, text)) = editing.as_mut().filter(|(g, _)| g.is_empty()) {
+            let (take, leave) = field(ui, text, &lang.tr("Loadout name"));
+            if take && !text.trim().is_empty() {
+                cmd = Some(Command::SaveLoadout { name: text.trim().to_owned() });
+            }
+            if take || leave {
+                editing = None;
+            }
+        } else {
+            let tip = if list.is_empty() { lang.tr("Save what is equipped now as a loadout (Street, Infiltration, Heavy)") } else { lang.tr("Save what is equipped now as another loadout") };
+            let r = if list.is_empty() { widgets::button(ui, Some(icons::BACKPACK), &lang.tr("Loadout"), Look::Ghost, 24.0) } else { widgets::icon_button(ui, icons::PLUS, 22.0) };
+            if r.on_hover_text(tip).clicked() {
+                editing = Some((String::new(), String::new()));
+            }
+        }
+        ui.ctx().data_mut(|d| match &editing {
+            Some(e) => d.insert_temp(edit_id, e.clone()),
+            None => {
+                d.remove::<(String, String)>(edit_id);
+            }
+        });
+        // Delete, asked first.
+        if let Some((g, name)) = ui.ctx().data(|d| d.get_temp::<(String, String)>(ask_id)) {
+            let mut choice = None;
+            super::dialog::modal(ui.ctx(), "ws_loadout_remove", 380.0, |ui| {
+                super::dialog::heading(ui, &lang.tr_fmt("Delete the loadout {0}?", &[&name]));
+                super::dialog::note(ui, lang.tr("The items keep what is equipped now."));
+                super::dialog::buttons(ui, |ui| {
+                    if widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), Look::Danger, 26.0).clicked() {
+                        choice = Some(true);
+                    }
+                    if super::dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                        choice = Some(false);
+                    }
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(false);
+                }
+            });
+            if let Some(yes) = choice {
+                ui.ctx().data_mut(|d| d.remove::<(String, String)>(ask_id));
+                if yes {
+                    cmd = Some(Command::RemoveLoadout { loadout: g });
+                }
+            }
+        }
+        let _ = ws;
+        if let Some(c) = cmd {
+            self.doc.run(c, status);
+        }
+    }
 }

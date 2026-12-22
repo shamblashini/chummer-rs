@@ -511,6 +511,10 @@ impl WsItemEditor {
         if e.name == "weapon" {
             mounts(ui, e, guid, lang, res);
         }
+        // A vehicle with drone racks: what rides in each.
+        if e.name == "vehicle" {
+            racks(ui, ch, guid, lang, res);
+        }
         // At the table: ammunition, matrix, vehicle damage.
         // In a horizontal scroll area: its tables would widen the inspector.
         let play = &mut self.play;
@@ -685,6 +689,43 @@ fn mounts(ui: &mut egui::Ui, e: &chummer_core::xml::Element, guid: &str, lang: &
     let picked = widgets::mount_map(ui, ("ws_mounts", guid), &tiles, &lang.tr("free"), &lang.tr("Came with the weapon: it stays on this mount"), &lang.tr("A mount an accessory adds"));
     if let Some(g) = picked {
         res.select = Some(g);
+    }
+    ui.add_space(4.0);
+}
+
+/// A vehicle's drone racks (`items::dock`): a socket each, its size and
+/// kind, the drone in it (faded when out). A drone row dragged onto a
+/// socket it fits rides there; a click on a drone selects it.
+fn racks(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, lang: &Language, res: &mut EditorResult) {
+    use chummer_core::items::dock;
+    let ws = theme::ws(ui);
+    let list = dock::racks(ch, guid);
+    if list.is_empty() {
+        return;
+    }
+    let sockets: Vec<widgets::RackSocket> = list
+        .iter()
+        .map(|r| widgets::RackSocket { guid: r.guid.clone(), size: lang.tr(dock::SIZES[r.size]), landing: r.landing, drone: r.drone.clone(), out: r.out })
+        .collect();
+    // (How many are racked is the vehicle's row's tag, R19.)
+    ui.label(widgets::overline(&lang.tr("Drone racks"), &ws));
+    let picked = {
+        let doc: &chummer_core::character::Character = ch;
+        widgets::rack_strip(
+            ui,
+            ("ws_racks", guid),
+            &sockets,
+            |rack, drone| dock::check(doc, drone, rack).is_ok(),
+            &lang.tr("empty"),
+            &lang.tr("landing"),
+            &lang.tr("Landing rack: takes its drone back by itself"),
+            &lang.tr("Standard rack: its drone is put back by hand"),
+        )
+    };
+    match picked {
+        Some(widgets::RackOut::Select(g)) => res.select = Some(g),
+        Some(widgets::RackOut::Drop(rack, drone)) => res.changed |= ch.set(Command::DockDrone { drone, dock: Some(rack) }),
+        None => {}
     }
     ui.add_space(4.0);
 }

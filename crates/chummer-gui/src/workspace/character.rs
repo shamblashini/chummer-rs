@@ -116,7 +116,7 @@ impl CharacterView {
 
     /// Whether a dialog drawn at the end of the frame is open.
     pub fn ws_has_dialog(&self) -> bool {
-        self.confirm_remove.is_some() || self.sell_ask.is_some() || self.confirm_finish || self.drug_builder.open || self.custom_improvements.is_open() || self.packs.is_open() || self.spell_designer.open
+        self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.confirm_finish || self.drug_builder.open || self.custom_improvements.is_open() || self.packs.is_open() || self.spell_designer.open
     }
 
     /// Note a press in the window `ctx` draws: with no dialog open, the

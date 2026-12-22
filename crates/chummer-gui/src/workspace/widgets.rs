@@ -2156,3 +2156,91 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
+
+/// One socket of [`rack_strip`]: a drone rack and the drone in it.
+pub struct RackSocket {
+    pub guid: String,
+    /// "Micro", "Small"…
+    pub size: String,
+    pub landing: bool,
+    /// (guid, name) of its drone.
+    pub drone: Option<(String, String)>,
+    /// That drone is out in the field.
+    pub out: bool,
+}
+
+/// What [`rack_strip`] was asked.
+pub enum RackOut {
+    /// A click on a filled socket: select its drone.
+    Select(String),
+    /// A dragged row dropped on socket (rack guid, dragged row key).
+    Drop(String, String),
+}
+
+/// A vehicle's drone racks as sockets: the rack's size over the drone in
+/// it (dashed when empty), a landing rack marked; a drone out in the
+/// field shows faded with an outward arrow, its socket kept. While a
+/// row is dragged, a socket `fits` takes lights in the accent colour (R46)
+/// and takes the drop; one it does not shows nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn rack_strip(ui: &mut Ui, id: impl std::hash::Hash, sockets: &[RackSocket], fits: impl Fn(&str, &str) -> bool, empty_word: &str, landing_word: &str, landing_tip: &str, standard_tip: &str) -> Option<RackOut> {
+    let ws = theme::ws(ui);
+    let id = egui::Id::new(id);
+    let payload = crate::workspace::table::dragging(ui.ctx());
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (i, s) in sockets.iter().enumerate() {
+            let head = if s.landing { format!("{} {}", s.size.to_uppercase(), landing_word.to_uppercase()) } else { s.size.to_uppercase() };
+            let body = s.drone.as_ref().map_or(empty_word.to_owned(), |(_, n)| n.clone());
+            let body_font = FontId::proportional(12.0);
+            let w_body = ui.painter().layout_no_wrap(body.clone(), body_font.clone(), Color32::PLACEHOLDER).size().x + if s.out { 16.0 } else { 0.0 };
+            let w = (w_body + 18.0).clamp(64.0, 200.0);
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 40.0), Sense::click());
+            let p = ui.painter();
+            let target = payload.as_ref().filter(|d| fits(&s.guid, &d.key));
+            let hovered = r.hovered() || ui.rect_contains_pointer(rect);
+            let lift = ui.ctx().animate_bool_with_time(id.with(i), (hovered && s.drone.is_some() && payload.is_none()) || (target.is_some() && hovered), 0.12);
+            let rect = rect.translate(egui::vec2(0.0, -1.5 * lift));
+            if target.is_some() {
+                p.rect(rect, CornerRadius::same(6), if hovered { ws.accent.gamma_multiply(0.14) } else { Color32::TRANSPARENT }, Stroke::new(if hovered { 2.0_f32 } else { 1.0 }, ws.accent), StrokeKind::Inside);
+            } else if s.drone.is_some() {
+                p.rect(rect, CornerRadius::same(6), if lift > 0.0 { lerp_color(ws.well, ws.hover, lift) } else { ws.well }, Stroke::new(1.0_f32, ws.control), StrokeKind::Inside);
+            } else {
+                let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+                for seg in pts.windows(2) {
+                    p.add(egui::Shape::dashed_line(&[seg[0], seg[1]], Stroke::new(1.0_f32, ws.divider), 4.0, 3.0));
+                }
+            }
+            p.text(egui::pos2(rect.left() + 8.0, rect.top() + 5.0), Align2::LEFT_TOP, &head, FontId::proportional(9.5), ws.muted);
+            let mut x = rect.left() + 8.0;
+            let ink = match (&s.drone, s.out) {
+                (None, _) => ws.muted,
+                (Some(_), true) => ws.muted,
+                (Some(_), false) => ws.text,
+            };
+            if s.out {
+                p.text(egui::pos2(x, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, icons::ARROW_SQUARE_OUT, FontId::proportional(11.0), ws.accent);
+                x += 16.0;
+            }
+            let g = p.layout(body, body_font, ink, rect.right() - x - 6.0);
+            p.galley(egui::pos2(x, rect.bottom() - 6.0 - g.size().y), g, ink);
+            let mut r = r.on_hover_text(if s.landing { landing_tip } else { standard_tip });
+            if s.drone.is_some() {
+                r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            if let (Some(d), true) = (target, hovered) {
+                if ui.input(|i| i.pointer.any_released()) {
+                    out = Some(RackOut::Drop(s.guid.clone(), d.key.clone()));
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                }
+            }
+            if r.clicked() {
+                if let Some((g, _)) = &s.drone {
+                    out = Some(RackOut::Select(g.clone()));
+                }
+            }
+        }
+    });
+    out
+}

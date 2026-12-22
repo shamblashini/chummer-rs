@@ -197,6 +197,9 @@ pub enum Edit {
     Toggle { on: bool, on_icon: &'static str, off_icon: &'static str, tip: String },
     /// A fill bar with "cur/max" and a label (ammunition).
     Meter { cur: i32, max: i32, label: String },
+    /// How full a container is: its text over a thin bar that fills
+    /// (amber from 80 %, red over), sliding when it changes.
+    Fill { used: f64, total: f64 },
 }
 
 /// One cell.
@@ -350,6 +353,9 @@ pub struct States<'a> {
     /// While a row is dragged: the rows it may be dropped on (what the
     /// drop does) or not (why), by row key.
     pub drops: Option<&'a Drops>,
+    /// While a row is dragged: the rows it may be put before or after
+    /// (its siblings, when the list shows in its own order).
+    pub reorder: Option<&'a HashSet<String>>,
 }
 
 /// Drop targets by row key: what a drop does, or why it cannot.
@@ -395,6 +401,9 @@ pub enum Event {
     Rename(String, String),
     /// A dragged row dropped on row `.1` (a valid target).
     Drop(DragRow, String),
+    /// A dragged row dropped between rows: next to row `.1`, below it
+    /// when `.2` (else above).
+    Reorder(DragRow, String, bool),
     /// A book cell asks for its PDF at the page.
     Source(chummer_core::sources::SourceRef),
 }
@@ -1153,14 +1162,64 @@ impl<'a> Table<'a> {
                             });
                         }
                         let resp = row.response();
+                        // The dragged row stays in place, dimmed (R46).
+                        if payload.as_ref().is_some_and(|p| p.table == id && p.key == key) {
+                            ui_dim(&ctx, row_full, &ws);
+                        }
+                        // Between rows: the top or bottom quarter of a
+                        // sibling puts it before or after; a line shows
+                        // where, indented to its depth.
+                        let mut between: Option<bool> = None;
+                        if let (Some(p), true) = (&payload, hovered) {
+                            if p.table == id && p.key != key && states.reorder.is_some_and(|r| r.contains(key)) {
+                                if let Some(y) = ctx.pointer_hover_pos().map(|q| q.y) {
+                                    let q = row_full.height() / 4.0;
+                                    let into = drop.is_some_and(|d| d.is_ok());
+                                    if y < row_full.top() + q || (!into && y < row_full.center().y) {
+                                        between = Some(false);
+                                    } else if y > row_full.bottom() - q || !into {
+                                        between = Some(true);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(below) = between {
+                            let indent = if self.tree { EDGE + (l.depth as f32 + 0.5) * INDENT } else { EDGE };
+                            let yy = if below { row_full.bottom() } else { row_full.top() };
+                            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id.with("reorder_line")));
+                            let x0 = row_full.left() + indent;
+                            painter.line_segment([egui::pos2(x0, yy), egui::pos2(row_full.right() - EDGE, yy)], Stroke::new(2.0_f32, ws.accent));
+                            painter.circle_stroke(egui::pos2(x0, yy), 3.0, Stroke::new(2.0_f32, ws.accent));
+                        }
                         if hovered && payload.is_some() {
                             over_table = true;
-                            hover_drop = drop.cloned();
+                            hover_drop = if between.is_some() { Some(Ok(lang.tr("Move here"))) } else { drop.cloned() };
                         }
-                        if let (Some(p), Some(Ok(_)), true) = (&payload, drop, hovered) {
+                        if let (Some(p), Some(below), true) = (&payload, between, hovered) {
+                            if ctx.input(|i| i.pointer.any_released()) {
+                                events.push(Event::Reorder((**p).clone(), key.to_owned(), below));
+                                egui::DragAndDrop::clear_payload(&ctx);
+                            }
+                        } else if let (Some(p), Some(Ok(_)), true) = (&payload, drop, hovered) {
                             if ctx.input(|i| i.pointer.any_released()) {
                                 events.push(Event::Drop((**p).clone(), key.to_owned()));
                                 egui::DragAndDrop::clear_payload(&ctx);
+                            }
+                        }
+                        // A folded row held under a drag opens (R46).
+                        let hold_id = id.with("drag_hold");
+                        if payload.is_some() && hovered && between.is_none() && !l.open && !l.node.children.is_empty() {
+                            let now = ctx.input(|i| i.time);
+                            match ctx.data(|d| d.get_temp::<(String, f64)>(hold_id)) {
+                                Some((k, at)) if k == key => {
+                                    if now - at > 0.6 {
+                                        toggled = Some(key.to_owned());
+                                        ctx.data_mut(|d| d.remove::<(String, f64)>(hold_id));
+                                    } else {
+                                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                                    }
+                                }
+                                _ => ctx.data_mut(|d| d.insert_temp(hold_id, (key.to_owned(), now))),
                             }
                         }
                         if self.drag && v.kind == Kind::Item && v.selectable && resp.drag_started() {
@@ -1568,13 +1627,13 @@ fn action_menu_id(ui: &Ui, a: &Action, key: &str) -> egui::Id {
 /// when it is not.
 fn paint_drop(ui: &Ui, ws: &WsPalette, full: Rect, ok: bool, hovered: bool) {
     let p = ui.painter();
+    // R46: where it lands is lit in the accent colour; a place it cannot
+    // go shows nothing (the chip under the pointer says why).
     if ok {
         if hovered {
-            p.rect_filled(full, CornerRadius::ZERO, ws.selection);
+            p.rect_filled(full, CornerRadius::ZERO, ws.accent.gamma_multiply(0.14));
         }
-        p.rect_stroke(full.shrink(1.0), CornerRadius::same(3), Stroke::new(if hovered { 2.0_f32 } else { 1.0 }, ws.primary), StrokeKind::Inside);
-    } else if hovered {
-        p.rect_stroke(full.shrink(1.0), CornerRadius::same(3), Stroke::new(1.5_f32, ws.error), StrokeKind::Inside);
+        p.rect_stroke(full.shrink(1.0), CornerRadius::same(3), Stroke::new(if hovered { 2.0_f32 } else { 1.0 }, if hovered { ws.accent } else { ws.accent.gamma_multiply(0.45) }), StrokeKind::Inside);
     }
 }
 
@@ -1769,6 +1828,27 @@ fn edit_cell(ui: &mut Ui, ws: &WsPalette, inner: Rect, c: &Col, cell: &Cell, liv
             icons::paint(ui.painter(), r, if *on { on_icon } else { off_icon }, 13.0, if *on { ws.accent } else { ws.muted });
             let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
             resp.clicked().then_some(CellOut::Toggle(!*on))
+        }
+        Some(Edit::Fill { used, total }) => {
+            let frac = if *total > 0.0 { (*used / *total) as f32 } else { 0.0 };
+            let shown = ui.ctx().animate_value_with_time(ui.id().with(("fill", c.key)), frac.min(1.0), 0.25);
+            let tone = if frac > 1.0 { ws.error } else if frac >= 0.8 { ws.warning } else { ws.accent };
+            let text_c = if frac > 1.0 { ws.error } else { ws.text };
+            paint_text(ui, inner.translate(egui::vec2(0.0, -3.0)), c.align, &cell.text, c.mono, text_c, false);
+            let w = inner.width().min(44.0);
+            let x = match c.align {
+                Align::Right => inner.right() - w,
+                Align::Center => inner.center().x - w / 2.0,
+                Align::Left => inner.left(),
+            };
+            let bar = Rect::from_min_size(egui::pos2(x, inner.center().y + 7.0), egui::vec2(w, 3.0));
+            let p = ui.painter();
+            p.rect_filled(bar, CornerRadius::same(1), ws.divider);
+            p.rect_filled(Rect::from_min_size(bar.min, egui::vec2(w * shown, 3.0)), CornerRadius::same(1), tone);
+            if !cell.tip.is_empty() {
+                ui.interact(inner, ui.id().with(("tip", c.key)), Sense::hover()).on_hover_text(&cell.tip);
+            }
+            None
         }
         Some(Edit::Meter { cur, max, label }) => {
             let p = ui.painter();
@@ -2086,4 +2166,10 @@ mod tests {
         assert!(rows[2].last);
         assert_eq!(parent_keys(&t), ["Head".to_owned(), "eyes".to_owned()].into());
     }
+}
+
+/// A dragged row's dimming: a veil over it in the page's ground colour.
+fn ui_dim(ctx: &egui::Context, r: Rect, ws: &WsPalette) {
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("ws_table_drag_dim")));
+    p.rect_filled(r, CornerRadius::ZERO, ws.ground.gamma_multiply(0.55));
 }

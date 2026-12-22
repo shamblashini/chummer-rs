@@ -133,6 +133,9 @@ pub struct CharacterView {
     confirm_remove: Option<(String, String, String)>,
     /// Career: the Sell dialog, while open.
     sell_ask: Option<SellAsk>,
+    /// "Holds items…": (gear guid, its name, the capacity typed; 0: no
+    /// limit), while its dialog is open.
+    pub(crate) holds_ask: Option<(String, String, i32)>,
     /// An item asked to be pinned to a board (the app takes it).
     pin_request: Option<crate::gm_screen::boards::PinCard>,
     /// Creation-mode budget, recomputed with the sheet.
@@ -342,6 +345,7 @@ impl CharacterView {
             only_rated: false,
             confirm_remove: None,
             sell_ask: None,
+            holds_ask: None,
             pin_request: None,
             budget: None,
             issues: Vec::new(),
@@ -571,6 +575,7 @@ impl CharacterView {
     fn frame_dialogs(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, _pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let mut changed = self.confirm_dialog(ctx, lang);
         changed |= self.sell_dialog(ctx, lang, status);
+        changed |= self.holds_dialog(ctx, lang, status);
         changed |= self.drug_builder.window(ctx, &mut self.doc, &self.store, lang, status);
         changed |= self.custom_improvements.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), lang);
         changed |= self.packs.window(ctx, &mut self.doc, &self.store, self.settings.as_ref(), &self.sheet, lang, status);
@@ -701,6 +706,50 @@ impl CharacterView {
             }
             None => {
                 self.sell_ask = Some(ask);
+                false
+            }
+        }
+    }
+
+    /// "Holds items…" (a row's menu): the gear becomes a container, with
+    /// how many items fit (none: no limit).
+    fn holds_dialog(&mut self, ctx: &egui::Context, lang: &Language, status: &mut Status) -> bool {
+        let Some((guid, name, mut cap)) = self.holds_ask.clone() else { return false };
+        let mut choice = None;
+        dialog::modal(ctx, "holds_items", 400.0, |ui| {
+            dialog::heading(ui, &lang.tr_fmt("{0} holds items", &[&name]));
+            dialog::note(ui, lang.tr("Gear goes inside it by a drag onto its row, and it shows how full it is."));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(lang.tr("How many items fit"));
+                widgets::num_stepper(ui, "holds_items_cap", &mut cap, 0, 999, &lang.tr("Fewer"), &lang.tr("More"));
+                if cap == 0 {
+                    ui.label(egui::RichText::new(lang.tr("(no limit)")).size(12.0).color(crate::theme::ws(ui).muted));
+                }
+            });
+            dialog::buttons(ui, |ui| {
+                if widgets::button(ui, Some(icons::PACKAGE), &lang.tr("Hold items"), Look::Primary, 26.0).clicked() {
+                    choice = Some(true);
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
+                    choice = Some(false);
+                }
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                choice = Some(false);
+            }
+        });
+        match choice {
+            Some(true) => {
+                self.holds_ask = None;
+                self.doc.run(Command::SetHoldsItems { guid, on: true, capacity: (cap > 0).then_some(cap) }, status).is_some()
+            }
+            Some(false) => {
+                self.holds_ask = None;
+                false
+            }
+            None => {
+                self.holds_ask = Some((guid, name, cap));
                 false
             }
         }

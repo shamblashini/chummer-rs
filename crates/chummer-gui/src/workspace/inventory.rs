@@ -61,7 +61,8 @@ pub fn columns(container: &str, career: bool, lang: &Language) -> Vec<Col> {
             cost,
             source,
         ]),
-        "gears" => v.extend([rating, Col::new("qty", t("Qty")).px(52.0).num().prio(60), wireless, avail, cost, source]),
+        // Cap: how full a bag is; Equipped: with you (loadouts).
+        "gears" => v.extend([rating, Col::new("qty", t("Qty")).px(52.0).num().prio(60), Col::new("cap", t("Cap")).px(54.0).num().prio(38), equipped, wireless, avail, cost, source]),
         "armors" => v.extend([
             Col::new("armor", t("Armor")).px(44.0).num().prio(75),
             rating,
@@ -311,6 +312,8 @@ impl Ctx<'_> {
         let holds = !item_children(kids).is_empty();
         let weapon = (el.name == "weapon").then(|| v.weapon_stats(el, true));
         let vstats = (el.name == "vehicle").then(|| chummer_core::items::vehicle::stats_with(el, &v.sheet.vehicle_rules));
+        // The active loadout leaves it at home.
+        let at_home = top && chummer_core::items::loadout::state_of(ch, &guid) == Some(false);
         let mut cells = Vec::with_capacity(self.cols.len());
         for c in &self.cols[1..] {
             let cell = match c.key {
@@ -363,9 +366,19 @@ impl Ctx<'_> {
                     }
                 },
                 "cap" => match edit::capacity(ch, &guid) {
+                    // A bag or rig: how full, as a bar.
+                    Some((used, total)) if el.name == "gear" && edit::holds_items(el) => {
+                        let f = chummer_core::improvement::fmt_num;
+                        Cell::num(format!("{}/{}", f(used), f(total)), Some(total - used)).edit(Edit::Fill { used, total }).tip(lang.tr_fmt("{0} of {1} items", &[&f(used), &f(total)]))
+                    }
                     Some((used, total)) => {
                         let f = chummer_core::improvement::fmt_num;
                         Cell::num(format!("{}/{}", f(used), f(total)), Some(total - used)).tone(if used > total { Tone::Error } else { Tone::Normal })
+                    }
+                    // Holding items with no limit: how many.
+                    None if el.name == "gear" && edit::holds_items(el) => {
+                        let n = el.child("children").map_or(0, |c| c.children_named("gear").count());
+                        Cell::num(n.to_string(), Some(n as f64)).tip(lang.tr_fmt("{0} items, no limit", &[&n]))
                     }
                     // A vehicle mod or mount: the slots it takes of its
                     // vehicle (as the vehicle counts them).
@@ -379,6 +392,9 @@ impl Ctx<'_> {
                         if raw.starts_with('[') {
                             let n = edit::parse_capacity(raw, rating).1;
                             Cell::num(format!("[{}]", chummer_core::improvement::fmt_num(n)), Some(n)).tone(Tone::Muted)
+                        } else if el.name == "gear" {
+                            // Most gear holds nothing: no column of dashes.
+                            Cell::default()
                         } else {
                             Cell::text("—").tone(Tone::Muted)
                         }
@@ -395,8 +411,18 @@ impl Ctx<'_> {
                 "equipped" => {
                     if edit::can_equip(el) {
                         let on = el.get_bool("equipped").unwrap_or(true);
+                        // Left out by the loadout carried: at home.
+                        if !on && at_home {
+                            let place = place::place_of(ch, &guid).map(|p| p.label().to_owned());
+                            let tip = match place {
+                                Some(p) => lang.tr_fmt("At home: {0} (click to take it along)", &[&p]),
+                                None => lang.tr("At home (click to take it along)"),
+                            };
+                            Cell::default().edit(Edit::Toggle { on, on_icon: icons::CHECK_SQUARE, off_icon: icons::HOUSE, tip })
+                        } else {
                         let tip = if on { lang.tr("Equipped (click to unequip)") } else { lang.tr("Not equipped (click to equip)") };
                         Cell::default().edit(Edit::Toggle { on, on_icon: icons::CHECK_SQUARE, off_icon: icons::SQUARE, tip })
+                        }
                     } else {
                         Cell::default()
                     }
@@ -540,6 +566,26 @@ impl Ctx<'_> {
         if el.name == "drug" {
             tags.clear();
         }
+        // A rigger's: where a drone rides, whether it is out; how many
+        // of a vehicle's racks hold one.
+        if el.name == "vehicle" && top && !guid.is_empty() {
+            use chummer_core::items::dock;
+            if let Some((_, vname, rack)) = dock::dock_of(ch, &guid) {
+                let mut t = Tag::text(if rack.is_some() { lang.tr_fmt("Racked in {0}", &[&vname]) } else { lang.tr_fmt("In {0}", &[&vname]) }, Tone::Teal);
+                t.icon = Some(icons::TRUCK);
+                tags.push(t);
+            }
+            if el.get_bool("deployed").unwrap_or(false) {
+                let mut t = Tag::text(lang.tr("Out"), Tone::Accent);
+                t.icon = Some(icons::ARROW_SQUARE_OUT);
+                tags.push(t);
+            }
+            let racks = dock::racks(ch, &guid);
+            if !racks.is_empty() {
+                let n = racks.iter().filter(|r| r.drone.is_some()).count();
+                tags.push(Tag::text(lang.tr_fmt("Racked {0}/{1}", &[&n, &racks.len()]), Tone::Muted));
+            }
+        }
         // An accessory: the mount it takes and what it adds.
         if el.name == "accessory" {
             let mount: Vec<String> = [el.get("mount"), el.get("extramount")].into_iter().filter(|m| !m.is_empty() && m != "None").collect();
@@ -611,8 +657,30 @@ impl Ctx<'_> {
                 moves.push((format!("mount:{m}"), label));
             }
         }
+        // A drone that rides along: out and back (away from a battle
+        // map, where the rigger console deploys it), or left at home.
+        if el.name == "vehicle" && top && !guid.is_empty() && chummer_core::items::dock::dock_of(ch, &guid).is_some() {
+            if el.get_bool("deployed").unwrap_or(false) {
+                moves.push(("drone:recover".into(), lang.tr("Recover")));
+            } else {
+                moves.push(("drone:launch".into(), lang.tr("Launch")));
+            }
+            moves.push(("drone:home".into(), lang.tr("Leave at home")));
+        }
+        // Gear: holding items is a rare choice, in the menu with a dialog;
+        // an empty container may stop.
+        if el.name == "gear" && !guid.is_empty() && !included {
+            if !edit::holds_items(el) && !edit::is_gear_container(ch, &v.store, &guid) {
+                moves.push(("holds:on".into(), lang.tr("Holds items…")));
+            } else if edit::holds_items(el) && !holds {
+                moves.push(("holds:off".into(), lang.tr("Stop holding items")));
+            }
+        }
         if !self.career && !moves.is_empty() {
-            actions.push(Action::new("more", icons::ARROWS_OUT_CARDINAL, lang.tr("Move…")).menu(moves.clone()).menu_only());
+            // Only moves: "Move…"; with other rare choices: "More".
+            let only_moves = moves.iter().all(|(id, _)| id.starts_with("move:") || id == "out");
+            let (icon, label) = if only_moves { (icons::ARROWS_OUT_CARDINAL, lang.tr("Move…")) } else { (icons::DOTS_THREE, lang.tr("More")) };
+            actions.push(Action::new("more", icon, label).menu(moves.clone()).menu_only());
         }
         if !included && !guid.is_empty() {
             if self.career && tag != "lifestyle" && el.name != "drug" {
@@ -664,6 +732,7 @@ impl Ctx<'_> {
                 actions,
                 rename,
                 kids_label,
+                dim: at_home.then(|| lang.tr("At home")),
                 category,
                 ..Default::default()
             },
@@ -817,6 +886,13 @@ impl CharacterView {
                         let to = if loc.is_empty() { place::Dest::Top } else { place::Dest::Location(loc) };
                         out.changed |= self.doc.run(Command::MoveItem { item: k, to }, status).is_some();
                     }
+                    ("more", Some(c)) if c == "drone:launch" || c == "drone:recover" => out.changed |= self.doc.run(Command::SetDroneDeployed { drone: k, out: c == "drone:launch" }, status).is_some(),
+                    ("more", Some(c)) if c == "drone:home" => out.changed |= self.doc.run(Command::DockDrone { drone: k, dock: None }, status).is_some(),
+                    ("more", Some(c)) if c == "holds:on" => {
+                        let name = edit::find(&self.doc, &k).map(|e| display_name(sec, e, lang)).unwrap_or_default();
+                        self.holds_ask = Some((k, name, 0));
+                    }
+                    ("more", Some(c)) if c == "holds:off" => out.changed |= self.doc.run(Command::SetHoldsItems { guid: k, on: false, capacity: None }, status).is_some(),
                     ("more", Some(c)) if c.starts_with("mount:") => {
                         let mount = c.trim_start_matches("mount:").to_owned();
                         out.changed |= self.doc.run(Command::SetAccessoryMount { accessory: k, mount }, status).is_some();
@@ -847,6 +923,19 @@ impl CharacterView {
                 }
                 Event::Undo(k) => out.changed |= self.ws_undo_added(sec, &k, status),
                 Event::Source(r) => pdf_ui::open(pdfs, &r, status),
+                Event::Reorder(from, next_to, below) => {
+                    // Before `next_to`, or before the sibling after it.
+                    let before = if below { edit::find(&self.doc, &next_to).and_then(|_| next_sibling(&self.doc, &next_to)) } else { Some(next_to) };
+                    if let Some(r) = self.doc.run(Command::ReorderItem { item: from.key, before }, status) {
+                        *status = r.message.map(|m| (m, false));
+                        out.changed = true;
+                    }
+                }
+                Event::Drop(from, onto) if sec.container == "vehicles" && from.table == table_id(page) && edit::find(&self.doc, &from.key).is_some_and(|e| e.name == "vehicle" && chummer_core::items::vehicle::is_drone(e)) && self.doc.items("vehicles", "vehicle").iter().any(|e| e.get_eq_ignore_case("guid", &onto)) => {
+                    if let Some(rack) = chummer_core::items::dock::first_free_rack(&self.doc, &onto, &from.key) {
+                        out.changed |= self.doc.run(Command::DockDrone { drone: from.key, dock: Some(rack) }, status).is_some();
+                    }
+                }
                 Event::Drop(from, onto) => {
                     let Some(to) = drop_dest(&onto, sec.container) else { continue };
                     if from.table == table_id(page) {
@@ -942,7 +1031,7 @@ impl CharacterView {
             (g, tip, can)
         });
         let drops = self.ws_gear.drops.as_ref().map(|(_, d)| d);
-        States { selected, target, added: Some(added), just_added: just, scroll_to: self.ws_gear.scroll_to.as_deref(), scroll_align: None, drops }
+        States { selected, target, added: Some(added), just_added: just, scroll_to: self.ws_gear.scroll_to.as_deref(), scroll_align: None, drops, reorder: self.ws_gear.reorder.as_ref() }
     }
 }
 
@@ -973,9 +1062,27 @@ impl CharacterView {
     pub(super) fn ws_inventory_drops(&mut self, ctx: &egui::Context, page: Page, sec: &Sec, rows: &[Row], lang: &Language) {
         let Some(p) = table::dragging(ctx) else {
             self.ws_gear.drops = None;
+            self.ws_gear.reorder = None;
             return;
         };
         let owned = p.table == table_id(page);
+        // Its siblings in the list, while the list shows its own order.
+        self.ws_gear.reorder = if owned && table::sort_of(ctx, table_id(page)).is_none() {
+            fn siblings(rows: &[Row], key: &str) -> Option<std::collections::HashSet<String>> {
+                if rows.iter().any(|r| r.key == key) {
+                    return Some(rows.iter().filter(|r| r.key != key && r.value.kind == Kind::Item).map(|r| r.key.clone()).collect());
+                }
+                // Through groups (a location, a category) of the same list.
+                let groups: Vec<&Row> = rows.iter().filter(|r| r.value.kind == Kind::Group).collect();
+                if groups.iter().any(|g| g.children.iter().any(|r| r.key == key)) {
+                    return Some(groups.iter().flat_map(|g| g.children.iter()).filter(|r| r.key != key && r.value.kind == Kind::Item).map(|r| r.key.clone()).collect());
+                }
+                rows.iter().find_map(|r| siblings(&r.children, key))
+            }
+            siblings(rows, &p.key)
+        } else {
+            None
+        };
         let record = if owned { None } else { self.ws_catalog_record_at(&p.key) };
         if !owned && record.is_none() {
             self.ws_gear.drops = None;
@@ -1011,6 +1118,19 @@ impl CharacterView {
                 None => place::Candidate::Owned(&p.key),
             };
             let place_name = self.ws_place_name(sec, &to, lang);
+            // A drone onto a vehicle: in its first free rack it fits.
+            if let (true, place::Dest::Item(v)) = (owned && sec.container == "vehicles", &to) {
+                let is_drone = edit::find(&self.doc, &p.key).is_some_and(|e| e.name == "vehicle" && chummer_core::items::vehicle::is_drone(e));
+                let top_vehicle = self.doc.items("vehicles", "vehicle").iter().any(|e| e.get_eq_ignore_case("guid", v));
+                if is_drone && top_vehicle {
+                    let r = match chummer_core::items::dock::first_free_rack(&self.doc, v, &p.key) {
+                        Some(_) => Ok(lang.tr_fmt("Rack in {0}", &[&place_name])),
+                        None => Err(lang.tr_fmt("{0} has no free rack {1} fits", &[&place_name, &p.label])),
+                    };
+                    map.insert(k, r);
+                    continue;
+                }
+            }
             let r = match place::check_in(&self.doc, &self.store, cand, &to, enforce, Some(&self.doc.vehicle_rules())) {
                 Ok(()) => Ok(match (&to, owned) {
                     (place::Dest::Item(_), true) => lang.tr_fmt("Move into {0}", &[&place_name]),
@@ -1094,3 +1214,15 @@ mod tests {
     }
 }
 
+
+/// The item after `guid` in the list that holds it (`None`: it is last).
+fn next_sibling(ch: &chummer_core::character::Character, guid: &str) -> Option<String> {
+    fn find(e: &Element, guid: &str) -> Option<Option<String>> {
+        let items: Vec<&Element> = e.elements().filter(|c| edit::is_item(c)).collect();
+        if let Some(i) = items.iter().position(|c| c.get_eq_ignore_case("guid", guid)) {
+            return Some(items.get(i + 1).map(|c| c.get("guid")));
+        }
+        e.elements().find_map(|c| find(c, guid))
+    }
+    find(&ch.doc, guid).flatten()
+}
