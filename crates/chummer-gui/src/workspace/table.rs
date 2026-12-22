@@ -320,6 +320,9 @@ pub struct RowData {
     pub issue: Option<(String, bool)>,
     /// Muted, with this reason (amber) under or after the name.
     pub dim: Option<String>,
+    /// Muted with no warning: a normal state that is set aside (an item
+    /// the loadout leaves at home).
+    pub quiet: bool,
     /// A click selects it (items the inspector handles).
     pub selectable: bool,
     pub actions: Vec<Action>,
@@ -1148,7 +1151,7 @@ impl<'a> Table<'a> {
                                                 }
                                             }
                                         } else if let Some(cell) = cell {
-                                            if let Some(e) = edit_cell(ui, &ws, inner, c, cell, hovered || selected, v.dim.is_some(), self.books, lang) {
+                                            if let Some(e) = edit_cell(ui, &ws, inner, c, cell, hovered || selected, v.dim.is_some() || v.quiet, self.books, lang) {
                                                 events.push(match e {
                                                     CellOut::Rating(r) => Event::SetRating(key.to_owned(), r),
                                                     CellOut::Qty(q) => Event::SetQty(key.to_owned(), q),
@@ -1441,7 +1444,7 @@ impl<'a> Table<'a> {
             }
             return toggle_hit;
         }
-        let dim = v.dim.is_some();
+        let dim = v.dim.is_some() || v.quiet;
         let ink = if dim || group { ws.muted } else { ws.text };
         // A group's name is an overline (R11): small, muted, upper case.
         let name = if group { v.name.to_uppercase() } else if lay.folded.is_empty() { v.name.clone() } else { folded_name(v, &lay.folded) };
@@ -1470,7 +1473,10 @@ impl<'a> Table<'a> {
         let room = inner.right() - x;
         let min_name = 60.0_f32.min(room);
         let width = |tags: &[Tag]| tags.iter().map(|t| tag_width(&p, t) + 6.0).sum::<f32>();
-        if room - width(&tags) < min_name {
+        // The name wins: chips with an icon shrink to it before the name
+        // is cut.
+        let name_w = p.layout_no_wrap(name.clone(), font.clone(), ink).size().x;
+        if room - width(&tags) < name_w.max(min_name) {
             for t in tags.iter_mut().filter(|t| t.chip && t.icon.is_some()) {
                 t.text.clear();
             }

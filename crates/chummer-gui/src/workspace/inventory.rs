@@ -566,19 +566,19 @@ impl Ctx<'_> {
         if el.name == "drug" {
             tags.clear();
         }
+        let mut docked_in: Option<String> = None;
         // A rigger's: where a drone rides, whether it is out; how many
         // of a vehicle's racks hold one.
         if el.name == "vehicle" && top && !guid.is_empty() {
             use chummer_core::items::dock;
+            // Short chips (they shrink to their icon before the name is
+            // cut); which vehicle is in the row's hover.
             if let Some((_, vname, rack)) = dock::dock_of(ch, &guid) {
-                let mut t = Tag::text(if rack.is_some() { lang.tr_fmt("Racked in {0}", &[&vname]) } else { lang.tr_fmt("In {0}", &[&vname]) }, Tone::Teal);
-                t.icon = Some(icons::TRUCK);
-                tags.push(t);
+                tags.push(Tag::chip(if rack.is_some() { lang.tr("Racked") } else { lang.tr("Aboard") }, Tone::Teal, Some(icons::TRUCK)));
+                docked_in = Some(if rack.is_some() { lang.tr_fmt("Racked in {0}", &[&vname]) } else { lang.tr_fmt("Aboard {0}", &[&vname]) });
             }
             if el.get_bool("deployed").unwrap_or(false) {
-                let mut t = Tag::text(lang.tr("Out"), Tone::Accent);
-                t.icon = Some(icons::ARROW_SQUARE_OUT);
-                tags.push(t);
+                tags.push(Tag::chip(lang.tr("Out"), Tone::Accent, Some(icons::ARROW_SQUARE_OUT)));
             }
             let racks = dock::racks(ch, &guid);
             if !racks.is_empty() {
@@ -718,6 +718,13 @@ impl Ctx<'_> {
         if included {
             hover = [lang.tr("Included with its parent item."), hover].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         }
+        if let Some(d) = docked_in {
+            hover = [d, hover].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        }
+        // At home: said in a muted tag with a house (not a warning).
+        if at_home {
+            tags.push(Tag { text: lang.tr("At home"), tone: Tone::Muted, chip: false, icon: Some(icons::HOUSE) });
+        }
         Node::new(
             key,
             RowData {
@@ -732,7 +739,7 @@ impl Ctx<'_> {
                 actions,
                 rename,
                 kids_label,
-                dim: at_home.then(|| lang.tr("At home")),
+                quiet: at_home,
                 category,
                 ..Default::default()
             },

@@ -508,6 +508,16 @@ fn gear_categories(ch: &Character, store: &DataStore, el: &Element, guid: &str) 
             if cats.is_empty() && edit::is_matrix_host(el) && !edit::holds_items(el) {
                 return edit::MATRIX_CONTENTS.iter().map(|c| (*c).to_owned()).collect();
             }
+            // Gear that holds gear only because its data put some in it (a
+            // program's plug-ins, a commlink's built-in parts), with no
+            // list and no room: more of the kinds it holds, not a medkit.
+            // Room (capacity) or "Holds items" make a real container.
+            if cats.is_empty() && el.name == "gear" && edit::capacity(ch, guid).is_none() {
+                let mut held: Vec<String> = el.child("children").into_iter().flat_map(|c| c.children_named("gear")).map(|g| g.get("category")).filter(|c| !c.is_empty()).collect();
+                held.sort();
+                held.dedup();
+                return held;
+            }
             cats
         }
     }

@@ -278,3 +278,17 @@ fn a_commlink_takes_matrix_gear_and_a_bag_holds_anything() {
     buy(&mut s, "gear", "Medkit", 1, Some(&bag), None);
     assert_eq!(edit::capacity(s.ch(), &bag), Some((1.0, 2.0)));
 }
+
+/// Gear that holds gear only because its data put some there (an Agent's
+/// program, a commlink's built-in parts) takes more of those kinds, not a
+/// medkit.
+#[test]
+fn data_filled_gear_is_no_bag() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Munin.chum5");
+    let ch = Character::load(&path).unwrap();
+    let agent = ch.items("gears", "gear").iter().flat_map(|g| g.child("children").into_iter().flat_map(|c| c.children_named("gear"))).find(|g| g.get("name") == "Agent").map(|g| g.get("guid")).expect("Munin's Agent");
+    let doc = engine().store.doc("gear.xml").unwrap();
+    let kit = chummer_core::data::find(&doc, "gears", "gear", "Medkit").unwrap();
+    let r = place::check(&ch, &engine().store, Candidate::Record { tag: "gear", rec: kit.el(), rating: 1 }, &Dest::Item(agent), true);
+    assert!(matches!(r, Err(place::Misfit::Category(_))), "{r:?}");
+}
