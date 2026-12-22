@@ -260,6 +260,7 @@ impl CharacterView {
     /// The docked details' title line in `rect`: from the name on (the
     /// caller draws the fold arrow and the icon). Returns true if the
     /// character changed.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn ws_details_title(&mut self, ui: &mut egui::Ui, rect: Rect, d: &Details, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let store = self.store.clone();
         let mut ed = std::mem::take(&mut self.ws_gear.editor);

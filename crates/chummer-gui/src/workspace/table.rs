@@ -1995,6 +1995,12 @@ fn dashed_rect(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
+/// A dragged row's dimming: a veil over it in the page's ground colour.
+fn ui_dim(ctx: &egui::Context, r: Rect, ws: &WsPalette) {
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("ws_table_drag_dim")));
+    p.rect_filled(r, CornerRadius::ZERO, ws.ground.gamma_multiply(0.55));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2165,10 +2171,4 @@ mod tests {
         assert!(rows[2].last);
         assert_eq!(parent_keys(&t), ["Head".to_owned(), "eyes".to_owned()].into());
     }
-}
-
-/// A dragged row's dimming: a veil over it in the page's ground colour.
-fn ui_dim(ctx: &egui::Context, r: Rect, ws: &WsPalette) {
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("ws_table_drag_dim")));
-    p.rect_filled(r, CornerRadius::ZERO, ws.ground.gamma_multiply(0.55));
 }

@@ -300,7 +300,7 @@ pub(crate) const GRID_ROWS: [(usize, &str); 5] = [(0, "Metatype"), (2, "Attribut
 fn short_list(items: &[String]) -> String {
     match items.len() {
         0..=3 => items.join(", "),
-        n => format!("{}, {}", items[..2].join(", "), format!("+{}", n - 2)),
+        n => format!("{}, +{}", items[..2].join(", "), n - 2),
     }
 }
 

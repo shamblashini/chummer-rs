@@ -1457,7 +1457,7 @@ mod tests {
 
     #[test]
     fn players_see_only_folders_with_pages_they_read() {
-        let mut pages = vec![NotePage { folder: "Secret/Plot".into(), ..NotePage::new("Twist", None) }, NotePage { folder: "Places/Docks".into(), share: NoteShare::Everyone, ..NotePage::new("Pier 4", None) }];
+        let mut pages = [NotePage { folder: "Secret/Plot".into(), ..NotePage::new("Twist", None) }, NotePage { folder: "Places/Docks".into(), share: NoteShare::Everyone, ..NotePage::new("Pier 4", None) }];
         let mut map: BTreeMap<PageId, NotePage> = pages.iter().map(|p| (p.id, p.clone())).collect();
         let mut folders = Vec::new();
         let mut v = Vault { pages: &mut map, folders: &mut folders };

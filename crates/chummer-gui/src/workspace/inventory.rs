@@ -1207,6 +1207,18 @@ fn pin_card(sec: &Sec, e: &Element, lang: &Language) -> crate::gm_screen::boards
     crate::gm_screen::boards::PinCard { title: display_name(sec, e, lang), stats, text: e.get("notes"), link: format!("item:{}", e.get("guid")) }
 }
 
+/// The item after `guid` in the list that holds it (`None`: it is last).
+fn next_sibling(ch: &chummer_core::character::Character, guid: &str) -> Option<String> {
+    fn find(e: &Element, guid: &str) -> Option<Option<String>> {
+        let items: Vec<&Element> = e.elements().filter(|c| edit::is_item(c)).collect();
+        if let Some(i) = items.iter().position(|c| c.get_eq_ignore_case("guid", guid)) {
+            return Some(items.get(i + 1).map(|c| c.get("guid")));
+        }
+        e.elements().find_map(|c| find(c, guid))
+    }
+    find(&ch.doc, guid).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::drop_dest;
@@ -1223,17 +1235,4 @@ mod tests {
         assert_eq!(drop_dest("v-guid/loc/x", "vehicles"), None, "a vehicle's own locations are not handled");
         assert_eq!(drop_dest("v-guid/modcat/Body", "vehicles"), None);
     }
-}
-
-
-/// The item after `guid` in the list that holds it (`None`: it is last).
-fn next_sibling(ch: &chummer_core::character::Character, guid: &str) -> Option<String> {
-    fn find(e: &Element, guid: &str) -> Option<Option<String>> {
-        let items: Vec<&Element> = e.elements().filter(|c| edit::is_item(c)).collect();
-        if let Some(i) = items.iter().position(|c| c.get_eq_ignore_case("guid", guid)) {
-            return Some(items.get(i + 1).map(|c| c.get("guid")));
-        }
-        e.elements().find_map(|c| find(c, guid))
-    }
-    find(&ch.doc, guid).flatten()
 }

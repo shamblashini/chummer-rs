@@ -861,7 +861,7 @@ impl NoteCopies {
         // one takes its place, made on the same base.
         let unsent = self.pending.iter_mut().find(|o| !self.sent.contains(&o.op) && matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == id));
         if let Some(NoteOp { change: NoteChange::Put { page: p, .. }, .. }) = unsent {
-            *p = Box::new(page);
+            **p = page;
             self.rev += 1;
             return;
         }
