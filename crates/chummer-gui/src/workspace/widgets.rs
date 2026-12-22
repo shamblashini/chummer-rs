@@ -956,6 +956,7 @@ pub fn divider(ui: &mut Ui, vertical: Option<f32>) {
 pub fn list_row(ui: &mut Ui, text: &str, value: &str, height: f32, line: bool) -> Response {
     let ws = theme::ws(ui);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    let mut cut = false;
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if line {
@@ -963,12 +964,14 @@ pub fn list_row(ui: &mut Ui, text: &str, value: &str, height: f32, line: bool) -
         }
         let v = painter.layout_no_wrap(value.to_owned(), FontId::monospace(11.5), ws.muted);
         let vx = rect.right() - v.size().x;
-        let t = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), ws.text);
-        let clip = egui::Rect::from_min_max(rect.min, egui::pos2(vx - 6.0, rect.bottom()));
-        painter.with_clip_rect(clip).galley(egui::pos2(rect.left(), rect.center().y - t.size().y / 2.0), t, ws.text);
+        let font = FontId::proportional(12.0);
+        let shown = fit_text(ui, text, &font, vx - 6.0 - rect.left());
+        cut = shown != text;
+        let t = painter.layout_no_wrap(shown, font, ws.text);
+        painter.galley(egui::pos2(rect.left(), rect.center().y - t.size().y / 2.0), t, ws.text);
         painter.galley(egui::pos2(vx, rect.center().y - v.size().y / 2.0), v, ws.muted);
     }
-    resp
+    if cut { resp.on_hover_text(text) } else { resp }
 }
 
 /// A [`button`] as wide as the `ui`, its icon and text centred.
