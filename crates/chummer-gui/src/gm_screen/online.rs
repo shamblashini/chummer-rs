@@ -277,6 +277,10 @@ pub struct GmOnline {
     /// The rules last sent, and when (sent again when the server still
     /// has others after a while: the request may have been lost).
     rules_sent: Option<(Option<msg::CampaignRules>, std::time::Instant)>,
+    /// Characters on their way up: how far the document here was when
+    /// it was sent. What is changed before the server's copy takes its place
+    /// is done again on that.
+    sent: std::collections::BTreeMap<MemberId, crate::doc::LogMark>,
     /// The engine scope of the campaign's rulesets here, once joined (it
     /// stays the same for the session).
     scope: std::cell::OnceCell<String>,
@@ -427,6 +431,7 @@ impl GmScreen {
             match super::doc_ref(&self.live, views, m.id) {
                 Some(d) => {
                     chars.push(d.ch().clone());
+                    o.sent.insert(m.id, d.log_mark());
                     reqs.push(AdminRequest::AddCharacter { id, owner: owner_of(m), snapshot: chummer_core::command::snapshot(d.ch()) });
                 }
                 None => failed.push(m.name.clone()),
@@ -486,7 +491,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, scope: Default::default(), doc: Default::default(), compared: std::time::Instant::now() });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, sent: Default::default(), scope: Default::default(), doc: Default::default(), compared: std::time::Instant::now() });
         // The document as last known here (the server may not be
         // reachable now), with changes not sent yet.
         if let Some(k) = super::campaign_doc::kept(&self.kept_key()) {
@@ -614,11 +619,22 @@ impl GmScreen {
     /// Every member's document backed by the GM's session (those the
     /// server has).
     fn online_docs(&mut self, engine: &Arc<Engine>, views: &mut [CharacterView]) {
-        let Some(o) = &self.online else { return };
+        let Some(o) = &mut self.online else { return };
         let session = o.session.clone();
         let have: Vec<CharacterId> = match session.try_replica() {
             Some(r) => r.characters().cloned().collect(),
             None => return,
+        };
+        let sent = &mut o.sent;
+        // The server's copy, with what was changed here since it was sent.
+        let mut take = |m: MemberId, old: Option<&Doc>, backend: Backend| -> Option<Doc> {
+            let mut d = Doc::online(backend, engine.clone())?;
+            if let (Some(from), Some(old)) = (sent.remove(&m), old) {
+                for cmd in old.commands_since(from) {
+                    d.set(cmd);
+                }
+            }
+            Some(d)
         };
         for m in self.campaign.members.clone() {
             let id = character_id(m.id);
@@ -628,7 +644,7 @@ impl GmScreen {
             let backend = || Backend::Player { session: session.clone(), id: id.clone() };
             if let Some(v) = views.iter_mut().find(|v| v.campaign_member == Some(m.id)) {
                 if !v.doc().is_online() {
-                    if let Some(d) = Doc::online(backend(), engine.clone()) {
+                    if let Some(d) = take(m.id, Some(v.doc()), backend()) {
                         *v.doc_mut() = d;
                     }
                 }
@@ -637,13 +653,13 @@ impl GmScreen {
             match self.live.get_mut(&m.id) {
                 Some(l) if l.doc.as_ref().is_some_and(Doc::is_online) => {}
                 Some(l) => {
-                    if let Some(d) = Doc::online(backend(), engine.clone()) {
+                    if let Some(d) = take(m.id, l.doc.as_ref(), backend()) {
                         l.doc = Some(d);
                         l.seen = None;
                     }
                 }
                 None => {
-                    if let Some(d) = Doc::online(backend(), engine.clone()) {
+                    if let Some(d) = take(m.id, None, backend()) {
                         let sheet = engine.sheet(&d);
                         self.errors.remove(&m.id);
                         self.live.insert(m.id, Live { doc: Some(d), sheet, seen: None, cursor: Default::default(), boosts: Vec::new() });
@@ -786,6 +802,7 @@ impl GmScreen {
                     if !have.contains(&id) && !old.contains_key(&m.id) {
                         if let Some(d) = super::doc_ref(&self.live, views, m.id) {
                             let snapshot = chummer_core::command::snapshot(d.ch());
+                            o.sent.insert(m.id, d.log_mark());
                             o.session.admin_now(AdminRequest::AddCharacter { id, owner: owner_of(m), snapshot });
                         }
                     } else if old.get(&m.id).is_some_and(|ow| *ow != m.owner) {

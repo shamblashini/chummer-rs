@@ -122,6 +122,13 @@ pub struct LogLine {
     pub version: Option<u64>,
 }
 
+/// A place in a local character's log.
+#[derive(Debug, Clone, Copy)]
+pub struct LogMark {
+    len: usize,
+    last: Option<u64>,
+}
+
 impl Doc {
     fn of(kind: Kind, engine: Arc<Engine>) -> Doc {
         let opened = match &kind {
@@ -206,6 +213,24 @@ impl Doc {
             Kind::Local(s) => s.ch(),
             Kind::Online(o) => &o.ch,
         }
+    }
+
+    /// Where a local character's log is now, for [`Doc::commands_since`].
+    pub fn log_mark(&self) -> LogMark {
+        let log = self.session().map(Session::log).unwrap_or_default();
+        LogMark { len: log.len(), last: log.last().map(|l| l.envelope.seed) }
+    }
+
+    /// The commands applied to a local character after `mark`. The entry
+    /// before it counts when a newer value took its place since (typing in
+    /// one field is one entry).
+    pub fn commands_since(&self, mark: LogMark) -> Vec<Command> {
+        let log = self.session().map(Session::log).unwrap_or_default();
+        let from = match mark.len.checked_sub(1).and_then(|i| log.get(i)) {
+            Some(l) if Some(l.envelope.seed) != mark.last => mark.len - 1,
+            _ => mark.len,
+        };
+        log.get(from..).unwrap_or_default().iter().map(|l| l.envelope.cmd.clone()).collect()
     }
 
     /// The local session (local characters only).
