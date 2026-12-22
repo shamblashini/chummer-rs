@@ -42,9 +42,16 @@ pub struct NoteOp {
 /// What a [`NoteOp`] does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteChange {
-    /// A page, new or changed (moved: its folder changed), made on
-    /// revision `base` (0: a new page).
-    Put { page: Box<NotePage>, base: u64 },
+    /// A page, new or changed, made on revision `base` (0: a new page)
+    /// from `based_on` (the page as it was then): when the page changed
+    /// since, the server merges the two (a conflict copy only when both
+    /// changed the same lines).
+    Put {
+        page: Box<NotePage>,
+        base: u64,
+        #[serde(default)]
+        based_on: Option<Box<NotePage>>,
+    },
     /// A page taken out (its owner's).
     Delete(PageId),
     /// The GM takes back what the AI assistant did to a page: it is as
@@ -161,6 +168,13 @@ const BEFORE_DIR: &str = "before";
 const TREE_DIR: &str = "tree";
 const FOLDERS_FILE: &str = "folders.json";
 
+fn owner_reader(owner: &Option<String>) -> Reader<'_> {
+    match owner {
+        None => Reader::Gm,
+        Some(k) => Reader::Player(k),
+    }
+}
+
 /// A page without its text: enough to see what an op moved or renamed.
 fn shell(p: &NotePage) -> NotePage {
     NotePage { id: p.id, folder: p.folder.clone(), title: p.title.clone(), body: String::new(), owner: p.owner.clone(), share: p.share.clone(), rev: p.rev, updated_by: String::new(), updated_at: 0, order: p.order }
@@ -201,11 +215,83 @@ impl NoteStore {
         };
         // Folders from before they were kept: made from the pages'.
         let made = Vault { pages: &mut pages, folders: &mut folders }.ensure_all();
-        let st = NoteStore { dir: dir.to_owned(), pages, befores, sent: BTreeMap::new(), sent_ai: BTreeMap::new(), folders, sent_folders: BTreeMap::new(), fresh: BTreeSet::new(), seen: VecDeque::new(), seen_set: HashSet::new() };
+        let mut st = NoteStore { dir: dir.to_owned(), pages, befores, sent: BTreeMap::new(), sent_ai: BTreeMap::new(), folders, sent_folders: BTreeMap::new(), fresh: BTreeSet::new(), seen: VecDeque::new(), seen_set: HashSet::new() };
         if made {
             st.save_folders();
         }
+        // Links by title from before links were kept by id: by id now.
+        for id in st.link_all(None) {
+            if let Err(e) = st.save(&id) {
+                tracing::warn!("could not save page {id}: {e}");
+            }
+        }
         st
+    }
+
+    /// Page `id`'s links by title written by id, as its owner finds them
+    /// (a link to a page they do not read stays a title).
+    fn link_one(&mut self, id: &PageId) {
+        let Some(q) = self.pages.get(id) else { return };
+        let r = owner_reader(&q.owner);
+        let seen: Vec<NotePage> = self.pages.values().filter(|p| p.readable_by(r)).map(shell).collect();
+        if let Some(b) = notes::titles_to_ids(&q.body, &seen, &q.folder, |_| None) {
+            if let Some(q) = self.pages.get_mut(id) {
+                q.body = b;
+            }
+        }
+    }
+
+    /// The links to pages taken out (`gone`) written as their titles, in
+    /// the pages whose owner read them (else they stay, shown as a page
+    /// no longer there); those pages get a new revision.
+    fn unlink(&mut self, gone: &[NotePage], by: &str) {
+        let now = crate::hub::now_ms();
+        for q in self.pages.values_mut() {
+            if !q.body.contains("[[id:") {
+                continue;
+            }
+            let r = owner_reader(&q.owner);
+            let body = notes::ids_to_titles(&q.body, gone, |p| p.readable_by(r));
+            if body != q.body {
+                q.body = body;
+                q.rev += 1;
+                q.updated_by = by.to_owned();
+                q.updated_at = now;
+            }
+        }
+    }
+
+    /// Every page's links by title that now name a page (one was made,
+    /// renamed or moved), written by id; those pages get a new revision
+    /// (`by`: by whom; none: keep who changed them last). Returns them.
+    fn link_all(&mut self, by: Option<&str>) -> Vec<PageId> {
+        let shells: Vec<NotePage> = self.pages.values().map(shell).collect();
+        let mut seen: BTreeMap<Option<String>, Vec<NotePage>> = BTreeMap::new();
+        let mut changed = Vec::new();
+        let now = crate::hub::now_ms();
+        let ids: Vec<PageId> = self.pages.keys().copied().collect();
+        for id in ids {
+            let q = &self.pages[&id];
+            if !notes::links(&q.body).iter().any(|l| matches!(l, notes::NoteLink::Page { target, .. } if notes::link_id(target).is_none())) {
+                continue;
+            }
+            let vis = seen.entry(q.owner.clone()).or_insert_with(|| {
+                let r = owner_reader(&q.owner);
+                shells.iter().filter(|p| p.readable_by(r)).cloned().collect()
+            });
+            if let Some(b) = notes::titles_to_ids(&q.body, vis, &q.folder, |_| None) {
+                if let Some(q) = self.pages.get_mut(&id) {
+                    q.body = b;
+                    q.rev += 1;
+                    if let Some(by) = by {
+                        q.updated_by = by.to_owned();
+                        q.updated_at = now;
+                    }
+                    changed.push(id);
+                }
+            }
+        }
+        changed
     }
 
     /// The folders, kept when empty.
@@ -352,23 +438,25 @@ impl NoteStore {
         (reply, changed)
     }
 
-    /// One op, then what it means elsewhere: the links that named a page
-    /// renamed or moved follow it (those pages get new revisions), and
-    /// every page and folder changed is saved. Returns the page put,
+    /// One op, then what it means elsewhere: when a page was made, renamed
+    /// or moved, links by title that now name it are written by id (those
+    /// pages get new revisions), and every page and folder changed is
+    /// saved. Returns the page put,
     /// deleted or undone (with whether it is a conflict copy) and the
     /// pages taken out.
     fn run(&mut self, role: Role, key: &str, name: &str, change: NoteChange) -> Result<(Option<PageId>, bool, Vec<PageId>), String> {
         let before: Vec<NotePage> = self.pages.values().map(shell).collect();
         let folders = self.folders.clone();
         let (id, conflict) = self.apply_one(role, key, name, change)?;
-        let fixed = if conflict { Vec::new() } else { notes::fix_links(&before, &mut self.pages) };
-        let now = crate::hub::now_ms();
-        for f in &fixed {
-            if let Some(p) = self.pages.get_mut(f) {
-                p.rev += 1;
-                p.updated_by = key.to_owned();
-                p.updated_at = now;
-            }
+        let was: BTreeMap<PageId, &NotePage> = before.iter().map(|b| (b.id, b)).collect();
+        if self.pages.values().any(|p| was.get(&p.id).is_none_or(|b| b.title != p.title || b.folder != p.folder)) {
+            self.link_all(Some(key));
+        }
+        // Pages taken out: the links to them are their titles again (made
+        // again, or brought back, they link again).
+        let out: Vec<NotePage> = before.iter().filter(|b| !self.pages.contains_key(&b.id)).cloned().collect();
+        if !out.is_empty() {
+            self.unlink(&out, key);
         }
         let mut gone = Vec::new();
         for b in &before {
@@ -396,7 +484,7 @@ impl NoteStore {
     fn apply_one(&mut self, role: Role, key: &str, name: &str, change: NoteChange) -> Result<(Option<PageId>, bool), String> {
         let r = reader(role, key);
         match change {
-            NoteChange::Put { page, base } => {
+            NoteChange::Put { page, base, based_on } => {
                 if page.body.len() > MAX_PAGE_BYTES {
                     return Err("the page is too long".into());
                 }
@@ -412,7 +500,10 @@ impl NoteStore {
                 let now = crate::hub::now_ms();
                 let date = date_of(now);
                 let by = PutBy { reader: r, key, name, now, date: &date };
-                match put(stored, *page, base, by).map_err(|e| e.to_string())? {
+                if based_on.as_ref().is_some_and(|b| b.body.len() > MAX_PAGE_BYTES) {
+                    return Err("the page is too long".into());
+                }
+                match put(stored, *page, base, based_on.as_deref(), by).map_err(|e| e.to_string())? {
                     NotePut::Taken(mut p) => {
                         let id = p.id;
                         // A new page: last in its folder (made if missing).
@@ -420,12 +511,14 @@ impl NoteStore {
                             self.vault().place_new(&mut p);
                         }
                         self.pages.insert(id, p);
+                        self.link_one(&id);
                         Ok((Some(id), false))
                     }
                     NotePut::Conflict(mut p) => {
                         let id = p.id;
                         self.vault().place_new(&mut p);
                         self.pages.insert(id, p);
+                        self.link_one(&id);
                         Ok((Some(id), true))
                     }
                 }
@@ -460,6 +553,7 @@ impl NoteStore {
                         let owner = old.owner.clone();
                         self.vault().ensure(&old.folder, owner.as_deref());
                         self.pages.insert(id, old);
+                        self.link_one(&id);
                     }
                 }
                 Ok((Some(id), false))
@@ -502,21 +596,43 @@ impl NoteStore {
     /// the GM's would be (revisions, conflict copies), keeping the page as
     /// it was the first time. Returns the page changed, or the conflict
     /// copy made (`true`). A player's page is refused.
-    pub fn apply_ai(&mut self, key: &str, label: &str, change: NoteChange) -> Result<(PageId, bool), String> {
+    pub fn apply_ai(&mut self, key: &str, label: &str, change: NoteChange) -> Result<(Option<PageId>, bool), String> {
         let target = match &change {
-            NoteChange::Put { page, .. } => page.id,
-            NoteChange::Delete(id) | NoteChange::Move { item: NoteItem::Page(id), .. } => *id,
+            NoteChange::Put { page, .. } => Some(page.id),
+            NoteChange::Delete(id) | NoteChange::Move { item: NoteItem::Page(id), .. } => Some(*id),
             NoteChange::Undo(_) => return Err("only the GM undoes".into()),
-            NoteChange::Move { .. } | NoteChange::NewFolder(_) | NoteChange::RenameFolder { .. } | NoteChange::DeleteFolder(_) => return Err("the AI assistant arranges pages, not folders".into()),
+            NoteChange::Move { .. } | NoteChange::NewFolder(_) | NoteChange::RenameFolder { .. } | NoteChange::DeleteFolder(_) => None,
         };
-        let before = self.pages.get(&target).cloned();
+        let before = target.and_then(|t| self.pages.get(&t).cloned());
         if before.as_ref().is_some_and(|p| !p.gm_owned()) {
             return Err("this page is a player's: the AI assistant may read it but never change it".into());
         }
+        // A folder deleted: the GM's pages in it, for the GM to bring back.
+        let doomed: Vec<NotePage> = match &change {
+            NoteChange::DeleteFolder(path) => self.pages.values().filter(|p| p.gm_owned() && notes::in_folder(&p.folder, path)).cloned().collect(),
+            _ => Vec::new(),
+        };
         let author = ai_author(key);
         let (id, conflict, _) = self.run(Role::Gm, &author, label, change)?;
-        let id = id.unwrap_or(target);
         let at = crate::hub::now_ms();
+        let Some(target) = target else {
+            for p in doomed.into_iter().filter(|p| !self.pages.contains_key(&p.id)) {
+                let id = p.id;
+                match self.befores.get(&id) {
+                    // Made and taken out again by the AI: nothing to undo.
+                    Some(b) if b.before.is_none() => {
+                        self.befores.remove(&id);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.befores.insert(id, AiBefore { page: id, before: Some(p), key: key.to_owned(), label: label.to_owned(), at });
+                    }
+                }
+                self.save_before(&id);
+            }
+            return Ok((None, false));
+        };
+        let id = id.unwrap_or(target);
         let first = AiBefore { page: id, before: if conflict { None } else { before }, key: key.to_owned(), label: label.to_owned(), at };
         self.befores.entry(id).or_insert(first);
         // Made and taken out again by the AI: nothing to undo.
@@ -524,7 +640,7 @@ impl NoteStore {
             self.befores.remove(&id);
         }
         self.save_before(&id);
-        Ok((id, conflict))
+        Ok((Some(id), conflict))
     }
 
     /// Forget what `peer` was sent (it joined again: it gets every page).
@@ -541,8 +657,14 @@ impl NoteStore {
         let r = reader(role, &key);
         let mut out = NotesReply::default();
         let mut visible = BTreeSet::new();
+        // (A player's view of a link to a page they do not read: its
+        // title, as the writer wrote it; never its id.)
+        let shells: Vec<NotePage> = if role == Role::Gm { Vec::new() } else { self.pages.values().map(shell).collect() };
         for (id, p) in &self.pages {
-            let Some(view) = view_for(p, r) else { continue };
+            let Some(mut view) = view_for(p, r) else { continue };
+            if role != Role::Gm && view.body.contains("[[id:") {
+                view.body = notes::ids_to_titles(&view.body, &shells, |x| !x.readable_by(r));
+            }
             visible.insert(*id);
             if self.sent.get(&(peer, *id)) != Some(&view) {
                 out.pages.push(view.clone());
@@ -619,6 +741,14 @@ pub struct NoteCopies {
     /// The folders: the server's, and as shown.
     confirmed_folders: Vec<NoteFolder>,
     folders: Vec<NoteFolder>,
+    /// Who this app is (the GM, or a player's key): what it shows before
+    /// the answer is what the server will do.
+    me: Option<(bool, String)>,
+    /// Ops sent and not answered yet.
+    sent: BTreeSet<u64>,
+    /// A put waiting for an earlier put of its page, sent and not answered
+    /// (op, the earlier op): it goes once that is answered, based on it.
+    chain: BTreeMap<u64, u64>,
 }
 
 /// A page put, as shown before the answer: a page it has keeps its place
@@ -634,15 +764,22 @@ fn show_put(shown: &mut BTreeMap<PageId, NotePage>, folders: &mut Vec<NoteFolder
     shown.insert(page.id, page);
 }
 
-/// An op that arranges the tree, as shown before the answer.
-fn show_arrange(shown: &mut BTreeMap<PageId, NotePage>, folders: &mut Vec<NoteFolder>, change: &NoteChange) {
+/// An op that arranges the tree, as shown before the answer: as the
+/// server does it for `me` (a folder deleted keeps the pages its sender
+/// may not delete, moved up).
+fn show_arrange(shown: &mut BTreeMap<PageId, NotePage>, folders: &mut Vec<NoteFolder>, change: &NoteChange, me: &Option<(bool, String)>) {
     let mut v = Vault { pages: shown, folders };
+    let (r, owner) = match me {
+        Some((false, k)) => (Some(Reader::Player(k.as_str())), Some(k.as_str())),
+        Some((true, _)) => (Some(Reader::Gm), None),
+        None => (None, None),
+    };
     let _ = match change {
         NoteChange::Move { item, folder, before } => v.move_item(item, folder, before.as_ref()),
-        NoteChange::NewFolder(path) => v.new_folder(path, None).map(|_| ()),
+        NoteChange::NewFolder(path) => v.new_folder(path, owner).map(|_| ()),
         NoteChange::RenameFolder { from, to } => v.rename_folder(from, to),
         NoteChange::DeleteFolder(path) => {
-            v.delete_folder(path, |_| true);
+            v.delete_folder(path, |p| r.is_none_or(|r| p.writable_by(r)));
             Ok(())
         }
         _ => Ok(()),
@@ -664,9 +801,35 @@ impl NoteCopies {
         self.rev
     }
 
-    /// Ops to send (all not answered: a resent one is taken once).
+    /// Ops not answered yet (a resent one is taken once).
     pub fn outbox(&self) -> &[NoteOp] {
         &self.pending
+    }
+
+    /// Who this app is: the GM, or the player with member key `key`.
+    pub fn set_me(&mut self, gm: bool, key: String) {
+        if self.me.as_ref().is_none_or(|m| m.0 != gm || m.1 != key) {
+            self.me = Some((gm, key));
+        }
+    }
+
+    /// The ops to send now: all not answered, but a put waiting for an
+    /// earlier one of its page. Marks them sent.
+    pub fn send(&mut self) -> Vec<NoteOp> {
+        let waiting: BTreeSet<u64> = self.chain.iter().filter(|(_, before)| self.pending.iter().any(|o| o.op == **before)).map(|(op, _)| *op).collect();
+        let out: Vec<NoteOp> = self.pending.iter().filter(|o| !waiting.contains(&o.op)).cloned().collect();
+        self.sent.extend(out.iter().map(|o| o.op));
+        out
+    }
+
+    /// The server's copy of page `id`.
+    pub fn confirmed(&self, id: &PageId) -> Option<&NotePage> {
+        self.confirmed.get(id)
+    }
+
+    /// Whether a save of page `id` waits for its answer.
+    pub fn saving(&self, id: &PageId) -> bool {
+        self.pending.iter().any(|o| matches!(&o.change, NoteChange::Put { page, .. } if page.id == *id))
     }
 
     fn queue(&mut self, change: NoteChange) {
@@ -680,16 +843,36 @@ impl NoteCopies {
         self.rev += 1;
     }
 
-    /// Save a page (new, changed or moved): shown at once, sent.
+    /// Save a page (new or changed), made on the server's copy this app
+    /// has: shown at once, sent.
     pub fn put(&mut self, page: NotePage) {
-        // Made on the revision this app has of it.
-        let base = self.confirmed.get(&page.id).map_or(0, |p| p.rev);
+        let base = self.confirmed.get(&page.id).cloned();
+        self.put_on(page, base);
+    }
+
+    /// Save a page made on `based_on` (the server's copy it was written
+    /// from; none: a new page): if the page changed since, the server
+    /// merges. Shown at once, sent.
+    pub fn put_on(&mut self, page: NotePage, based_on: Option<NotePage>) {
         show_put(&mut self.shown, &mut self.folders, page.clone());
         let page = self.shown[&page.id].clone();
-        // Several saves of a page before the answer: the base is the same
-        // for all, so they would conflict with each other; the last wins.
-        self.pending.retain(|o| !matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == page.id));
-        self.queue(NoteChange::Put { page: Box::new(page), base });
+        let id = page.id;
+        // A save of it not sent yet (offline, or between two sends): this
+        // one takes its place, made on the same base.
+        let unsent = self.pending.iter_mut().find(|o| !self.sent.contains(&o.op) && matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == id));
+        if let Some(NoteOp { change: NoteChange::Put { page: p, .. }, .. }) = unsent {
+            *p = Box::new(page);
+            self.rev += 1;
+            return;
+        }
+        // One sent and not answered: this one waits for it, and is then
+        // made on it.
+        let earlier = self.pending.iter().rev().find(|o| matches!(&o.change, NoteChange::Put { page: p, .. } if p.id == id)).map(|o| o.op);
+        let base = based_on.as_ref().map_or(0, |b| b.rev);
+        self.queue(NoteChange::Put { page: Box::new(page), base, based_on: based_on.map(Box::new) });
+        if let Some(e) = earlier {
+            self.chain.insert(self.next_op, e);
+        }
     }
 
     pub fn delete(&mut self, id: PageId) {
@@ -718,7 +901,7 @@ impl NoteCopies {
     }
 
     fn arrange(&mut self, change: NoteChange) {
-        show_arrange(&mut self.shown, &mut self.folders, &change);
+        show_arrange(&mut self.shown, &mut self.folders, &change, &self.me);
         self.queue(change);
     }
 
@@ -775,7 +958,24 @@ impl NoteCopies {
             self.confirmed_folders = f.clone();
         }
         let answered: HashSet<u64> = reply.acked.iter().copied().chain(reply.refused.iter().map(|r| r.0)).collect();
+        // A put that waited for one answered now: made on it when it was
+        // taken (the server merges it with what it became), else on what
+        // that one was made on.
+        let taken: HashSet<u64> = reply.acked.iter().copied().filter(|op| !reply.conflicts.iter().any(|c| c.0 == *op)).collect();
+        let waiting: Vec<(u64, u64)> = self.chain.iter().filter(|(_, e)| answered.contains(e)).map(|(o, e)| (*o, *e)).collect();
+        for (op, e) in waiting {
+            self.chain.remove(&op);
+            let Some(NoteChange::Put { page: earlier, base: eb, based_on: eo }) = self.pending.iter().find(|o| o.op == e).map(|o| o.change.clone()) else { continue };
+            let (base, on) = if taken.contains(&e) { (0, Some(earlier)) } else { (eb, eo) };
+            if let Some(NoteOp { change: NoteChange::Put { base: b, based_on: o, .. }, .. }) = self.pending.iter_mut().find(|o| o.op == op) {
+                *b = base;
+                *o = on;
+            }
+        }
         self.pending.retain(|p| !answered.contains(&p.op));
+        let left: HashSet<u64> = self.pending.iter().map(|o| o.op).collect();
+        self.sent.retain(|op| left.contains(op));
+        self.chain.retain(|op, _| left.contains(op));
         // What is shown: the server's copies with the ops still waiting on
         // top.
         self.shown = self.confirmed.clone();
@@ -795,7 +995,7 @@ impl NoteCopies {
                     }
                     None => {}
                 },
-                arrange => show_arrange(&mut self.shown, &mut self.folders, arrange),
+                arrange => show_arrange(&mut self.shown, &mut self.folders, arrange, &self.me),
             }
         }
         self.rev += 1;
@@ -819,7 +1019,7 @@ mod tests {
     }
 
     fn put_op(op: u64, page: &NotePage, base: u64) -> NoteOp {
-        NoteOp { op, change: NoteChange::Put { page: Box::new(page.clone()), base } }
+        NoteOp { op, change: NoteChange::Put { page: Box::new(page.clone()), base, based_on: None } }
     }
 
     #[test]
@@ -895,33 +1095,51 @@ mod tests {
     }
 
     #[test]
-    fn renames_fix_links_and_folders_are_kept_and_filtered() {
+    fn links_by_id_merges_and_folders_kept_and_filtered() {
         let (gm, anna) = (id(1), id(2));
         let (mut st, dir) = store();
         let mama = NotePage { folder: "NPCs".into(), ..NotePage::new("Mama Z", None) };
         let run = NotePage { body: "Ask [[Mama Z|her]].".into(), share: NoteShare::Everyone, ..NotePage::new("Run 3", None) };
         st.apply(gm, Role::Gm, "GM", vec![put_op(1, &mama, 0), put_op(2, &run, 0), NoteOp { op: 3, change: NoteChange::NewFolder("Empty".into()) }]);
         assert_eq!(st.folders().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["NPCs", "Empty"]);
-        // Renamed: the link follows in one step, with a new revision.
+        // Kept by id: a rename changes no other page.
+        assert_eq!(st.page(&run.id).unwrap().body, format!("Ask [[id:{}|her]].", mama.id));
         let mut renamed = st.page(&mama.id).unwrap().clone();
         renamed.title = "Mama Zed".into();
         let (r, _) = st.apply(gm, Role::Gm, "GM", vec![put_op(4, &renamed, 1)]);
         assert!(r.refused.is_empty(), "{r:?}");
-        let r3 = st.page(&run.id).unwrap();
-        assert_eq!((r3.body.as_str(), r3.rev), ("Ask [[Mama Zed|her]].", 2));
+        assert_eq!(st.page(&run.id).unwrap().rev, 1);
+        // A link to a page made later is written by id once it is there.
+        let mut v2 = st.page(&run.id).unwrap().clone();
+        v2.body.push_str("\nThen [[Pier 4]].\n");
+        st.apply(gm, Role::Gm, "GM", vec![put_op(7, &v2, 1)]);
+        let pier = NotePage::new("Pier 4", None);
+        st.apply(gm, Role::Gm, "GM", vec![put_op(8, &pier, 0)]);
+        let r3 = st.page(&run.id).unwrap().clone();
+        assert_eq!((r3.body.contains(&format!("[[id:{}]]", pier.id)), r3.rev), (true, 3));
+        // Two edits made on rev 3: merged, not copied.
+        let (mut a, mut b) = (r3.clone(), r3.clone());
+        a.body = a.body.replacen("Ask", "Please ask", 1);
+        b.body.push_str("Bring cash.\n");
+        let on = |page: &NotePage, op| NoteOp { op, change: NoteChange::Put { page: Box::new(page.clone()), base: 3, based_on: Some(Box::new(r3.clone())) } };
+        let (r, _) = st.apply(gm, Role::Gm, "GM", vec![on(&a, 9), on(&b, 10)]);
+        assert!(r.conflicts.is_empty(), "{r:?}");
+        let merged = &st.page(&run.id).unwrap().body;
+        assert!(merged.starts_with("Please ask") && merged.ends_with("Bring cash.\n"), "{merged}");
         // Moved: the revision stays; a late save of the old draft does not move it back.
         let (r, _) = st.apply(gm, Role::Gm, "GM", vec![NoteOp { op: 5, change: NoteChange::Move { item: NoteItem::Page(run.id), folder: "Empty".into(), before: None } }]);
         assert!(r.refused.is_empty(), "{r:?}");
         let moved = st.page(&run.id).unwrap().clone();
-        assert_eq!((moved.folder.as_str(), moved.rev), ("Empty", 2));
+        assert_eq!((moved.folder.as_str(), moved.rev), ("Empty", 5));
         let mut late = moved.clone();
         late.folder = String::new();
-        late.body = "Ask [[Mama Zed|her]] again.".into();
-        st.apply(gm, Role::Gm, "GM", vec![put_op(6, &late, 2)]);
+        late.body = "Ask again.".into();
+        st.apply(gm, Role::Gm, "GM", vec![put_op(6, &late, 5)]);
         assert_eq!(st.page(&run.id).unwrap().folder, "Empty");
         // Anna sees the folder of the page she reads, not NPCs; a player
         // does not rename the GM's folder.
         let seen = st.outgoing(anna, Role::Player);
+        assert!(seen.pages.iter().all(|p| !p.body.contains("id:")), "a player gets titles for pages she does not read: {seen:?}");
         assert_eq!(seen.folders.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Empty"]);
         let (r, _) = st.apply(anna, Role::Player, "Anna", vec![NoteOp { op: 1, change: NoteChange::RenameFolder { from: "Empty".into(), to: "Mine".into() } }]);
         assert_eq!(r.refused.len(), 1);
@@ -948,5 +1166,22 @@ mod tests {
         assert!(refused.is_empty() && conflicts.is_empty() && c.outbox().is_empty());
         assert_eq!(c.shown()[&p.id].rev, 1);
         assert_eq!(date_of(1_766_102_400_000), "2025-12-19");
+        // Sent and not answered: the next save waits, then is made on it.
+        let sent = c.send();
+        assert!(sent.is_empty());
+        p.body = "one".into();
+        c.put(p.clone());
+        assert_eq!(c.send().len(), 1);
+        p.body = "two".into();
+        c.put(p.clone());
+        p.body = "three".into();
+        c.put(p.clone());
+        assert_eq!(c.outbox().len(), 2, "the unsent one replaced");
+        let first = c.outbox()[0].op;
+        assert_eq!(c.send().iter().map(|o| o.op).collect::<Vec<_>>(), [first], "it waits for the first (resent)");
+        c.take(&NotesReply { acked: vec![first], ..Default::default() });
+        let next = c.send();
+        let NoteChange::Put { page, base, based_on } = &next[0].change else { panic!("a put") };
+        assert_eq!((page.body.as_str(), *base, based_on.as_ref().map(|b| b.body.as_str())), ("three", 0, Some("one")));
     }
 }

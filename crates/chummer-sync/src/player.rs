@@ -862,7 +862,7 @@ impl PlayerSession {
             let _ = self.handle(reply);
         }
         // Notes vault changes.
-        let ops = self.replica().notes().outbox().to_vec();
+        let ops = self.replica().notes_mut().send();
         if !ops.is_empty() {
             let reply = self.request(conn, &ClientMessage::Notes(ops)).await?;
             let _ = self.handle(reply);

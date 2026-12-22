@@ -164,7 +164,8 @@ async fn an_ai_assistant_works_on_the_vault() -> Result<()> {
     let (status, head, _) = post(&url, None, &json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).await?;
     assert_eq!(status, 401);
     assert!(head.contains("www-authenticate: bearer"), "{head}");
-    let wrong = format!("{}0", &secret.0[..secret.0.len() - 1]);
+    // (Its last digit changed: never the same digit again.)
+    let wrong = format!("{}{}", &secret.0[..secret.0.len() - 1], if secret.0.ends_with('0') { '1' } else { '0' });
     assert_eq!(post(&url, Some(&wrong), &json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).await?.0, 401);
 
     // ----- the handshake -----
@@ -176,7 +177,7 @@ async fn an_ai_assistant_works_on_the_vault() -> Result<()> {
     assert_eq!(status, 202);
     let tools = ai.rpc("tools/list", json!({})).await?;
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 9, "{names:?}");
+    assert_eq!(names.len(), 13, "{names:?}");
     assert!(ai.rpc("nope", json!({})).await?["error"]["code"] == -32601);
 
     // ----- create, read, edit -----
@@ -241,6 +242,23 @@ async fn an_ai_assistant_works_on_the_vault() -> Result<()> {
     let copy = CampaignId::random();
     server.import_campaign_as(&copy, "Copy", &files).map_err(anyhow::Error::msg)?;
     assert_eq!(server.campaign(&copy).unwrap().notes().befores().count(), 1, "kept by the copy");
+
+    // ----- folders and order, as the GM's; links by title, kept by id -----
+    ai.ok("create_page", json!({"folder": "Runs", "title": "Run 4", "body": "Meet at the [[Docks]]."})).await?;
+    ai.ok("create_folder", json!({"path": "Runs/Done"})).await?;
+    ai.ok("move", json!({"page": "Run 4", "into": "Runs/Done"})).await?;
+    ai.ok("move", json!({"folder": "Runs", "into": "", "before_page": "Docks"})).await?;
+    ai.ok("rename_folder", json!({"folder": "Runs/Done", "name": "Old runs"})).await?;
+    let list = ai.ok("list_pages", json!({})).await?;
+    let (runs, old, docks_at) = (list.find("\"folder\": \"Runs\"").context("Runs")?, list.find("Runs/Old runs/Run 4").context("Run 4 moved")?, list.find("\"path\": \"Places/Docks\"").unwrap_or(usize::MAX));
+    assert!(runs < old, "{list}");
+    let _ = docks_at;
+    let read = ai.ok("read_page", json!({"page": "Runs/Old runs/Run 4"})).await?;
+    assert!(read.contains("Meet at the [[Docks]]."), "read by title: {read}");
+    assert!(server.campaign(&campaign).unwrap().notes().pages().any(|p| p.title == "Run 4" && p.body.contains("[[id:")), "kept by id");
+    let t = ai.ok("delete_folder", json!({"folder": "Runs"})).await?;
+    assert!(t.contains("1 page"), "{t}");
+    until("Run 4 gone (the AI made it: nothing to bring back)", || page_by(&gm, "Run 4").is_none() && server.campaign(&campaign).unwrap().notes().befores().all(|b| b.before.as_ref().is_none_or(|p| p.title != "Run 4"))).await?;
 
     // ----- revoked: refused at once -----
     gm.admin(AdminRequest::RevokeAiKey(key_id.clone())).await.map_err(anyhow::Error::msg)?;

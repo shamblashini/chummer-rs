@@ -713,7 +713,7 @@ impl CampaignHub {
     /// A change to the notes vault by the AI assistant (key `key`,
     /// labelled `label`), as the GM's: the members connected are sent
     /// their views. See [`crate::notes::NoteStore::apply_ai`].
-    pub fn ai_change(&self, key: &str, label: &str, change: crate::notes::NoteChange) -> Result<(chummer_core::campaign::PageId, bool), String> {
+    pub fn ai_change(&self, key: &str, label: &str, change: crate::notes::NoteChange) -> Result<(Option<chummer_core::campaign::PageId>, bool), String> {
         let r = self.notes().apply_ai(key, label, change)?;
         self.touch();
         let all = self.online();

@@ -422,7 +422,16 @@ impl Replica {
     }
 
     pub fn notes_mut(&mut self) -> &mut crate::notes::NoteCopies {
+        self.note_me();
         &mut self.notes
+    }
+
+    /// Who the notes' copies are for (what they show before an answer
+    /// follows the server's rules for them).
+    fn note_me(&mut self) {
+        if let Some(m) = &self.membership {
+            self.notes.set_me(m.role == chummer_net::invite::Role::Gm, crate::notes::member_key(&m.you));
+        }
     }
 
     // ----- the chat -----
@@ -793,6 +802,7 @@ impl Replica {
                 ev
             }
             ServerMessage::Notes(r) => {
+                self.note_me();
                 let (refused, conflicts) = self.notes.take(&r);
                 let mut ev = vec![Event::Notes];
                 ev.extend(refused.into_iter().map(|e| Event::Error(format!("a notes change was refused: {e}"))));

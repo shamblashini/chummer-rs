@@ -13,9 +13,14 @@
 //! - In the GM's pages, `::: gm` … `:::` blocks are secret: a player's
 //!   view of the page ([`view_for`]) never has them.
 //!
+//! - A page link is kept by the page's id (`[[id:…]]`): a rename or a
+//!   move breaks none. People and the AI assistant read and write titles
+//!   ([`ids_to_titles`], [`titles_to_ids`]); an export writes titles.
+//!
 //! The server keeps the full pages and sends each member their view; a
-//! put on an old revision is kept as a conflict copy, never lost
-//! ([`put`]).
+//! put on an old revision is merged with what changed since ([`merge3`]),
+//! and kept as a conflict copy only when both changed the same lines, so
+//! nothing is lost ([`put`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -378,12 +383,15 @@ pub fn parse(body: &str) -> NoteParts {
     NoteParts { links: links(body), tags: tags(body) }
 }
 
-/// The page a link's target names: its path ("NPCs/Mama Z") or, failing
-/// that, its title, case ignored. Several of the same title: the one
+/// The page a link's target names: its id (`id:…`), its path ("NPCs/Mama Z")
+/// or, failing that, its title, case ignored. Several of the same title: the one
 /// whose folder is the linking page's, else the first by folder and
 /// title (whatever order `pages` is in: the server, the app and the AI
 /// assistant all find the same page).
 pub fn resolve<'a>(pages: &'a [NotePage], target: &str, from_folder: &str) -> Option<&'a NotePage> {
+    if let Some(id) = link_id(target) {
+        return pages.iter().find(|p| p.id == id);
+    }
     let t = target.trim().trim_end_matches(".md");
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
     let first = |v: Vec<&'a NotePage>| v.into_iter().min_by_key(|p| (p.folder.to_lowercase(), p.title.to_lowercase(), p.id));
@@ -736,7 +744,7 @@ impl Vault<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// Links after a rename or a move
+// Links by id
 // ---------------------------------------------------------------------------
 
 /// `body` with each page link's target replaced where `to` gives a new
@@ -769,64 +777,176 @@ pub fn retarget_links(body: &str, mut to: impl FnMut(&str) -> Option<String>) ->
     Some(out)
 }
 
-fn reader_of(owner: &Option<String>) -> Reader<'_> {
-    match owner {
-        None => Reader::Gm,
-        Some(k) => Reader::Player(k),
+/// A page link by id, as bodies keep them: `[[id:<page id>]]` (or
+/// `[[id:<page id>|text]]`), so a rename or a move breaks nothing. What
+/// people (and the AI assistant) read and write is `[[Title]]`: the
+/// editor, the reading view and MCP show titles ([`ids_to_titles`]), and
+/// a save turns the titles back ([`titles_to_ids`]).
+pub const ID_LINK: &str = "id:";
+
+/// The page an `id:` link target names.
+pub fn link_id(target: &str) -> Option<PageId> {
+    target.trim().strip_prefix(ID_LINK)?.trim().parse().ok()
+}
+
+/// What a link to `p` is written as among `pages`: its title, or its path
+/// when another page has the title too.
+pub fn link_name(p: &NotePage, pages: &[NotePage]) -> String {
+    if pages.iter().any(|x| x.id != p.id && x.title.trim().eq_ignore_ascii_case(p.title.trim())) {
+        p.path()
+    } else {
+        p.title.clone()
     }
 }
 
-/// After pages were renamed or moved (`before`: every page as it was;
-/// their bodies are not needed), the links that named a moved page by its
-/// old title or path name it by the new one, as [`resolve`] finds them:
-/// the same form (a title, or a path), or the path where the new title
-/// would find another page. A link changes only in a page whose owner
-/// reads the moved page (a private title never reaches a player's page).
-/// Returns the pages whose text changed (the caller counts revisions).
-pub fn fix_links(before: &[NotePage], pages: &mut BTreeMap<PageId, NotePage>) -> Vec<PageId> {
-    let old: BTreeMap<PageId, &NotePage> = before.iter().map(|p| (p.id, p)).collect();
-    let moved: BTreeSet<PageId> = pages.values().filter(|p| old.get(&p.id).is_some_and(|o| o.folder != p.folder || o.title != p.title)).map(|p| p.id).collect();
-    if moved.is_empty() {
+/// `body` with its id links to pages of `pages` that `convert` takes
+/// written as titles (or paths: [`link_name`]); the others stay as they
+/// are.
+pub fn ids_to_titles(body: &str, pages: &[NotePage], convert: impl Fn(&NotePage) -> bool) -> String {
+    retarget_links(body, |target| {
+        let id = link_id(target)?;
+        let p = pages.iter().find(|p| p.id == id).filter(|p| convert(p))?;
+        Some(link_name(p, pages))
+    })
+    .unwrap_or_else(|| body.to_owned())
+}
+
+/// `body` with its title and path links written by id where one of
+/// `pages` is the page they name ([`resolve`], from `from_folder`), else
+/// where `known` names one (the titles as they were when the writing
+/// began: a page renamed meanwhile is still found). Links to no page stay
+/// titles. `None`: nothing changed.
+pub fn titles_to_ids(body: &str, pages: &[NotePage], from_folder: &str, known: impl Fn(&str) -> Option<PageId>) -> Option<String> {
+    retarget_links(body, |target| {
+        if link_id(target).is_some() {
+            return None;
+        }
+        let id = resolve(pages, target, from_folder).map(|p| p.id).or_else(|| known(target))?;
+        Some(format!("{ID_LINK}{id}"))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Three-way merge
+// ---------------------------------------------------------------------------
+
+/// The hunks that turn `a` into `b` (lines): (lines of `a`, lines of
+/// `b`), in order. The common start and end are skipped first; a middle
+/// too large to compare closely is one hunk.
+fn diff(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut pre = 0;
+    while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+        suf += 1;
+    }
+    let (a2, b2) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let (n, m) = (a2.len(), b2.len());
+    if n == 0 && m == 0 {
         return Vec::new();
     }
-    let shell = |p: &NotePage| NotePage { body: String::new(), ..p.clone() };
-    let after: Vec<NotePage> = pages.values().map(shell).collect();
-    // What each owner reads, before and after (once per owner).
-    let mut seen: BTreeMap<Option<String>, (Vec<NotePage>, Vec<NotePage>)> = BTreeMap::new();
-    let mut changed = Vec::new();
-    let ids: Vec<PageId> = pages.keys().copied().collect();
-    for id in ids {
-        let (owner, from_before, from_now, body) = {
-            let q = &pages[&id];
-            if !links(&q.body).iter().any(|l| matches!(l, NoteLink::Page { .. })) {
-                continue;
-            }
-            (q.owner.clone(), old.get(&id).map_or(q.folder.clone(), |o| o.folder.clone()), q.folder.clone(), q.body.clone())
-        };
-        let (vis_before, vis_after) = seen.entry(owner.clone()).or_insert_with(|| {
-            let r = reader_of(&owner);
-            (before.iter().filter(|p| p.readable_by(r)).map(shell).collect(), after.iter().filter(|p| p.readable_by(r)).cloned().collect())
-        });
-        let new = retarget_links(&body, |target| {
-            let was = resolve(vis_before, target, &from_before)?;
-            if !moved.contains(&was.id) {
-                return None;
-            }
-            let now = vis_after.iter().find(|p| p.id == was.id)?;
-            let mut name = if target.contains('/') { now.path() } else { now.title.clone() };
-            if resolve(vis_after, &name, &from_now).map(|p| p.id) != Some(now.id) {
-                name = now.path();
-            }
-            (name != target).then_some(name)
-        });
-        if let Some(b) = new {
-            if let Some(q) = pages.get_mut(&id) {
-                q.body = b;
-                changed.push(id);
-            }
+    if n == 0 || m == 0 || n.saturating_mul(m) > 4_000_000 {
+        return vec![(pre..pre + n, pre..pre + m)];
+    }
+    // The longest common lines from each (i, j) on.
+    let w = m + 1;
+    let mut t = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            t[i * w + j] = if a2[i] == b2[j] { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) };
         }
     }
-    changed
+    let mut out = Vec::new();
+    let (mut i, mut j, mut si, mut sj) = (0, 0, 0, 0);
+    while i < n || j < m {
+        if i < n && j < m && a2[i] == b2[j] {
+            if si < i || sj < j {
+                out.push((pre + si..pre + i, pre + sj..pre + j));
+            }
+            i += 1;
+            j += 1;
+            (si, sj) = (i, j);
+        } else if j < m && (i == n || t[i * w + j + 1] >= t[(i + 1) * w + j]) {
+            j += 1;
+        } else {
+            i += 1;
+        }
+    }
+    if si < n || sj < m {
+        out.push((pre + si..pre + n, pre + sj..pre + m));
+    }
+    out
+}
+
+/// Whether two changes of the base touch the same lines (two insertions
+/// at one place count).
+fn clash(a: &Range<usize>, b: &Range<usize>) -> bool {
+    (a.start < b.end && b.start < a.end) || (a.is_empty() && b.is_empty() && a.start == b.start)
+}
+
+/// A line-based three-way merge: what `theirs` and `mine` each changed
+/// from `base`, both kept. `None` when they changed the same lines
+/// differently (a conflict).
+pub fn merge3(base: &str, theirs: &str, mine: &str) -> Option<String> {
+    if theirs == mine || base == mine {
+        return Some(theirs.to_owned());
+    }
+    if base == theirs {
+        return Some(mine.to_owned());
+    }
+    // A last line without its newline: given one, so a line typed after
+    // it does not count as a change to it; the end as the side that
+    // changed it.
+    let nl = |s: &str| s.ends_with('\n') || s.is_empty();
+    let end = if nl(mine) != nl(base) { nl(mine) } else { nl(theirs) };
+    let whole = |s: &str| if nl(s) { s.to_owned() } else { format!("{s}\n") };
+    let (base, theirs, mine) = (whole(base), whole(theirs), whole(mine));
+    let (o, t, m): (Vec<&str>, Vec<&str>, Vec<&str>) = (base.split_inclusive('\n').collect(), theirs.split_inclusive('\n').collect(), mine.split_inclusive('\n').collect());
+    let (ht, hm) = (diff(&o, &t), diff(&o, &m));
+    let mut out = String::with_capacity(theirs.len().max(mine.len()));
+    let (mut at, mut x, mut y) = (0, 0, 0);
+    loop {
+        let (r, lines) = match (ht.get(x), hm.get(y)) {
+            (None, None) => break,
+            (Some(a), Some(b)) if clash(&a.0, &b.0) => {
+                // The same change on both sides is no conflict.
+                if a.0 != b.0 || t[a.1.clone()] != m[b.1.clone()] {
+                    return None;
+                }
+                x += 1;
+                y += 1;
+                (a.0.clone(), &t[a.1.clone()])
+            }
+            (Some(a), Some(b)) if (a.0.start, !a.0.is_empty()) <= (b.0.start, !b.0.is_empty()) => {
+                x += 1;
+                (a.0.clone(), &t[a.1.clone()])
+            }
+            (Some(a), None) => {
+                x += 1;
+                (a.0.clone(), &t[a.1.clone()])
+            }
+            (_, Some(b)) => {
+                y += 1;
+                (b.0.clone(), &m[b.1.clone()])
+            }
+        };
+        for l in &o[at..r.start] {
+            out.push_str(l);
+        }
+        for l in lines {
+            out.push_str(l);
+        }
+        at = r.end;
+    }
+    for l in &o[at..] {
+        out.push_str(l);
+    }
+    if !end && out.ends_with('\n') {
+        out.pop();
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -854,8 +974,8 @@ pub enum NoteError {
 pub enum NotePut {
     /// Taken: the page as now kept (its rev bumped).
     Taken(NotePage),
-    /// Made on an old revision: the page stays as it is, and the edit is
-    /// kept as a new page next to it ("Title (conflict, Name, date)").
+    /// Made on an old revision, changing what changed since: the page
+    /// stays as it is, and the edit is kept as a new page next to it ("Title (conflict, Name, date)").
     Conflict(NotePage),
 }
 
@@ -871,9 +991,10 @@ pub struct PutBy<'a> {
     pub date: &'a str,
 }
 
-/// A put of `page`, made from revision `base`. `stored`: the page as
-/// kept (none: a new page).
-pub fn put(stored: Option<&NotePage>, mut page: NotePage, base: u64, by: PutBy) -> Result<NotePut, NoteError> {
+/// A put of `page`, made from revision `base` (`based_on`: the page as
+/// it was then, to merge with). `stored`: the page as kept (none: a new
+/// page).
+pub fn put(stored: Option<&NotePage>, mut page: NotePage, base: u64, based_on: Option<&NotePage>, by: PutBy) -> Result<NotePut, NoteError> {
     let (v, who, date) = (by.reader, by.name, by.date);
     if page.title.trim().is_empty() {
         return Err(NoteError::NoTitle);
@@ -901,6 +1022,21 @@ pub fn put(stored: Option<&NotePage>, mut page: NotePage, base: u64, by: PutBy) 
             page.folder = s.folder.clone();
             page.order = s.order;
             if s.rev == base {
+                page.rev = s.rev + 1;
+                return Ok(NotePut::Taken(page));
+            }
+            // Made on an older revision: what both changed is kept when
+            // they changed different lines (the title and share: the side
+            // that changed it).
+            let merged = based_on.filter(|b| b.id == s.id).and_then(|b| merge3(&b.body, &s.body, &page.body).map(|body| (b, body)));
+            if let Some((b, body)) = merged {
+                if page.title == b.title {
+                    page.title = s.title.clone();
+                }
+                if page.share == b.share {
+                    page.share = s.share.clone();
+                }
+                page.body = body;
                 page.rev = s.rev + 1;
                 Ok(NotePut::Taken(page))
             } else {
@@ -957,6 +1093,9 @@ pub fn export(pages: &[NotePage], mut picture: impl FnMut(&str) -> Option<Vec<u8
     let mut written: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     let mut taken: BTreeSet<String> = BTreeSet::new();
     for p in pages {
+        // Links by title, as Obsidian reads them.
+        let body = ids_to_titles(&p.body, pages, |_| true);
+        let p = &NotePage { body, ..p.clone() };
         let folder: Vec<String> = p.folder.split('/').map(str::trim).filter(|s| !s.is_empty()).map(file_name).collect();
         let mut path = folder.iter().cloned().chain([format!("{}.md", file_name(&p.title))]).collect::<Vec<_>>().join("/");
         // (Two pages of one name in a folder: the second numbered.)
@@ -1234,22 +1373,22 @@ mod tests {
 
     #[test]
     fn puts_and_conflicts() {
-        let new = put(None, NotePage::new("Diary", None), 0, anna(5)).unwrap();
+        let new = put(None, NotePage::new("Diary", None), 0, None, anna(5)).unwrap();
         let NotePut::Taken(kept) = new else { panic!("taken") };
         assert_eq!((kept.owner.as_deref(), kept.rev, kept.updated_at), (Some(ANNA), 1, 5), "a new page is its author's");
-        assert_eq!(put(Some(&kept), kept.clone(), 1, gm(6)), Err(NoteError::NotOwner), "the GM reads, does not write");
+        assert_eq!(put(Some(&kept), kept.clone(), 1, None, gm(6)), Err(NoteError::NotOwner), "the GM reads, does not write");
         let mut edit = kept.clone();
         edit.body = "first".into();
         edit.owner = None;
-        let Ok(NotePut::Taken(v2)) = put(Some(&kept), edit, 1, anna(7)) else { panic!("taken") };
+        let Ok(NotePut::Taken(v2)) = put(Some(&kept), edit, 1, None, anna(7)) else { panic!("taken") };
         assert_eq!((v2.rev, v2.owner.as_deref()), (2, Some(ANNA)), "the owner stays");
         // An offline edit made on revision 1: kept beside it, not lost.
         let mut late = kept.clone();
         late.body = "offline".into();
-        let Ok(NotePut::Conflict(copy)) = put(Some(&v2), late, 1, anna(8)) else { panic!("a conflict") };
+        let Ok(NotePut::Conflict(copy)) = put(Some(&v2), late, 1, Some(&kept), anna(8)) else { panic!("a conflict") };
         assert_eq!((copy.title.as_str(), copy.body.as_str()), ("Diary (conflict, Anna, 12-19)", "offline"));
         assert_ne!(copy.id, v2.id);
-        assert_eq!(put(None, NotePage::new(" ", None), 0, gm(1)), Err(NoteError::NoTitle));
+        assert_eq!(put(None, NotePage::new(" ", None), 0, None, gm(1)), Err(NoteError::NoTitle));
     }
 
     /// A vault of pages (title, folder) and no folder records yet.
@@ -1335,40 +1474,45 @@ mod tests {
     }
 
     #[test]
-    fn links_follow_a_rename_or_a_move() {
-        let (mut pages, mut folders) = vault_of(&[("Mama Z", "NPCs"), ("Docks", "Places"), ("Mama Z", "Old"), ("Rico", ""), ("Run 3", "")]);
-        Vault { pages: &mut pages, folders: &mut folders }.ensure_all();
-        let mama = pages.values().find(|p| p.title == "Mama Z" && p.folder == "NPCs").unwrap().id;
-        let run = id_of(&pages, "Run 3");
+    fn links_by_id_shown_by_title() {
+        let (pages, _) = vault_of(&[("Mama Z", "NPCs"), ("Docks", "Places"), ("Mama Z", "Old")]);
+        let list: Vec<NotePage> = pages.values().cloned().collect();
+        let mama = list.iter().find(|p| p.folder == "NPCs").unwrap().id;
         let docks = id_of(&pages, "Docks");
-        pages.get_mut(&run).unwrap().body = "Meet [[Mama Z]], [[NPCs/Mama Z|the fixer]] and [[npc:Mama Z]] at the [[Docks]]. `[[Mama Z]]`".into();
-        pages.get_mut(&docks).unwrap().body = "[[Old/Mama Z]] is someone else; [[mama z]], from here, is ours (NPCs before Old).".into();
-        // A player's page that links her, though she is not shared with Anna.
-        let mut diary = NotePage { body: "[[NPCs/Mama Z]]".into(), ..NotePage::new("Diary", Some(ANNA.into())) };
-        diary.folder = "NPCs".into();
-        pages.insert(diary.id, diary.clone());
-        let before: Vec<NotePage> = pages.values().cloned().collect();
-        pages.get_mut(&mama).unwrap().title = "Mama Zed".into();
-        let mut fixed = fix_links(&before, &mut pages);
-        fixed.sort();
-        let mut want = vec![run, docks];
-        want.sort();
-        assert_eq!(fixed, want, "not Anna's diary: she does not read the page");
-        assert_eq!(pages[&docks].body, "[[Old/Mama Z]] is someone else; [[Mama Zed]], from here, is ours (NPCs before Old).");
-        assert_eq!(pages[&run].body, "Meet [[Mama Zed]], [[NPCs/Mama Zed|the fixer]] and [[npc:Mama Z]] at the [[Docks]]. `[[Mama Z]]`");
-        assert_eq!(pages[&diary.id].body, "[[NPCs/Mama Z]]");
-        // Shared with her: her link follows too. A folder renamed: path links follow.
-        pages.get_mut(&mama).unwrap().share = NoteShare::Members(vec![ANNA.into()]);
-        pages.get_mut(&diary.id).unwrap().body = "[[NPCs/Mama Zed]]".into();
-        let before: Vec<NotePage> = pages.values().cloned().collect();
-        Vault { pages: &mut pages, folders: &mut folders }.rename_folder("NPCs", "People").unwrap();
-        fix_links(&before, &mut pages);
-        assert_eq!(pages[&diary.id].body, "[[People/Mama Zed]]");
-        assert!(pages[&run].body.contains("[[People/Mama Zed|the fixer]]") && pages[&run].body.contains("[[Mama Zed]]"));
-        // A rename to a title another page has: the link takes the path.
-        let before: Vec<NotePage> = pages.values().cloned().collect();
-        pages.get_mut(&mama).unwrap().title = "Rico".into();
-        fix_links(&before, &mut pages);
-        assert!(pages[&run].body.starts_with("Meet [[People/Rico]]"), "{}", pages[&run].body);
+        // Typed by title or path; kept by id; a name no page has stays.
+        let typed = "Ask [[docks|the pier]], [[NPCs/Mama Z]], [[Zebra]], [[npc:Ghost]]. `[[Docks]]`";
+        let kept = titles_to_ids(typed, &list, "", |_| None).unwrap();
+        assert_eq!(kept, format!("Ask [[id:{docks}|the pier]], [[id:{mama}]], [[Zebra]], [[npc:Ghost]]. `[[Docks]]`"));
+        assert_eq!(resolve(&list, &format!("id:{docks}"), "").map(|p| p.id), Some(docks));
+        // A rename while writing: the old title still finds it.
+        let mut renamed = list.clone();
+        renamed.iter_mut().find(|p| p.id == docks).unwrap().title = "Pier 4".into();
+        assert_eq!(titles_to_ids("[[Docks]]", &renamed, "", |t| (t == "Docks").then_some(docks)).unwrap(), format!("[[id:{docks}]]"));
+        // Shown with today's titles; a title two pages share, as a path.
+        assert_eq!(ids_to_titles(&kept, &renamed, |_| true), "Ask [[Pier 4|the pier]], [[NPCs/Mama Z]], [[Zebra]], [[npc:Ghost]]. `[[Docks]]`");
+        assert_eq!(ids_to_titles(&kept, &renamed, |p| p.id != mama), format!("Ask [[Pier 4|the pier]], [[id:{mama}]], [[Zebra]], [[npc:Ghost]]. `[[Docks]]`"));
+    }
+
+    #[test]
+    fn merges_what_both_changed() {
+        let base = "# Plan\nMeet at the docks.\nBring cash.\nLeave by noon.\n";
+        let theirs = "# Plan\nMeet at the pier.\nBring cash.\nLeave by noon.\n";
+        let mine = "# Plan\nMeet at the docks.\nBring cash.\nLeave by noon.\nCall Rico.\n";
+        assert_eq!(merge3(base, theirs, mine).unwrap(), "# Plan\nMeet at the pier.\nBring cash.\nLeave by noon.\nCall Rico.\n");
+        // Both inserted at the start, and both made the same change: fine.
+        assert_eq!(merge3("a\nb\n", "x\na\nb\n", "a\nB\n").unwrap(), "x\na\nB\n");
+        assert_eq!(merge3("a\nb\nz\n", "a\nc\nz\n", "a\nc\nz\nq\n").unwrap(), "a\nc\nz\nq\n");
+        // The same line changed two ways: a conflict.
+        assert_eq!(merge3(base, theirs, &base.replace("docks", "station")), None);
+        assert_eq!(merge3("a\n", "a\nx\n", "a\ny\n"), None, "two insertions at one place");
+        // A line typed after a last line without its newline, while that line changed.
+        assert_eq!(merge3("Ask Rico.", "Please ask Rico.", "Ask Rico.\nBring cash.").unwrap(), "Please ask Rico.\nBring cash.");
+        // A put on an old revision merges; title and share come from the side that changed them.
+        let v1 = NotePage { body: base.into(), rev: 1, ..NotePage::new("Plan", None) };
+        let v2 = NotePage { body: theirs.into(), title: "The plan".into(), rev: 2, ..v1.clone() };
+        let edit = NotePage { body: mine.into(), share: NoteShare::Everyone, ..v1.clone() };
+        let Ok(NotePut::Taken(m)) = put(Some(&v2), edit, 1, Some(&v1), gm(9)) else { panic!("merged") };
+        assert_eq!((m.title.as_str(), &m.share, m.rev), ("The plan", &NoteShare::Everyone, 3));
+        assert!(m.body.contains("pier") && m.body.contains("Call Rico."));
     }
 }
