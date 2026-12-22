@@ -113,7 +113,7 @@ Each table has these columns:
 | Chummer5a | chummer-rs | Why | File |
 |---|---|---|---|
 | When a character's settings file is missing, Chummer looks for a preset with the same `<settingshashcode>`. Failing that, it asks, takes the best-matching preset and opens the build method selection. | Shows a warning on the character with Import and Change Settings File. Budgets use Standard, and `<settings>` stays as it was until the user picks another file. | The file keeps its preset name, and the user can import the right preset. | no (until changed) |
-| In creation, a settings file with another build method cannot be picked. | Priority and Sum-to-Ten count as one: a Priority character in creation may move to a Sum-to-Ten file and back (they pick the same priorities; the build's issues say when the values do not add up). | A campaign's GM may move to Sum-to-Ten while characters are being made. | yes (`<buildmethod>`) |
+| In creation, a settings file with another build method cannot be picked. | Priority and Sum-to-Ten count as one: a Priority character in creation may move to a Sum-to-Ten file and back (they pick the same priority letters; A to E once each always sum to ten, and the priorities grid checks the sum when they are changed). | A campaign's GM may move to Sum-to-Ten while characters are being made. | yes (`<buildmethod>`) |
 | Writes `<settingshashcode>`. | New characters have no `<settingshashcode>`; chummer-rs does not compute the hash. Existing values are kept as loaded. | Not implemented; Chummer loads files without it. | yes |
 
 ## Files and interop

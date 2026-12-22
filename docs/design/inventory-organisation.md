@@ -23,6 +23,12 @@ looks, and what it changes in the rules. The UI rules R15 to R46
 - Since Part 1, custom gear can hold items (`<holdsitems>`), with an
   optional capacity that counts items, and commlinks take only what runs
   on them.
+- Where a thing is kept is a **place** (`items::place::Place`, R37): a
+  location of its list, a lifestyle (a home), or for gear a vehicle it is
+  stowed in. This design keeps that one notion of "where" and adds no
+  second one (§5, §6).
+- The battle map's rigger console deploys a drone: "Deploy" puts its
+  token by the rigger, and a drone with a token is out.
 - Vehicles are a flat list. A drone rack is a vehicle mod ("Standard
   Drone Rack (Small)", "Landing Drone Rack (Medium)"). R5 p. 160: each
   rack carries one drone up to its size; deploying takes a Complex Action
@@ -46,9 +52,9 @@ looks, and what it changes in the rules. The UI rules R15 to R46
 |---|---|---|
 | `<holdsitems>True` | gear | A container (exists for custom gear; may be set on any gear). |
 | `<sortorder>n` | any item, location | Its place among its siblings (Chummer's own field). |
-| `<loadouts active="guid">` with `<loadout guid name icon>` and `<on>guid</on>` | character root | The named loadouts and which one is active. |
+| `<loadouts active="guid">` with `<loadout guid name icon>`, `<on>guid</on>` and `<off>guid</off>` | character root | The named loadouts and which one is active. |
 | `<dock>guid</dock>` | a drone (vehicle) | The rack mod it sits in, or a vehicle's guid for "in the vehicle, no rack". |
-| `<deployed>True` | a drone | Out in the field. |
+| `<deployed>True` | a drone | Out in the field, with no battle map to show it. |
 
 ## 3. Containers
 
@@ -92,15 +98,22 @@ weight and bonuses already roll up through the existing code.
 - The tables show `sortorder` order when no column sort is on. While a
   column sort, a search or a filter hides or reorders rows, dragging
   between rows is off (R46). Nesting by drop stays on.
-- Old files have all zeros: their order is the file order, as now.
+- Files chummer-rs wrote have all zeros, so their order is the file order,
+  as now. Imported Chummer5a files carry the order their player set in
+  Chummer, and it shows as it did there. Ties keep the file order.
 
 ## 5. Loadouts
 
-**What a loadout is.** It is a saved state of what is equipped: the set
-of top-level items that are on. Everything the rules read is already
+**What a loadout is.** It is a saved state of what is equipped: the
+top-level items it turns on and those it turns off. Items it names
+neither way keep their state when it is applied, so a commlink bought
+while "Heavy" is active stays with you in "Infiltration" until you take it
+out there. Everything the rules read is already
 `equipped`, so a loadout needs no new rule path. It changes the same flag
 the Equipped toggle does, with the same improvement switching. Gear
-outside the active loadout is unequipped, so it is "at home".
+the active loadout turns off is unequipped, so it is "at home". *Where*
+at home stays its place (a location or a lifestyle, R37): a loadout says
+only whether it is with you.
 
 **Reasoning.** A separate "carried" flag beside "equipped" would need
 every rule (armor, encumbrance, weight, bonuses, foci, the play screen)
@@ -126,8 +139,9 @@ source of truth.
   also updates it in the same command, so undo stays one step.
 
 **Visuals.**
-- Rows not in the active loadout show a small house glyph in the
-  Equipped cell ("At home"), and they are dimmed. The footer shows
+- Rows the active loadout turns off show a small house glyph in the
+  Equipped cell, with the place in its tooltip ("At home: Safehouse"),
+  and they are dimmed. The footer shows
   "Carrying 14.5 kg (Infiltration)".
 - On switching, the armor and the encumbrance chips in the top bar
   animate to their new values (the stats bar already animates changes).
@@ -151,25 +165,29 @@ autosofts) inside a vehicle's tree, which is where the earlier idea got
 clumsy.
 
 **Design: the garage strip.** The drones stay a flat list (top-level
-vehicles, as in Chummer). Each vehicle that has racks gets a **rack
-strip** in its row's details and on the Vehicles page head: one socket
-per rack, sized by the rack ("S", "M", "Mi", "L"), each with a landing
+vehicles, as in Chummer). A drone's `<dock>` is its place: a vehicle, as
+stowed gear has one (§1), shown in the same place picker (R37) with
+the vehicle's racks under it. Each vehicle that has racks gets a **rack
+strip** in its details dock (R34), and only there: one socket per rack, sized by the rack ("S", "M", "Mi", "L"), each with a landing
 or standard mark.
 - An empty socket is a dashed outline. A filled socket shows the drone's
   icon and short name.
 - Drag a drone row onto a socket to rack it (`dock` = that rack). A
   socket that is too small refuses the drop and says "Medium rack:
-  takes drones up to Medium".
+  takes drones up to Medium". A drone dropped on the vehicle's row, as
+  gear is dropped into a container, takes the first free rack it fits;
+  the strip then shows which one, and a drag between sockets changes it.
 - Drag it off the socket to the list to leave it at home.
 - The vehicle's row shows "Racked 2/4" in its Cap cell.
 
-Deploying and recovering are play actions, so they live where play
-happens: the rigger console and the drone's card on the play screen.
-- "Launch" marks the drone deployed. Its socket stays reserved and shows
-  the drone faded with an outward arrow. On a battle map it places the
-  drone's token (the prototype token, R42).
-- "Recover" marks it back in its rack. A standard rack says "by hand"
-  in the button's tooltip.
+Deploying and recovering are play actions, so they stay where play
+happens. On a battle map, the rigger console's Deploy is the only home
+(it exists): a drone with a token is out, and taking the token off the map
+recovers it. `<deployed>` is not written then; the map is the truth.
+Away from a map (a run told, not mapped), the drone's right-click menu in
+the list offers "Launch" or "Recover", which set `<deployed>`. A socket
+whose drone is out shows it faded with an outward arrow, and the socket
+stays reserved. A standard rack's Recover says "by hand" in its tooltip.
 
 **The drone list** has three group rows (R31), filled from the same
 state:
@@ -196,6 +214,7 @@ someone has to keep up to date.
   its dock, and there is no size check.
 - `<dock>` that names a removed rack or vehicle is ignored, so the drone
   is at home.
+- A docked drone keeps its own location (if any) for when it is home.
 - Commands: `DockDrone { drone, dock: Option<String> }`,
   `DeployDrone { drone, out: bool }`.
 

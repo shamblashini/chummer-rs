@@ -524,8 +524,8 @@ pub fn switch_character(ch: &mut crate::character::Character, preset: &Character
 
 /// Whether a character in creation can move between build methods `a`
 /// and `b`: the same one, or Priority and Sum-to-Ten, which pick the
-/// same priorities (Sum-to-Ten only lets the letters repeat; the build's
-/// issues say when the sum is off).
+/// same priority letters (A to E once each always sum to ten; the
+/// priorities grid shows the sum and checks it when they are changed).
 pub fn same_build(a: &str, b: &str) -> bool {
     a == b || (crate::character::uses_priority_tables(a) && crate::character::uses_priority_tables(b))
 }
