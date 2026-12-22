@@ -12,6 +12,45 @@ use crate::theme;
 use crate::workspace::commlink::{bubble, preview, Do};
 use crate::workspace::{icons, widgets};
 
+/// Each character's network: as its device says, or as the GM sets it.
+fn network(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, c: &CommCopies, todo: &mut Vec<Do>) {
+    let ws = theme::ws(ui);
+    ui.label(widgets::overline(&lang.tr("Network"), &ws));
+    for (pc, d) in &c.devices {
+        egui::Frame::new().fill(ws.raised).corner_radius(8).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(icons::icon(if d.signal { icons::CELL_SIGNAL_FULL } else { icons::CELL_SIGNAL_SLASH }, 14.0, if d.signal { ws.success } else { ws.warning }));
+                ui.add(egui::Label::new(RichText::new(name_of(c, &Ident::Pc(pc.clone()))).size(12.5).color(ws.text).strong()).truncate());
+            });
+            let device = if d.name.is_empty() { lang.tr("No commlink") } else { d.name.clone() };
+            ui.add(egui::Label::new(RichText::new(device).size(11.0).color(ws.muted)).truncate());
+            if !d.signal {
+                ui.label(RichText::new(lang.tr_fmt("No signal ({0})", &[&lang.tr(&d.why)])).size(11.0).color(ws.warning));
+            }
+            let label = |n: Option<Network>| match n {
+                None => lang.tr("As their device says"),
+                Some(Network::Online) => lang.tr("Online"),
+                Some(Network::OutOfNetwork) => lang.tr("Out of network"),
+                Some(Network::Jammed) => lang.tr("Jammed"),
+            };
+            let mut pick = d.network;
+            crate::combo::Combo::from_id_salt(("gm_comm_net", pc.to_string())).selected_text(label(pick)).width(ui.available_width()).show_ui(ui, |ui| {
+                for n in [None, Some(Network::Online), Some(Network::OutOfNetwork), Some(Network::Jammed)] {
+                    crate::combo::selectable_value(ui, &mut pick, n, label(n));
+                }
+            });
+            if pick != d.network {
+                todo.push(Do::Queue(CommChange::SetNetwork { character: pc.clone(), state: pick }));
+            }
+        });
+        ui.add_space(3.0);
+    }
+    if c.devices.is_empty() {
+        ui.label(RichText::new(lang.tr("No character is played yet.")).size(11.5).color(ws.muted));
+    }
+}
+
 /// The page's state.
 #[derive(Default)]
 pub struct Inbox {
@@ -56,10 +95,13 @@ impl GmScreen {
         ui.label(RichText::new(lang.tr("Every thread of the campaign. You write as one of your NPCs; players are told the GM can read every thread.")).size(11.5).color(ws.muted));
         ui.add_space(6.0);
         let h = ui.available_height();
+        // Too narrow for three columns: the network goes under the NPCs.
+        let wide = ui.available_width() >= 860.0;
+        let list_w = if wide { 260.0 } else { 210.0 };
         ui.horizontal_top(|ui| {
             // Threads, NPCs, a new conversation or group.
-            ui.allocate_ui_with_layout(egui::vec2(260.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(260.0);
+            ui.allocate_ui_with_layout(egui::vec2(list_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(list_w);
                 egui::ScrollArea::vertical().id_salt("gm_comm_threads").max_height(h * 0.55).show(ui, |ui| {
                     let mut threads: Vec<_> = c.threads.values().collect();
                     let last = |t: ThreadId| c.messages.values().filter(|m| m.thread == t).map(|m| m.at).max().unwrap_or(0);
@@ -103,39 +145,47 @@ impl GmScreen {
                     ui.label(RichText::new(&n.name).size(12.0).color(ws.text));
                 }
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut st.new_npc).hint_text(lang.tr("A new NPC's name")).desired_width(170.0));
-                    if ui.add_enabled(!st.new_npc.trim().is_empty(), egui::Button::new(lang.tr("Add"))).clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let add = lang.tr("Add");
+                    let add_w = widgets::button_width(ui, None, &add, widgets::CONTROL_H);
+                    widgets::text_field(ui, &mut st.new_npc, &lang.tr("A new NPC's name"), (ui.available_width() - add_w - 6.0).max(60.0));
+                    if ui.add_enabled_ui(!st.new_npc.trim().is_empty(), |ui| widgets::button(ui, None, &add, widgets::Look::Secondary, widgets::CONTROL_H)).inner.clicked() {
                         todo.push(Do::Queue(CommChange::Npc { name: st.new_npc.trim().to_owned() }));
                         st.new_npc.clear();
                     }
                 });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     if widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("New conversation"), widgets::Look::Secondary, 24.0).clicked() {
                         st.new_to = Some((None, None));
                         st.new_group = None;
                         st.thread = None;
                     }
-                    if widgets::button(ui, Some(icons::USERS_THREE), &lang.tr("New group"), widgets::Look::Ghost, 24.0).clicked() {
+                    if widgets::button(ui, Some(icons::USERS_THREE), &lang.tr("New group"), widgets::Look::Secondary, 24.0).clicked() {
                         st.new_group = Some((String::new(), Vec::new()));
                         st.new_to = None;
                         st.thread = None;
                     }
                 });
+                if !wide {
+                    ui.add_space(12.0);
+                    egui::ScrollArea::vertical().id_salt("gm_comm_network").show(ui, |ui| network(ui, lang, &c, &mut todo));
+                }
             });
             ui.separator();
             // The thread, a new conversation or a new group.
-            let w = (ui.available_width() - 250.0).max(320.0);
+            let w = if wide { ui.available_width() - 250.0 } else { ui.available_width() }.max(160.0);
             ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(w);
                 let pcs: Vec<CharacterId> = c.names.keys().cloned().collect();
                 if let Some((title, members)) = st.new_group.as_mut() {
                     ui.label(RichText::new(lang.tr("New group")).font(widgets::bold(15.0)).color(ws.text));
-                    ui.add(egui::TextEdit::singleline(title).hint_text(lang.tr("Its name")).desired_width(260.0));
+                    widgets::text_field(ui, title, &lang.tr("Its name"), w.min(260.0));
                     let all: Vec<Ident> = pcs.iter().cloned().map(Ident::Pc).chain(c.npcs.keys().map(|n| Ident::Npc(*n))).collect();
                     for i in all {
                         let mut on = members.contains(&i);
-                        if ui.checkbox(&mut on, name_of(&c, &i)).changed() {
+                        if widgets::check(ui, &mut on, &name_of(&c, &i)).changed() {
                             if on {
                                 members.push(i);
                             } else {
@@ -143,29 +193,30 @@ impl GmScreen {
                             }
                         }
                     }
-                    if ui.add_enabled(!title.trim().is_empty() && members.len() >= 2, egui::Button::new(lang.tr("Make the group"))).clicked() {
+                    if ui.add_enabled_ui(!title.trim().is_empty() && members.len() >= 2, |ui| widgets::button(ui, None, &lang.tr("Make the group"), widgets::Look::Primary, widgets::CONTROL_H)).inner.clicked() {
                         todo.push(Do::Queue(CommChange::NewGroup { title: title.trim().to_owned(), members: members.clone() }));
                         st.new_group = None;
                     }
                 } else if let Some((mut npc, mut pc)) = st.new_to.clone() {
                     ui.label(RichText::new(lang.tr("New conversation")).font(widgets::bold(15.0)).color(ws.text));
                     ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("gm_comm_new_npc").selected_text(npc.and_then(|n| c.npcs.get(&n)).map_or_else(|| lang.tr("As which NPC"), |n| n.name.clone())).show_ui(ui, |ui| {
+                        crate::combo::Combo::from_id_salt("gm_comm_new_npc").selected_text(npc.and_then(|n| c.npcs.get(&n)).map_or_else(|| lang.tr("As which NPC"), |n| n.name.clone())).show_ui(ui, |ui| {
                             for n in c.npcs.values() {
-                                ui.selectable_value(&mut npc, Some(n.id), &n.name);
+                                crate::combo::selectable_value(ui, &mut npc, Some(n.id), &n.name);
                             }
                         });
-                        egui::ComboBox::from_id_salt("gm_comm_new_pc").selected_text(pc.as_ref().map_or_else(|| lang.tr("To which character"), |p| name_of(&c, &Ident::Pc(p.clone())))).show_ui(ui, |ui| {
+                        crate::combo::Combo::from_id_salt("gm_comm_new_pc").selected_text(pc.as_ref().map_or_else(|| lang.tr("To which character"), |p| name_of(&c, &Ident::Pc(p.clone())))).show_ui(ui, |ui| {
                             for p in &pcs {
-                                ui.selectable_value(&mut pc, Some(p.clone()), name_of(&c, &Ident::Pc(p.clone())));
+                                crate::combo::selectable_value(ui, &mut pc, Some(p.clone()), name_of(&c, &Ident::Pc(p.clone())));
                             }
                         });
                     });
                     let ready = npc.is_some() && pc.is_some();
                     let mut sent = false;
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut st.draft).hint_text(lang.tr("Message")).desired_width(w - 60.0));
-                        if ui.add_enabled(ready && !st.draft.trim().is_empty(), egui::Button::new(icons::PAPER_PLANE_RIGHT)).on_hover_text(lang.tr("Send")).clicked() {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        widgets::text_field(ui, &mut st.draft, &lang.tr("Message"), w - 40.0);
+                        if ui.add_enabled_ui(ready && !st.draft.trim().is_empty(), |ui| widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, widgets::CONTROL_H)).inner.on_hover_text(lang.tr("Send")).clicked() {
                             if let (Some(n), Some(p)) = (npc, pc.clone()) {
                                 todo.push(Do::Queue(CommChange::Send { thread: None, to: Some(Ident::Pc(p)), from: Ident::Npc(n), body: Body::Text(st.draft.trim().to_owned()) }));
                                 st.draft.clear();
@@ -206,18 +257,19 @@ impl GmScreen {
                         let to = t.members.iter().find(|m| matches!(m, Ident::Pc(_))).cloned();
                         if let Some((mut amount, mut note)) = st.pay.clone() {
                             let mut keep = true;
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                                 ui.label(icons::icon(icons::CURRENCY_JPY, 15.0, ws.accent));
-                                ui.add(egui::TextEdit::singleline(&mut amount).hint_text(lang.tr("Amount")).desired_width(90.0));
-                                ui.add(egui::TextEdit::singleline(&mut note).hint_text(lang.tr("What for")).desired_width(180.0));
+                                widgets::text_field(ui, &mut amount, &lang.tr("Amount"), 90.0);
+                                widgets::text_field(ui, &mut note, &lang.tr("What for"), 160.0);
                                 let n: Option<u64> = amount.trim().replace([',', '¥'], "").parse().ok().filter(|n| *n > 0);
-                                if ui.add_enabled(n.is_some() && to.is_some() && as_npc.is_some(), egui::Button::new(lang.tr("Pay"))).clicked() {
+                                if ui.add_enabled_ui(n.is_some() && to.is_some() && as_npc.is_some(), |ui| widgets::button(ui, None, &lang.tr("Pay"), widgets::Look::Primary, widgets::CONTROL_H)).inner.clicked() {
                                     if let (Some(n), Some(to), Some(a)) = (n, to.clone(), as_npc) {
                                         todo.push(Do::Queue(CommChange::Send { thread: Some(id), to: None, from: Ident::Npc(a), body: Body::Transfer { amount: n, to, note: note.trim().to_owned() } }));
                                     }
                                     keep = false;
                                 }
-                                if ui.button(lang.tr("Cancel")).clicked() {
+                                if widgets::button(ui, None, &lang.tr("Cancel"), widgets::Look::Ghost, widgets::CONTROL_H).clicked() {
                                     keep = false;
                                 }
                             });
@@ -225,18 +277,18 @@ impl GmScreen {
                         }
                         ui.horizontal(|ui| {
                             // Speak as: the NPCs in this thread.
-                            egui::ComboBox::from_id_salt(("gm_comm_as", id)).selected_text(as_npc.and_then(|n| c.npcs.get(&n)).map(|n| n.name.clone()).unwrap_or_default()).show_ui(ui, |ui| {
+                            crate::combo::Combo::from_id_salt(("gm_comm_as", id)).selected_text(as_npc.and_then(|n| c.npcs.get(&n)).map(|n| n.name.clone()).unwrap_or_default()).show_ui(ui, |ui| {
                                 for n in &npcs_here {
                                     let label = c.npcs.get(n).map(|x| x.name.clone()).unwrap_or_default();
-                                    ui.selectable_value(&mut st.as_npc, Some(*n), label);
+                                    crate::combo::selectable_value(ui, &mut st.as_npc, Some(*n), label);
                                 }
                             });
-                            if st.pay.is_none() && widgets::icon_button(ui, icons::CURRENCY_JPY, 20.0).on_hover_text(lang.tr("Send nuyen")).clicked() {
+                            if st.pay.is_none() && widgets::icon_button(ui, icons::CURRENCY_JPY, widgets::CONTROL_H).on_hover_text(lang.tr("Send nuyen")).clicked() {
                                 st.pay = Some((String::new(), String::new()));
                             }
-                            let edit = ui.add(egui::TextEdit::singleline(&mut st.draft).hint_text(lang.tr("Message")).desired_width(ui.available_width() - 34.0));
+                            let edit = widgets::text_field(ui, &mut st.draft, &lang.tr("Message"), (ui.available_width() - widgets::CONTROL_H - ui.spacing().item_spacing.x).max(60.0));
                             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if (widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, 20.0).on_hover_text(lang.tr("Send")).clicked() || enter) && !st.draft.trim().is_empty() {
+                            if (widgets::icon_button(ui, icons::PAPER_PLANE_RIGHT, widgets::CONTROL_H).on_hover_text(lang.tr("Send")).clicked() || enter) && !st.draft.trim().is_empty() {
                                 if let Some(a) = as_npc {
                                     todo.push(Do::Queue(CommChange::Send { thread: Some(id), to: None, from: Ident::Npc(a), body: Body::Text(st.draft.trim().to_owned()) }));
                                     st.draft.clear();
@@ -248,45 +300,14 @@ impl GmScreen {
                     ui.label(RichText::new(lang.tr("Pick a thread, or start a conversation as one of your NPCs.")).color(ws.muted));
                 }
             });
-            ui.separator();
-            // The network, per character.
-            ui.allocate_ui_with_layout(egui::vec2(230.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(230.0);
-                ui.label(widgets::overline(&lang.tr("Network"), &ws));
-                for (pc, d) in &c.devices {
-                    egui::Frame::new().fill(ws.raised).corner_radius(8).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(icons::icon(if d.signal { icons::CELL_SIGNAL_FULL } else { icons::CELL_SIGNAL_SLASH }, 14.0, if d.signal { ws.success } else { ws.warning }));
-                            ui.label(RichText::new(name_of(&c, &Ident::Pc(pc.clone()))).size(12.5).color(ws.text).strong());
-                        });
-                        let device = if d.name.is_empty() { lang.tr("No commlink") } else { d.name.clone() };
-                        ui.label(RichText::new(device).size(11.0).color(ws.muted));
-                        if !d.signal {
-                            ui.label(RichText::new(lang.tr_fmt("No signal ({0})", &[&lang.tr(&d.why)])).size(11.0).color(ws.warning));
-                        }
-                        let label = |n: Option<Network>| match n {
-                            None => lang.tr("As their device says"),
-                            Some(Network::Online) => lang.tr("Online"),
-                            Some(Network::OutOfNetwork) => lang.tr("Out of network"),
-                            Some(Network::Jammed) => lang.tr("Jammed"),
-                        };
-                        let mut pick = d.network;
-                        egui::ComboBox::from_id_salt(("gm_comm_net", pc.to_string())).selected_text(label(pick)).width(200.0).show_ui(ui, |ui| {
-                            for n in [None, Some(Network::Online), Some(Network::OutOfNetwork), Some(Network::Jammed)] {
-                                ui.selectable_value(&mut pick, n, label(n));
-                            }
-                        });
-                        if pick != d.network {
-                            todo.push(Do::Queue(CommChange::SetNetwork { character: pc.clone(), state: pick }));
-                        }
-                    });
-                    ui.add_space(3.0);
-                }
-                if c.devices.is_empty() {
-                    ui.label(RichText::new(lang.tr("No character is played yet.")).size(11.5).color(ws.muted));
-                }
-            });
+            if wide {
+                ui.separator();
+                // The network, per character.
+                ui.allocate_ui_with_layout(egui::vec2(230.0, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(230.0);
+                    network(ui, lang, &c, &mut todo);
+                });
+            }
         });
         let _ = PARTY;
         for d in todo {

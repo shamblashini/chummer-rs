@@ -212,7 +212,7 @@ pub(crate) fn players(session: &chummer_sync::PlayerSession) -> Vec<chummer_net:
 /// The campaign's other members (id, name) as `session` knows them,
 /// for `/w`.
 pub(crate) fn members(session: &chummer_sync::PlayerSession) -> Vec<(chummer_net::EndpointId, String)> {
-    session.try_replica().and_then(|r| r.membership().map(|m| m.members.iter().filter(|x| x.id != m.you && !x.name.is_empty()).map(|x| (x.id, x.name.clone())).collect())).unwrap_or_default()
+    session.try_replica().and_then(|r| r.membership().map(|m| m.members.iter().filter(|x| x.id != m.you && !x.name.is_empty() && !(x.role == Role::Gm && x.name == chummer_sync::hub::SERVER_NAME)).map(|x| (x.id, x.name.clone())).collect())).unwrap_or_default()
 }
 
 /// One thing the chat shows.
@@ -468,47 +468,72 @@ fn expr_card(ui: &mut egui::Ui, r: &ExprRoll, key: impl std::hash::Hash + Copy, 
     });
 }
 
-/// A pool roll as a chat card.
-/// A roll's card; under it, the Edge spent after it (what was rolled and
-/// the hits now), or the Edge it can still take.
+/// A roll's card; in its last row, the Edge spent after it, or the Edge
+/// it can still take.
 fn roll_ui(ui: &mut egui::Ui, r: &GmRoll, ctx: &ChatCtx, soak: SoakDo) -> Option<ChatDo> {
-    use chummer_core::dice::EdgeAfter;
-    let ws = theme::ws(ui);
     let lang = ctx.lang;
     let follow = ctx.rolls.iter().find(|f| f.rec.follow.as_ref().is_some_and(|x| x.of == r.rec.at) && f.who == r.who);
-    let mut todo = super::rolls::roll_card(ui, lang, r, false, follow, soak).then_some(ChatDo::Apply(r.rec.at));
-    if let Some(f) = follow {
-        let kind = f.rec.follow.as_ref().map(|x| x.kind);
-        let (what, tip) = match kind {
-            Some(EdgeAfter::SecondChance) => (lang.tr("Second Chance"), lang.tr("1 Edge: the misses rolled again; the limit counts, a glitch stays (SR5 p. 56)")),
-            _ => (lang.tr("Push the Limit"), lang.tr("1 Edge: Edge dice added after the roll, 6s explode, no limit (SR5 p. 56)")),
-        };
-        let before = r.roll.hits;
-        let now = r.rec.with_follow(&f.rec).hits;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            ui.add_space(8.0);
-            ui.label(icons::icon(icons::LIGHTNING, 13.0, ws.accent)).on_hover_text(&tip);
-            ui.label(widgets::text(format!("{what} ({})", lang.tr("1 Edge")), widgets::Role::Caption, ws.accent)).on_hover_text(&tip);
-            crate::dice_anim::sr_dice(ui, ("edge-after", f.rec.at, f.rec.dice.len()), &f.rec.dice, 16.0, f.at(), true);
-            let hits = if now == 1 { lang.tr("hit") } else { lang.tr("hits") };
-            ui.label(RichText::new(format!("{before} \u{2192} {now} {hits}")).font(widgets::bold(12.5)).color(ws.text));
-        });
-    } else if ctx.edge_ats.contains(&r.rec.at) && r.rec.takes_edge_after() && soak != SoakDo::Applied {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            ui.add_space(8.0);
-            let misses = r.rec.misses();
-            let sc = ui.add_enabled_ui(misses > 0, |ui| widgets::button(ui, Some(icons::ARROWS_CLOCKWISE), &lang.tr("Second Chance"), widgets::Look::Ghost, 22.0)).inner;
-            if sc.on_hover_text(lang.tr_fmt("Spend 1 Edge: roll the {0} misses again (no Rule of Six; the limit counts, a glitch stays; SR5 p. 56)", &[&misses])).clicked() {
-                todo = Some(ChatDo::Edge { at: r.rec.at, kind: EdgeAfter::SecondChance });
-            }
-            if widgets::button(ui, Some(icons::LIGHTNING), &lang.tr("Push the Limit"), widgets::Look::Ghost, 22.0).on_hover_text(lang.tr("Spend 1 Edge: roll your Edge in dice more, 6s explode, no limit (SR5 p. 56)")).clicked() {
-                todo = Some(ChatDo::Edge { at: r.rec.at, kind: EdgeAfter::PushTheLimit });
-            }
-        });
+    let mut todo = None;
+    let can = follow.is_none() && ctx.edge_ats.contains(&r.rec.at) && r.rec.takes_edge_after() && soak != SoakDo::Applied;
+    let mut foot = |ui: &mut egui::Ui| {
+        if let Some(f) = follow {
+            edge_spent(ui, lang, r, f);
+        } else if let Some(kind) = edge_buttons(ui, lang, r.rec.misses()) {
+            todo = Some(ChatDo::Edge { at: r.rec.at, kind });
+        }
+    };
+    let foot: Option<&mut dyn FnMut(&mut egui::Ui)> = if can || follow.is_some() { Some(&mut foot) } else { None };
+    if super::rolls::roll_card(ui, lang, r, false, follow, soak, foot) {
+        todo = Some(ChatDo::Apply(r.rec.at));
     }
     todo
+}
+
+/// The Edge spent after roll `r` (`f`): what was rolled and the hits now.
+fn edge_spent(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, f: &GmRoll) {
+    use chummer_core::dice::EdgeAfter;
+    let ws = theme::ws(ui);
+    let (what, tip) = match f.rec.follow.as_ref().map(|x| x.kind) {
+        Some(EdgeAfter::SecondChance) => (lang.tr("Second Chance"), lang.tr("1 Edge: the misses rolled again; the limit counts, a glitch stays (SR5 p. 56)")),
+        _ => (lang.tr("Push the Limit"), lang.tr("1 Edge: Edge dice added after the roll, 6s explode, no limit (SR5 p. 56)")),
+    };
+    let (before, now) = (r.roll.hits, r.rec.with_follow(&f.rec).hits);
+    ui.label(icons::icon(icons::LIGHTNING, 13.0, ws.accent)).on_hover_text(&tip);
+    ui.label(widgets::text(format!("{what} ({})", lang.tr("1 Edge")), widgets::Role::Caption, ws.accent)).on_hover_text(&tip);
+    crate::dice_anim::sr_dice(ui, ("edge-after", f.rec.at, f.rec.dice.len()), &f.rec.dice, 16.0, f.at(), true);
+    let hits = if now == 1 { lang.tr("hit") } else { lang.tr("hits") };
+    ui.label(RichText::new(format!("{before} \u{2192} {now} {hits}")).font(widgets::bold(12.5)).color(ws.text));
+}
+
+/// The Edge a roll can still take, in its card's last row: two buttons,
+/// or one with both behind it where they do not fit beside the rule chip.
+fn edge_buttons(ui: &mut egui::Ui, lang: &Language, misses: u32) -> Option<chummer_core::dice::EdgeAfter> {
+    use chummer_core::dice::EdgeAfter;
+    const H: f32 = 22.0;
+    let acts = [
+        (EdgeAfter::SecondChance, icons::ARROWS_CLOCKWISE, lang.tr("Second Chance"), lang.tr_fmt("Spend 1 Edge: roll the {0} misses again (no Rule of Six; the limit counts, a glitch stays; SR5 p. 56)", &[&misses]), misses > 0),
+        (EdgeAfter::PushTheLimit, icons::LIGHTNING, lang.tr("Push the Limit"), lang.tr("Spend 1 Edge: roll your Edge in dice more, 6s explode, no limit (SR5 p. 56)"), true),
+    ];
+    let mut out = None;
+    let need: f32 = acts.iter().map(|a| widgets::button_width(ui, Some(a.1), &a.2, H)).sum::<f32>() + ui.spacing().item_spacing.x;
+    if need <= ui.available_size_before_wrap().x + 0.5 {
+        for (kind, glyph, text, tip, on) in &acts {
+            if ui.add_enabled_ui(*on, |ui| widgets::button(ui, Some(glyph), text, widgets::Look::Secondary, H)).inner.on_hover_text(tip).clicked() {
+                out = Some(*kind);
+            }
+        }
+        return out;
+    }
+    let r = widgets::button(ui, Some(icons::LIGHTNING), &lang.tr("Spend Edge"), widgets::Look::Secondary, H).on_hover_text(lang.tr("Second Chance or Push the Limit, after the roll"));
+    egui::Popup::menu(&r).show(|ui| {
+        for (kind, glyph, text, tip, on) in &acts {
+            if ui.add_enabled(*on, egui::Button::new(format!("{glyph}  {text}"))).on_hover_text(tip).clicked() {
+                out = Some(*kind);
+                ui.close();
+            }
+        }
+    });
+    out
 }
 
 fn local_ui(ui: &mut egui::Ui, l: &LocalLine, lang: &Language) {
@@ -716,12 +741,12 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     let mut send = false;
     // Enter takes a suggestion while the command is not finished (or one
     // was chosen with the arrows); else it sends.
-    let unfinished = match &read {
+    let unfinished = |read: &Read| match read {
         Read::Command(l) => l.problem().is_some(),
         Read::Name { .. } => true,
         Read::Message => false,
     };
-    if let Some(c) = choices.get(st.pick).filter(|_| tab || (enter && (unfinished || st.picked))).cloned() {
+    if let Some(c) = choices.get(st.pick).filter(|_| tab || (enter && (unfinished(&read) || st.picked))).cloned() {
         st.take(&c);
         (read, _, choices) = look(st);
         // A command without arguments is finished by its name.
@@ -800,7 +825,7 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     });
     if send && !st.text.trim().is_empty() {
         let read = cc::read(&st.text, &known);
-        let (ready, _) = command::outcome(&read, cast, &known, lang, false);
+        let (ready, _) = command::outcome(&read, cast, lang);
         match &read {
             Read::Message => {
                 todo = Some(ChatDo::Text(st.text.trim().to_owned()));
@@ -833,7 +858,8 @@ fn composer_ui(ui: &mut egui::Ui, st: &mut ChatState, ctx: &ChatCtx) -> Option<C
     st.strip = None;
     if !matches!(read, Read::Message) && st.hidden.as_ref() != Some(&st.text) && (focused || on_strip) {
         st.pick = st.pick.min(choices.len().saturating_sub(1));
-        let strip = Strip { text: &st.text, read: &read, known: &known, cast, suggestions: &choices, pick: st.pick, scroll, cursor: sel.end, refused: st.refused.as_ref() == Some(&st.text), lang };
+        let takes = choices.get(st.pick).filter(|_| unfinished(&read) || st.picked).map(|c| c.label.as_str());
+        let strip = Strip { takes, text: &st.text, read: &read, known: &known, cast, suggestions: &choices, pick: st.pick, scroll, cursor: sel.end, refused: st.refused.as_ref() == Some(&st.text), lang };
         let (rect, act) = command::strip_ui(ui.ctx(), id.with("strip"), egui::Rect::from_x_y_ranges(across, row.response.rect.y_range()), &strip);
         match act {
             Some(StripDo::Take(i)) => {

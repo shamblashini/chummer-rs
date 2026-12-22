@@ -82,14 +82,10 @@ pub(crate) fn k(cost: i32) -> String {
 
 /// A vertical scroll area for a page, by tab.
 fn page<R>(ui: &mut egui::Ui, tab: Tab, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
-        .id_salt(("ws_page", tab as u8))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            add(ui)
-        })
-        .inner
+    crate::workspace::page_scroll(ui, ("ws_page", tab as u8), |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        add(ui)
+    })
 }
 
 impl CharacterView {

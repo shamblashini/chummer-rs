@@ -525,3 +525,29 @@ pub struct ServerCheckState {
     /// The server said this device is not one of its admins.
     pub not_admin: bool,
 }
+
+/// A page's vertical scroll area: its bar is in the page's right margin
+/// (over the page it covered the right edge of the cards).
+pub(crate) fn page_scroll<R>(ui: &mut eframe::egui::Ui, id: impl std::hash::Hash, add: impl FnOnce(&mut eframe::egui::Ui) -> R) -> R {
+    use eframe::egui;
+    let page = ui.max_rect().x_range();
+    let clip = ui.clip_rect();
+    let own = ui.spacing().scroll.bar_outer_margin;
+    ui.scope(|ui| {
+        ui.set_clip_rect(egui::Rect::from_min_max(clip.min, egui::pos2(page.max + PAGE_BAR + 1.0, clip.max.y)));
+        ui.spacing_mut().scroll.bar_outer_margin = -PAGE_BAR;
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_x_y_ranges(page.expand(1.0), clip.y_range())));
+                ui.spacing_mut().scroll.bar_outer_margin = own;
+                add(ui)
+            })
+            .inner
+    })
+    .inner
+}
+
+/// How far into its margin a page's scroll bar is.
+pub(crate) const PAGE_BAR: f32 = 11.0;

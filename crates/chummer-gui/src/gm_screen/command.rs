@@ -323,9 +323,10 @@ pub(crate) struct Strip<'a> {
     pub scroll: bool,
     /// The cursor's place (bytes).
     pub cursor: usize,
+    /// What Enter puts in the text instead of sending it.
+    pub takes: Option<&'a str>,
     /// Enter was refused: what is missing shows as wrong.
     pub refused: bool,
-    /// Dice wounds and sustained spells take from a plain pool.
     pub lang: &'a Language,
 }
 
@@ -439,7 +440,25 @@ impl Strip<'_> {
 
     /// What Enter will do, or what is wrong.
     fn outcome(&self) -> (bool, String) {
-        outcome(self.read, self.cast, self.known, self.lang, !self.suggestions.is_empty())
+        match self.takes {
+            Some(t) => (true, self.lang.tr_fmt("Enter takes {0}", &[&t])),
+            None => outcome(self.read, self.cast, self.lang),
+        }
+    }
+
+    /// Each roll in words, a line each, when there are several.
+    fn each(&self) -> Option<String> {
+        let line = self.read.line().filter(|_| self.takes.is_none())?;
+        let v = &line.values;
+        let orders = match line.spec.cmd {
+            Cmd::Roll => self.cast.orders(Cmd::Roll, v),
+            _ => return None,
+        };
+        let text = |o: &Order| {
+            let edge = o.who.as_ref().and_then(|w| self.cast.actor(w)).map(|a| a.edge.0);
+            format!("{}: {}", o.who.as_deref().unwrap_or_default(), order_text(o, edge, self.lang))
+        };
+        (orders.len() > 1).then(|| orders.iter().map(text).collect::<Vec<_>>().join("\n"))
     }
 }
 
@@ -464,11 +483,38 @@ fn order_text(o: &Order, edge: Option<u32>, lang: &Language) -> String {
     t
 }
 
+/// The rolls of several characters as one: "3 characters: 5 to 8 dice,
+/// threshold 2" (the strip has each on hover).
+fn orders_text(orders: &[Order], lang: &Language) -> String {
+    let who = lang.tr_fmt("{0} characters", &[&orders.len()]);
+    let first = &orders[0].ready;
+    let range = |of: &dyn Fn(&Order) -> i64| (orders.iter().map(of).min().unwrap_or(0), orders.iter().map(of).max().unwrap_or(0));
+    if first.initiative.is_some() {
+        let (a, b) = range(&|o| i64::from(o.ready.initiative.unwrap_or(0)));
+        let base = if a == b { a.to_string() } else { lang.tr_fmt("{0} to {1}", &[&a, &b]) };
+        return lang.tr_fmt("{0}: {1} and their dice", &[&who, &base]);
+    }
+    let (a, b) = range(&|o| i64::from(o.ready.pool));
+    let mut t = if a == b { widgets::count(lang, a, "{0} die", "{0} dice") } else { lang.tr_fmt("{0} to {1} dice", &[&a, &b]) };
+    if first.edge {
+        t = format!("{t}, {}", lang.tr("with Edge"));
+    } else if let Some(l) = first.limit.filter(|_| orders.iter().all(|o| o.ready.limit == first.limit)) {
+        t = format!("{t}, {}", lang.tr_fmt("limit {0}", &[&l]));
+    }
+    if let Some(n) = chummer_core::dice::label_threshold(&first.label) {
+        t = format!("{t}, {}", lang.tr_fmt("threshold {0}", &[&n]));
+    }
+    if let Some(s) = first.soak {
+        t = lang.tr_fmt("{0} against {1}", &[&t, &damage_text(s.dv, s.physical, s.ap)]);
+    }
+    format!("{who}: {t}")
+}
+
 /// What Enter will do (true), or what keeps it from it (false).
-pub(crate) fn outcome(read: &Read, cast: &Cast, known: &Known, lang: &Language, choosing: bool) -> (bool, String) {
+pub(crate) fn outcome(read: &Read, cast: &Cast, lang: &Language) -> (bool, String) {
     let line = match read {
         Read::Message => return (true, String::new()),
-        Read::Name { problem, .. } => return (choosing, if choosing { lang.tr("Enter or Tab takes it") } else { problem_text(problem, lang) }),
+        Read::Name { problem, .. } => return (false, problem_text(problem, lang)),
         Read::Command(l) => l,
     };
     if let Some(p) = line.problem() {
@@ -478,28 +524,20 @@ pub(crate) fn outcome(read: &Read, cast: &Cast, known: &Known, lang: &Language, 
     if let Some(a) = cast.no_edge(line.spec.cmd, v) {
         return (false, lang.tr_fmt("{0} has no Edge left", &[&a.name]));
     }
-    let each = |orders: &[Order]| -> Vec<String> {
-        orders
-            .iter()
-            .map(|o| {
-                let edge = o.who.as_ref().and_then(|w| cast.actor(w)).map(|a| a.edge.0);
-                match &o.who {
-                    Some(w) => format!("{w}: {}", order_text(o, edge, lang)),
-                    None => order_text(o, edge, lang),
-                }
-            })
-            .collect()
-    };
     let text = match line.spec.cmd {
         Cmd::Roll => match &v.what {
             Some(What::Dice(e)) => lang.tr_fmt("{0}, added up", &[e]),
             Some(What::Target { key, .. }) if key == "init:physical" && v.who.iter().any(|w| w == cc::EVERYONE) => lang.tr("A new round: everyone in the encounter rolls"),
             _ => {
                 let orders = cast.orders(Cmd::Roll, v);
-                if orders.is_empty() {
-                    return (false, lang.tr("Nobody here can roll that"));
+                let [o] = orders.as_slice() else {
+                    return if orders.is_empty() { (false, lang.tr("Nobody here can roll that")) } else { (true, orders_text(&orders, lang)) };
+                };
+                let edge = o.who.as_ref().and_then(|w| cast.actor(w)).map(|a| a.edge.0);
+                match &o.who {
+                    Some(w) => format!("{w}: {}", order_text(o, edge, lang)),
+                    None => order_text(o, edge, lang),
                 }
-                each(&orders).join("; ")
             }
         },
         Cmd::Ask => {
@@ -513,11 +551,10 @@ pub(crate) fn outcome(read: &Read, cast: &Cast, known: &Known, lang: &Language, 
                 (false, false) => lang.tr_fmt("A Roll card for {0}; {1} rolls here at once", &[&names(&asked), &names(&here)]),
             }
         }
-        Cmd::Whisper => lang.tr_fmt("Only {0} and the GM see it", &[&v.member.clone().unwrap_or_default()]),
+        Cmd::Whisper => lang.tr_fmt("Only {0} sees it (and the GM)", &[&v.member.clone().unwrap_or_default()]),
         Cmd::ToGm => lang.tr("Only the GM sees it"),
         Cmd::Emote | Cmd::Clear | Cmd::Help => lang.tr(line.spec.help),
     };
-    let _ = known;
     (true, text)
 }
 
@@ -567,7 +604,10 @@ pub(crate) fn strip_ui(ctx: &egui::Context, id: egui::Id, row: Rect, s: &Strip) 
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 16.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(icons::icon(if ok { icons::ARROW_ELBOW_DOWN_LEFT } else { icons::INFO }, 12.0, if ok { ws.accent } else { color }));
-                ui.add(egui::Label::new(widgets::text(&text, Role::Caption, color)).truncate().selectable(false));
+                let r = ui.add(egui::Label::new(widgets::text(&text, Role::Caption, color)).truncate().selectable(false));
+                if let Some(each) = s.each() {
+                    r.on_hover_text(each);
+                }
             });
         });
     });
@@ -757,11 +797,13 @@ mod tests {
         assert_eq!(cast.who(Cmd::Ask, &["everyone".into()]), ["Munin"], "the players'");
         let pool = sb.attr("AGI") + sb.dice_modifier() + 2;
         assert_eq!(orders("/r Agility +2")[0].ready.pool as i32, pool.max(0));
-        let say = |s: &str| outcome(&line(s), &cast, &known, &lang, false);
+        let say = |s: &str| outcome(&line(s), &cast, &lang);
         assert_eq!(say("/r Agility +2"), (true, format!("Ganger: {pool} dice")));
         assert_eq!(say("/r Agility edge"), (false, "Ganger has no Edge left".into()));
         assert!(say("/r soak 8P -4 @Munin").1.ends_with("dice against 8P AP \u{2212}4"), "{:?}", say("/r soak 8P -4 @Munin"));
         assert_eq!(say("/ask @Munin Agility").1, "A Roll card for Munin");
+        let two = say("/r Agility @Munin @Ganger t2").1;
+        assert!(two.starts_with("2 characters: ") && two.ends_with(" dice, threshold 2"), "{two}");
         assert!(!say("/r Nonsense").0);
         // A request, answered from the character's own sheet.
         let ask = request(&line("/ask @Munin soak 8P -4 t2").line().unwrap().values).unwrap();

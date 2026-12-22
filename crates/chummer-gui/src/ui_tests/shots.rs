@@ -209,6 +209,13 @@ fn shots_commands() {
         h.app.show_dice = true;
         h.frames(4);
         h.shot(&format!("{tag}-command-dice-window"));
+        let field = h.texts.iter().filter(|(t, _)| t == "Message, or / for commands").map(|(_, r)| *r).max_by(|a, b| a.left().total_cmp(&b.left())).expect("the window's field");
+        h.click_at(field.center());
+        h.type_text("/r 12 t3 ");
+        h.frames(3);
+        h.shot(&format!("{tag}-command-dice-window-strip"));
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
         h.app.show_dice = false;
         {
             let App { gm, views, .. } = &mut h.app;
@@ -229,8 +236,89 @@ fn shots_commands() {
     }
 }
 
+/// The command blocks where a player is there to be written to (/w, /gm),
+/// in a player's own chat and on a character of this computer.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_commands_players() {
+    use chummer_sync::msg::{AdminReply, AdminRequest};
+    let strips = |h: &mut Harness, tag: &str, list: &[(&str, &str)]| {
+        for (name, text) in list {
+            h.click_text("Message, or / for commands");
+            h.type_text(text);
+            h.frames(3);
+            h.shot(&format!("{tag}-command-{name}"));
+            h.key(Key::A, Modifiers::COMMAND);
+            h.key(Key::Backspace, Modifiers::NONE);
+            h.frames(2);
+        }
+    };
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.ws.chat_folded = Some(false);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        super::go_special(&mut h, Section::Play);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.frames(6);
+        strips(&mut h, tag, &[("play-start", "/"), ("play-roll", "/r pis"), ("play-ready", "/r Pistols +2 t3 "), ("play-initiative", "/r initiative")]);
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        let (_file, _server) = online_campaign(&mut h);
+        let m = h.app.gm.as_ref().unwrap().campaign.members[0].id;
+        let c = crate::gm_screen::online::character_id(m);
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: "Anna".into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+        let link = chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() };
+        let anna = {
+            let _g = rt.enter();
+            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", link)).unwrap()
+        };
+        assert_eq!(rt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
+        frames_until(&mut h, "Anna in the membership", |_| gm.try_replica().is_some_and(|r| r.membership().is_some_and(|m| m.members.iter().any(|x| x.name == "Anna"))));
+        frames_until(&mut h, "Anna's character", |_| anna.try_replica().is_some_and(|r| r.character(&c).is_some()));
+        strips(&mut h, tag, &[("w-start", "/w "), ("w-typing", "/w An"), ("w-text", "/w @Anna meet me at the docks"), ("gm-start", "/gm "), ("gm-roll", "/gm Perception @"), ("ask-player", "/ask @")]);
+        let mut hp = Harness::new(kind);
+        hp.size = Vec2::new(1600.0, 1000.0);
+        hp.app.ws.chat_folded = Some(false);
+        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
+        hp.app.open_player(0, c.clone());
+        let ws_id = hp.app.views.last().expect("her tab").ws_id();
+        hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), Section::Play);
+        frames_until(&mut hp, "her chat", |hp| hp.find_text("Message, or / for commands").is_some());
+        strips(&mut hp, tag, &[("player-start", "/"), ("player-roll", "/r Pistols t2 "), ("player-w", "/w "), ("player-gm", "/gm Pistols ")]);
+        hp.app.online.joined.clear();
+        anna.close();
+        assert!(h.app.close_campaign(true));
+    }
+}
+
+/// The Play page as it narrows, a character with vehicles.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_play_widths() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for (name, file) in [("rigger", "Serpent.chum5"), ("munin", "Munin_Career.chum5")] {
+            let mut h = Harness::new(kind);
+            let i = h.open(&fixture(file));
+            h.app.active = i;
+            h.app.home = None;
+            super::go_special(&mut h, Section::Play);
+            for w in [853.0, 1000.0, 1280.0, 1600.0] {
+                h.size = Vec2::new(w, 1500.0);
+                h.app.status = None;
+                h.frames(8);
+                h.shot(&format!("{tag}-play-{name}-{w}"));
+            }
+        }
+    }
+}
+
 /// The GM screen with players, two groups and one in none.
-fn roster_harness(kind: ThemeKind) -> Harness {
+pub(super) fn roster_harness(kind: ThemeKind) -> Harness {
     let (mut h, members) = gm_with_campaign(kind);
     h.size = Vec2::new(1600.0, 1000.0);
     h.app.home = Some(Home::Campaign);
@@ -1326,14 +1414,17 @@ fn play_sustaining_card() {
         h.frames(3);
         assert_eq!(h.app.views[i].sheet.sustained.len(), 1);
         assert_eq!(pool(&h), before - 2);
-        // The chat's pool builder offers the modifier (on) for a typed pool.
+        // The chat's roll button starts a command; a roll off the sheet
+        // has the modifier in it.
         h.app.ws.chat_folded = Some(false);
         h.frames(3);
         let dice = h.texts.iter().filter(|(t, r)| t == crate::workspace::icons::DICE_FIVE && r.left() < 520.0).map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("the builder's button: {:?}", h.on_screen()));
         h.click_at(dice.center());
         h.frames(3);
-        assert!(h.find_where(|t| t.contains("Sustained spells -2")).is_some(), "the builder's modifier: {:?}", h.on_screen());
-        assert!(h.find_where(|t| t.starts_with("Roll 4")).is_some(), "6 dice, 2 off: {:?}", h.on_screen());
+        h.type_text("pistols ");
+        h.frames(3);
+        let dice = format!("{} dice", pool(&h));
+        assert!(h.find_where(|t| t.contains(&dice)).is_some(), "{dice}: {:?}", h.on_screen());
         h.shot(&format!("{tag}-play-sustaining-builder"));
         h.app.ws.chat_folded = Some(true);
         // Focused Concentration 3: the Force 3 spell is free.
@@ -1415,14 +1506,19 @@ fn chat_card_edge_after_the_roll() {
         h.frames(4);
         h.click_text("Composure");
         h.frames(4);
-        assert!(h.find_text("Second Chance").is_some() && h.find_text("Push the Limit").is_some(), "offered: {:?}", h.on_screen());
+        // Both behind one button: the card is too narrow for two beside
+        // its rule chip.
+        h.click_text("Spend Edge");
+        h.frames(2);
+        assert!(h.find_where(|t| t.ends_with("Second Chance")).is_some(), "offered: {:?}", h.on_screen());
+        h.shot(&format!("{tag}-chat-edge-menu"));
         let used = |h: &Harness| h.app.views[i].ch().doc.get_i32("edgeused").unwrap_or(0);
         let before = used(&h);
-        h.click_text("Push the Limit");
+        h.click_where("Push the Limit", |t| t.ends_with("Push the Limit"));
         h.frames(4);
         assert_eq!(used(&h), before + 1, "1 Edge spent");
         assert!(h.find_where(|t| t.starts_with("Push the Limit (1 Edge)")).is_some(), "the follow-up on the card: {:?}", h.on_screen());
-        assert!(h.find_text("Second Chance").is_none(), "one Edge per test");
+        assert!(h.find_text("Spend Edge").is_none(), "one Edge per test");
         h.shot(&format!("{tag}-chat-edge-after"));
     }
 }

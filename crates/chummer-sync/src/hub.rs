@@ -38,6 +38,10 @@ use crate::msg::{self, AdminReply, AdminRequest, CharacterId, ClientMessage, Dec
 /// already (an upload resumed after a break skips those).
 pub const ALREADY: &str = "the character is in the campaign already";
 
+/// The name of the server's own entry in a campaign's membership (a GM,
+/// as it makes changes for them): nobody to write to.
+pub const SERVER_NAME: &str = "Server";
+
 /// How long a picture-route token is good for.
 pub const BLOB_TOKEN_SECS: u64 = 3600;
 /// The most picture bytes one campaign keeps.
@@ -134,7 +138,7 @@ impl CampaignHub {
     /// blobs in `media`.
     pub fn create_in(dir: &Path, engine: Arc<Engine>, id: CampaignId, server: EndpointId, name: &str, media: Arc<dyn crate::media::MediaStore>) -> std::io::Result<CampaignHub> {
         std::fs::create_dir_all(dir)?;
-        let mut a = Authority::new(id, server, "Server");
+        let mut a = Authority::new(id, server, SERVER_NAME);
         a.set_name(name);
         let hub = CampaignHub::with(dir, engine, a, false, media);
         hub.save_now()?;

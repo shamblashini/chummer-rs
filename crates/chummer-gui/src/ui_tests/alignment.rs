@@ -83,9 +83,6 @@ fn check(h: &mut Harness, page: &str, faults: &mut Vec<String>, near: &mut Vec<S
     for w in WIDTHS {
         h.size = Vec2::new(w, 1000.0);
         h.app.status = None;
-        // Narrow, the side panel is closed: creation opens it at any
-        // width, which leaves the page 260 px (the shell's to change).
-        h.app.ws.inspector = (w < 1180.0).then_some(false);
         h.frames(12);
         let mut m = marks(&h.shapes, Rect::from_min_size(Pos2::ZERO, h.size));
         // (The toast of a job another test runs grows from one frame to
@@ -136,9 +133,46 @@ fn pages_cut_nothing() {
             }
         }
     }
-    // At the table is the play screen's own work (its cards need 452 px
-    // each): not checked under 1280 px yet.
-    faults.retain(|f| !(f.contains("At the table 853") || f.contains("At the table 1000")));
+    report(faults, near);
+}
+
+/// The same for the GM's pages, the encounter with a chat full of cards,
+/// and a battle map with a rigger's console and a token picked.
+#[test]
+fn gm_pages_cut_nothing() {
+    use crate::gm_screen::drawer::GmPage;
+    let (mut faults, mut near) = (Vec::new(), Vec::new());
+    let mut h = super::shots::roster_harness(ThemeKind::Dark);
+    h.keep_shapes = true;
+    {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Players, views);
+        gm.add_group_to_encounter(&chummer_core::campaign::RosterGroup::Named("Night Crew".into()), views);
+        let id = gm.campaign.members[0].id;
+        gm.select_member(id);
+    }
+    h.frames(2);
+    h.click_text("Message, or / for commands");
+    for text in ["/r Pistols +2 t3 @Ganger", "/r soak 14P -4", "/r initiative @everyone"] {
+        h.type_text(text);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(4);
+    }
+    for p in [GmPage::Table, GmPage::Encounter, GmPage::Players, GmPage::Activity, GmPage::Notes, GmPage::Commlink] {
+        h.app.gm.as_mut().unwrap().page = p;
+        check(&mut h, &format!("GM {}", p.label()), &mut faults, &mut near);
+    }
+    h.size = Vec2::new(1500.0, 950.0);
+    h.app.gm.as_mut().unwrap().page = GmPage::Table;
+    h.frames(3);
+    super::boards::battle_with_rigger(&mut h);
+    // (Only what is cut: the token's bar wraps, its rows are no columns.)
+    check(&mut h, "GM battle map", &mut faults, &mut Vec::new());
+    report(faults, near);
+}
+
+fn report(mut faults: Vec<String>, near: Vec<String>) {
     faults.dedup();
     assert!(faults.is_empty(), "{} cut:\n{}", faults.len(), faults.join("\n"));
     assert!(near.is_empty(), "{} edges nearly meet:\n{}", near.len(), near.join("\n"));

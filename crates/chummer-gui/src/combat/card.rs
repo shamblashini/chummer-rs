@@ -192,12 +192,18 @@ fn dice_row(ui: &mut egui::Ui, r: &RollRecord) {
             p.rect(rect.shrink(1.0), egui::CornerRadius::same(3), if hit { ws.accent } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if *d == 1 { ws.error } else if hit { ws.accent } else { ws.control }), egui::StrokeKind::Inside);
             p.text(rect.center(), egui::Align2::CENTER_CENTER, d.to_string(), egui::FontId::monospace(9.5), if hit { ws.on_primary } else { ws.muted });
         }
-        let g = match o.glitch {
-            dice::Glitch::Critical => " \u{b7} critical glitch",
-            dice::Glitch::Glitch => " \u{b7} glitch",
-            dice::Glitch::None => "",
+        // (No dice: the count starts on the card's edge.)
+        if !r.dice.is_empty() {
+            ui.add_space(4.0);
+        }
+        ui.label(RichText::new(format!("{} hits", o.hits)).size(12.0).color(ws.text));
+        let glitch = match o.glitch {
+            dice::Glitch::Critical => "critical glitch",
+            dice::Glitch::Glitch => "glitch",
+            dice::Glitch::None => return,
         };
-        ui.label(RichText::new(format!(" {} hits{g}", o.hits)).size(12.0).color(if g.is_empty() { ws.text } else { ws.error }));
+        ui.add_space(6.0);
+        ui.label(RichText::new(glitch).size(12.0).color(ws.error));
     });
 }
 

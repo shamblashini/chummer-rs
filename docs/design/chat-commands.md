@@ -66,8 +66,14 @@ field, so the blocks do not move while you type.
 
 Tab takes a suggestion. Enter takes it while the command is unfinished or
 after the arrows chose one; else it sends. Esc hides the strip until the
-text changes. A click on a block selects its text and shows every choice
+text changes. While a word has suggestions, the bottom line says which one
+Enter takes; it says what is wrong only when nothing matches. Several
+characters are counted there ("3 characters: 5 to 8 dice"). A click on a block selects its text and shows every choice
 for it. A click on a faint one adds it.
 
 Each kind of argument has a muted tint turned from the theme's primary
 colour, always with its caption. Red means wrong and nothing else.
+
+Edge after the roll (Second Chance, Push the Limit) is not typed: it is in
+the card's bottom row, beside the rule. Where both do not fit, one "Spend
+Edge" button opens them.

@@ -2471,6 +2471,94 @@ fn workspace_budget_strip_fits() {
     }
 }
 
+/// A pick's "before → after" in the budget strip moves no chip (R34).
+#[test]
+fn budget_strip_preview_moves_nothing() {
+    let mut h = Harness::new(ThemeKind::Dark);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.size = WIDE;
+    h.app.views[i].ws_go(Section::Page(Tab::Cyberware));
+    h.app.views[i].ws_open_catalog((Tab::Cyberware, 0), "cyberware");
+    h.frames(4);
+    let y = h.find_text("ESSENCE").expect("the strip").center().y;
+    let captions = |h: &Harness| -> Vec<(String, Rect)> { h.texts.iter().filter(|(_, r)| (r.center().y - y).abs() < 3.0 && r.left() > 200.0).cloned().collect() };
+    let before = captions(&h);
+    let arrows = |h: &Harness| h.texts.iter().filter(|(t, r)| t.contains(crate::workspace::icons::ARROW_RIGHT) && (r.center().y - y).abs() < 30.0).count();
+    assert_eq!(arrows(&h), 0);
+    h.shot("dark-strip-before");
+    for _ in 0..6 {
+        h.key(Key::ArrowDown, Modifiers::NONE);
+        h.frames(2);
+        if arrows(&h) > 0 {
+            break;
+        }
+    }
+    assert!(arrows(&h) > 0, "a preview in the strip: {:?}", h.on_screen());
+    assert_eq!(captions(&h), before);
+    h.shot("dark-strip-after");
+}
+
+/// Characters added while the campaign's file is still going up to the
+/// server in the app are not refused for being there already.
+#[test]
+fn characters_added_while_the_campaign_starts() {
+    let mut h = shots::roster_harness(ThemeKind::Dark);
+    let n = h.app.gm.as_ref().unwrap().campaign.members.len();
+    // Every frame until all of them are there, and a little after: no error.
+    let mut there = 0;
+    for _ in 0..1500 {
+        h.frames(1);
+        if let Some((text, true)) = &h.app.status {
+            panic!("an error: {text}");
+        }
+        let done = h.app.gm.as_ref().unwrap().doc_mode() && gm_session(&h).try_replica().is_some_and(|r| r.characters().count() == n);
+        there += usize::from(done);
+        if there > 40 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    panic!("timed out: {:?}", h.app.status);
+}
+
+/// What is changed on a character while the campaign's file goes up to
+/// the server in the app is still there once the server's copy is used.
+#[test]
+fn changes_made_while_the_campaign_starts_stay() {
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    let gm = h.app.gm.as_mut().unwrap();
+    let mut ch = gm.campaign.member(members[2].0).unwrap().load_character(None).unwrap();
+    ch.set_field("alias", "Ganger");
+    let id = gm.add_numbered(chummer_core::campaign::MemberKind::Npc, ch, &h.app.engine, &mut h.app.views, &mut h.app.status);
+    let n = gm.campaign.members.len();
+    // One change to a character here, every few frames until the server's
+    // copy is used: some fall after it was sent.
+    let mut made = Vec::new();
+    let mut settled = 0;
+    for k in 0..1500 {
+        let gm = h.app.gm.as_mut().unwrap();
+        let online = gm.test_doc_mut(id).is_some_and(|d| d.is_online());
+        if !online {
+            if let Some(d) = gm.test_doc_mut(id) {
+                let text = format!("note {k}");
+                assert!(d.set(chummer_core::command::Command::SetField { key: "gamenotes".into(), value: text.clone() }));
+                made.push(text);
+            }
+        }
+        h.frames(1);
+        let done = online && h.app.gm.as_ref().unwrap().doc_mode() && gm_session(&h).try_replica().is_some_and(|r| r.characters().count() == n);
+        settled += usize::from(done);
+        if settled > 20 {
+            let doc = h.app.gm.as_mut().unwrap().test_doc_mut(id).unwrap();
+            assert!(made.len() > 1, "nothing was changed on the way up");
+            assert_eq!(&doc.field("gamenotes"), made.last().unwrap(), "{} changes were made", made.len());
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    panic!("timed out: {:?}", h.app.status);
+}
+
 /// Workspace inventory: a header click sorts (high to low first for
 /// numbers), again the other way, a third time back to the file's order.
 #[test]

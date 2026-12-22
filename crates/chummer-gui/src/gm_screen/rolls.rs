@@ -501,7 +501,7 @@ pub(crate) fn dice_and_note(ui: &mut egui::Ui, n: usize, note: &str, dice: impl 
 /// the second; the status pills below. `newest`: outlined. A soak roll
 /// says what damage is left (`follow`: Edge spent after it) and, with
 /// [`SoakDo::Offer`], has the button that applies it: true when clicked.
-pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: bool, follow: Option<&GmRoll>, soak: SoakDo) -> bool {
+pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: bool, follow: Option<&GmRoll>, soak: SoakDo, foot: Option<&mut dyn FnMut(&mut egui::Ui)>) -> bool {
     let ws = theme::ws(ui);
     let key = r.key();
     let n = r.rec.dice.len();
@@ -609,7 +609,7 @@ pub(crate) fn roll_card(ui: &mut egui::Ui, lang: &Language, r: &GmRoll, newest: 
         // The rules of the roll (soak, defense, Edge …), folded; the newest
         // open with the learning aids on.
         let edge = r.rec.edge.is_some() || r.rec.follow.is_some();
-        crate::rules_help::roll_chips(ui, lang, &r.rec.label, edge, r.at(), newest && crate::rules_help::learning());
+        crate::rules_help::roll_chips(ui, lang, &r.rec.label, edge, r.at(), newest && crate::rules_help::learning(), foot.filter(|_| !crate::dice_anim::rolling(ui.ctx(), &key, n)));
     });
     apply
 }

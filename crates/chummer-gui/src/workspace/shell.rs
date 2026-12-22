@@ -1467,18 +1467,18 @@ impl App {
         // (Less the Book pane's room when it is open.)
         let width = crate::book_viewer::room(ctx);
         let folded = self.views[i].ws_inspector_folded(width);
-        // Narrow windows: hidden until something is picked that it shows
-        // (an item, a stat), so a click on a row never seems to do nothing.
-        // Also kept: creation without the guide has its Issues and Finish
-        // creation only there. At the table it waits to be asked for (its
+        // Narrow windows: hidden until asked for (its button is at the
+        // end of the strip): opening by itself it left the page a strip.
+        // At the table it waits for something picked that it shows (its
         // rolls are in the chat panel).
         let v = &self.views[i];
         let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
+        let roomy = width >= super::INSPECTOR_AUTO_WIDTH;
         let picked = v.ws_has_item() || v.ws_selected().is_some() || (v.ws_creating() && !v.guided());
         // The item pages show the selected item under its row: the side
         // panel waits to be asked for.
         let item_page = v.ws_item_page(v.ws_tab()).is_some() && !at_table;
-        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else if at_table { self.ws.inspector.unwrap_or(false) || picked } else { self.ws.inspector.unwrap_or(width >= super::INSPECTOR_AUTO_WIDTH || picked) };
+        let shown = if item_page { self.ws.inspector_items.unwrap_or(false) } else if at_table { self.ws.inspector.unwrap_or(false) || (picked && roomy) } else { self.ws.inspector.unwrap_or(roomy) };
         // The page's own buttons (pop it out, the side panel) sit at the
         // right end of the budget strip: no title row that only says
         // which section the sidebar already marks.
@@ -1524,7 +1524,9 @@ impl App {
                     toggle |= popout::placeholder(ui, &self.lang);
                 });
             } else {
-                let page = ui.max_rect();
+                // (With its scroll bar, in the margin.)
+                let mut page = ui.max_rect();
+                page.max.x += super::PAGE_BAR + 1.0;
                 let _s = crate::trace::span(section.label());
                 changed |= widgets::clip_to(ui, page, |ui| self.views[i].ws_page(ui, section, &engine, &self.lang, &self.pdfs, &mut self.status, &mut roll, &mut self.ws.pops));
             }
@@ -2377,17 +2379,20 @@ fn doc_tab(ui: &mut egui::Ui, t: &DocTab, selected: bool, close_tip: &str) -> (e
 fn search_field(ui: &mut egui::Ui, hint: &str, short: &str) -> egui::Response {
     let ws = theme::ws(ui);
     let width = 340.0_f32.min((ui.available_width() - 160.0).max(160.0));
+    let kbd = ui.painter().layout_no_wrap("Ctrl K".into(), FontId::monospace(10.5), ws.muted);
+    let kbd_w = kbd.size().x + 8.0;
     // Too narrow for the whole hint: the short one, never a cut one.
-    let full = ui.painter().layout_no_wrap(hint.to_owned(), FontId::proportional(12.5), ws.muted).size().x;
-    let hint = if full + 30.0 + 60.0 > width { short } else { hint };
+    let font = FontId::proportional(12.5);
+    let room = width - 30.0 - 8.0 - kbd_w - 8.0;
+    let hint = if widgets::text_width(ui, hint, &font) > room { short } else { hint };
+    let hint = widgets::fit_text(ui, hint, &font, room);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
     let painter = ui.painter();
     painter.rect(rect, CornerRadius::same(5), ws.well, Stroke::new(1.0_f32, if resp.hovered() { ws.primary } else { ws.control }), egui::StrokeKind::Inside);
     icons::paint(painter, egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 7.0), egui::Vec2::splat(14.0)), icons::MAGNIFYING_GLASS, 14.0, ws.muted);
-    let kbd = painter.layout_no_wrap("Ctrl K".into(), FontId::monospace(10.5), ws.muted);
-    let k = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - kbd.size().x - 8.0, rect.center().y - 8.0), egui::vec2(kbd.size().x + 8.0, 16.0));
-    let text = painter.layout_no_wrap(hint.to_owned(), FontId::proportional(12.5), ws.muted);
-    painter.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(k.left() - 6.0, rect.bottom()))).galley(egui::pos2(rect.left() + 30.0, rect.center().y - text.size().y / 2.0), text, ws.muted);
+    let k = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - kbd_w, rect.center().y - 8.0), egui::vec2(kbd_w, 16.0));
+    let text = painter.layout_no_wrap(hint, font, ws.muted);
+    painter.galley(egui::pos2(rect.left() + 30.0, rect.center().y - text.size().y / 2.0), text, ws.muted);
     painter.rect(k, CornerRadius::same(3), ws.well, Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
     painter.galley(k.center() - kbd.size() / 2.0, kbd, ws.muted);
     resp.on_hover_cursor(egui::CursorIcon::Text)
@@ -2401,7 +2406,7 @@ fn absolute(p: std::path::PathBuf) -> std::path::PathBuf {
 
 /// The budget strip: the character's budgets (or career resources) as
 /// chips, Nuyen and Essence before → after while a catalog record is
-/// picked (the eye names it on hover), the page's hint (`hint_chip`),
+/// picked (named on hover; nothing moves, R34), the page's hint (`hint_chip`),
 /// and on the right whatever `right` adds (right to left). `reserve`:
 /// the room `right` takes; `hint`: with the page's hint (not atop a
 /// popped-out page, which may show another page). In the main window's
@@ -2416,9 +2421,9 @@ pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView
     let rules = v.rules.essence_decimals;
     let essence_now = v.sheet.essence;
     // What changes: Essence, Nuyen and Karma, as the chips write them.
-    let (nuyen_now, karma_now, creating) = match v.ws_budget() {
-        Some(b) => (b.nuyen_left(), b.karma_left(), true),
-        None => (v.ch().nuyen, v.ch().karma, false),
+    let (nuyen_now, karma_now) = match v.ws_budget() {
+        Some(b) => (b.nuyen_left(), b.karma_left()),
+        None => (v.ch().nuyen, v.ch().karma),
     };
     let nexts: Vec<Option<String>> = chips
         .iter()
@@ -2429,7 +2434,7 @@ pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView
                 } else if c.label == lang.tr("Nuyen") && (a.nuyen - nuyen_now).abs() > 1e-9 {
                     Some(chummer_core::format::nuyen(a.nuyen))
                 } else if c.label == lang.tr("Karma") && a.karma != karma_now {
-                    Some(if creating { lang.tr_fmt("{0} left", &[&a.karma]) } else { a.karma.to_string() })
+                    Some(a.karma.to_string())
                 } else {
                     None
                 }
@@ -2439,22 +2444,33 @@ pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView
     // What fits: Karma, Nuyen and Essence stay longest, then the
     // strip's order; the rest goes behind "+N".
     let gap = 18.0;
-    let widths: Vec<f32> = chips.iter().zip(&nexts).map(|(c, n)| widgets::budget_chip_width(ui, &c.label, &c.value, n.as_deref())).collect();
     let key = [lang.tr("Karma"), lang.tr("Nuyen"), lang.tr("Essence")];
+    // What a pick can change has the room for "before → after" all the
+    // time: a preview moves no chip.
+    let after_of = |c: &crate::view::workspace::Chip| key.contains(&c.label).then(|| format!("\u{2212}{}", c.value.split(' ').next().unwrap_or_default()));
+    let widths: Vec<f32> = chips.iter().map(|c| widgets::budget_chip_width(ui, &c.label, &c.value, after_of(c).as_deref())).collect();
     let n = chips.len();
     let prio: Vec<u8> = chips.iter().enumerate().map(|(k, c)| if key.contains(&c.label) { 255 } else { (n - k).min(200) as u8 }).collect();
     let hint_w = if hint { v.hint_chip_width(ui, lang) } else { 0.0 };
-    let preview_w = if after.is_some() { 30.0 } else { 0.0 } + reserve + hint_w;
-    let room = (ui.available_width() - preview_w).max(0.0);
+    let room = (ui.available_width() - reserve - hint_w).max(0.0);
     let shown = widgets::fit_chips(&widths, &prio, room, gap, 44.0);
     let hidden: Vec<usize> = (0..n).filter(|k| !shown[*k]).collect();
+    // A chip; one that a pick changes says so on hover (the record is
+    // picked in the catalog, in view).
+    let chip = |ui: &mut egui::Ui, k: usize, c: &crate::view::workspace::Chip| match (&nexts[k], &after) {
+        (Some(n), Some(a)) => {
+            widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone).on_hover_text(lang.tr_fmt("What the strip shows after adding {0}", &[&a.what]));
+        }
+        _ => {
+            widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone);
+        }
+    };
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         for (k, c) in chips.iter().enumerate().filter(|(k, _)| shown[*k]) {
-            match &nexts[k] {
-                Some(n) => widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone),
-                None => widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone),
-            };
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(widths[k], 36.0), Sense::hover());
+            let mut at = ui.new_child(egui::UiBuilder::new().id_salt(("ws_chip", k)).max_rect(slot).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            chip(&mut at, k, c);
         }
         if !hidden.is_empty() {
             let worst = hidden.iter().map(|k| chips[*k].tone).fold(widgets::Tone::Normal, |a, t| match (a, t) {
@@ -2472,23 +2488,13 @@ pub(crate) fn budget_strip(ui: &mut egui::Ui, v: &mut crate::view::CharacterView
             egui::Popup::menu(&r).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for k in &hidden {
-                    let c = &chips[*k];
-                    match &nexts[*k] {
-                        Some(n) => widgets::budget_chip_after(ui, &c.label, &c.value, n, c.fill, c.tone),
-                        None => widgets::budget_chip(ui, &c.label, &c.value, c.fill, c.tone),
-                    };
+                    chip(ui, *k, &chips[*k]);
                 }
             });
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             right(ui);
-            // The arrows' reason, on hover (the record is picked in the
-            // catalog, in view).
-            if let Some(a) = &after {
-                ui.add_space(8.0);
-                ui.label(icons::icon(icons::EYE, 14.0, ws.accent)).on_hover_text(lang.tr_fmt("What the strip shows after adding {0}", &[&a.what]));
-            }
             // The page's hint: what is left to do here (the guide's step).
             if hint {
                 ui.add_space(4.0);

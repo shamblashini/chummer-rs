@@ -185,18 +185,31 @@ fn rule_panel(ui: &mut egui::Ui, lang: &Language, c: &Concept, id: egui::Id) {
     });
 }
 
-/// The rule chips of a roll (its label and Edge), in a row.
-pub fn roll_chips(ui: &mut egui::Ui, lang: &Language, label: &str, edge: bool, salt: impl std::hash::Hash + Copy, open: bool) {
+/// The rule chips of a roll (its label and Edge), in a row, and `foot`
+/// after them.
+pub fn roll_chips(ui: &mut egui::Ui, lang: &Language, label: &str, edge: bool, salt: impl std::hash::Hash + Copy, open: bool, foot: Option<&mut dyn FnMut(&mut egui::Ui)>) {
     let cs = concepts::for_roll(label, edge, |s| lang.tr(s));
-    if cs.is_empty() {
+    if cs.is_empty() && foot.is_none() {
         return;
     }
+    // (Beside buttons: a row as high as they are, the chips in its middle.)
+    let pad = if foot.is_some() { 2.0 } else { 0.0 };
+    let own = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = if foot.is_some() { 22.0 } else { own };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
         for c in &cs {
-            ui.vertical(|ui| chip(ui, lang, c, salt, open));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(pad);
+                chip(ui, lang, c, salt, open);
+            });
+        }
+        if let Some(foot) = foot {
+            foot(ui);
         }
     });
+    ui.spacing_mut().interact_size.y = own;
 }
 
 /// A "?" beside an action or a modifier: hover shows the rule, a click

@@ -198,6 +198,11 @@ impl CharacterView {
     }
 }
 
+/// The page's width from which the weapons have a column of their own.
+const TWO_COLUMNS: f32 = 800.0;
+/// The least width of a card in the row of small ones.
+const SIDE_CARD: f32 = 230.0;
+
 /// Gear categories shown "at hand": what is used up at the table.
 const CONSUMABLES: &[&str] = &["Biotech", "Drugs", "Toxins", "Chemicals", "Explosives", "Custom Drug"];
 
@@ -210,6 +215,28 @@ fn mode_code(m: ammo::FireMode) -> &'static str {
         ammo::FireMode::FullBurst => "FB",
         ammo::FireMode::Suppressive => "SF",
     }
+}
+
+/// Peer facts in even columns, as many as fit, the rows as even as they
+/// go (wrapped, the last one stood alone on its line).
+fn fact_grid(ui: &mut egui::Ui, parts: &[String], size: f32, color: egui::Color32) {
+    let font = egui::FontId::proportional(size);
+    let widest = parts.iter().map(|p| widgets::text_width(ui, p, &font)).fold(0.0, f32::max).ceil();
+    let gap = 10.0;
+    let fit = (((ui.available_width() + gap) / (widest + gap)) as usize).clamp(1, parts.len().max(1));
+    let cols = parts.len().div_ceil(parts.len().div_ceil(fit).max(1)).max(1);
+    let widths = widgets::even_widths(ui.available_width(), cols, gap);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, 2.0);
+        ui.spacing_mut().interact_size.y = 16.0;
+        for row in parts.chunks(cols) {
+            ui.horizontal(|ui| {
+                for (p, w) in row.iter().zip(&widths) {
+                    widgets::cell(ui, *w, 16.0, |ui| ui.label(RichText::new(p).size(size).color(color)));
+                }
+            });
+        }
+    });
 }
 
 /// What a header button asks for.
@@ -226,12 +253,15 @@ impl CharacterView {
     /// The Play screen. Returns true if the character changed.
     pub fn ws_play(&mut self, ui: &mut egui::Ui, lang: &Language, status: &mut Status, pops: &mut PopOuts) -> bool {
         let mut changed = false;
-        egui::ScrollArea::vertical().id_salt("ws_play").auto_shrink([false, false]).show(ui, |ui| {
+        crate::workspace::page_scroll(ui, "ws_play", |ui| {
             let total = ui.available_width();
-            let right = 330.0_f32.min((total * 0.4).max(240.0));
-            let left = (total - right - 12.0).max(300.0);
+            // Two columns need the condition monitor's room beside the
+            // weapons'; without it one column, in the same order.
+            let two = total >= TWO_COLUMNS;
+            let right = if two { 330.0_f32.min(total * 0.4) } else { total };
+            let left = if two { total - right - 12.0 } else { total };
             let top = ui.cursor().min;
-            // Two columns, each clipped to its own width.
+            // Each column clipped to its own width.
             let column = |ui: &mut egui::Ui, x: f32, w: f32, gap: f32| {
                 let rect = egui::Rect::from_min_size(egui::pos2(top.x + x, top.y), egui::vec2(w, f32::INFINITY));
                 let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("ws_play_column", x as i32)).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -244,28 +274,50 @@ impl CharacterView {
             for p in [Panel::Condition, Panel::Initiative, Panel::Rolls] {
                 changed |= self.play_block(&mut l, p, lang, status, pops);
             }
+            let vehicles = self.play_has(Panel::Vehicles, lang);
+            if !two {
+                changed |= self.play_block(&mut l, Panel::Weapons, lang, status, pops);
+                if vehicles {
+                    changed |= self.play_block(&mut l, Panel::Vehicles, lang, status, pops);
+                }
+            }
             let side: Vec<Panel> = [Panel::Sustaining, Panel::AtHand, Panel::Matrix].into_iter().filter(|p| self.play_has(*p, lang)).collect();
-            if !side.is_empty() {
-                let w = ((left - 12.0 * (side.len() as f32 - 1.0)) / side.len() as f32).floor();
+            // As many in a row as have their room, all of a row as high as
+            // its highest.
+            let fit = (((left + 12.0) / (SIDE_CARD + 12.0)) as usize).clamp(1, side.len().max(1));
+            for (n, row) in side.chunks(fit).enumerate() {
+                let widths = widgets::even_widths(left, row.len(), 12.0);
                 let row_top = l.cursor().min;
-                let mut bottom = row_top.y;
-                for (k, p) in side.into_iter().enumerate() {
-                    let rect = egui::Rect::from_min_size(egui::pos2(row_top.x + k as f32 * (w + 12.0), row_top.y), egui::vec2(w, f32::INFINITY));
-                    let mut c = l.new_child(egui::UiBuilder::new().id_salt(("ws_play_side", k)).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-                    c.set_width(w);
-                    changed |= self.play_block(&mut c, p, lang, status, pops);
+                let id = egui::Id::new(("ws_play_side_height", self.ws_id, n, row.len()));
+                let high: f32 = l.data(|d| d.get_temp(id)).unwrap_or(0.0);
+                let (mut natural, mut bottom, mut x) = (0.0_f32, row_top.y, row_top.x);
+                for (p, w) in row.iter().zip(&widths) {
+                    let rect = egui::Rect::from_min_size(egui::pos2(x, row_top.y), egui::vec2(*w, f32::INFINITY));
+                    x += w + 12.0;
+                    let mut c = l.new_child(egui::UiBuilder::new().id_salt(("ws_play_side", p.id())).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                    c.set_width(*w);
+                    let mut fill = (high, 0.0);
+                    changed |= self.play_block_in(&mut c, *p, lang, status, pops, Some(&mut fill));
+                    natural = natural.max(fill.1);
                     bottom = bottom.max(c.min_rect().bottom());
+                }
+                if natural != high {
+                    l.data_mut(|d| d.insert_temp(id, natural));
+                    l.ctx().request_repaint();
                 }
                 l.allocate_space(egui::vec2(left, bottom - row_top.y));
             }
             changed |= self.play_block(&mut l, Panel::Notes, lang, status, pops);
-            let mut r = column(ui, left + 12.0, right, 8.0);
-            changed |= self.play_block(&mut r, Panel::Weapons, lang, status, pops);
-            if self.play_has(Panel::Vehicles, lang) {
-                r.add_space(4.0);
-                changed |= self.play_block(&mut r, Panel::Vehicles, lang, status, pops);
+            let mut height = l.min_rect().bottom() - top.y;
+            if two {
+                let mut r = column(ui, left + 12.0, right, 8.0);
+                changed |= self.play_block(&mut r, Panel::Weapons, lang, status, pops);
+                if vehicles {
+                    r.add_space(4.0);
+                    changed |= self.play_block(&mut r, Panel::Vehicles, lang, status, pops);
+                }
+                height = height.max(r.min_rect().bottom() - top.y);
             }
-            let height = l.min_rect().bottom().max(r.min_rect().bottom()) - top.y;
             ui.allocate_space(egui::vec2(total, height));
         });
         // "What can I do?": its Roll goes where the quick rolls go.
@@ -340,6 +392,12 @@ impl CharacterView {
 
     /// One block, docked: its header and, unless it is out, its body.
     fn play_block(&mut self, ui: &mut egui::Ui, p: Panel, lang: &Language, status: &mut Status, pops: &mut PopOuts) -> bool {
+        self.play_block_in(ui, p, lang, status, pops, None)
+    }
+
+    /// [`Self::play_block`] in a row of cards: `fill` is how high the
+    /// row's bodies are, and takes how high this one is by itself.
+    fn play_block_in(&mut self, ui: &mut egui::Ui, p: Panel, lang: &Language, status: &mut Status, pops: &mut PopOuts, fill: Option<&mut (f32, f32)>) -> bool {
         let ws = theme::ws(ui);
         let key = self.play_key(p);
         let title = lang.tr(p.title());
@@ -381,7 +439,14 @@ impl CharacterView {
                     ui.label(widgets::mono(m, 12.0, ws.muted));
                 }
             },
-            |ui| changed |= self.ws_play_body(ui, p, lang, status, &mut ask),
+            |ui| {
+                let top = ui.cursor().top();
+                changed |= self.ws_play_body(ui, p, lang, status, &mut ask);
+                if let Some((row, own)) = fill {
+                    *own = (ui.min_rect().bottom() - top).round();
+                    ui.expand_to_include_y(top + row.max(*own));
+                }
+            },
         );
         match ask.or(asked) {
             Some(Ask::Skills) => self.tab = Tab::Skills,
@@ -496,14 +561,14 @@ impl CharacterView {
             ui.label(widgets::overline(&lang.tr("Damage"), &ws));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let r = ui.add(egui::TextEdit::singleline(&mut self.play.damage.code).hint_text("6P").desired_width(80.0).font(egui::TextStyle::Monospace));
+                let r = widgets::text_field(ui, &mut self.play.damage.code, "6P", 88.0);
                 let parsed = Attack::parse(&self.play.damage.code);
                 if parsed.is_none() {
                     r.on_hover_text(lang.tr("Damage code, e.g. 8P AP-2 or 6S"));
                 }
                 widgets::check(ui, &mut self.play.damage.soak_roll, &lang.tr("Soak roll"));
                 crate::rules_help::hint(ui, lang, "soak");
-                let apply = ui.add_enabled_ui(parsed.is_some(), |ui| widgets::button(ui, None, &lang.tr("Apply"), Look::Secondary, 26.0)).inner.clicked();
+                let apply = ui.add_enabled_ui(parsed.is_some(), |ui| widgets::button(ui, None, &lang.tr("Apply"), Look::Secondary, widgets::CONTROL_H)).inner.clicked();
                 if let (true, Some(a)) = (apply, parsed) {
                     let (t, r) = campaign_ui::damage_character(self.play.roller.rng(), a, &self.doc, &self.sheet, self.play.damage.soak_roll);
                     if let Some((pool, roll)) = r.soak.clone() {
@@ -653,13 +718,13 @@ impl CharacterView {
         let pools = self.play_pools(lang);
         let gap = 5.0;
         let cols = if ui.available_width() < 420.0 { 2 } else { 4 };
-        let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+        let widths = widgets::even_widths(ui.available_width(), cols, gap);
         let mut roll = None;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
             for row in pools.chunks(cols) {
                 ui.horizontal(|ui| {
-                    for (label, pool, spec, limit) in row {
+                    for ((label, pool, spec, limit), w) in row.iter().zip(&widths) {
                         let shown = match (spec, limit) {
                             (Some(s), _) => format!("{pool} ({s})"),
                             (None, Some(l)) => format!("{pool} [{l}]"),
@@ -672,7 +737,7 @@ impl CharacterView {
                         if let Some(s) = spec {
                             tip = format!("{tip}\n{}", lang.tr_fmt("Shift+click: {0} dice, with your specialization", &[s]));
                         }
-                        let r = widgets::roll_tile(ui, label, &shown, w, 28.0).on_hover_text(tip);
+                        let r = widgets::roll_tile(ui, label, &shown, *w, 28.0).on_hover_text(tip);
                         if r.clicked() {
                             let with_spec = ui.input(|i| i.modifiers.shift);
                             let n = if with_spec { spec.unwrap_or(*pool) } else { *pool };
@@ -799,7 +864,7 @@ impl CharacterView {
                 parts.push(format!("{} {}", lang.tr("Reach"), st.reach));
             } else {
                 let mode = w.get("mode");
-                if !mode.is_empty() {
+                if !mode.is_empty() && mode != "0" {
                     parts.push(mode);
                 }
                 parts.push(format!("{} {}", lang.tr("RC"), st.rc));
@@ -868,7 +933,9 @@ impl CharacterView {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if capacity > 0 && capacity <= 48 {
-                widgets::ammo_pips(ui, left, capacity);
+                // (A pixel down: on the digits' middle.)
+                let (at, _) = ui.allocate_exact_size(egui::vec2(capacity as f32 * 6.0 - 2.0, 12.0), egui::Sense::hover());
+                widgets::ammo_pips(&mut ui.new_child(egui::UiBuilder::new().max_rect(at.translate(egui::vec2(0.0, 1.0)))), left, capacity);
             }
             ui.label(widgets::mono(format!("{left}/{capacity}"), 11.5, ws.muted));
         });
@@ -945,7 +1012,7 @@ impl CharacterView {
     fn play_armor(&self, ui: &mut egui::Ui, lang: &Language) {
         let ws = theme::ws(ui);
         let worn: Vec<String> = self.doc.items("armors", "armor").into_iter().filter(|a| a.get_bool("equipped").unwrap_or(false)).map(|a| super::display_name(&sections::ARMOR, a, lang)).collect();
-        widgets::card_frame(&ws).inner_margin(egui::Margin::same(9)).show(ui, |ui| {
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 9)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -979,7 +1046,7 @@ impl CharacterView {
         if rounds.is_empty() {
             return;
         }
-        widgets::card_frame(&ws).inner_margin(egui::Margin::same(9)).show(ui, |ui| {
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 9)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
@@ -1222,7 +1289,7 @@ impl CharacterView {
         let pools = self.sheet.drones.clone();
         // What the character rigs with, and the rules the pools follow.
         let slaved_n = vehicles.iter().filter(|v| rigging::slaved(v)).count();
-        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(9, 7)).show(ui, |ui| {
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
@@ -1254,7 +1321,7 @@ impl CharacterView {
         if let Some((name, dv, physical)) = self.play.biofeedback.clone() {
             let pool = rigging::biofeedback_pool(&self.sheet, &rig);
             let dice: i32 = pool.iter().map(|p| p.value).sum();
-            widgets::card_frame(&ws).stroke(egui::Stroke::new(1.0_f32, ws.warning)).inner_margin(egui::Margin::symmetric(9, 7)).show(ui, |ui| {
+            widgets::card_frame(&ws).stroke(egui::Stroke::new(1.0_f32, ws.warning)).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let kind = if physical { "P" } else { "S" };
                 widgets::icon_line(ui, icons::LIGHTNING, &lang.tr_fmt("Biofeedback from {0}: resist {1}{2} with Willpower + Firewall ({3} dice).", &[&name, &dv, &kind, &dice]), ws.warning, ws.text);
@@ -1276,7 +1343,7 @@ impl CharacterView {
             let name = super::display_name(&sections::VEHICLES, v, lang);
             let mine: Vec<&rigging::DronePool> = pools.iter().filter(|p| p.vehicle == guid).collect();
             let jumped = mode.jumped_in();
-            let frame = widgets::card_frame(&ws).inner_margin(egui::Margin::same(9));
+            let frame = widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 9));
             let frame = if jumped { frame.stroke(egui::Stroke::new(1.0_f32, ws.primary)) } else { frame };
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1340,7 +1407,7 @@ impl CharacterView {
                     format!("{} {}", lang.tr("Pilot"), st.pilot),
                     format!("{} {}", lang.tr("Sensor"), st.sensor),
                 ];
-                widgets::facts(ui, &line, 11.5, ws.muted);
+                fact_grid(ui, &line, 11.5, ws.muted);
                 // The skill you drive it with (picked on the vehicle's item
                 // panel; a guess from its type until then).
                 if mode.rigger_rolls() {
@@ -1350,12 +1417,15 @@ impl CharacterView {
                         ui.label(RichText::new(lang.data_name("skills.xml", "", rigging::skill_of(v))).size(11.5).color(ws.text)).on_hover_text(lang.tr("Pick the pilot skill on the vehicle's item panel"));
                     });
                 }
-                ui.horizontal(|ui| {
+                // The two tracks start at one x, whatever their names.
+                let names = [lang.tr("Condition"), lang.tr("Matrix")];
+                let name_w = names.iter().map(|n| widgets::text_width(ui, &n.to_uppercase(), &egui::FontId::proportional(10.5))).fold(0.0, f32::max).ceil() + 2.0;
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(widgets::overline(&lang.tr("Condition"), &ws));
+                    widgets::cell(ui, name_w, 14.0, |ui| ui.label(widgets::overline(&names[0], &ws)));
                     let boxes = vehicle::condition_monitor(v, &self.sheet.vehicle_rules);
                     let filled = vehicle::filled(v);
-                    let per_row = ((ui.available_width() - 90.0) / 16.0).floor().max(4.0) as i32;
+                    let per_row = ((ui.available_width() - 50.0) / 16.0).floor().max(4.0) as i32;
                     if let Some(f) = widgets::small_track(ui, ("ws_vcm", &guid), boxes, filled, per_row, 14.0, ws.physical, &lang.tr("Condition Monitor")) {
                         if self.doc.set(Command::SetVehicleDamage { vehicle: guid.clone(), filled: f }) {
                             changed = true;
@@ -1375,12 +1445,12 @@ impl CharacterView {
                 });
                 // Its Matrix track: a full one bricks it (SR5 p. 270).
                 if matrix::has_matrix(v) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(widgets::overline(&lang.tr("Matrix"), &ws));
+                        widgets::cell(ui, name_w, 14.0, |ui| ui.label(widgets::overline(&names[1], &ws)));
                         let boxes = matrix::condition_monitor(v);
                         let filled = matrix::filled(v);
-                        let per_row = ((ui.available_width() - 90.0) / 16.0).floor().max(4.0) as i32;
+                        let per_row = ((ui.available_width() - 50.0) / 16.0).floor().max(4.0) as i32;
                         if let Some(f) = widgets::small_track(ui, ("ws_vmcm", &guid), boxes, filled, per_row, 14.0, ws.accent, &lang.tr("Matrix Condition Monitor")) {
                             changed |= self.doc.set(Command::SetMatrixDamage { device: guid.clone(), filled: f });
                         }
@@ -1393,9 +1463,9 @@ impl CharacterView {
                 // The tests, as tiles: click to roll; the breakdown on hover.
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    let tile_w = ((ui.available_width() - 6.0) / 2.0).floor().max(120.0);
-                    for p in mine.iter().filter(|p| p.test != Test::Attack) {
-                        if let Some(r) = self.drone_tile(ui, lang, p, tile_w) {
+                    let tiles = widgets::even_widths(ui.available_width(), 2, 6.0);
+                    for (k, p) in mine.iter().filter(|p| p.test != Test::Attack).enumerate() {
+                        if let Some(r) = self.drone_tile(ui, lang, p, tiles[k % 2]) {
                             changed |= r;
                         }
                     }

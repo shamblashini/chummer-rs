@@ -982,7 +982,10 @@ same thing looks the same in every block.
   page makes its wide columns smaller and leaves out the least needed ones
   (`table_columns_room`); a button that does not fit goes to the next row
   (`wrap_for`).
+- **The scroll bar is in the margin.** A page or side panel that scrolls
+  uses `workspace::page_scroll`, so the bar does not lie over its cards.
 
-*Test:* `pages_cut_nothing` opens the pages at 853 (1280 at 150 %), 1000,
-1280 and 1600 px. It fails on text or a box cut at the left or right, and
+*Test:* `pages_cut_nothing` (a character's pages) and
+`gm_pages_cut_nothing` (the GM's) open the pages at 853 (1280 at 150 %), 1000,
+1280 and 1600 px. They fail on text or a box cut at the left or right, and
 on edges in one card that miss each other by 1 to 3 px.

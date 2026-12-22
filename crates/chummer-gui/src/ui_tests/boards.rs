@@ -1174,6 +1174,32 @@ fn shots_battle_combat_light() {
     combat_and_rigger(ThemeKind::Light, "light");
 }
 
+/// A battle map with the first member and its new drone, its rigger
+/// console in the side panel and its token picked.
+pub(super) fn battle_with_rigger(h: &mut Harness) {
+    use chummer_core::command::{Command, RecordRef};
+    let name = {
+        let App { gm, views, .. } = &mut h.app;
+        let gm = gm.as_mut().unwrap();
+        let m = (gm.campaign.members[0].id, gm.campaign.members[0].name.clone());
+        let d = gm.member_doc_mut(views, m.0).unwrap();
+        let p = chummer_core::items::Purchase { qty: 1.0, cost_multiplier: 1.0, free: true, ..Default::default() };
+        d.apply(Command::AddItem { tag: "vehicle".into(), record: RecordRef { id: String::new(), name: "Steel Lynx Combat Drone (Large)".into() }, purchase: p }).unwrap();
+        m.1
+    };
+    h.frames(3);
+    new_scene(h, SceneKind::Battle);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    place_member(h, &name);
+    let s = h.app.gm.as_ref().unwrap().open_battle();
+    let o = s.objects.iter().find(|o| matches!(o.kind, chummer_core::campaign::scene::Kind::Token { .. })).expect("the token").clone();
+    let st = &h.app.gm.as_ref().unwrap().battle.canvas;
+    let at = st.cam.to_screen(st.view, [o.x, o.y]);
+    h.click_at(at);
+    h.frames(3);
+}
+
 fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     use chummer_core::campaign::scene::Kind;
     use chummer_core::combat::Stage;
@@ -1262,7 +1288,7 @@ fn combat_and_rigger(kind: ThemeKind, tag: &str) {
     // (The side panel scrolls to the section.)
     h.frames(40);
     // The side panel's Rigger section (no window).
-    assert!(h.find_where(|t| t == "RIGGER").is_some() && h.ctx.memory(|m| m.area_rect(egui::Id::new(("rigger console window", members[0].0.to_string())))).is_none(), "{:?}", h.on_screen());
+    assert!(h.find_where(|t| t == "Rigger").is_some() && h.ctx.memory(|m| m.area_rect(egui::Id::new(("rigger console window", members[0].0.to_string())))).is_none(), "{:?}", h.on_screen());
     let deploy = h.texts.iter().filter(|(t, _)| t == "Deploy").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Deploy");
     h.click_at(deploy.center());
     h.frames(4);
@@ -1563,6 +1589,11 @@ fn battle_turn_record(kind: ThemeKind, tag: &str) {
     use chummer_core::combat::Stage;
     use chummer_core::command::{Command, RecordRef};
     let (mut h, members) = gm_with_campaign(kind);
+    // On the server in the app first: what is changed on a character while
+    // the campaign still goes up is not on it afterwards.
+    let n = members.len();
+    frames_until(&mut h, "the campaign on the server in the app", |h| h.app.gm.as_ref().unwrap().doc_mode() && gm_session(h).try_replica().is_some_and(|r| r.characters().count() == n));
+    h.frames(10);
     h.size = Vec2::new(1500.0, 950.0);
     {
         let App { gm, views, .. } = &mut h.app;

@@ -1931,7 +1931,10 @@ impl Canvas {
                         zoom = Some(1.25);
                     }
                     let pct = (self.cam.zoom * unit(scene) * 100.0).round();
-                    if ui.add(egui::Button::new(widgets::mono(format!("{pct}%"), 10.5, ws.muted)).frame(false).min_size(egui::vec2(28.0, 22.0))).on_hover_text(lang.tr("Actual size")).clicked() {
+                    // (Centred under the tools, whose width it has.)
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(30.0, 22.0), Sense::click());
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, format!("{pct}%"), egui::FontId::monospace(10.5), if resp.hovered() { ws.text } else { ws.muted });
+                    if resp.on_hover_text(lang.tr("Actual size")).clicked() {
                         zoom = Some(1.0 / unit(scene) / self.cam.zoom);
                     }
                     if tool_button(ui, icons::MAGNIFYING_GLASS_MINUS, false).on_hover_text(lang.tr("Zoom out")).clicked() {
@@ -2071,6 +2074,9 @@ impl Canvas {
         if objs.is_empty() {
             return;
         }
+        // Right of the tools, which it covered.
+        let mut view = view;
+        view.min.x += 54.0;
         let at = view.center_top() + Vec2::new(0.0, 12.0);
         let mut changes: Vec<Object> = Vec::new();
         let mut action: Option<&str> = None;

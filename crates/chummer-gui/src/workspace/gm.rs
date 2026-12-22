@@ -833,7 +833,7 @@ impl GmScreen {
             return;
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt(("ws_gm_page", self.page)).auto_shrink(false).show(ui, |ui| {
+            crate::workspace::page_scroll(ui, ("ws_gm_page", self.page), |ui| {
                 let w = ui.available_width().min(760.0);
                 ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(w);
@@ -849,7 +849,6 @@ impl GmScreen {
     /// Encounter are laid out by `ws_ui`).
     fn page_body(&mut self, ui: &mut egui::Ui, page: super::drawer::GmPage, env: &mut Env) {
         use super::drawer::GmPage;
-        let ws = theme::ws(ui);
         let lang = env.lang;
         match page {
             GmPage::Table | GmPage::Encounter | GmPage::Scene(..) | GmPage::City => {}
@@ -862,7 +861,10 @@ impl GmScreen {
             GmPage::Commlink => self.ws_commlink(ui, env),
             GmPage::Notes => {
                 // The award folds away above the vault.
-                egui::CollapsingHeader::new(widgets::overline(&lang.tr("GM award"), &ws)).id_salt("ws_gm_award").default_open(false).show(ui, |ui| self.ws_award(ui, env));
+                if widgets::fold_line(ui, egui::Id::new("ws_gm_award"), &lang.tr("GM award")) {
+                    ui.add_space(6.0);
+                    self.ws_award(ui, env);
+                }
                 ui.add_space(6.0);
                 self.ws_notes(ui, env);
             }
@@ -1416,6 +1418,7 @@ impl GmScreen {
         let mut adhoc = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            widgets::flush(ui);
             let r = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add to encounter"), Look::Ghost, 24.0);
             egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(300.0).show(|ui| {
                 ui.set_width(300.0);
@@ -1549,8 +1552,11 @@ impl GmScreen {
             ui.set_width(ui.available_width());
             let c = &mut self.campaign.encounters[self.encounter].combatants[i];
             let t = c.track.get_or_insert_with(Default::default);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
+            // The rest beside the monitors, or under them when narrow.
+            let beside = ui.available_width() >= 400.0;
+            let layout = if beside { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), layout, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(16.0, 10.0);
                 let physical = Track { label: lang.tr("Physical"), color: ws.physical, boxes: t.physical, filled: t.physical_filled, threshold: 3 };
                 let stun = Track { label: lang.tr("Stun"), color: ws.stun, boxes: t.stun, filled: t.stun_filled, threshold: 3 };
                 let top = ui.cursor().top();
@@ -1566,7 +1572,7 @@ impl GmScreen {
                     None => {}
                 }
                 let h = (ui.min_rect().bottom() - top).max(100.0);
-                widgets::divider(ui, Some(h));
+                widgets::divider(ui, beside.then_some(h));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     let wm = chummer_core::campaign::damage::wound_modifier(t.physical_filled, t.stun_filled, t.physical, 3);
@@ -1624,14 +1630,12 @@ impl GmScreen {
         let mut rated: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
         rated.sort_by(|a, b| b.rating.cmp(&a.rating).then(a.name.cmp(&b.name)));
         // A list cut short says how many more there are.
-        let more = |mut v: Vec<(String, String)>, total: usize, shown: usize| {
-            if total > shown {
-                v.push((lang.tr_fmt("+{0} more", &[&(total - shown)]), String::new()));
-            }
-            v
+        let more = |v: Vec<(String, String)>, total: usize| {
+            let rest = total - v.len();
+            (v, (rest > 0).then(|| lang.tr_fmt("+{0} more", &[&rest])))
         };
         let rated_n = rated.len();
-        let skills: Vec<(String, String)> = more(rated.into_iter().take(6).map(|s| (lang.data_name("skills.xml", "", &s.name), s.rating.to_string())).collect(), rated_n, 6);
+        let skills = more(rated.into_iter().take(6).map(|s| (lang.data_name("skills.xml", "", &s.name), s.rating.to_string())).collect(), rated_n);
         // Custom names, as the player sees them.
         let named = |e: &chummer_core::xml::Element, field: &str| {
             let n = e.get(field);
@@ -1645,9 +1649,9 @@ impl GmScreen {
             .chain(doc.items("gears", "gear").into_iter().map(|g| (named(g, "gearname"), g.get_f64("qty").filter(|q| *q > 1.0).map(|q| format!("×{}", chummer_core::improvement::fmt_num(q))).unwrap_or_default())))
             .collect();
         let gear_n = gear.len();
-        let gear = more(gear.into_iter().take(6).collect(), gear_n, 6);
+        let gear = more(gear.into_iter().take(6).collect(), gear_n);
         let all_q = doc.items("qualities", "quality");
-        let qualities: Vec<(String, String)> = more(all_q.iter().take(6).map(|q| (q.get("name"), String::new())).collect(), all_q.len(), 6);
+        let qualities = more(all_q.iter().take(6).map(|q| (q.get("name"), String::new())).collect(), all_q.len());
         let tag = if m.group.is_empty() { lang.tr(m.kind.as_str()) } else { format!("{} ({})", lang.tr(m.kind.as_str()), m.group) };
         let mut rename = self.renaming.as_ref().filter(|(a, _)| *a == RenameAt::Card(id)).map(|(_, t)| t.clone());
         let mut title = TitleOut::default();
@@ -1660,11 +1664,15 @@ impl GmScreen {
             ui.add_space(6.0);
         }
         if header {
-            title = card_title(ui, env.pops, lang, &m.name, &tag, rename.as_mut(), |ui| {
-                if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &lang.tr("Open"), Look::Ghost, 24.0).on_hover_text(lang.tr("Open the character in its own tab")).clicked() {
+            // Narrow: the buttons are their icons.
+            let words = ui.available_width() >= 420.0;
+            let (open, improve) = (lang.tr("Open"), lang.tr("Add Improvement"));
+            let word = |t: &'_ str| if words { t.to_owned() } else { String::new() };
+            title = card_title(ui, env.pops, lang, &m.name, if words { &tag } else { "" }, rename.as_mut(), |ui| {
+                if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &word(&open), Look::Ghost, 24.0).on_hover_text(lang.tr("Open the character in its own tab")).clicked() {
                     todo.push(CardDo::Open);
                 }
-                if widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Improvement"), Look::Ghost, 24.0).on_hover_text(lang.tr("A custom improvement: the GM allows it")).clicked() {
+                if widgets::button(ui, Some(icons::PLUS), &word(&improve), Look::Ghost, 24.0).on_hover_text(lang.tr("A custom improvement: the GM allows it")).clicked() {
                     todo.push(CardDo::Improve);
                 }
             });
@@ -1678,8 +1686,11 @@ impl GmScreen {
         // Condition monitors, Edge and damage.
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
+            // The rest beside the monitors, or under them when narrow.
+            let beside = ui.available_width() >= 400.0;
+            let layout = if beside { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), layout, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(16.0, 10.0);
                 let top = ui.cursor().top();
                 match widgets::condition_monitor(ui, ("ws_gm_cm", id), &physical, &stun, sheet.cm_overflow, &lang.tr("Overflow")) {
                     Some(CmClick::Physical(n)) => todo.push(CardDo::Physical(n)),
@@ -1687,7 +1698,7 @@ impl GmScreen {
                     None => {}
                 }
                 let h = (ui.min_rect().bottom() - top).max(100.0);
-                widgets::divider(ui, Some(h));
+                widgets::divider(ui, beside.then_some(h));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.horizontal(|ui| {
@@ -1718,7 +1729,7 @@ impl GmScreen {
                         todo.push(CardDo::Damage(a));
                     }
                 });
-                if ui.available_width() >= 100.0 {
+                if beside && ui.available_width() >= 100.0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         let _ = crate::workspace::radar::show(ui, ("gm", id), &radar_axes, 96.0, false);
                     });
@@ -1729,18 +1740,29 @@ impl GmScreen {
                 ui.add_space(8.0);
                 widgets::divider(ui, None);
                 ui.add_space(6.0);
+                // Blocks of one width, a track of 12 boxes to a row.
+                let block = 190.0_f32.min(ui.available_width());
+                let caption = |ui: &mut egui::Ui, text: &str, ink: egui::Color32| {
+                    let shown = widgets::fit_text(ui, &text.to_uppercase(), &egui::FontId::proportional(10.5), block);
+                    let cut = shown.ends_with('…');
+                    let r = ui.label(widgets::overline(&shown, &ws).color(ink));
+                    if cut { r.on_hover_text(text) } else { r }
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(18.0, 6.0);
                     if let Some(dev) = &device {
                         ui.vertical(|ui| {
-                            ui.label(widgets::overline(&format!("{}: {}", lang.tr("Matrix"), dev.get("name")), &ws));
+                            ui.set_width(block);
+                            caption(ui, &format!("{}: {}", lang.tr("Matrix"), dev.get("name")), ws.muted);
                             if let Some(f) = widgets::small_track(ui, ("ws_gm_mcm", id), matrix::condition_monitor(dev), matrix::filled(dev), 12, 14.0, ws.accent, &lang.tr("Matrix Condition Monitor")) {
                                 todo.push(CardDo::Matrix(dev.get("guid"), f));
                             }
                         });
                     }
                     for v in &vehicles {
+                        widgets::wrap_for(ui, block);
                         ui.vertical(|ui| {
+                            ui.set_width(block);
                             // Its name, how it is controlled, and the
                             // rigger's dice for it on hover.
                             use chummer_core::play::rigging;
@@ -1748,7 +1770,7 @@ impl GmScreen {
                             let vname = { let n = v.get("vehiclename"); if n.is_empty() { v.get("name") } else { n } };
                             let pools: Vec<String> = sheet.drones.iter().filter(|p| p.vehicle == v.get("guid") && p.test != rigging::Test::Initiative).map(|p| match p.limit { Some(l) => format!("{} {} [{l}]", lang.tr(p.test.label()), p.dice), None => format!("{} {}", lang.tr(p.test.label()), p.dice) }).collect();
                             let color = if mode.jumped_in() { ws.accent } else { ws.muted };
-                            ui.label(RichText::new(format!("{} ({})", vname.to_uppercase(), lang.tr(mode.label()))).size(10.5).color(color)).on_hover_text(pools.join("\n"));
+                            caption(ui, &format!("{vname} ({})", lang.tr(mode.label())), color).on_hover_text(pools.join("\n"));
                             let boxes = vehicle::condition_monitor(v, &sheet.vehicle_rules);
                             if let Some(f) = widgets::small_track(ui, ("ws_gm_vcm", v.get("guid")), boxes, vehicle::filled(v), 12, 14.0, ws.physical, &lang.tr("Damage")) {
                                 todo.push(CardDo::Vehicle(v.get("guid"), f));
@@ -1762,7 +1784,7 @@ impl GmScreen {
         // The member's last roll.
         if let Some(r) = self.last_roll(id) {
             ui.add_space(6.0);
-            super::rolls::roll_card(ui, lang, r, true, None, super::rolls::SoakDo::Shown);
+            super::rolls::roll_card(ui, lang, r, true, None, super::rolls::SoakDo::Shown, None);
         }
         // Weapons, with how they roll (Edge, shown to players).
         let (edge_left, _) = self.edge_left(id, env.views);
@@ -1830,23 +1852,28 @@ impl GmScreen {
         }
         // Skills, gear and qualities.
         ui.add_space(12.0);
+        // (Equally wide and, by the longest list, equally high.)
         let gap = 10.0;
-        let w = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
+        let lists = [(lang.tr("Skills"), &skills), (lang.tr("Gear"), &gear), (lang.tr("Qualities"), &qualities)];
+        let lines = lists.iter().map(|(_, (v, rest))| v.len() + usize::from(rest.is_some())).max().unwrap_or(0).max(1);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (title, rows) in [(lang.tr("Skills"), &skills), (lang.tr("Gear"), &gear), (lang.tr("Qualities"), &qualities)] {
+            for ((title, (rows, rest)), w) in lists.into_iter().zip(widgets::even_widths(ui.available_width(), 3, gap)) {
                 ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     widgets::card_frame(&ws).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_width((w - 22.0).max(0.0));
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(widgets::overline(&title, &ws));
                         ui.add_space(4.0);
-                        if rows.is_empty() {
-                            ui.label(RichText::new("—").size(12.0).color(ws.muted));
-                        }
                         for (n, v) in rows {
-                            widgets::list_row(ui, n, v, 21.0, false);
+                            fact_row(ui, n, v, ws.text);
                         }
+                        let mut free = lines - rows.len();
+                        if let Some(t) = rest.as_deref().or(rows.is_empty().then_some("—")) {
+                            fact_row(ui, t, "", ws.muted);
+                            free -= 1;
+                        }
+                        ui.add_space(free as f32 * FACT_H);
                     });
                 });
             }
@@ -1859,9 +1886,10 @@ impl GmScreen {
         // The member's campaign entry (type, player, group, copies, …).
         ui.add_space(12.0);
         let mut action = None;
-        egui::CollapsingHeader::new(RichText::new(lang.tr("Campaign")).font(widgets::bold(13.0))).id_salt("ws_gm_member_fields").show(ui, |ui| {
+        if widgets::fold_line(ui, egui::Id::new("ws_gm_member_fields"), &lang.tr("Campaign")) {
+            ui.add_space(6.0);
             self.member_fields(ui, env.engine, lang, env.views, env.status, &mut action);
-        });
+        }
         // Do what was asked.
         for d in todo {
             match d {
@@ -2202,7 +2230,7 @@ impl GmScreen {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let karma = lang.tr("Karma");
                 let nuyen = lang.tr("Nuyen");
-                if let Some(i) = widgets::segmented(ui, &[(karma.as_str(), karma.as_str()), (nuyen.as_str(), nuyen.as_str())], usize::from(!self.award.karma), 26.0) {
+                if let Some(i) = widgets::segmented(ui, &[(karma.as_str(), karma.as_str()), (nuyen.as_str(), nuyen.as_str())], usize::from(!self.award.karma), widgets::CONTROL_H) {
                     self.award.karma = i == 0;
                 }
                 let (step, max) = if self.award.karma { (1.0, 1000.0) } else { (100.0, 10_000_000.0) };
@@ -2213,10 +2241,10 @@ impl GmScreen {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let ok = self.award.amount > 0.0;
                 let name = target.as_ref().map(|t| t.2.clone()).unwrap_or_default();
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::GIFT), &lang.tr_fmt("Give to {0}", &[&name]), Look::Primary, 26.0)).inner.clicked() {
+                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::GIFT), &lang.tr_fmt("Give to {0}", &[&name]), Look::Primary, widgets::CONTROL_H)).inner.clicked() {
                     give = Some(true);
                 }
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &lang.tr("Take"), Look::Secondary, 26.0)).inner.clicked() {
+                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &lang.tr("Take"), Look::Secondary, widgets::CONTROL_H)).inner.clicked() {
                     give = Some(false);
                 }
             });
@@ -2701,26 +2729,45 @@ fn name_title(ui: &mut egui::Ui, name: &str, size: f32, rename: Option<&mut Stri
     out
 }
 
+/// The height of a [`fact_row`].
+const FACT_H: f32 = 21.0;
+
+/// A line of the card's lists: `text` in `ink` ("…" where it is longer
+/// than its room, whole on hover), a muted `value` on the right.
+fn fact_row(ui: &mut egui::Ui, text: &str, value: &str, ink: egui::Color32) {
+    let ws = theme::ws(ui);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), FACT_H), egui::Sense::hover());
+    let (font, mono) = (egui::FontId::proportional(12.0), egui::FontId::monospace(11.5));
+    let vw = if value.is_empty() { 0.0 } else { widgets::text_width(ui, value, &mono) + 8.0 };
+    let shown = widgets::fit_text(ui, text, &font, rect.width() - vw);
+    if shown != text {
+        resp.on_hover_text(text);
+    }
+    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, shown, font, ink);
+    ui.painter().text(rect.right_center(), egui::Align2::RIGHT_CENTER, value, mono, ws.muted);
+}
+
 /// The damage entry: a code (6P, 8P AP-2, 4S), Soak roll (`soak`) and
 /// the Apply button. `Some(attack)` when applied.
 fn damage_entry(ui: &mut egui::Ui, form: &mut crate::campaign_ui::DamageForm, lang: &Language, apply: &str, soak: bool) -> Option<Attack> {
     let mut out = None;
     let parsed = Attack::parse(&form.code);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let r = ui.add(egui::TextEdit::singleline(&mut form.code).hint_text("6P").desired_width(70.0).font(egui::TextStyle::Monospace));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+        let r = widgets::text_field(ui, &mut form.code, "6P", 84.0);
         if parsed.is_none() {
             r.on_hover_text(lang.tr("Damage code, e.g. 8P AP-2 or 6S"));
         }
-        if soak {
-            widgets::check(ui, &mut form.soak_roll, &lang.tr("Soak roll"));
-        } else if ui.add_enabled_ui(parsed.is_some(), |ui| widgets::button(ui, None, apply, Look::Secondary, 26.0)).inner.clicked() {
+        let look = if soak { Look::Primary } else { Look::Secondary };
+        widgets::wrap_for(ui, widgets::button_width(ui, None, apply, widgets::CONTROL_H));
+        if ui.add_enabled_ui(parsed.is_some(), |ui| widgets::button(ui, None, apply, look, widgets::CONTROL_H)).inner.clicked() {
             out = parsed;
         }
+        if soak {
+            widgets::wrap_for(ui, 90.0);
+            widgets::check(ui, &mut form.soak_roll, &lang.tr("Soak roll"));
+        }
     });
-    if soak && ui.add_enabled_ui(parsed.is_some(), |ui| widgets::button(ui, None, apply, Look::Primary, 26.0)).inner.clicked() {
-        out = parsed;
-    }
     out
 }
 

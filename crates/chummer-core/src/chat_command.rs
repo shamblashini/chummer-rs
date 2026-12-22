@@ -225,7 +225,7 @@ pub const PROBLEMS: [&str; 24] = [
 ];
 const NO_COMMAND: &str = "There is no command /{0}";
 const GM_ONLY: &str = "Only the GM asks for rolls";
-const PLAYER_ONLY: &str = "You are the GM: whisper with /w, or set who sees it beside the field";
+const PLAYER_ONLY: &str = "You are the GM: whisper with /w";
 const ONLINE_ONLY: &str = "There is nobody else here to write to";
 const NO_CHARACTER: &str = "No character called {0}";
 const NO_MEMBER: &str = "Nobody here is called {0}";

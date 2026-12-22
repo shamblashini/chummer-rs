@@ -34,16 +34,22 @@ fn deployed(cx: &Ctx<'_>, member: &str, guid: &str) -> Option<ObjectId> {
 /// Boxes as a bar: `filled` of `max`.
 fn track(ui: &mut egui::Ui, label: &str, filled: i32, max: i32, color: egui::Color32) {
     let ws = theme::ws(ui);
+    let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 14.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(RichText::new(label).size(10.5).color(ws.muted));
-        ui.add_space(4.0);
-        for k in 0..max.clamp(0, 30) {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(7.0, 10.0), egui::Sense::hover());
+        // The label column: the tracks start at one x.
+        widgets::cell(ui, 46.0, 14.0, |ui| ui.add(egui::Label::new(RichText::new(label).size(10.5).color(ws.muted)).truncate()));
+        // All the boxes on this line (many: narrower; past its end they
+        // widened the panel and cut everything in it).
+        let n = max.clamp(0, 30);
+        let w = ((ui.available_width() - 40.0) / n.max(1) as f32 - 2.0).floor().clamp(2.0, 7.0);
+        for k in 0..n {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 10.0), egui::Sense::hover());
             ui.painter().rect(r, egui::CornerRadius::same(1), if k < filled { color } else { ws.well }, Stroke::new(1.0_f32, ws.divider), egui::StrokeKind::Inside);
         }
         ui.label(RichText::new(format!(" {filled}/{max}")).size(10.5).color(if filled >= max { ws.error } else { ws.muted }));
     });
+    ui.spacing_mut().interact_size.y = row;
 }
 
 impl CombatUi {
@@ -80,17 +86,18 @@ impl CombatUi {
             self.console.open = (riggers.len() == 1).then(|| (riggers[0].0.clone(), riggers[0].1));
         }
         let id = ui.make_persistent_id("battle_rigger_section");
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
         let reveal = std::mem::take(&mut self.console.reveal);
-        if reveal {
-            state.set_open(true);
-        }
+        // (Open to start with.)
+        ui.data_mut(|d| {
+            if reveal || d.get_temp::<bool>(id).is_none() {
+                d.insert_temp(id, true);
+            }
+        });
         if reveal {
             ui.scroll_to_cursor(Some(egui::Align::TOP));
         }
-        let head = state.show_header(ui, |ui| ui.label(widgets::overline(&lang.tr("Rigger"), &ws)));
         let mut out = std::mem::take(&mut self.side_out);
-        head.body(|ui| {
+        if widgets::fold_line(ui, id, &lang.tr("Rigger")) {
             // Several riggers: whose drones.
             if riggers.len() > 1 {
                 ui.horizontal_wrapped(|ui| {
@@ -107,7 +114,7 @@ impl CombatUi {
                 }
             }
             self.console_body(ui, cx, &mut out);
-        });
+        }
         self.side_out = out;
     }
 
@@ -136,7 +143,7 @@ impl CombatUi {
                     ui.label(RichText::new(format!("{} DR {}", rcc.name, rcc.device_rating)).size(12.0).color(ws.muted)).on_hover_text(tip);
                 }
             });
-            ui.separator();
+            widgets::divider(ui, None);
             let vehicles: Vec<_> = ch.items("vehicles", "vehicle");
             if vehicles.is_empty() {
                 ui.label(RichText::new(lang.tr("No vehicles or drones.")).color(ws.muted));
@@ -155,7 +162,7 @@ impl CombatUi {
                         ui.set_max_width(inner);
                         ui.horizontal(|ui| {
                             let mut on = this.console.picked.contains(&guid);
-                            if ui.checkbox(&mut on, "").on_hover_text(lang.tr("Pick for a group action")).changed() {
+                            if widgets::check(ui, &mut on, "").on_hover_text(lang.tr("Pick for a group action")).changed() {
                                 if on {
                                     this.console.picked.insert(guid.clone());
                                 } else {
@@ -171,7 +178,8 @@ impl CombatUi {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if let Some(id) = deployed(cx, &member, &guid) {
                                     // A crash: rare, so in the ⋯ menu.
-                                    ui.menu_button(icons::DOTS_THREE, |ui| {
+                                    let r = widgets::icon_button(ui, icons::DOTS_THREE, 22.0);
+                                    egui::Popup::menu(&r).show(|ui| {
                                         let body = chummer_core::items::vehicle::stats_with(v, &sheet.vehicle_rules).body;
                                         if ui.button(lang.tr_fmt("Crash… (it and everyone aboard resist {0}, AP −6)", &[&body])).on_hover_text(lang.tr("A failed Vehicle test on a collision course, or a critical glitch (SR5 p. 201)")).clicked() {
                                             ui.close();
@@ -210,7 +218,7 @@ impl CombatUi {
                             }
                             if rig.rcc.is_some() {
                                 let mut slaved = rigging::slaved(v);
-                                if ui.checkbox(&mut slaved, lang.tr("Slaved to the RCC")).on_hover_text(lang.tr("Slaved drones run the RCC's shared autosofts and use its Firewall")).changed() {
+                                if widgets::check(ui, &mut slaved, &lang.tr("Slaved to the RCC")).on_hover_text(lang.tr("Slaved drones run the RCC's shared autosofts and use its Firewall")).changed() {
                                     out.effects.push(Effect::SetVehicleField { member: member.clone(), vehicle: guid.clone(), field: rigging::SLAVED_FIELD, value: if slaved { "True" } else { "False" }.into() });
                                 }
                             }
@@ -250,7 +258,6 @@ impl CombatUi {
                                 ui.add(egui::Label::new(RichText::new(w.get("name")).size(12.0).color(ws.text)).wrap());
                             });
                             ui.horizontal(|ui| {
-                                ui.add_space(18.0);
                                 if let Some(d) = atk {
                                     let c = if d.blocked.is_some() { ws.warning } else { ws.accent };
                                     ui.label(RichText::new(format!("{} {}", lang.tr("Attack"), d.dice)).size(11.5).color(c)).on_hover_text(d.parts.iter().map(|p| format!("{} {}", p.label, p.value)).chain(d.blocked.clone()).collect::<Vec<_>>().join("\n"));
@@ -347,7 +354,9 @@ fn chase_row(this: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, me: ObjectId,
             for a in acts {
                 let close = !a.close() || leg.range == 0;
                 let tip = if close { lang.tr("A Complex Action: the driver rolls Vehicle skill + Reaction") } else { lang.tr("Only at short range") };
-                if ui.add_enabled_ui(close && leg.range < 4, |ui| widgets::button(ui, None, &lang.tr(a.label()), widgets::Look::Secondary, 22.0)).inner.on_hover_text(tip).clicked() {
+                let label = lang.tr(a.label());
+                widgets::wrap_for(ui, widgets::button_width(ui, None, &label, 22.0));
+                if ui.add_enabled_ui(close && leg.range < 4, |ui| widgets::button(ui, None, &label, widgets::Look::Secondary, 22.0)).inner.on_hover_text(tip).clicked() {
                     let Some(m) = tok(cx.scene, me) else { return };
                     let aim = Aim::new(me, String::new(), super::AimKind::Weapon);
                     let mut e = this.begin(cx, &m, &o, None, &chummer_core::combat::plan::AttackPlan { weapon_name: lang.tr(a.label()), ..Default::default() }, &aim);

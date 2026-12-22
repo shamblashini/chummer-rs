@@ -131,7 +131,7 @@ pub(crate) fn side_panel(ctx: &egui::Context, id: impl std::hash::Hash, open: &m
         });
         return;
     }
-    egui::SidePanel::right(id).exact_width(270.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 12, right: 10, top: 10, bottom: 8 })).show(ctx, |ui| {
+    egui::SidePanel::right(id).exact_width(270.0).resizable(false).frame(egui::Frame::new().fill(ws.chrome).inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 })).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).font(widgets::bold(15.0)).color(ws.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -141,7 +141,7 @@ pub(crate) fn side_panel(ctx: &egui::Context, id: impl std::hash::Hash, open: &m
             });
         });
         ui.add_space(8.0);
-        egui::ScrollArea::vertical().id_salt(id.with("scroll")).auto_shrink(false).show(ui, body);
+        crate::workspace::page_scroll(ui, id.with("scroll"), body);
     });
 }
 
@@ -734,9 +734,9 @@ impl GmScreen {
         self.battle_chase(ui, s, lang);
         ui.add_space(12.0);
         // How the tools work: folded (it is long; a click shows it).
-        egui::CollapsingHeader::new(widgets::overline(&lang.tr("How the tools work"), &ws)).id_salt("battle_tools_help").default_open(false).show(ui, |ui| {
+        if widgets::fold_line(ui, egui::Id::new("battle_tools_help"), &lang.tr("How the tools work")) {
             ui.label(widgets::text(lang.tr("Drag a token to move it (Space drops a corner); its rings show how far it may still walk and run this combat turn. Ctrl+K (or +) places anything: type \u{201c}token hostile drone\u{201d}, \u{201c}tree\u{201d}, \u{201c}building\u{201d}, \u{201c}blast\u{201d}… Measure (M): drag for a quick look, or click, then click again to leave it on the map. Line of sight (K): drag; buildings, walls and hedges block it. Reveal (F) and darken (D) the fog. Ctrl+H hides the selection from the players. Points snap to half a square (Ctrl: free); Shift keeps a tool after placing."), widgets::Role::Caption, ws.muted));
-        });
+        }
     }
 
     /// The board's name in its header: click it to rename it there
@@ -909,6 +909,7 @@ impl GmScreen {
         let mut add: Option<Object> = None;
         let size = s.grid.size;
         ui.horizontal(|ui| {
+        widgets::flush(ui);
         if widgets::button(ui, Some(icons::IMAGE), &lang.tr("Map picture…"), Look::Ghost, 24.0).on_hover_text(lang.tr("A picture under everything, at 50 px a square; locked, so tokens move over it")).clicked() {
             crate::bg::dialog(ui.ctx(), "battle:map", || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file());
         }
@@ -928,12 +929,13 @@ impl GmScreen {
         let mut g = s.grid;
         let mut cm = (g.size * 100.0).round() as i32;
         let changed_size = ui.horizontal(|ui| {
-            ui.label(RichText::new(lang.tr("Square (cm)")).size(11.5).color(theme::ws(ui).muted));
+            widgets::form_label(ui, &lang.tr("Square (cm)"));
             widgets::num_stepper(ui, ("battle_grid", id), &mut cm, 25, 5000, &lang.tr("Smaller"), &lang.tr("Larger")).on_hover_text(lang.tr("One square, in centimetres (150 = 1.5 m)")).changed()
         }).inner;
         let mut shown = g.kind != GridKind::None;
         let mut fog = s.fog.enabled;
         let (changed_grid, changed_fog) = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
             let a = widgets::check(ui, &mut shown, &lang.tr("Grid")).changed();
             let b = widgets::check(ui, &mut fog, &lang.tr("Fog")).on_hover_text(lang.tr("Players see only what you reveal (F); the rest is dark, and tokens in it are not sent to them")).changed();
             (a, b)
@@ -1080,6 +1082,33 @@ impl GmScreen {
     }
 }
 
+/// A switch as wide as the panel, its segments equally wide: a column of
+/// them lines up, whatever the words. Returns the one clicked.
+fn levels_switch(ui: &mut egui::Ui, labels: &[String], on: usize) -> Option<usize> {
+    let ws = theme::ws(ui);
+    let (rect, own) = ui.allocate_exact_size(egui::vec2(ui.available_width(), widgets::CONTROL_H), egui::Sense::hover());
+    ui.painter().rect(rect, egui::CornerRadius::same(6), ws.well, egui::Stroke::new(1.0_f32, ws.control), egui::StrokeKind::Inside);
+    let inner = rect.shrink(2.0);
+    let font = egui::FontId::proportional(11.5);
+    let mut x = inner.left();
+    let mut clicked = None;
+    for (i, (l, w)) in labels.iter().zip(widgets::even_widths(inner.width(), labels.len(), 2.0)).enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(x, inner.top()), egui::vec2(w, inner.height()));
+        x += w + 2.0;
+        let resp = ui.interact(r, own.id.with(i), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if i == on || resp.hovered() {
+            ui.painter().rect_filled(r, egui::CornerRadius::same(4), if i == on { ws.primary } else { ws.hover });
+        }
+        let shown = widgets::fit_text(ui, l, &font, w - 4.0);
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &shown, font.clone(), if i == on { ws.on_primary } else { ws.text });
+        let resp = if shown == *l { resp } else { resp.on_hover_text(l) };
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
 impl GmScreen {
     /// The map's conditions (visibility, light, wind, glare) and its
     /// standing modifiers, switched on and off.
@@ -1102,8 +1131,7 @@ impl GmScreen {
             for (name, levels, v) in rows {
                 ui.label(egui::RichText::new(lang.tr(name)).size(11.5).color(ws.muted));
                 let labels: Vec<String> = levels.iter().map(|l| lang.tr(l)).collect();
-                let items: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "")).collect();
-                if let Some(k) = widgets::segmented(ui, &items, (*v as usize).min(3), 22.0) {
+                if let Some(k) = levels_switch(ui, &labels, (*v as usize).min(3)) {
                     *v = k as u8;
                 }
                 ui.add_space(4.0);
@@ -1121,13 +1149,15 @@ impl GmScreen {
         let mut remove = None;
         for (i, m) in mods.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut m.on, "").changed();
-                ui.label(egui::RichText::new(format!("{} {:+}", m.label, m.value)).size(12.0).color(if m.on { ws.text } else { ws.muted }));
-                ui.label(egui::RichText::new(lang.tr(name(m.applies))).size(11.0).color(ws.muted));
+                changed |= widgets::check(ui, &mut m.on, "").changed();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::icon_button(ui, icons::X, 18.0).on_hover_text(lang.tr("Remove")).clicked() {
                         remove = Some(i);
                     }
+                    ui.label(egui::RichText::new(lang.tr(name(m.applies))).size(11.0).color(ws.muted));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{} {:+}", m.label, m.value)).size(12.0).color(if m.on { ws.text } else { ws.muted })).truncate());
+                    });
                 });
             });
         }
@@ -1136,12 +1166,15 @@ impl GmScreen {
             changed = true;
         }
         let form = &mut self.combat.form;
-        widgets::text_field(ui, &mut form.0, &lang.tr("Modifier (e.g. Acid rain)"), ui.available_width().min(240.0));
+        widgets::text_field(ui, &mut form.0, &lang.tr("Modifier (e.g. Acid rain)"), ui.available_width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let sign = if form.1 >= 0 { "+" } else { "" };
-            ui.add(egui::DragValue::new(&mut form.1).range(-20..=20).prefix(sign));
-            crate::combo::Combo::from_id_salt("battle_mod_applies").selected_text(lang.tr(name(form.2))).width(120.0).show_ui(ui, |ui| {
+            ui.add_sized([40.0, widgets::CONTROL_H], egui::DragValue::new(&mut form.1).range(-20..=20).prefix(sign));
+            // The list takes what Add leaves: Add ends on the edge.
+            let add = lang.tr("Add");
+            let add_w = widgets::button_width(ui, Some(icons::PLUS), &add, widgets::CONTROL_H);
+            crate::combo::Combo::from_id_salt("battle_mod_applies").selected_text(lang.tr(name(form.2))).width((ui.available_width() - add_w - 6.0).max(80.0)).show_ui(ui, |ui| {
                 for (a, n) in applies {
                     if crate::combo::selectable_label(ui, form.2 == a, lang.tr(n)).clicked() {
                         form.2 = a;
@@ -1149,7 +1182,7 @@ impl GmScreen {
                 }
             });
             let ok = !form.0.trim().is_empty() && form.1 != 0;
-            if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &lang.tr("Add"), Look::Secondary, 22.0)).inner.on_hover_text(lang.tr("Added to every matching roll on this map; switch it off here")).clicked() {
+            if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::PLUS), &add, Look::Secondary, widgets::CONTROL_H)).inner.on_hover_text(lang.tr("Added to every matching roll on this map; switch it off here")).clicked() {
                 mods.push(SceneMod { label: form.0.trim().to_owned(), value: form.1, applies: form.2, on: true });
                 form.0.clear();
                 form.1 = 0;
@@ -1170,14 +1203,14 @@ impl GmScreen {
         let ws = theme::ws(ui);
         let mut c = s.chase.clone();
         let before = c.clone();
-        ui.checkbox(&mut c.on, lang.tr("A chase is on")).on_hover_text(lang.tr("Vehicles in it take chase actions from the rigger console: catch up, break away, cut off, ram, stunts"));
+        widgets::check(ui, &mut c.on, &lang.tr("A chase is on")).on_hover_text(lang.tr("Vehicles in it take chase actions from the rigger console: catch up, break away, cut off, ram, stunts"));
         if c.on {
             ui.horizontal(|ui| {
-                if let Some(k) = widgets::segmented(ui, &[(&*lang.tr("Speed"), ""), (&*lang.tr("Handling"), "")], usize::from(c.handling), 22.0) {
+                if let Some(k) = widgets::segmented(ui, &[(&*lang.tr("Speed"), ""), (&*lang.tr("Handling"), "")], usize::from(c.handling), widgets::CONTROL_H) {
                     c.handling = k == 1;
                 }
                 let cur = TERRAIN.iter().find(|(_, v)| *v == c.terrain).map_or("Open", |(n, _)| n);
-                crate::combo::Combo::from_id_salt("battle_chase_terrain").selected_text(format!("{} +{}", lang.tr(cur), c.terrain)).width(130.0).show_ui(ui, |ui| {
+                crate::combo::Combo::from_id_salt("battle_chase_terrain").selected_text(format!("{} +{}", lang.tr(cur), c.terrain)).width(ui.available_width()).show_ui(ui, |ui| {
                     for (n, v) in TERRAIN {
                         if crate::combo::selectable_label(ui, c.terrain == v, format!("{} +{v}", lang.tr(n))).clicked() {
                             c.terrain = v;
