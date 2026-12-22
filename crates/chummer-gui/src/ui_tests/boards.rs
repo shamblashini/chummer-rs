@@ -2223,7 +2223,7 @@ fn notes_tree_menus_and_drag() {
     use chummer_core::campaign::notes::{NoteItem, NotePage};
     let mut h = Harness::new(ThemeKind::Dark);
     h.size = WIDE;
-    let (_file, _server) = online_campaign(&mut h);
+    let (_file, server) = online_campaign(&mut h);
     let gm = gm_session(&h);
     let page = |title: &str, folder: &str, body: &str| NotePage { folder: folder.into(), body: body.into(), ..NotePage::new(title, None) };
     gm.edit_notes(|n| {
@@ -2231,7 +2231,13 @@ fn notes_tree_menus_and_drag() {
         n.put(page("Docks", "", "Rainy."));
         n.put(page("Run 3", "", "Ask [[Rico]] about the job."));
     });
-    let on_server = |gm: &chummer_sync::PlayerSession, title: &str| gm.try_replica().filter(|r| r.notes().outbox().is_empty()).and_then(|r| r.notes().shown().values().find(|p| p.title == title).cloned());
+    // A page as the server keeps it, its links shown by title.
+    let on_server = |gm: &chummer_sync::PlayerSession, title: &str| {
+        gm.try_replica().filter(|r| r.notes().outbox().is_empty()).and_then(|r| {
+            let all: Vec<NotePage> = r.notes().shown().values().cloned().collect();
+            all.iter().find(|p| p.title == title).map(|p| NotePage { body: chummer_core::campaign::notes::ids_to_titles(&p.body, &all, |_| true), ..p.clone() })
+        })
+    };
     h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Notes;
     frames_until(&mut h, "the pages saved", |_| on_server(&gm, "Run 3").is_some_and(|p| p.rev == 1));
     // A row of the tree (on the left; the page's title is on the right).
@@ -2311,7 +2317,8 @@ fn notes_tree_menus_and_drag() {
     h.frames(2);
     h.type_text("Rico Rodriguez");
     h.key(Key::Enter, Modifiers::NONE);
-    frames_until(&mut h, "the link renamed", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body == "Ask [[Rico Rodriguez]] about the job." && p.rev == 2));
+    // (Kept by id: the link shows the new title, and Run 3 is unchanged.)
+    frames_until(&mut h, "the link renamed", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body == "Ask [[Rico Rodriguez]] about the job." && p.rev == 1));
     // NPCs deleted: it asks, and says what goes with it.
     h.frames(3);
     let npcs = h.settled(|h| row(h, "NPCs")).unwrap();
@@ -2321,6 +2328,7 @@ fn notes_tree_menus_and_drag() {
     assert!(h.find_text("1 page in it goes too. Everyone who sees it loses it.").is_some(), "{:?}", h.on_screen());
     h.shot("dark-notes-folder-delete");
     h.click_text("Delete");
+    frames_until(&mut h, "Rico's link a title again", |_| gm.try_replica().is_some_and(|r| r.notes().shown().values().any(|p| p.body == "Ask [[Rico Rodriguez]] about the job.")));
     frames_until(&mut h, "NPCs gone", |_| gm.try_replica().is_some_and(|r| r.notes().outbox().is_empty() && !r.notes().folders().iter().any(|f| f.path == "NPCs") && !r.notes().shown().values().any(|p| p.title.starts_with("Rico"))));
     // `[[` in the editor: the pages offered; Enter takes one.
     let run = h.settled(|h| row(h, "Run 3")).unwrap();
@@ -2348,8 +2356,20 @@ fn notes_tree_menus_and_drag() {
     h.key(Key::Tab, Modifiers::NONE);
     h.frames(2);
     h.type_text(" tonight.");
+    // Meanwhile the page changes elsewhere: the draft takes it in, and
+    // the save keeps both.
+    {
+        use chummer_sync::notes::NoteChange;
+        let hub = server.campaign(&gm.link().campaign).unwrap();
+        let mut other = hub.notes().pages().find(|p| p.title == "Run 3").cloned().unwrap();
+        let rev = other.rev;
+        other.body = other.body.replacen("Ask", "Please ask", 1);
+        hub.ai_change("k", "Claude", NoteChange::Put { page: Box::new(other), base: rev, based_on: None }).unwrap();
+    }
+    frames_until(&mut h, "the draft merged", |h| h.find_where(|t| t.contains("Please ask")).is_some());
+    h.type_text(" Bring cash.");
     h.click_text("Done");
-    frames_until(&mut h, "the links written", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body.ends_with("Meet at [[Docks]] or [[Wharf]] by [[Pier]] tonight.")));
+    frames_until(&mut h, "the links written", |_| on_server(&gm, "Run 3").is_some_and(|p| p.body.starts_with("Please ask [[Rico") && p.body.ends_with("Meet at [[Docks]] or [[Wharf]] by [[Pier]] tonight. Bring cash.")));
     assert!(h.app.close_campaign(true));
     h.frames(1);
 }
@@ -2482,7 +2502,7 @@ fn ai_access_and_undo() {
         let key_id = server.ai_keys().unwrap().list(campaign)[0].id.clone();
         let mut edited = hub.notes().page(&docks.id).cloned().unwrap();
         edited.body = "Rainy and dark. The AI wrote this.\n".into();
-        hub.ai_change(&key_id, "Claude", NoteChange::Put { page: Box::new(edited), base: 1 }).unwrap();
+        hub.ai_change(&key_id, "Claude", NoteChange::Put { page: Box::new(edited), base: 1, based_on: None }).unwrap();
         hub.ai_change(&key_id, "Claude", NoteChange::Delete(rico.id)).unwrap();
         frames_until(&mut h, "the before copies here", |_| gm.try_replica().is_some_and(|r| r.notes().ai().count() == 2));
 

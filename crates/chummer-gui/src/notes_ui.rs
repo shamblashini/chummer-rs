@@ -30,12 +30,44 @@ pub enum NotesAction {
     Embed(notes::EmbedKind, String),
 }
 
-/// The page being written: its text as typed, and since when unsaved.
+/// The page being written: its text as typed (links by title; the page
+/// keeps them by id), and since when unsaved.
 #[derive(Debug, Clone)]
 pub(crate) struct Draft {
     page: NotePage,
     /// When it last changed (unsaved), in the UI's time.
     dirty: Option<f64>,
+    /// The server's copy the text is written on (none: a new page), and
+    /// the last save not answered yet: a newer copy is merged in.
+    base: Option<NotePage>,
+    sent: Option<NotePage>,
+    /// The pages by title and path when the writing began (lower case):
+    /// a link typed to a page renamed since still finds it.
+    known: BTreeMap<String, PageId>,
+    /// A newer copy that could not be merged (the same lines changed):
+    /// the save makes a conflict copy; not tried again each frame.
+    stuck: Option<u64>,
+}
+
+impl Draft {
+    /// A draft of `page` as `pages` show it (links by title).
+    fn of(page: &NotePage, base: Option<NotePage>, sent: Option<NotePage>, pages: &[NotePage]) -> Draft {
+        let mut known = BTreeMap::new();
+        for p in pages {
+            known.insert(p.path().to_lowercase(), p.id);
+            if pages.iter().filter(|x| x.title.eq_ignore_ascii_case(&p.title)).count() == 1 {
+                known.insert(p.title.trim().to_lowercase(), p.id);
+            }
+        }
+        let body = notes::ids_to_titles(&page.body, pages, |_| true);
+        Draft { page: NotePage { body, ..page.clone() }, dirty: None, base, sent, known, stuck: None }
+    }
+
+    /// The page to save: its links by id again.
+    fn to_save(&self, pages: &[NotePage]) -> NotePage {
+        let body = notes::titles_to_ids(&self.page.body, pages, &self.page.folder, |t| self.known.get(&t.trim().to_lowercase()).copied()).unwrap_or_else(|| self.page.body.clone());
+        NotePage { body, ..self.page.clone() }
+    }
 }
 
 /// The file dialog of the editor's picture button (`bg`).
@@ -197,7 +229,7 @@ impl NotesView {
             let p = NotePage::new(title.trim(), if me.gm { None } else { Some(me.key.clone()) });
             session.edit_notes(|n| n.put(p.clone()));
             self.open = Some(p.id);
-            self.draft = Some(Draft { page: p, dirty: None });
+            self.draft = Some(Draft::of(&p, None, Some(p.clone()), &pages(session)));
             self.focus_body = Some(0);
             return true;
         }
@@ -235,7 +267,9 @@ impl NotesView {
     /// The GM's pages as a folder of Markdown files in `dir`, pictures
     /// beside them (Obsidian opens it as a vault).
     pub fn export_to(&mut self, session: &PlayerSession, dir: &std::path::Path, lang: &Language) {
-        let pages: Vec<NotePage> = pages(session).into_iter().filter(|p| p.owner.is_none()).collect();
+        let all = pages(session);
+        // (Links by title, every page known: one to a player's page too.)
+        let pages: Vec<NotePage> = all.iter().filter(|p| p.owner.is_none()).map(|p| NotePage { body: notes::ids_to_titles(&p.body, &all, |_| true), ..p.clone() }).collect();
         let store = chummer_core::blob::Store::user();
         let mut missing = 0;
         let files = notes::export(&pages, |h| {
@@ -309,6 +343,13 @@ impl NotesView {
             if let Some(h) = have.iter().find(|h| h.owner.is_none() && h.path().eq_ignore_ascii_case(&p.path())) {
                 p.id = h.id;
                 updated += 1;
+            }
+        }
+        // Their links by id, to these pages and the vault's.
+        let all: Vec<NotePage> = pages.iter().cloned().chain(have.into_iter().filter(|h| !pages.iter().any(|p| p.id == h.id))).collect();
+        for p in &mut pages {
+            if let Some(b) = notes::titles_to_ids(&p.body, &all, &p.folder, |_| None) {
+                p.body = b;
             }
         }
         Some(PendingImport { dir: dir.to_owned(), pages, updated })
@@ -400,11 +441,26 @@ impl NotesView {
     pub fn flush(&mut self, session: &PlayerSession) {
         // (Also a title the autosave held back while it was typed.)
         let held = self.draft.as_ref().is_some_and(|d| session.replica().notes().shown().get(&d.page.id).is_some_and(|s| s.title != d.page.title));
-        if let Some(d) = self.draft.as_mut().filter(|d| d.dirty.is_some() || held) {
-            d.dirty = None;
-            let page = d.page.clone();
-            session.edit_notes(|n| n.put(page));
+        if self.draft.as_ref().is_some_and(|d| d.dirty.is_some() || held) {
+            self.save(session, false);
         }
+    }
+
+    /// Save the draft, made on its base (the server merges what changed
+    /// since). `hold_title`: a title still being typed waits.
+    fn save(&mut self, session: &PlayerSession, hold_title: bool) {
+        let pages = pages(session);
+        let Some(d) = self.draft.as_mut() else { return };
+        d.dirty = None;
+        let mut page = d.to_save(&pages);
+        if hold_title {
+            if let Some(t) = session.replica().notes().shown().get(&page.id).map(|p| p.title.clone()) {
+                page.title = t;
+            }
+        }
+        d.sent = Some(page.clone());
+        let base = d.base.clone();
+        session.edit_notes(|n| n.put_on(page, base));
     }
 
     /// The vault in `ui` (the whole of it). `None` session: the campaign
@@ -452,7 +508,7 @@ impl NotesView {
         if let Some(t) = self.draft.as_ref().and_then(|d| d.dirty) {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((SAVE_AFTER - (now - t)).max(0.05)));
         }
-        self.follow(session);
+        self.follow(ui.ctx(), session);
         if self.open.is_none_or(|id| !pages.iter().any(|p| p.id == id) && self.draft.as_ref().is_none_or(|d| d.page.id != id)) {
             self.open = notes::tree(&pages, &folders(session)).into_iter().find_map(|r| if let notes::NoteItem::Page(id) = r.item { Some(id) } else { None });
             self.draft = None;
@@ -483,33 +539,71 @@ impl NotesView {
         action
     }
 
-    /// The draft follows the server's copy: its place always, and its text
-    /// when nothing is being typed (a rename elsewhere rewrote a link in
-    /// it, or another device changed it).
-    fn follow(&mut self, session: &PlayerSession) {
+    /// The draft follows the server's copy: its place always. When the
+    /// server has a newer copy (another device, the AI assistant, or the
+    /// answer to a save, merged), an untouched draft takes it, and one
+    /// being typed in takes in what changed (a three-way merge with what
+    /// it was written on); the same lines changed both ways: it keeps its
+    /// text, and the save makes a conflict copy.
+    fn follow(&mut self, ctx: &egui::Context, session: &PlayerSession) {
         let Some(d) = self.draft.as_mut() else { return };
-        let r = session.replica();
-        let Some(s) = r.notes().shown().get(&d.page.id) else { return };
-        d.page.folder = s.folder.clone();
-        d.page.order = s.order;
-        if d.dirty.is_none() && !self.title_focus && (s.rev != d.page.rev || s.body != d.page.body || s.title != d.page.title) {
-            d.page = s.clone();
+        let (conf, saving) = {
+            let r = session.replica();
+            let n = r.notes();
+            if let Some(s) = n.shown().get(&d.page.id) {
+                d.page.folder = s.folder.clone();
+                d.page.order = s.order;
+            }
+            (n.confirmed(&d.page.id).cloned(), n.saving(&d.page.id))
+        };
+        let Some(conf) = conf else { return };
+        if saving || (d.sent.is_none() && d.base.as_ref().is_some_and(|b| b.rev == conf.rev)) || d.stuck == Some(conf.rev) {
+            return;
+        }
+        let pages = pages(session);
+        let theirs = notes::ids_to_titles(&conf.body, &pages, |_| true);
+        if d.dirty.is_none() && !self.title_focus {
+            keep_cursor(ctx, &d.page.body, &theirs);
+            d.page = NotePage { body: theirs, ..conf.clone() };
+            d.base = Some(conf);
+            d.sent = None;
+            d.stuck = None;
+            return;
+        }
+        let was = d.sent.as_ref().or(d.base.as_ref()).cloned();
+        let base = was.as_ref().map(|w| notes::ids_to_titles(&w.body, &pages, |_| true)).unwrap_or_default();
+        match notes::merge3(&base, &theirs, &d.page.body) {
+            Some(m) => {
+                keep_cursor(ctx, &d.page.body, &m);
+                d.page.body = m;
+                if was.as_ref().is_some_and(|w| w.title == d.page.title) && !self.title_focus {
+                    d.page.title = conf.title.clone();
+                }
+                d.page.share = conf.share.clone();
+                d.page.rev = conf.rev;
+                d.base = Some(conf);
+                d.sent = None;
+                d.stuck = None;
+            }
+            // (Kept on what it was written on: the save is a conflict copy.)
+            None => {
+                if d.sent.is_some() {
+                    d.base = d.sent.take().or(d.base.take());
+                }
+                d.stuck = Some(conf.rev);
+            }
         }
     }
 
     /// The autosave: as [`NotesView::flush`], but a title still being
-    /// typed waits (every pause would be a rename, and links follow
-    /// renames).
+    /// typed waits (every pause would be a rename), and so does a save
+    /// while the last one is not answered (the next is made on it).
     fn autosave(&mut self, session: &PlayerSession) {
-        let Some(d) = self.draft.as_mut().filter(|d| d.dirty.is_some()) else { return };
-        d.dirty = None;
-        let mut page = d.page.clone();
-        if self.title_focus {
-            if let Some(t) = session.replica().notes().shown().get(&page.id).map(|p| p.title.clone()) {
-                page.title = t;
-            }
+        let Some(d) = self.draft.as_ref().filter(|d| d.dirty.is_some()) else { return };
+        if session.replica().notes().saving(&d.page.id) {
+            return;
         }
-        session.edit_notes(|n| n.put(page));
+        self.save(session, self.title_focus);
     }
 
     /// A new page in `folder`, open with its title to type.
@@ -521,7 +615,7 @@ impl NotesView {
         let p = session.replica().notes().shown().get(&p.id).cloned().unwrap_or(p);
         self.folded.remove(folder);
         self.open = Some(p.id);
-        self.draft = Some(Draft { page: p, dirty: None });
+        self.draft = Some(Draft::of(&p, None, Some(p.clone()), &pages(session)));
         self.focus_title = true;
     }
 
@@ -1081,7 +1175,11 @@ impl NotesView {
                     } else if widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit"), Look::Secondary, 26.0).clicked() {
                         // (The keyboard to the text, at its end.)
                         self.focus_body = Some(page.body.len());
-                        self.draft = Some(Draft { page: page.clone(), dirty: None });
+                        let r = session.replica();
+                        let n = r.notes();
+                        let shown = n.shown().get(&page.id).cloned().unwrap_or_else(|| page.clone());
+                        let sent = n.saving(&page.id).then(|| shown.clone());
+                        self.draft = Some(Draft::of(&shown, n.confirmed(&page.id).cloned(), sent, pages));
                     }
                 }
                 save_chip(ui, session, &page, self.draft.as_ref().and_then(|d| d.dirty).is_some(), lang, ws);
@@ -1428,7 +1526,9 @@ impl NotesView {
 
     /// Save a page's new share (and the draft's, if it is open).
     fn set_share(&mut self, session: &PlayerSession, page: &NotePage, share: NoteShare) {
-        let mut p = page.clone();
+        // (The page as kept, not the draft's text: that is saved as typed.)
+        let stored = session.replica().notes().shown().get(&page.id).cloned();
+        let mut p = stored.unwrap_or_else(|| page.clone());
         p.share = share;
         if let Some(d) = self.draft.as_mut().filter(|d| d.page.id == p.id) {
             d.page.share = p.share.clone();
@@ -1773,6 +1873,22 @@ fn byte_at(s: &str, chars: usize) -> usize {
     s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
 }
 
+/// The editor's cursor where it was in `old` once the text is `new` (text
+/// merged in before it moves it on): kept before the same text after it,
+/// else at the same place.
+fn keep_cursor(ctx: &egui::Context, old: &str, new: &str) {
+    let id = egui::Id::new("notes_body");
+    let Some(mut st) = egui::TextEdit::load_state(ctx, id) else { return };
+    let Some(r) = st.cursor.char_range() else { return };
+    let map = |c: egui::text::CCursor| {
+        let after = &old[byte_at(old, c.index)..];
+        let at = if new.ends_with(after) { new.len() - after.len() } else { byte_at(new, c.index) };
+        egui::text::CCursor::new(new[..at].chars().count())
+    };
+    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(map(r.secondary), map(r.primary))));
+    st.store(ctx, id);
+}
+
 fn set_cursor(ctx: &egui::Context, id: egui::Id, text: &str, byte: usize) {
     let n = text[..byte.min(text.len())].chars().count();
     let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
@@ -1891,7 +2007,13 @@ fn line(ui: &mut egui::Ui, raw: &str, pages: &[NotePage], folder: &str, ws: &WsP
             match lk {
                 NoteLink::Page { target, label, .. } => {
                     let found = notes::resolve(pages, &target, folder);
-                    let shown = label.unwrap_or_else(|| target.clone());
+                    // (Kept by id: shown by today's title.)
+                    let gone = notes::link_id(&target).is_some() && found.is_none();
+                    let shown = label.unwrap_or_else(|| match found {
+                        Some(p) => p.title.clone(),
+                        None if gone => "a deleted page".to_owned(),
+                        None => target.clone(),
+                    });
                     let color = if found.is_some() { ws.accent } else { ws.muted };
                     // (Laid out as the text around it: on its baseline.)
                     let mut job = egui::text::LayoutJob::default();
@@ -1904,7 +2026,7 @@ fn line(ui: &mut egui::Ui, raw: &str, pages: &[NotePage], folder: &str, ws: &WsP
                             }
                         }
                         None => {
-                            resp.on_hover_text(format!("No page \"{target}\" yet"));
+                            resp.on_hover_text(if gone { "The page is no longer there".to_owned() } else { format!("No page \"{target}\" yet") });
                         }
                     }
                 }
