@@ -512,7 +512,7 @@ pub fn switch_character(ch: &mut crate::character::Character, preset: &Character
     let new_bm = preset.build_method();
     let old_bm = ch.field("buildmethod");
     let old_bm = if old_bm.is_empty() { "Priority".to_owned() } else { old_bm };
-    if !ch.created && new_bm != old_bm {
+    if !ch.created && !same_build(&new_bm, &old_bm) {
         return Err(format!(
             "The selected build method ({new_bm}) is different from the existing build method of the character ({old_bm}). Switching build methods during creation is not supported yet."
         ));
@@ -520,6 +520,14 @@ pub fn switch_character(ch: &mut crate::character::Character, preset: &Character
     ch.set_field("settings", preset.key());
     ch.set_field("buildmethod", new_bm);
     Ok(())
+}
+
+/// Whether a character in creation can move between build methods `a`
+/// and `b`: the same one, or Priority and Sum-to-Ten, which pick the
+/// same priorities (Sum-to-Ten only lets the letters repeat; the build's
+/// issues say when the sum is off).
+pub fn same_build(a: &str, b: &str) -> bool {
+    a == b || (crate::character::uses_priority_tables(a) && crate::character::uses_priority_tables(b))
 }
 
 /// The user's settings (rulesets) folder: `settings` in the config root

@@ -241,7 +241,7 @@ fn picker(ui: &mut egui::Ui, ch: &Character, engine: &Engine, lang: &Language, c
             if required.as_ref().is_some_and(|k| *k != p.key() && !same) {
                 continue;
             }
-            let allowed = ch.created || p.build_method() == bm;
+            let allowed = ch.created || settings::same_build(&p.build_method(), &bm);
             let label = preset_label(p, lang);
             let r = ui.add_enabled_ui(allowed, |ui| crate::combo::selectable_label(ui, same, label)).inner;
             let r = if allowed {

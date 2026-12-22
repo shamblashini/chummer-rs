@@ -191,6 +191,11 @@ fn switching_preset_keeps_build_method_in_creation() {
     assert_eq!(ch.field("settings"), street.id());
     assert_eq!(lib.missing_preset(&ch.field("settings")), None);
     assert!(ch.dirty);
+    // Priority and Sum-to-Ten pick the same priorities: a campaign's
+    // Sum-to-Ten ruleset is open to a Priority character in creation.
+    let s2t = lib.presets.iter().find(|p| p.file.is_none() && p.build_method() == "SumtoTen").unwrap();
+    settings::switch_character(&mut ch, s2t).unwrap();
+    assert_eq!(ch.field("buildmethod"), "SumtoTen");
 }
 
 /// Presets made while the app runs are usable at once: the engine reloads
