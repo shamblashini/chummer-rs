@@ -50,6 +50,9 @@ pub enum FieldKind {
     Avail,
     /// One of these.
     Choice(&'static [&'static str]),
+    /// One or more of these, joined by "/" ("Top/Under": an accessory
+    /// that fits either mount, picked when it is bought).
+    Several(&'static [&'static str]),
     /// Free text over several lines (a description).
     Note,
 }
@@ -75,7 +78,13 @@ const MOUNTS: &[&str] = &["Top", "Under", "Barrel", "Stock", "Side", "Internal"]
 
 use FieldKind::{Choice, Expr, Int, Note, Text};
 
-const GEAR: &[Field] = &[f("rating", "Highest rating", Int, "0", "0: no rating"), COST, AVAIL, f("capacity", "Capacity", Text, "", "What it holds, or [n]: what it takes in another item")];
+const GEAR: &[Field] = &[
+    f("rating", "Highest rating", Int, "0", "0: no rating"),
+    COST,
+    AVAIL,
+    f("capacity", "Capacity", Text, "", "Holding items: how many fit (empty: no limit). Else what it holds, or [n]: what it takes in another item"),
+    f("holds", "Holds items", Choice(&["No", "Yes"]), "No", "A bag, a rig or a case: gear goes inside it"),
+];
 const WEAPON: &[Field] = &[
     f("type", "Type", Choice(&["Ranged", "Melee"]), "Ranged", ""),
     f("damage", "Damage", Text, "6P", "e.g. 8P, (STR+2)P, 10S(e)"),
@@ -89,7 +98,7 @@ const WEAPON: &[Field] = &[
     COST,
     AVAIL,
 ];
-const ACCESSORY: &[Field] = &[f("mount", "Mount", Choice(MOUNTS), "Top", ""), f("rc", "Recoil comp.", Int, "0", ""), f("accuracy", "Accuracy", Int, "0", "Added to the weapon's"), f("rating", "Highest rating", Int, "0", "0: no rating"), COST, AVAIL];
+const ACCESSORY: &[Field] = &[f("mount", "Mounts", FieldKind::Several(MOUNTS), "Top", "The mounts it fits; with several, one is picked when it is bought"), f("rc", "Recoil comp.", Int, "0", ""), f("accuracy", "Accuracy", Int, "0", "Added to the weapon's"), f("rating", "Highest rating", Int, "0", "0: no rating"), COST, AVAIL];
 const ARMOR: &[Field] = &[f("armor", "Armor", Int, "6", ""), f("armorcapacity", "Capacity", Int, "6", "For armor mods"), f("rating", "Highest rating", Int, "0", "0: no rating"), COST, AVAIL];
 const ARMORMOD: &[Field] = &[f("armor", "Armor", Int, "0", "Added to the armor's"), f("maxrating", "Highest rating", Int, "1", ""), f("armorcapacity", "Capacity", Text, "[1]", "What it takes, e.g. [2] or [Rating]"), COST, AVAIL];
 const WARE: &[Field] = &[f("ess", "Essence", Expr, "0.1", "e.g. 0.2 or Rating * 0.1"), f("capacity", "Capacity", Text, "0", "What it holds, or [n]: what it takes in another item"), f("rating", "Highest rating", Int, "0", "0: no rating"), COST, AVAIL];
@@ -164,6 +173,7 @@ pub fn check_field(fl: &Field, v: &str) -> Option<String> {
         }
         FieldKind::Text => (!v.chars().all(|c| !c.is_control() && c != '<' && c != '>' && c != '&')).then(|| format!("{}: no < > &", fl.label)),
         FieldKind::Choice(opts) => (!opts.contains(&v)).then(|| format!("{}: one of {}", fl.label, opts.join(", "))),
+        FieldKind::Several(opts) => (v.is_empty() || !v.split('/').all(|x| opts.contains(&x))).then(|| format!("{}: at least one of {}", fl.label, opts.join(", "))),
         FieldKind::Note => None,
     }
 }
@@ -220,7 +230,12 @@ pub fn record(tag: &str, data_item: &str, spec: &CustomSpec) -> Result<Element, 
     }
     for fl in fields(tag) {
         let v = spec.get(fl.key).trim();
-        if !v.is_empty() {
+        if fl.key == "holds" {
+            // A container: `holdsitems` (`edit::holds_items`).
+            if v == "Yes" {
+                e.push(Element::with_text("holdsitems", "True"));
+            }
+        } else if !v.is_empty() {
             e.push(Element::with_text(fl.key, v));
         }
     }

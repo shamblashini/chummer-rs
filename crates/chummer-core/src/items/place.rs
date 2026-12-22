@@ -174,11 +174,14 @@ fn data_of(store: &DataStore, e: &Element) -> Element {
     edit::with_record(store, e, |r| r.el().clone()).unwrap_or_else(|| e.clone())
 }
 
-/// `ProcessFilterOperationNode` for `parentdetails`: children are ANDed
-/// (or ORed); `OR`/`AND`/`NOR`/`NAND` nest, `NONE` holds when there is no
-/// parent, `@NOT` inverts; a field compares with `==` (default),
-/// `contains` or `exists` against the parent's field of that name. That
-/// covers what the data uses (`name`, `category`, `ammoforweapontype`).
+/// `ProcessFilterOperationNode` for `parentdetails` and `weapondetails`:
+/// children are ANDed (or ORed); `OR`/`AND`/`NOR`/`NAND` nest, `NONE`
+/// holds when there is no parent, `@NOT` inverts; a field compares with
+/// `==` (default), `!=`, `contains`, `exists` or the number comparisons
+/// (`greaterthan`, `lessthanequals`…) against the parent's field of that
+/// name, any of them matching (all with `checktype="all"`). A field with
+/// fields inside (`accessorymounts/mount`) is matched against the
+/// parent's field of that name the same way.
 pub fn filter_matches(parent: Option<&Element>, op: &Element, or: bool) -> bool {
     let mut any = false;
     for c in op.elements() {
@@ -192,15 +195,20 @@ pub fn filter_matches(parent: Option<&Element>, op: &Element, or: bool) -> bool 
             _ => match parent {
                 None => invert,
                 Some(p) => {
-                    let want = c.text().trim().to_owned();
+                    let operation = c.attr("operation").unwrap_or("==").to_ascii_lowercase();
                     let targets: Vec<&Element> = p.children_named(&c.name).collect();
-                    let hit = match c.attr("operation").unwrap_or("==") {
-                        "exists" => !targets.is_empty(),
-                        "contains" => targets.iter().any(|t| t.text().contains(&want)),
-                        "!=" => targets.iter().any(|t| t.text().trim() != want),
-                        _ => targets.iter().any(|t| t.text().trim().eq_ignore_ascii_case(&want)),
-                    };
-                    hit != invert
+                    if operation == "exists" {
+                        !targets.is_empty() != invert
+                    } else {
+                        let all = c.attr("checktype") == Some("all");
+                        let one = |t: &Element| -> bool {
+                            if t.elements().next().is_some() && c.elements().next().is_some() {
+                                return filter_matches(Some(t), c, c.attr("OR").is_some()) != invert;
+                            }
+                            field_matches(t.text().trim(), c.text().trim(), &operation) != invert
+                        };
+                        if all { targets.iter().all(|t| one(t)) } else { targets.iter().any(|t| one(t)) }
+                    }
                 }
             },
         };
@@ -215,16 +223,44 @@ pub fn filter_matches(parent: Option<&Element>, op: &Element, or: bool) -> bool 
     !or || !any
 }
 
+/// One field of [`filter_matches`]: the parent's text `have` against the
+/// filter's `want` under `operation` (lower case). Empty matches empty
+/// only, and only for `==`.
+fn field_matches(have: &str, want: &str, operation: &str) -> bool {
+    if have.is_empty() || want.is_empty() {
+        return have.is_empty() == want.is_empty() && matches!(operation, "==" | "equals");
+    }
+    let num = |s: &str| s.trim_start_matches('+').parse::<i64>().ok();
+    let cmp = |f: fn(i64, i64) -> bool| num(have).zip(num(want)).is_some_and(|(a, b)| f(a, b));
+    match operation {
+        "!=" | "<>" | "doesnotequal" | "notequals" => !have.eq_ignore_ascii_case(want),
+        "contains" | "like" => have.to_lowercase().contains(&want.to_lowercase()),
+        "greaterthan" | ">" => cmp(|a, b| a > b),
+        "greaterthanequals" | "greaterthanorequals" | "greaterthanequalto" | "greaterthanorequalto" | ">=" => cmp(|a, b| a >= b),
+        // Chummer: "less than" is "not at least", so a value that is not
+        // a number counts as less.
+        "lessthan" => !cmp(|a, b| a >= b),
+        "lessthanequals" | "lessthanequalto" | "lessthanorequals" | "lessthanorequalto" => !cmp(|a, b| a > b),
+        _ => have.eq_ignore_ascii_case(want),
+    }
+}
+
 /// The `required` / `forbidden` `parentdetails` of a data element against
 /// a parent (its data element), as `SelectCyberware` / `SelectGear` test
 /// them.
 fn parent_rules_ok(data: &Element, parent: Option<&Element>) -> bool {
-    if let Some(f) = data.child("forbidden").and_then(|f| f.child("parentdetails")) {
+    details_ok(data, "parentdetails", parent)
+}
+
+/// The `required` / `forbidden` `<key>` filters of a data element
+/// (`parentdetails`, `weapondetails`) against `parent`'s data element.
+pub fn details_ok(data: &Element, key: &str, parent: Option<&Element>) -> bool {
+    if let Some(f) = data.child("forbidden").and_then(|f| f.child(key)) {
         if filter_matches(parent, f, false) {
             return false;
         }
     }
-    if let Some(r) = data.child("required").and_then(|r| r.child("parentdetails")) {
+    if let Some(r) = data.child("required").and_then(|r| r.child(key)) {
         if !filter_matches(parent, r, false) {
             return false;
         }
@@ -243,7 +279,9 @@ pub fn need_in(parent: &Element, item: &Element, tag: &str, rating: i32) -> f64 
             if item.get_bool("addtoparentcapacity").unwrap_or(false) || item.child("addtoparentcapacity").is_some_and(|c| c.text().trim().is_empty()) {
                 return 0.0;
             }
-            edit::parse_capacity(&item.get("capacity"), rating).1
+            let need = edit::parse_capacity(&item.get("capacity"), rating).1;
+            // A bag or rig counts each item (`edit::capacity`).
+            if edit::holds_items(parent) { need.max(1.0) } else { need }
         }
     }
 }
@@ -423,9 +461,30 @@ pub fn accepts(ch: &Character, store: &DataStore, guid: &str) -> Vec<Accepted> {
             (_, "gear") => gear_categories(ch, store, el, guid),
             (_, "cyberware" | "bioware") => list(&el.get("subsystems")),
             ("weapon", "weapon") => vec!["Underbarrel Weapons".into()],
+            ("armor", "armormod") => armor_mod_categories(el, &data_of(store, el)),
             (_, "weapon") => list(&el.get("weaponmountcategories")),
             _ => Vec::new(),
         };
+    }
+    out
+}
+
+/// The armor mod categories an armor takes (`SelectArmorMod`'s allowed
+/// categories): General, the armor's category and name and its
+/// `addmodcategory` list, or only its `forcemodcategory`. A Ballistic
+/// Mask's "Customized" option is offered on masks, not on every jacket.
+pub fn armor_mod_categories(armor: &Element, data: &Element) -> Vec<String> {
+    let of = |k: &str| -> Vec<String> { data.children_named(k).map(|c| c.text().trim().to_owned()).filter(|c| !c.is_empty()).collect() };
+    let forced = of("forcemodcategory");
+    if !forced.is_empty() {
+        return forced;
+    }
+    let mut out = vec!["General".to_owned()];
+    let field = |k: &str| Some(data.get(k)).filter(|v| !v.is_empty()).unwrap_or_else(|| armor.get(k));
+    for c in [field("category"), field("name")].into_iter().chain(of("addmodcategory")) {
+        if !c.is_empty() && !out.contains(&c) {
+            out.push(c);
+        }
     }
     out
 }
@@ -441,7 +500,14 @@ fn gear_categories(ch: &Character, store: &DataStore, el: &Element, guid: &str) 
             let saved = of(el);
             if saved.is_empty() { of(&data_of(store, el)) } else { saved }
         }
-        _ => edit::addon_categories(ch, store, guid),
+        _ => {
+            let cats = edit::addon_categories(ch, store, guid);
+            // A commlink or deck without a list: what runs on it.
+            if cats.is_empty() && edit::is_matrix_host(el) && !edit::holds_items(el) {
+                return edit::MATRIX_CONTENTS.iter().map(|c| (*c).to_owned()).collect();
+            }
+            cats
+        }
     }
 }
 
@@ -525,13 +591,28 @@ impl Host {
                 }
             }
             "accessory" => {
-                if weapon::mount_options(&self.el, Record(data)).is_empty() {
+                // What the weapon must be (`weapondetails`: a bayonet on a
+                // rifle-sized weapon, a stock on what has a stock mount),
+                // then a free mount for it.
+                if !details_ok(data, "weapondetails", Some(&self.data)) {
+                    return Err(Misfit::Required);
+                }
+                if !here && weapon::mount_options(&self.el, Record(data)).is_empty() {
                     return Err(Misfit::NoMount);
+                }
+            }
+            "armormod" => {
+                let cats = armor_mod_categories(&self.el, &self.data);
+                if !category.is_empty() && !cats.iter().any(|c| c.eq_ignore_ascii_case(&category)) {
+                    return Err(Misfit::Category(cats));
                 }
             }
             "weapon" if ptag == "weapon" => {
                 if !category.eq_ignore_ascii_case("Underbarrel Weapons") {
                     return Err(Misfit::Category(vec!["Underbarrel Weapons".into()]));
+                }
+                if !details_ok(data, "weapondetails", Some(&self.data)) {
+                    return Err(Misfit::Required);
                 }
             }
             "weapon" => {

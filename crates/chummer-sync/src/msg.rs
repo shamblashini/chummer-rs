@@ -66,7 +66,8 @@ use serde::{Deserialize, Serialize};
 /// 14: commands changed (`RemoveInitiationGrade`, `SetIgnoreRules`). 15:
 /// `AddItem` of a spirit reads its answer ("Unbound"). 17 (delta.11; 16
 /// was never released): commands
-/// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`); chat
+/// changed (`SustainSpell`, `ReleaseSpell`, `SetSustainedNote`,
+/// `SetAccessoryMount`); chat
 /// whispers and emotes (`ChatBody::Whisper`, `ChatBody::Emote`); Edge
 /// spent after a roll (`RollRecord::follow`); cards pinned to boards
 /// (`scene::Kind::Card`); the GM's campaign document

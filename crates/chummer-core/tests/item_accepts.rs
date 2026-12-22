@@ -122,8 +122,9 @@ fn a_commlink_takes_gear_and_plain_gear_nothing() {
     let mut s = session();
     let link = buy(&mut s, "gear", "Hermes Ikon", 0, None, None);
     assert_eq!(kinds(&s, &link), ["gear"]);
-    // A Matrix device: any gear (programs and the like).
-    assert!(categories(&s, &link, "gear").is_empty());
+    // A Matrix device: what runs on it (programs, modules, accessories).
+    let cats = categories(&s, &link, "gear");
+    assert!(cats.iter().any(|c| c == "Common Programs") && !cats.iter().any(|c| c == "Biotech"), "{cats:?}");
     let torch = buy(&mut s, "gear", "Flashlight", 0, None, None);
     assert!(kinds(&s, &torch).is_empty(), "no capacity, no add-ons: no container");
 }
@@ -196,4 +197,73 @@ fn ware_takes_gear_allowed_by_name() {
     let at = Dest::Item(kit.clone());
     assert!(place::check(s.ch(), &store, Candidate::Record { tag: "gear", rec: &rec("Medkit"), rating: 3 }, &at, false).is_ok());
     assert!(place::check(s.ch(), &store, Candidate::Record { tag: "gear", rec: &rec("Flashlight"), rating: 0 }, &at, false).is_err(), "a flashlight is not a medkit");
+}
+
+/// Whether a data record of kind `tag` named `name` (in `file`'s
+/// `container`/`item`) may be bought into `into`.
+fn fits(s: &Session, tag: &str, file: &str, container: &str, item: &str, name: &str, into: &str) -> Result<(), place::Misfit> {
+    let doc = engine().store.doc(file).unwrap();
+    let rec = chummer_core::data::find(&doc, container, item, name).unwrap_or_else(|| panic!("{name}"));
+    place::check(s.ch(), &engine().store, Candidate::Record { tag, rec: rec.el(), rating: 1 }, &Dest::Item(into.into()), true)
+}
+
+/// Armor takes General mods, its own category's and name's, and its
+/// `addmodcategory` (SelectArmorMod): the Ballistic Mask's "Customized"
+/// option (a mod named "Ballistic Mask", no armor of its own) goes on a
+/// mask, not on a jacket, where it added nothing.
+#[test]
+fn armor_mods_fit_their_armor() {
+    let mut s = session();
+    let jacket = buy(&mut s, "armor", "Armor Jacket", 0, None, None);
+    let mask = buy(&mut s, "armor", "Ballistic Mask", 0, None, None);
+    let m = |s: &Session, n: &str, into: &str| fits(s, "armormod", "armor.xml", "mods", "mod", n, into);
+    assert!(matches!(m(&s, "Ballistic Mask", &jacket), Err(place::Misfit::Category(_))));
+    assert!(m(&s, "Ballistic Mask", &mask).is_ok());
+    assert!(m(&s, "Fire Resistance", &jacket).is_ok(), "a General mod");
+    assert!(categories(&s, &jacket, "armormod").iter().any(|c| c == "General"));
+}
+
+/// Accessories check what the weapon must be (`weapondetails`): a bayonet
+/// goes on rifle-sized weapons (Concealability above 0, RG p. 50), not on
+/// a machine pistol. An accessory a weapon comes with on a named mount
+/// holds that mount.
+#[test]
+fn accessories_check_the_weapon_and_integral_ones_hold_their_mount() {
+    let mut s = session();
+    let tmp = buy(&mut s, "weapon", "Steyr TMP", 0, None, None);
+    let ak = buy(&mut s, "weapon", "AK-97", 0, None, None);
+    let a = |s: &Session, n: &str, into: &str| fits(s, "accessory", "weapons.xml", "accessories", "accessory", n, into);
+    assert_eq!(a(&s, "Bayonet", &tmp), Err(place::Misfit::Required));
+    assert!(a(&s, "Bayonet", &ak).is_ok());
+    // The TMP's laser sight is inside it: Top stays free.
+    let w = edit::find(s.ch(), &tmp).unwrap();
+    assert!(chummer_core::items::weapon::free_mounts(w).iter().any(|m| m == "Top"));
+    assert!(chummer_core::items::weapon::internal(w).iter().any(|u| u.name == "Laser Sight" && u.integral));
+    // The Alta's sits on Top (its entry names the mount).
+    let alta = buy(&mut s, "weapon", "Morrissey Alta", 0, None, None);
+    let w = edit::find(s.ch(), &alta).unwrap();
+    let top = chummer_core::items::weapon::mount_map(w).into_iter().find(|m| m.mount == "Top").unwrap();
+    assert!(top.by.as_ref().is_some_and(|u| u.name == "Laser Sight" && u.integral), "{top:?}");
+}
+
+/// A commlink takes what runs on it (programs, its accessories), not a
+/// medkit; a custom bag that holds items takes anything, one apiece.
+#[test]
+fn a_commlink_takes_matrix_gear_and_a_bag_holds_anything() {
+    let mut s = session();
+    let link = buy(&mut s, "gear", "Hermes Ikon", 0, None, None);
+    let g = |s: &Session, n: &str, into: &str| fits(s, "gear", "gear.xml", "gears", "gear", n, into);
+    assert!(g(&s, "Sim Module", &link).is_ok());
+    assert!(matches!(g(&s, "Medkit", &link), Err(place::Misfit::Category(_))));
+    let mut rig = chummer_core::items::custom::blank("gear", "Mag Rig", "Miscellany");
+    rig.set("holds", "Yes");
+    rig.set("capacity", "2");
+    let purchase = Purchase { qty: 1.0, cost_multiplier: 1.0, custom: Some(rig.clone()), ..Default::default() };
+    let before = guids(s.ch());
+    s.apply(engine(), Command::AddItem { tag: "gear".into(), record: RecordRef { id: String::new(), name: rig.name.clone() }, purchase }).unwrap();
+    let bag = guids(s.ch()).into_iter().find(|x| !before.contains(x)).unwrap();
+    let store = engine().store_for_character(s.ch());
+    assert!(edit::is_gear_container(s.ch(), &store, &bag));
+    buy(&mut s, "gear", "Medkit", 1, Some(&bag), None);
+    assert_eq!(edit::capacity(s.ch(), &bag), Some((1.0, 2.0)));
 }

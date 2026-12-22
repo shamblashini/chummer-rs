@@ -196,9 +196,16 @@ pub fn included_accessories(doc: &Element, rec: Record<'_>) -> Vec<Element> {
         .filter_map(|entry| {
             let name = entry.get("name");
             let acc = data::find(doc, "accessories", "accessory", &name).filter(|_| !name.is_empty())?;
+            // The weapon's entry names the mount it sits on ("Top"); the
+            // accessory's own list ("Top/Under") is what it could take.
+            // (Chummer saves that list, which then holds no mount.)
+            let pick = |k: &str| {
+                let own = entry.get(k);
+                if own.is_empty() { acc.get(k).split('/').next().unwrap_or("None").to_owned() } else { own }
+            };
             let (mount, extra) = if entry.child("mount").is_some() {
-                let extra = if entry.child("extramount").is_some() { acc.get("extramount") } else { "None".into() };
-                (acc.get("mount"), extra)
+                let extra = if entry.child("extramount").is_some() { pick("extramount") } else { "None".into() };
+                (pick("mount"), extra)
             } else {
                 ("Internal".to_owned(), "None".to_owned())
             };
@@ -330,21 +337,157 @@ pub fn accessory_element(rec: Record<'_>, guid: &str, mount: &str, extramount: &
 // Selection, adding
 // ---------------------------------------------------------------------------
 
+/// The accessory mounts a weapon has, each one once ("Top", "Under",
+/// "Barrel", "Stock", "Side"), in the order the book lists them.
+pub const MOUNT_ORDER: [&str; 5] = ["Top", "Under", "Barrel", "Stock", "Side"];
+
+/// What sits on a mount: an accessory or an underbarrel weapon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountUser {
+    pub guid: String,
+    pub name: String,
+    /// `accessory` or `weapon` (an underbarrel weapon).
+    pub tag: &'static str,
+    /// It came with the weapon (`included`): it cannot be taken off.
+    pub integral: bool,
+    /// It takes this mount as its second one (`extramount`).
+    pub extra: bool,
+}
+
+/// One accessory mount of a weapon and what is on it (`None`: free).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountSlot {
+    pub mount: String,
+    pub by: Option<MountUser>,
+    /// Added by an accessory (`addmount`, a rail adapter), not the
+    /// weapon's own.
+    pub added: bool,
+}
+
+/// The weapon's mounts and what holds each (`Weapon.GetAccessoryMounts`):
+/// its own slots and those equipped accessories add; each taken by an
+/// equipped accessory's mount and extra mount, or an underbarrel
+/// weapon's. A mount an old file saved as the accessory's options
+/// ("Top/Under") takes the first of them that is free. Internal and None
+/// are no mount: [`internal`] lists what sits inside.
+pub fn mount_map(weapon: &Element) -> Vec<MountSlot> {
+    let accessories: Vec<&Element> = weapon.child("accessories").map(|c| c.children_named("accessory").filter(|a| a.get_bool("equipped").unwrap_or(true)).collect()).unwrap_or_default();
+    let mut slots: Vec<MountSlot> = weapon.get("weaponslots").split('/').filter(|m| !m.is_empty() && !matches!(*m, "Internal" | "None")).map(|m| MountSlot { mount: m.to_owned(), by: None, added: false }).collect();
+    for a in &accessories {
+        for m in a.get("addmount").split('/').filter(|m| !m.is_empty() && !matches!(*m, "Internal" | "None")) {
+            slots.push(MountSlot { mount: m.to_owned(), by: None, added: true });
+        }
+    }
+    let mut users: Vec<(String, MountUser)> = Vec::new();
+    for a in &accessories {
+        let integral = a.get_bool("included").unwrap_or(false) || a.get_bool("includedinweapon").unwrap_or(false);
+        for (field, extra) in [("mount", false), ("extramount", true)] {
+            users.push((a.get(field), MountUser { guid: a.get("guid"), name: a.get("name"), tag: "accessory", integral, extra }));
+        }
+    }
+    for w in weapon.child("underbarrel").into_iter().flat_map(|u| u.children_named("weapon")) {
+        if !w.get_bool("equipped").unwrap_or(true) {
+            continue;
+        }
+        let integral = w.get_bool("included").unwrap_or(false) || w.get_bool("includedinweapon").unwrap_or(false);
+        for (field, extra) in [("mount", false), ("extramount", true)] {
+            users.push((w.get(field), MountUser { guid: w.get("guid"), name: w.get("name"), tag: "weapon", integral, extra }));
+        }
+    }
+    // Plain mounts first, so a saved "Top/Under" takes what is left.
+    users.sort_by_key(|(m, _)| m.contains('/'));
+    for (m, u) in users {
+        let free = |slots: &mut Vec<MountSlot>, want: &str| slots.iter_mut().find(|s| s.mount == want && s.by.is_none()).map(|s| s.by = Some(u.clone())).is_some();
+        for want in m.split('/').filter(|w| !w.is_empty() && !matches!(*w, "Internal" | "None")) {
+            if free(&mut slots, want) {
+                break;
+            }
+        }
+    }
+    slots
+}
+
+/// The equipped accessories inside the weapon (mount Internal): they
+/// take no mount.
+pub fn internal(weapon: &Element) -> Vec<MountUser> {
+    weapon
+        .child("accessories")
+        .map(|c| {
+            c.children_named("accessory")
+                .filter(|a| a.get("mount") == "Internal")
+                .map(|a| MountUser { guid: a.get("guid"), name: a.get("name"), tag: "accessory", integral: a.get_bool("included").unwrap_or(false), extra: false })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The free mounts of [`mount_map`], each once.
+pub fn free_mounts(weapon: &Element) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in mount_map(weapon) {
+        if s.by.is_none() && !out.contains(&s.mount) {
+            out.push(s.mount);
+        }
+    }
+    out
+}
+
 /// Mount slots an accessory can use on `weapon`: the accessory's
-/// `mount` options that the weapon has and no equipped accessory holds
-/// (`SelectWeaponAccessory` mount list). `None` when the accessory needs
-/// no slot.
+/// `mount` options that are free on it ([`mount_map`]), and Internal
+/// when it goes inside (`SelectWeaponAccessory` mount list). `None` when
+/// the accessory needs no slot.
 pub fn mount_options(weapon: &Element, acc: Record<'_>) -> Vec<String> {
     let wanted = acc.get("mount");
-    if wanted.is_empty() {
+    if wanted.is_empty() || wanted == "None" {
         return vec!["None".into()];
     }
-    let slots: Vec<String> = weapon.get("weaponslots").split('/').map(str::to_owned).collect();
-    let used: Vec<String> = weapon
-        .child("accessories")
-        .map(|c| c.children_named("accessory").flat_map(|a| [a.get("mount"), a.get("extramount")]).collect())
-        .unwrap_or_default();
-    wanted.split('/').filter(|m| slots.iter().any(|s| s == m) && !used.iter().any(|u| u == m)).map(str::to_owned).collect()
+    let free = free_mounts(weapon);
+    wanted.split('/').filter(|m| *m == "Internal" || free.iter().any(|f| f == m)).map(str::to_owned).collect()
+}
+
+/// The extra mount an accessory takes besides `mount` (`extramount`
+/// options, the first free one; "None" when it takes none or none is
+/// free).
+pub fn extra_mount(weapon: &Element, acc: Record<'_>, mount: &str) -> String {
+    let wanted = acc.get("extramount");
+    let free = free_mounts(weapon);
+    wanted.split('/').find(|m| !m.is_empty() && *m != mount && free.iter().any(|f| f == m)).unwrap_or("None").to_owned()
+}
+
+/// The other mounts an owned accessory could move to on its weapon:
+/// its record's options that are free now (empty for an integral one,
+/// which keeps its place).
+pub fn remount_options(ch: &Character, store: &DataStore, guid: &str) -> Vec<String> {
+    let Some(a) = find_by_guid(&ch.doc, guid).filter(|a| a.name == "accessory") else { return Vec::new() };
+    if a.get_bool("included").unwrap_or(false) {
+        return Vec::new();
+    }
+    let Some(w) = super::edit::parent(ch, guid).filter(|w| w.name == "weapon") else { return Vec::new() };
+    let here = a.get("mount");
+    let data = super::edit::with_record(store, a, |r| r.el().clone()).unwrap_or_else(|| a.clone());
+    mount_options(w, Record(&data)).into_iter().filter(|m| *m != here && m != "None").collect()
+}
+
+/// `SetAccessoryMount`: put accessory `guid` on `mount` of its weapon.
+/// Ok(false) when it is there already.
+pub fn set_mount(ch: &mut Character, store: &DataStore, guid: &str, mount: &str) -> Result<bool, String> {
+    let a = find_by_guid(&ch.doc, guid).filter(|a| a.name == "accessory").ok_or("no such accessory")?;
+    if a.get("mount") == mount {
+        return Ok(false);
+    }
+    if a.get_bool("included").unwrap_or(false) {
+        return Err(format!("{} came with the weapon and keeps its mount", a.get("name")));
+    }
+    if !remount_options(ch, store, guid).iter().any(|m| m == mount) {
+        return Err(format!("{} can't go on the {mount} mount", a.get("name")));
+    }
+    let a = super::find_by_guid_mut(&mut ch.doc, guid).ok_or("no such accessory")?;
+    if a.get("extramount") == mount {
+        a.set_child_text("extramount", "None");
+    }
+    a.set_child_text("mount", mount);
+    ch.dirty = true;
+    Ok(true)
 }
 
 /// Choices needed before adding: the mount for an accessory.
@@ -383,7 +526,7 @@ pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p:
             Some(m) => return Err(format!("{} cannot go on the {m} mount of this weapon", rec.name())),
             None => options.into_iter().next().ok_or_else(|| format!("no free mount for {} on this weapon", rec.name()))?,
         };
-        let extra = rec.el().child_text("extramount").map(|x| x.split('/').next().unwrap_or("None").to_owned()).unwrap_or_else(|| "None".into());
+        let extra = extra_mount(w, rec, &mount);
         return add_accessory(ch, store, rec, &parent, &mount, &extra, p.rating, p.free);
     }
     let doc = store.doc(FILE).map_err(|e| e.to_string())?;

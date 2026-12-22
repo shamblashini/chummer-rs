@@ -162,6 +162,7 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
             let name = crate::play::sustain::list(a).into_iter().find(|s| s.guid == *entry).map(|s| s.name).unwrap_or_default();
             if note.is_empty() { format!("{name}: no target noted") } else { format!("{name} on {note}") }
         }
+        SetAccessoryMount { accessory, mount } => format!("Moved {} to the {mount} mount", item_name(b, accessory)),
         SetIgnoreRules { on: true } => "Ignored the rules".into(),
         SetIgnoreRules { on: false } => "Applied the rules again".into(),
         RemoveInitiationGrade => {

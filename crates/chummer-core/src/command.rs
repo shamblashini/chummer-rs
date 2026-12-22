@@ -259,6 +259,10 @@ pub enum Command {
     ReleaseSpell { entry: String },
     /// A sustained spell's note: on whom it is.
     SetSustainedNote { entry: String, note: String },
+    /// Put an owned accessory on another free mount of its weapon that
+    /// it fits (a laser sight from Top to Under). Integral accessories
+    /// keep theirs ([`crate::items::weapon::set_mount`]).
+    SetAccessoryMount { accessory: String, mount: String },
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -374,6 +378,7 @@ impl Command {
             SustainSpell { spell: g.clone(), force: 4, focus: None },
             ReleaseSpell { entry: g.clone() },
             SetSustainedNote { entry: g.clone(), note: s("the street samurai") },
+            SetAccessoryMount { accessory: g.clone(), mount: s("Under") },
             UndoExpense { entry: g.clone() },
             ManualExpense { karma: true, gain: true, expense: crate::career::ManualExpense { amount: 5.0, reason: s("Run"), date: None, refund: false, force_career_visible: false, exchange: false } },
             SpendEdge,

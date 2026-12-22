@@ -370,6 +370,10 @@ fn build(doc: &Element, attrs: &dyn AttributeSource, rec: Record<'_>, s: &Spec<'
     put("matrixcmbonus", d.get_i32("matrixcmbonus").unwrap_or(0).to_string());
     put("parentid", String::new());
     put("allowrename", bool_str(d.get_bool("allowrename").unwrap_or(false)));
+    // A custom bag or rig (`edit::holds_items`).
+    if d.get_bool("holdsitems").unwrap_or(false) {
+        put("holdsitems", bool_str(true));
+    }
     if let Some(m) = d.get_i32("childcostmultiplier").filter(|m| *m != 1) {
         put("childcostmultiplier", m.to_string());
     }
@@ -532,6 +536,17 @@ pub fn element(ch: &Character, store: &DataStore, rec: Record<'_>, p: &Purchase,
     let mut g = build(&doc, &SheetAttributes(&attrs), rec, &spec_of(p, rec, parent), guid);
     apply_cost_choices(&mut g, p);
     Ok(g)
+}
+
+/// A Matrix device's Device Rating, as its record or saved item gives it
+/// (`devicerating`, "{Rating}" at `rating`): what a commlink or deck is
+/// rated at, though it has no Rating of its own to choose. `None` when
+/// it is not a device.
+pub fn device_rating(e: &Element, rating: i32) -> Option<i32> {
+    let raw = e.get("devicerating");
+    let raw = raw.trim();
+    let v = if raw.contains("Rating") { expr::standard_round(super::armor::rating_value(&raw.replace(['{', '}'], ""), rating)) } else { raw.parse::<i32>().ok()? };
+    (v > 0).then_some(v)
 }
 
 /// Quantity the selection dialog starts at: the record's `costfor`.

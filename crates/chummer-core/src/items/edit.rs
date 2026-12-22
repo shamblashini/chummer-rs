@@ -892,6 +892,11 @@ pub fn capacity(ch: &Character, guid: &str) -> Option<(f64, f64)> {
     };
     let rating = e.get_i32("rating").unwrap_or(0);
     let (total, used) = match e.name.as_str() {
+        // Holding items: each takes 1 unless it says what it takes.
+        "gear" if holds_items(e) => (
+            parse_capacity(&e.get("capacity"), rating).0,
+            e.child("children").map(|c| c.children_named("gear").map(|k| parse_capacity(&k.get("capacity"), k.get_i32("rating").unwrap_or(0)).1.max(1.0)).sum()).unwrap_or(0.0),
+        ),
         "gear" => (parse_capacity(&e.get("capacity"), rating).0, consumed("children", "gear", "capacity")),
         "cyberware" => (parse_capacity(&e.get("capacity"), rating).0, consumed("children", "cyberware", "capacity") + consumed("gears", "gear", "capacity")),
         "armor" => (parse_capacity(&e.get("armorcapacity"), rating).0, consumed("armormods", "armormod", "armorcapacity") + consumed("gears", "gear", "armorcapacity")),
@@ -905,15 +910,9 @@ pub fn capacity(ch: &Character, guid: &str) -> Option<(f64, f64)> {
     (total > 0.0).then_some((used, total))
 }
 
-/// Accessory mounts of a weapon no accessory uses (the mount list of
-/// `SelectWeaponAccessory`, see `weapon::mount_options`).
+/// Accessory mounts of a weapon nothing sits on ([`weapon::free_mounts`]).
 pub fn free_mounts(ch: &Character, guid: &str) -> Vec<String> {
-    let Some(w) = find(ch, guid).filter(|e| e.name == "weapon") else { return Vec::new() };
-    let used: Vec<String> = w
-        .child("accessories")
-        .map(|c| c.children_named("accessory").flat_map(|a| [a.get("mount"), a.get("extramount")]).collect())
-        .unwrap_or_default();
-    w.get("weaponslots").split('/').filter(|s| !s.is_empty() && !used.iter().any(|u| u == s)).map(str::to_owned).collect()
+    find(ch, guid).filter(|e| e.name == "weapon").map(super::weapon::free_mounts).unwrap_or_default()
 }
 
 /// Data-included items (`IncludedInParent`): Chummer does not let them be
@@ -1006,16 +1005,57 @@ pub fn addon_categories(ch: &Character, store: &DataStore, guid: &str) -> Vec<St
     with_record(store, e, |r| r.el().children_named("addoncategory").map(Element::text).filter(|c| !c.is_empty()).collect()).unwrap_or_default()
 }
 
-/// Whether a gear item is a container: it holds gear already, has room
-/// (capacity), a list of what goes in (`addoncategory`), or is a Matrix
-/// device. The Workspace makes only these the catalog's target on a click
-/// and drop target for gear ([`super::place`]).
+/// Gear categories that are Matrix devices other gear runs on (programs,
+/// modules, accessories): a commlink, a deck, an RCC.
+pub const MATRIX_HOSTS: &[&str] = &["Commlinks", "Cyberdecks", "Rigger Command Consoles", "Cyberterminals", "PI-Tac"];
+
+/// What a Matrix device without its own `addoncategory` list takes:
+/// software, modules, its accessories and modifications (chummer-rs;
+/// Chummer takes any gear, docs/deviations.md).
+pub const MATRIX_CONTENTS: &[&str] = &[
+    "Commlink Accessories",
+    "Commlink Apps",
+    "Common Programs",
+    "Hacking Programs",
+    "Cyberdeck Modules",
+    "Custom Cyberdeck Attributes",
+    "Commlink/Cyberdeck Form Factors",
+    "Electronic Modification",
+    "Electronics Accessories",
+    "Software",
+    "Software Tweaks",
+    "Autosofts",
+    "Skillsofts",
+    "Matrix Accessories",
+    "Booster Chips",
+    "PI-Tac Programs",
+    "Custom",
+];
+
+/// A Matrix device gear runs on ([`MATRIX_HOSTS`]).
+pub fn is_matrix_host(e: &Element) -> bool {
+    e.name == "gear" && MATRIX_HOSTS.iter().any(|c| e.get("category").eq_ignore_ascii_case(c))
+}
+
+/// A gear item made to hold other gear (a custom bag or rig, "Holds
+/// items"): it takes any gear, each item counting 1 of its capacity
+/// unless it says what it takes (`[n]`).
+pub fn holds_items(e: &Element) -> bool {
+    e.get_bool("holdsitems").unwrap_or(false)
+}
+
+/// Whether a gear item is a container: it holds gear already, holds
+/// items ([`holds_items`]), has room (capacity), a list of what goes in
+/// (`addoncategory`), or is a Matrix device others run on
+/// ([`MATRIX_HOSTS`]). The Workspace makes only these the catalog's
+/// target on a click and drop target for gear ([`super::place`]).
 pub fn is_gear_container(ch: &Character, store: &DataStore, guid: &str) -> bool {
     let Some(e) = find(ch, guid).filter(|e| e.name == "gear") else { return false };
     e.child("children").is_some_and(|c| c.children_named("gear").next().is_some())
+        || holds_items(e)
         || capacity(ch, guid).is_some()
         || !addon_categories(ch, store, guid).is_empty()
-        || e.get("devicerating").trim().parse::<i32>().is_ok_and(|d| d > 0)
+        || is_matrix_host(e)
 }
 
 /// The items directly inside an item: `(guid, tag, name)`.
