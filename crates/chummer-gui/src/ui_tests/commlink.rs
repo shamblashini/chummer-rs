@@ -460,8 +460,8 @@ fn shots_commlink() {
 }
 
 /// The GM makes a critter of the campaign a player's pet, no file needed.
-/// The link alone gives the player nothing; the GM's switch does (not for
-/// a hidden pet), and then they open it from their Pets.
+/// The link alone gives the player nothing; the GM's "Played by" does (not
+/// for a hidden pet), and then they open it from their Pets.
 #[test]
 fn a_campaign_critter_becomes_a_players_pet() {
     campaign_pet(ThemeKind::Dark);
@@ -522,17 +522,23 @@ fn campaign_pet(kind: ThemeKind) {
     h.click_text("Hide from the player");
     frames_until(h, "hidden", |h| h.find_text("Reveal to the player").is_some());
     h.frames(3);
-    h.click_text("Anna plays it");
+    h.click_text("The GM");
+    h.frames(3);
+    h.shot(&format!("{tag}-pet-hidden"));
+    h.click_text("Anna");
     for _ in 0..30 {
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(!owned(&gs.replica()), "a hidden pet stays the GM's");
-    h.shot(&format!("{tag}-pet-hidden"));
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(3);
     h.click_text("Reveal to the player");
     frames_until(h, "revealed", |h| h.find_text("Hide from the player").is_some());
     h.frames(3);
-    h.click_text("Anna plays it");
+    h.click_text("The GM");
+    h.frames(3);
+    h.click_text("Anna");
     frames_until(h, "given", |_| gs.try_replica().is_some_and(|r| owned(&r)));
     h.frames(6);
     h.shot(&format!("{tag}-pet-given"));
@@ -553,7 +559,9 @@ fn campaign_pet(kind: ThemeKind) {
     hp.frames(6);
     assert!(hp.app.views.iter().any(|v| v.doc().player_key().is_some_and(|k| k.1 == id)), "it opens");
     frames_until(&mut s.gm, "the roster says whose", |h| h.app.gm.as_ref().unwrap().campaign.member(mid).is_some_and(|m| m.is_player()));
-    s.gm.click_text("Anna plays it");
+    s.gm.click_text("Anna");
+    s.gm.frames(3);
+    s.gm.click_text("The GM");
     let a = s.a.clone();
     frames_until(&mut s.gm, "taken back", |_| a.try_replica().is_some_and(|r| r.character(&id).is_none()));
 }

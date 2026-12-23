@@ -7,8 +7,7 @@
 //! place of the entry's own, and "Open Character" asks the main window to
 //! open it in a tab (see [`take_open_request`]). In a campaign the link can
 //! name one of its characters instead of a file. The link gives nobody
-//! anything: whether the player plays their pet is the GM's switch
-//! ([`RelationshipsPanel::played_switch`]).
+//! anything: who plays a pet is the GM's to set ([`Played`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -443,33 +442,6 @@ impl RelationshipsPanel {
         ch.set(Command::LinkContactMember { contact: guid.to_owned(), character: c.id.0.clone(), name, metatype })
     }
 
-    /// The GM's switch on a pet that is a character of the campaign: its
-    /// owner's player plays it (opens and changes it), or the GM. Not
-    /// turned on for a pet the player doesn't know of; not there for one
-    /// that somebody else plays.
-    fn played_switch(&self, ui: &mut egui::Ui, ch: &Doc, c: &Element, member: &str, lang: &Language) {
-        let Some(b) = ch.backend().filter(|b| b.is_gm()) else { return };
-        let id = CharacterId::new(member);
-        let (player, name, on) = {
-            let r = b.session().replica();
-            let Some(ms) = r.membership() else { return };
-            let owner = |id: &CharacterId| ms.characters.iter().find(|c| c.id == *id).and_then(|c| c.owner);
-            let Some(player) = owner(b.id()) else { return };
-            let has = owner(&id);
-            if has.is_some_and(|o| o != player) {
-                return;
-            }
-            (player, ms.members.iter().find(|m| m.id == player).map(|m| m.name.clone()).unwrap_or_default(), has.is_some())
-        };
-        let hidden = chummer_core::hidden::hint(c).is_some();
-        let pill = ui.add_enabled_ui(on || !hidden, |ui| widgets::toggle_pill(ui, on, &lang.tr_fmt("{0} plays it", &[&name]))).inner;
-        let tip = if on { "They can open its sheet and change it. Off: only you can." } else { "Off: only you can open its sheet. On: they can open it and change it." };
-        let pill = pill.on_hover_text(lang.tr(tip)).on_disabled_hover_text(lang.tr("The player doesn't know of this pet: reveal it first."));
-        if pill.clicked() {
-            b.session().admin_now(AdminRequest::SetOwner { id, owner: (!on).then_some(player) });
-        }
-    }
-
     fn linked_of(&self, guid: &str) -> Option<&LinkedCharacter> {
         self.linked.get(guid).and_then(|l| l.state.as_ref().ok())
     }
@@ -579,6 +551,9 @@ impl RelationshipsPanel {
                         Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), w),
                         None => changed |= metatype_field(ui, ch, &guid, c, &lists.critters, lang, w),
                     });
+                    if let Some(p) = linked.and_then(|_| Played::of(ch, c)) {
+                        field(ui, &lang.tr("Played by"), w, |ui| p.ui(ui, ch, &guid, lang, w));
+                    }
                 });
                 changed |= notes_field(ui, ch, c, lang);
             } else {
@@ -677,10 +652,7 @@ impl RelationshipsPanel {
             if let Some(m) = member.filter(|_| here || self.gm) {
                 if here {
                     if widgets::button(ui, Some(icons::LINK), &lang.tr("Open Character"), Look::Secondary, 24.0).clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OPEN_MEMBER), m.clone()));
-                    }
-                    if kind == ContactType::Pet {
-                        self.played_switch(ui, ch, c, &m, lang);
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OPEN_MEMBER), m));
                     }
                 } else {
                     ui.label(icons::icon(icons::WARNING, 14.0, crate::theme::ws(ui).warning));
@@ -771,6 +743,52 @@ impl RelationshipsPanel {
                 ch.set(Command::UnlinkContact { contact: guid })
             }
             None => false,
+        }
+    }
+}
+
+/// Who plays a pet that is a character of the campaign, for its GM.
+struct Played {
+    id: CharacterId,
+    /// The player of the pet's owner, and whoever plays the pet now.
+    player: (chummer_net::EndpointId, String),
+    now: Option<(chummer_net::EndpointId, String)>,
+    /// The player doesn't know of the pet.
+    hidden: bool,
+}
+
+impl Played {
+    fn of(ch: &Doc, c: &Element) -> Option<Played> {
+        let b = ch.backend().filter(|b| b.is_gm())?;
+        let id = CharacterId::new(contacts::member_of(c)?);
+        let r = b.session().replica();
+        let ms = r.membership()?;
+        let of = |id: &CharacterId| {
+            let o = ms.characters.iter().find(|c| c.id == *id)?.owner?;
+            Some((o, ms.members.iter().find(|m| m.id == o).map(|m| m.name.clone()).unwrap_or_default()))
+        };
+        Some(Played { player: of(b.id())?, now: of(&id), hidden: chummer_core::hidden::hint(c).is_some(), id })
+    }
+
+    /// The field: the GM or the owner's player (not while the pet is
+    /// hidden from them).
+    fn ui(&self, ui: &mut egui::Ui, ch: &Doc, guid: &str, lang: &Language, width: f32) {
+        let gm = lang.tr("The GM");
+        let now = self.now.as_ref().map(|n| n.0);
+        let shown = self.now.as_ref().map_or(gm.as_str(), |n| n.1.as_str());
+        let mut to = None;
+        widgets::dropdown(ui, ("pet_played_by", guid), Some(icons::USER), "", shown, None, &lang.tr("Who can open its sheet and change it"), egui::vec2(width, 24.0), |ui| {
+            if widgets::menu_entry(ui, now.is_none(), Some(icons::USER), &gm, "", true) {
+                to = Some(None);
+            }
+            let on = now == Some(self.player.0);
+            let blocked = self.hidden && !on;
+            if widgets::menu_entry(ui, on, Some(icons::USER), &self.player.1, &if blocked { lang.tr("reveal the pet first") } else { String::new() }, !blocked) {
+                to = Some(Some(self.player.0));
+            }
+        });
+        if let (Some(owner), Some(b)) = (to.filter(|t| *t != now), ch.backend()) {
+            b.session().admin_now(AdminRequest::SetOwner { id: self.id.clone(), owner });
         }
     }
 }
