@@ -138,7 +138,7 @@ impl GmScreen {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             for h in &can {
                 let on = !left.contains(&h.id);
-                if widgets::toggle_pill(ui, on, &h.name).clicked() {
+                if widgets::check_box(ui, on, &h.name).clicked() {
                     if on {
                         left.push(h.id);
                     } else {

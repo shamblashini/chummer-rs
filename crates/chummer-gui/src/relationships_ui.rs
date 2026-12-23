@@ -917,7 +917,7 @@ fn flag(ch: &Doc, c: &Element, key: &str) -> bool {
 
 fn flag_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, label: &str, enabled: bool) -> bool {
     let on = flag(ch, c, key);
-    let clicked = ui.add_enabled_ui(enabled, |ui| widgets::toggle_pill(ui, on, label)).inner.clicked();
+    let clicked = ui.add_enabled_ui(enabled, |ui| widgets::check_box(ui, on, label)).inner.clicked();
     clicked && set_field(ch, guid, key, if on { "False" } else { "True" }.to_owned())
 }
 

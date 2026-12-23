@@ -108,12 +108,12 @@ impl TurnHelper {
             }
             for c in &places {
                 let on = self.context == Some(*c);
-                if widgets::toggle_pill(ui, on, &lang.tr(c.label())).clicked() {
+                if widgets::choice_box(ui, on, &lang.tr(c.label())).clicked() {
                     self.context = if on { None } else { Some(*c) };
                 }
             }
             ui.add_space(6.0);
-            if widgets::toggle_pill(ui, self.show_all, &lang.tr("Show all")).on_hover_text(lang.tr("Also the actions this character cannot take (no magic, no deck, a technique not learned …)")).clicked() {
+            if widgets::check_box(ui, self.show_all, &lang.tr("Show all")).on_hover_text(lang.tr("Also the actions this character cannot take (no magic, no deck, a technique not learned …)")).clicked() {
                 self.show_all = !self.show_all;
             }
         });

@@ -1140,7 +1140,7 @@ impl KnowledgeWindow {
                     crate::combo::selectable_value(ui, &mut self.gaps_kind, Some(k.clone()), k.clone());
                 }
             });
-            if widgets::toggle_pill(ui, self.gaps_unlinked, &lang.tr("Include books without a PDF")).clicked() {
+            if widgets::check_box(ui, self.gaps_unlinked, &lang.tr("Include books without a PDF")).clicked() {
                 self.gaps_unlinked = !self.gaps_unlinked;
                 if !self.gaps_unlinked && self.gaps_book.as_ref().is_some_and(|b| !pdfs.is_linked(b)) {
                     self.gaps_book = None;

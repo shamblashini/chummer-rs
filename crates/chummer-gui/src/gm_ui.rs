@@ -527,7 +527,7 @@ impl PacksWindow {
                 (&mut parts.vehicles, "Vehicles"),
             ];
             for (on, label) in boxes {
-                if widgets::toggle_pill(ui, *on, &lang.tr(label)).clicked() {
+                if widgets::check_box(ui, *on, &lang.tr(label)).clicked() {
                     *on ^= true;
                 }
             }
@@ -618,7 +618,7 @@ impl SpellDesigner {
             });
             row(ui, "Range", &mut |ui| {
                 choice(ui, &mut d.range, custom_spell::RANGES, lang);
-                if custom_spell::area_allowed(d) && widgets::toggle_pill(ui, d.area, &lang.tr("Area")).clicked() {
+                if custom_spell::area_allowed(d) && widgets::check_box(ui, d.area, &lang.tr("Area")).clicked() {
                     d.area ^= true;
                 }
             });
@@ -644,9 +644,9 @@ impl SpellDesigner {
                         let on = d.mods[i];
                         if d.disabled[i] {
                             // (In its own scope it does not wrap by itself.)
-                            widgets::wrap_for(ui, widgets::toggle_pill_width(ui, on, &named(i)));
-                            ui.add_enabled_ui(false, |ui| widgets::toggle_pill(ui, on, &named(i)));
-                        } else if widgets::toggle_pill(ui, on, &named(i)).clicked() {
+                            widgets::wrap_for(ui, widgets::check_box_width(ui, &named(i)));
+                            ui.add_enabled_ui(false, |ui| widgets::check_box(ui, on, &named(i)));
+                        } else if widgets::check_box(ui, on, &named(i)).clicked() {
                             custom_spell::set_modifier(d, i, !on);
                         }
                         if Some(i) == multiplied && d.mods[i] {
@@ -670,7 +670,7 @@ impl SpellDesigner {
                 }
             });
             row(ui, "Learned as", &mut |ui| {
-                if widgets::toggle_pill(ui, d.limited, &lang.tr("Limited")).clicked() {
+                if widgets::check_box(ui, d.limited, &lang.tr("Limited")).clicked() {
                     d.limited ^= true;
                 }
             });

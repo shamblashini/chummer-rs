@@ -109,7 +109,7 @@ impl Wizard {
             if let Some(e) = &self.error {
                 dialog::warning(ui, e.clone());
             }
-            if crate::workspace::widgets::toggle_pill(ui, self.guided, &lang.tr("Guided creation")).on_hover_text(lang.tr("Walk through character creation one step at a time")).clicked() {
+            if crate::workspace::widgets::check_box(ui, self.guided, &lang.tr("Guided creation")).on_hover_text(lang.tr("Walk through character creation one step at a time")).clicked() {
                 self.guided = !self.guided;
             }
             dialog::buttons(ui, |ui| {

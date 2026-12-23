@@ -352,7 +352,7 @@ impl BooksView {
             for (b, n) in &counts {
                 let on = self.only.contains(b);
                 let label = format!("{} {n}", b.trim_start_matches('~'));
-                if widgets::toggle_pill(ui, on, &label).on_hover_text(self.name(b)).clicked() {
+                if widgets::check_box(ui, on, &label).on_hover_text(self.name(b)).clicked() {
                     if on {
                         self.only.retain(|x| x != b);
                     } else {

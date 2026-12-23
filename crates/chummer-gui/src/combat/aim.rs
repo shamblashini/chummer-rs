@@ -309,7 +309,7 @@ impl CombatUi {
                     }
                     ui.separator();
                     let toggle = |ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str| {
-                        if widgets::toggle_pill(ui, *on, label).on_hover_text(tip).clicked() {
+                        if widgets::check_box(ui, *on, label).on_hover_text(tip).clicked() {
                             *on = !*on;
                         }
                     };
@@ -318,7 +318,7 @@ impl CombatUi {
                         toggle(ui, &mut aim.melee.superior_position, &lang.tr("Superior position"), &lang.tr("+2 dice: behind, above, on stable footing"));
                         toggle(ui, &mut aim.melee.friends_in_melee, &lang.tr("Friends in melee"), &lang.tr("+1 die: allies fight it too"));
                     } else {
-                        if widgets::toggle_pill(ui, aim.opts.blind, &lang.tr("Blind")).on_hover_text(lang.tr("Firing blind: −6 in place of the conditions")).clicked() {
+                        if widgets::check_box(ui, aim.opts.blind, &lang.tr("Blind")).on_hover_text(lang.tr("Firing blind: −6 in place of the conditions")).clicked() {
                             aim.opts.blind = !aim.opts.blind;
                             aim.auto_blind = false;
                         }

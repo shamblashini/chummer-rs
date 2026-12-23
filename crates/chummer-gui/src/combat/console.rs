@@ -104,7 +104,7 @@ impl CombatUi {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                     for (m, t, name) in &riggers {
                         let on = self.console.open.as_ref().is_some_and(|(x, _)| x == m);
-                        if widgets::toggle_pill(ui, on, name).clicked() {
+                        if widgets::choice_box(ui, on, name).clicked() {
                             self.console.open = Some((m.clone(), *t));
                         }
                     }

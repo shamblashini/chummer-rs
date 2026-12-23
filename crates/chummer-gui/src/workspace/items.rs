@@ -713,7 +713,7 @@ impl CharacterView {
                 continue;
             }
             let on = active.as_deref() == Some(l.guid.as_str());
-            let r = widgets::toggle_pill(ui, on, &l.name).on_hover_text(if on { lang.tr("The loadout you carry; equipping changes it") } else { lang.tr("Switch to this loadout: what it leaves out stays at home") });
+            let r = widgets::choice_box(ui, on, &l.name).on_hover_text(if on { lang.tr("The loadout you carry; equipping changes it") } else { lang.tr("Switch to this loadout: what it leaves out stays at home") });
             if r.clicked() && !on {
                 cmd = Some(Command::ApplyLoadout { loadout: l.guid.clone() });
             }

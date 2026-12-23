@@ -111,12 +111,16 @@ fn point_tiles(l: &Element, o: &Options, lang: &Language) -> Vec<Tile> {
         .collect()
 }
 
+/// Between a number and the check box beside it.
+const BESIDE: f32 = 8.0;
+
 /// The blocks of lifestyle `d` in its details, in at most `width`.
 pub fn blocks(ui: &egui::Ui, ch: &Doc, d: &Draft, lang: &Language, width: f32) -> Vec<(Part, Block)> {
     let (l, o) = (&d.l, &d.now);
     let h = widgets::TILE_H;
     let step = |min: i32, max: i32, v: i32| widgets::stepper_width(ui, &min.to_string(), &max.to_string(), &v.to_string());
-    let check = |t: &str| 21.0 + widgets::text_width(ui, t, &egui::FontId::proportional(12.5));
+    // (Beside its number.)
+    let check = |t: &str| BESIDE + widgets::check_box_width(ui, t);
     let note = |t: &str| widgets::text_width(ui, t, &widgets::font(widgets::Role::Caption));
     let block = |caption: String, size: egui::Vec2| Block { caption, size, ..Default::default() };
     let mut out = vec![(Part::Style, block(lang.tr("Type"), egui::vec2(120.0, h)))];
@@ -126,9 +130,9 @@ pub fn blocks(ui: &egui::Ui, ch: &Doc, d: &Draft, lang: &Language, width: f32) -
         step(1, 999, o.months)
     };
     out.push((Part::Months, block(units(l, lang).0, egui::vec2(months, h))));
-    out.push((Part::Roommates, block(lang.tr("Roommates"), egui::vec2(step(0, 20, o.roommates).max(check(&lang.tr("Split cost"))), h))));
+    out.push((Part::Roommates, block(lang.tr("Roommates"), egui::vec2(step(0, 20, o.roommates) + check(&lang.tr("Split cost")), h))));
     let pct = widgets::stepper_width(ui, "0", "100", &o.percentage.to_string()) + 18.0;
-    out.push((Part::Paid, block(lang.tr("Percentage paid"), egui::vec2(pct.max(check(&lang.tr("Trust Fund"))), h))));
+    out.push((Part::Paid, block(lang.tr("Percentage paid"), egui::vec2(pct + check(&lang.tr("Trust Fund")), h))));
     let fixed = point_tiles(l, o, lang);
     if !fixed.is_empty() {
         out.push((Part::Points, block(lang.tr("Level"), widgets::tiles_size(ui, &fixed, width))));
@@ -189,19 +193,22 @@ pub fn part_ui(ui: &mut egui::Ui, part: Part, ch: &Doc, d: &mut Draft, lang: &La
             count(ui, "months", &mut o.months, 1, 999, &units(&l, lang).0, lang);
         }
         Part::Roommates => {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_enabled_ui(!o.trust_fund, |ui| count(ui, "roommates", &mut o.roommates, 0, 20, &lang.tr("Roommates"), lang));
-            widgets::check(ui, &mut o.split_cost_with_roommates, &lang.tr("Split cost")).on_hover_text(lang.tr("Split cost with roommates"));
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.spacing_mut().item_spacing.x = BESIDE;
+                ui.add_enabled_ui(!o.trust_fund, |ui| count(ui, "roommates", &mut o.roommates, 0, 20, &lang.tr("Roommates"), lang));
+                widgets::check(ui, &mut o.split_cost_with_roommates, &lang.tr("Split cost")).on_hover_text(lang.tr("Split cost with roommates"));
+            });
         }
         Part::Paid => {
-            ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
                 ui.set_height(24.0);
                 let what = lang.tr("Percentage paid");
                 widgets::qty_stepper(ui, ("lifestyle", "percentage"), &mut o.percentage, 0.0, 100.0, 1.0, 2, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]));
                 ui.label(RichText::new("%").size(12.5).color(ws.muted));
+                ui.add_space(BESIDE - ui.spacing().item_spacing.x);
+                widgets::check(ui, &mut o.trust_fund, &lang.tr("Trust Fund"));
             });
-            widgets::check(ui, &mut o.trust_fund, &lang.tr("Trust Fund"));
         }
         Part::Point(p) => {
             let (base, max) = p.range(&l);

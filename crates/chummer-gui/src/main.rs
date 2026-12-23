@@ -746,7 +746,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if workspace::widgets::toggle_pill(ui, self.print_notes, &self.lang.tr("Include notes")).clicked() {
+            if workspace::widgets::check_box(ui, self.print_notes, &self.lang.tr("Include notes")).clicked() {
                 self.print_notes ^= true;
             }
             open_sheets = crate::prefs::open_button(ui, &self.lang, "Your sheets folder").on_hover_text(self.lang.tr("Your own character sheets (*.xsl) go here; one with a bundled sheet's file name replaces it")).clicked();

@@ -737,7 +737,7 @@ impl NotesView {
                     }
                     for t in all_tags.keys() {
                         let on = self.tag.as_deref() == Some(t.as_str());
-                        if widgets::toggle_pill(ui, on, &format!("#{t}")).clicked() {
+                        if widgets::choice_box(ui, on, &format!("#{t}")).clicked() {
                             self.tag = if on { None } else { Some(t.clone()) };
                         }
                     }

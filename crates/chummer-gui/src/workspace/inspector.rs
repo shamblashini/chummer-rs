@@ -394,7 +394,7 @@ impl WsItemEditor {
                 let (caption, w) = match c {
                     Ctl::Location => (lang.tr("Location"), 220.0),
                     Ctl::PilotSkill => (lang.tr("Pilot skill"), 160.0),
-                    Ctl::Commlink | Ctl::HomeNode => (lang.tr("Matrix"), pill_width(ui, lang, &e, *c)),
+                    Ctl::Commlink | Ctl::HomeNode => (lang.tr("Matrix"), pill_width(ui, lang, *c)),
                 };
                 parts.push((Part::Ctl(*c), block(caption, egui::vec2(w, CTL_H))));
             }
@@ -565,7 +565,7 @@ impl WsItemEditor {
             Ctl::Location if tight => 120.0,
             Ctl::Location => place_w,
             Ctl::PilotSkill => widgets::dropdown_width(ui, Some(icons::STEERING_WHEEL), &pilot_text(lang, &d.e, tight)),
-            c => pill_width(ui, lang, &d.e, c),
+            c => pill_width(ui, lang, c),
         };
         let cost_w = d.cost.as_ref().map(|c| widgets::text_width(ui, &c.0, &small).ceil());
         let add_ws: Vec<f32> = d.adds.iter().map(|a| widgets::button_width(ui, Some(icons::PLUS), &a.1, CTL_H)).collect();
@@ -971,8 +971,8 @@ fn pill_on(e: &Element, c: Ctl) -> bool {
     e.get_bool(if c == Ctl::HomeNode { "homenode" } else { "active" }).unwrap_or(false)
 }
 
-fn pill_width(ui: &egui::Ui, lang: &Language, e: &Element, c: Ctl) -> f32 {
-    widgets::toggle_pill_width(ui, pill_on(e, c), &pill_label(lang, c))
+fn pill_width(ui: &egui::Ui, lang: &Language, c: Ctl) -> f32 {
+    widgets::check_box_width(ui, &pill_label(lang, c))
 }
 
 /// The skill a vehicle is driven with; in little room without "Pilot"
@@ -1041,7 +1041,7 @@ fn ctl_ui(ui: &mut egui::Ui, c: Ctl, ch: &mut Doc, store: &DataStore, lang: &Lan
         }
         Ctl::Commlink => {
             let on = pill_on(&d.e, c);
-            if widgets::toggle_pill(ui, on, &pill_label(lang, c)).on_hover_text(lang.tr("Your persona runs on this commlink")).clicked() {
+            if widgets::check_box(ui, on, &pill_label(lang, c)).on_hover_text(lang.tr("Your persona runs on this commlink")).clicked() {
                 res.changed |= ch.set(Command::SetActiveCommlink { device: guid.clone(), on: !on });
             }
         }
@@ -1049,7 +1049,7 @@ fn ctl_ui(ui: &mut egui::Ui, c: Ctl, ch: &mut Doc, store: &DataStore, lang: &Lan
             let on = pill_on(&d.e, c);
             let depth = chummer_core::calc::attribute_values(ch, "DEP", &Default::default()).total;
             let can = on || matrix::can_be_home_node(&d.e, depth);
-            if ui.add_enabled_ui(can, |ui| widgets::toggle_pill(ui, on, &pill_label(lang, c))).inner.clicked() {
+            if ui.add_enabled_ui(can, |ui| widgets::check_box(ui, on, &pill_label(lang, c))).inner.clicked() {
                 res.changed |= ch.set(Command::SetHomeNode { device: guid.clone(), on: !on });
             }
         }

@@ -1052,10 +1052,12 @@ impl GmScreen {
                     ui.set_width(150.0);
                     ui.add(egui::Label::new(RichText::new(name).size(12.5).color(ws.text)).truncate());
                 });
-                for (label, v) in [(lang.tr("Player decides"), None), (lang.tr("On"), Some(true)), (lang.tr("Off"), Some(false))] {
-                    if crate::workspace::widgets::toggle_pill(ui, on == v, &label).clicked() && on != v {
-                        o.session.admin_now(AdminRequest::SetLearning { member: id, on: v });
-                    }
+                let names = [lang.tr("Player decides"), lang.tr("On"), lang.tr("Off")];
+                let values = [None, Some(true), Some(false)];
+                let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+                let at = values.iter().position(|v| *v == on).unwrap_or(0);
+                if let Some(i) = crate::workspace::widgets::segmented(ui, &items, at, 22.0).filter(|i| *i != at) {
+                    o.session.admin_now(AdminRequest::SetLearning { member: id, on: values[i] });
                 }
             });
         }

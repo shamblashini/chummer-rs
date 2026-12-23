@@ -198,7 +198,7 @@ impl CharacterView {
                         (format!("{} ({price})", lang.tr("Schooling")), format!("{less}. {}", lang.tr_fmt("Costs {0}", &[&price])))
                     };
                     for (on, label, tip) in [(&mut opts.group, lang.tr("Group"), &less), (&mut opts.ordeal, lang.tr("Ordeal"), &less), (&mut opts.schooling, school, &school_tip)] {
-                        if widgets::toggle_pill(ui, *on, &label).on_hover_text(tip).clicked() {
+                        if widgets::check_box(ui, *on, &label).on_hover_text(tip).clicked() {
                             *on ^= true;
                         }
                     }
@@ -329,12 +329,12 @@ impl CharacterView {
                 ui.label(RichText::new(lang.tr("Choose a tradition first: its five spirits are the ones you summon.")).size(12.0).color(ws.muted));
                 return;
             }
-            // The type: a chip per spirit, its spell type above it.
+            // The type: a box per spirit, its spell type above it.
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (k, (label, name)) in kinds.iter().enumerate() {
                     let text = if label.is_empty() { lang.tr(name) } else { format!("{} ({})", lang.tr(name), lang.tr(label)) };
-                    if widgets::toggle_pill(ui, st.kind == k, &text).clicked() {
+                    if widgets::choice_box(ui, st.kind == k, &text).clicked() {
                         st.kind = k;
                     }
                 }
@@ -374,7 +374,7 @@ impl CharacterView {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let bound_label = if sprite { lang.tr("Registered") } else { lang.tr("Bound") };
-                if widgets::toggle_pill(ui, st.bound, &bound_label).on_hover_text(if sprite { lang.tr("Registered: it stays, owing its tasks") } else { lang.tr("Bound: it stays, owing its services (Binding)") }).clicked() {
+                if widgets::check_box(ui, st.bound, &bound_label).on_hover_text(if sprite { lang.tr("Registered: it stays, owing its tasks") } else { lang.tr("Bound: it stays, owing its services (Binding)") }).clicked() {
                     st.bound = !st.bound;
                 }
                 let verb = if sprite { lang.tr("Compile") } else { lang.tr("Summon") };

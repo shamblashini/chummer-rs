@@ -3141,17 +3141,17 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         let can_extend = r.category() == "Detection" && !extended_area;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if widgets::toggle_pill(ui, c.spell.0, &lang.tr("Limited")).on_hover_text(lang.tr("−2 drain, needs a fetish or focus")).clicked() {
+            if widgets::check_box(ui, c.spell.0, &lang.tr("Limited")).on_hover_text(lang.tr("−2 drain, needs a fetish or focus")).clicked() {
                 c.spell.0 = !c.spell.0;
             }
             if can_extend {
-                if widgets::toggle_pill(ui, c.spell.1, &lang.tr("Extended")).on_hover_text(lang.tr("Detection spells only: extended area, +2 drain")).clicked() {
+                if widgets::check_box(ui, c.spell.1, &lang.tr("Extended")).on_hover_text(lang.tr("Detection spells only: extended area, +2 drain")).clicked() {
                     c.spell.1 = !c.spell.1;
                 }
             } else {
                 c.spell.1 = false;
             }
-            if widgets::toggle_pill(ui, c.spell.2, &lang.tr("Alchemical Preparation")).on_hover_text(lang.tr("Brewed into a preparation instead of cast")).clicked() {
+            if widgets::check_box(ui, c.spell.2, &lang.tr("Alchemical Preparation")).on_hover_text(lang.tr("Brewed into a preparation instead of cast")).clicked() {
                 c.spell.2 = !c.spell.2;
             }
         });
@@ -3844,7 +3844,7 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
                 let mut v = s.get(fl.key).to_owned();
                 let bad = check_field(fl, &v).is_some();
                 match fl.kind {
-                    // Several: a toggle pill each (at least one stays on).
+                    // Several: a check box each (at least one stays on).
                     FieldKind::Several(opts) => {
                         let on: Vec<&str> = v.split('/').filter(|x| !x.is_empty()).collect();
                         let mut now: Vec<&str> = on.clone();
@@ -3852,7 +3852,7 @@ pub(crate) fn custom_form(ui: &mut egui::Ui, tag: &str, spec: &items::custom::Cu
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for o in opts.iter().copied() {
                                 let is = on.contains(&o);
-                                if widgets::toggle_pill(ui, is, &lang.tr(o)).clicked() {
+                                if widgets::check_box(ui, is, &lang.tr(o)).clicked() {
                                     if is && now.len() > 1 {
                                         now.retain(|x| *x != o);
                                     } else if !is {

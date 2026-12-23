@@ -47,7 +47,7 @@ pub fn actions_ui(ui: &mut egui::Ui, ch: &mut Doc, engine: &Engine, lang: &Langu
             let cost = career::group_karma_cost(engine, ch, !member);
             let label = if member { lang.tr("In a magical group") } else { lang.tr("Join a magical group") };
             let label = if cost > 0 { format!("{label} ({})", lang.tr_fmt("{0} karma", &[&cost])) } else { label };
-            if widgets::toggle_pill(ui, member, &label).clicked() {
+            if widgets::check_box(ui, member, &label).clicked() {
                 result = Some(Command::SetGroupMember { member: !member });
             }
         }

@@ -281,17 +281,10 @@ pub fn switch_chain(ui: &mut Ui, parts: &mut [InbuiltSwitch<'_>], labels: &[Stri
     switch_strip(ui, &rects, own.id, parts, labels, true);
 }
 
-/// The "All" of a pick list, as a pill beside its heading: filled while
-/// nothing is picked (all shown); a click picks nothing again.
+/// The "All" of a pick list, beside its heading: lit while nothing is
+/// picked (all shown); a click picks nothing again.
 pub fn all_pill(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let ws = theme::ws(ui);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.0), Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 14.0, 18.0), if on { Sense::hover() } else { Sense::click() });
-    let hovered = !on && resp.hovered();
-    let (fill, stroke, ink) = if on { (ws.selection, ws.primary, ws.accent) } else if hovered { (ws.hover, ws.control, ws.text) } else { (Color32::TRANSPARENT, ws.divider, ws.muted) };
-    ui.painter().rect(rect, CornerRadius::same(9), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
-    if on { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
+    choice_box(ui, on, text)
 }
 
 /// The switches side by side in `rect`, left to right; the last one has
@@ -595,24 +588,66 @@ pub fn segmented_width(ui: &Ui, items: &[(&str, &str)], height: f32) -> f32 {
     segmented_width_of(&segmented_layout(ui, items, height).1)
 }
 
-/// A check box like the mockups': a 14px box, filled `primary` with a
-/// check mark when on.
-pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+/// How tall [`check_box`] and [`choice_box`] are.
+pub const CHECK_H: f32 = 20.0;
+/// The room beside their words.
+const CHECK_PAD: f32 = 6.0;
+
+/// The width [`check_box`] takes (the same on and off).
+pub fn check_box_width(ui: &Ui, label: &str) -> f32 {
+    CHECK_H + if label.is_empty() { 0.0 } else { text_width(ui, label, &FontId::proportional(12.0)).ceil() + 2.0 * CHECK_PAD }
+}
+
+/// The app's on/off option (R40): one small box whose left end is the
+/// check square, joined to its name; the square is empty when off, filled
+/// with a check when on. Without a name, the square alone. The caller
+/// flips the value on a click ([`check`] does it by itself).
+pub fn check_box(ui: &mut Ui, on: bool, label: &str) -> Response {
     let ws = theme::ws(ui);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.5), ws.text);
-    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(14.0 + 7.0 + galley.size().x, 20.0), Sense::click());
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.0), ws.text);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(check_box_width(ui, label), CHECK_H), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let line = if on || resp.hovered() { ws.primary } else { ws.control };
+        let (square, rest) = rect.split_left_right_at_x(rect.left() + CHECK_H);
+        let alone = label.is_empty();
+        if !alone {
+            let fill = if on { ws.selection } else if resp.hovered() { ws.hover } else { Color32::TRANSPARENT };
+            p.rect_filled(rest, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, fill);
+        }
+        let left = if alone { CornerRadius::same(4) } else { CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 } };
+        p.rect_filled(square, left, if on { ws.primary } else { ws.well });
+        if !alone {
+            p.vline(square.right() - 0.5, rect.y_range().shrink(1.0), Stroke::new(1.0_f32, line));
+            p.galley(egui::pos2(rest.left() + CHECK_PAD, rect.center().y - g.size().y / 2.0), g, ws.text);
+        }
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0_f32, line), StrokeKind::Inside);
+        if on {
+            icons::paint(p, square, icons::CHECK, 12.0, ws.on_primary);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One of several to pick from, where they wrap or are not known ahead
+/// (else [`segmented`]): [`check_box`] without its square, lit when it is
+/// the one.
+pub fn choice_box(ui: &mut Ui, on: bool, label: &str) -> Response {
+    let ws = theme::ws(ui);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.0), Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x.ceil() + 2.0 * CHECK_PAD + 2.0, CHECK_H), Sense::click());
+    let (fill, line, ink) = if on { (ws.selection, ws.primary, ws.accent) } else if resp.hovered() { (ws.hover, ws.primary, ws.text) } else { (Color32::TRANSPARENT, ws.control, ws.text) };
+    ui.painter().rect(rect, CornerRadius::same(4), fill, Stroke::new(1.0_f32, line), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// [`check_box`] that flips `on` itself.
+pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let mut resp = check_box(ui, *on, label);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
-    }
-    if ui.is_rect_visible(rect) {
-        let b = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 7.0), Vec2::splat(14.0));
-        let border = if *on || resp.hovered() { ws.primary } else { ws.control };
-        ui.painter().rect(b, CornerRadius::same(3), if *on { ws.primary } else { ws.well }, Stroke::new(1.0_f32, border), StrokeKind::Inside);
-        if *on {
-            icons::paint(ui.painter(), b, icons::CHECK, 11.0, ws.on_primary);
-        }
-        ui.painter().galley(egui::pos2(b.right() + 7.0, rect.center().y - galley.size().y / 2.0), galley, ws.text);
     }
     resp
 }
@@ -2336,30 +2371,6 @@ pub fn pick_or_create(ui: &mut Ui, id: egui::Id, glyph: &str, current: &str, opt
     });
     ui.data_mut(|d| d.insert_temp(id, st));
     out
-}
-
-/// The width [`toggle_pill`] takes.
-pub fn toggle_pill_width(ui: &Ui, on: bool, label: &str) -> f32 {
-    (text_width(ui, label, &FontId::proportional(12.0)) + 20.0 + if on { 16.0 } else { 0.0 }).ceil()
-}
-
-/// An on/off option in a bar of controls: a pill with its name, outlined
-/// when off, filled with a check when on (R9, R20: it looks like what it
-/// does). Returns its response; the caller flips the value on a click.
-pub fn toggle_pill(ui: &mut Ui, on: bool, label: &str) -> Response {
-    let ws = theme::ws(ui);
-    let font = FontId::proportional(12.0);
-    let g = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let icon_w = if on { 16.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2((g.size().x + 20.0 + icon_w).ceil(), 24.0), Sense::click());
-    let hov = resp.hovered();
-    let (fill, stroke, ink) = if on { (ws.selection, ws.primary, ws.accent) } else if hov { (ws.hover, ws.control, ws.text) } else { (Color32::TRANSPARENT, ws.control, ws.text) };
-    ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
-    if on {
-        icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 7.0), Vec2::splat(14.0)), icons::CHECK, 12.0, ws.accent);
-    }
-    ui.painter().galley(egui::pos2(rect.left() + 10.0 + icon_w, rect.center().y - g.size().y / 2.0), g, ink);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 // ----- blocks side by side, and the tiles in them -----

@@ -258,7 +258,7 @@ impl App {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             widgets::form_label(ui, &self.lang.tr("Updates"));
-                            if widgets::toggle_pill(ui, s.check_updates, &self.lang.tr("Check for updates when the app starts")).clicked() {
+                            if widgets::check_box(ui, s.check_updates, &self.lang.tr("Check for updates when the app starts")).clicked() {
                                 s.check_updates = !s.check_updates;
                             }
                         });

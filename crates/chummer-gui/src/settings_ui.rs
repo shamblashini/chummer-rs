@@ -793,7 +793,7 @@ fn opt_row(ui: &mut egui::Ui, el: &mut Element, o: &crate::settings_defs::Opt, k
             match o.kind {
                 Kind::Flag => {
                     let on = v.trim().eq_ignore_ascii_case("true");
-                    if widgets::toggle_pill(ui, on, &label).clicked() {
+                    if widgets::check_box(ui, on, &label).clicked() {
                         set_opt(el, o, karma, if on { "False" } else { "True" });
                         dirty = true;
                     }

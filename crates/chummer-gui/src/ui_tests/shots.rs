@@ -1778,3 +1778,26 @@ fn shots_encounter() {
         h.shot(&format!("{tag}-encounter-running-1000"));
     }
 }
+
+/// The on/off box and the pick-one box where there are most of them: a
+/// contact's facts and the lifestyle's fields.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_check_boxes() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1300.0, 760.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.views[i].ws_go(Section::Page(Tab::Relationships));
+        h.frames(4);
+        let c = chummer_core::contacts::of_type(h.app.views[i].ch(), chummer_core::contacts::ContactType::Contact)[0];
+        let (guid, name) = (c.get("guid"), c.get("name"));
+        for key in ["group", "family"] {
+            h.app.views[i].doc_mut().apply(chummer_core::command::Command::SetContactField { contact: guid.clone(), key: key.into(), value: "True".into() }).unwrap();
+        }
+        h.frames(2);
+        h.click_text(&name);
+        h.frames(4);
+        h.shot(&format!("{tag}-check-contact"));
+    }
+}

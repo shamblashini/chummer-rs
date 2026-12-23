@@ -1146,7 +1146,7 @@ impl CharacterView {
                 });
                 widgets::num_stepper(ui, "ws_sustain_force", &mut force, 1, magic * 2, &lang.tr("Lower Force"), &lang.tr("Raise Force"));
                 if let Some((_, fname, _)) = foci.first() {
-                    if widgets::toggle_pill(ui, on_focus, &lang.tr("On a focus")).on_hover_text(fname.clone()).clicked() {
+                    if widgets::check_box(ui, on_focus, &lang.tr("On a focus")).on_hover_text(fname.clone()).clicked() {
                         on_focus = !on_focus;
                     }
                 }

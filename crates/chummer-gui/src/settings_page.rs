@@ -312,14 +312,14 @@ impl App {
                 help(ui, &self.lang.tr("Beside your items on their pages; in a narrow window it is under them. Always open: it is there on every item page, showing what the page is for; its arrows fold it until you go to another page."));
                 heading(ui, &self.lang.tr("New characters"));
                 let guided = crate::view::guided_preference();
-                if widgets::toggle_pill(ui, guided, &self.lang.tr("Guided creation")).clicked() {
+                if widgets::check_box(ui, guided, &self.lang.tr("Guided creation")).clicked() {
                     self.set_guided(!guided);
                     self.settings_saved(&ctx);
                 }
                 help(ui, &self.lang.tr("Walk through character creation one step at a time."));
                 heading(ui, &self.lang.tr("Learning the rules"));
                 let learning = crate::rules_help::learning();
-                if widgets::toggle_pill(ui, learning, &self.lang.tr("Learning")).clicked() {
+                if widgets::check_box(ui, learning, &self.lang.tr("Learning")).clicked() {
                     crate::rules_help::set_learning(!learning);
                     self.settings_saved(&ctx);
                 }
@@ -376,7 +376,7 @@ impl App {
                 ui.add_space(6.0);
                 self.updater.settings_ui(ui, &self.lang);
                 heading(ui, &self.lang.tr("On start"));
-                if widgets::toggle_pill(ui, self.ux.prefs.check_updates, &self.lang.tr("Check for updates when the app starts")).clicked() {
+                if widgets::check_box(ui, self.ux.prefs.check_updates, &self.lang.tr("Check for updates when the app starts")).clicked() {
                     self.ux.prefs.check_updates = !self.ux.prefs.check_updates;
                     match self.ux.prefs.save() {
                         Ok(()) => self.settings_saved(&ctx),

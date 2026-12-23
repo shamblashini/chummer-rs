@@ -652,13 +652,13 @@ scrolls inside its own column; the popup does not.
 *Mistake:* the Filters popup was a narrow single column, ran past the
 bottom of the window, and kept a smaller page's height.
 
-### R28. "All" is a pill beside the heading
+### R28. "All" is a box beside the heading
 
 In a pick list where nothing picked means everything shown (categories,
-books, legality), "All" is a small pill to the right of the list's
+books, legality), "All" is a small box to the right of the list's
 heading, not the first row of the list. It is on while nothing is picked.
 Picking one entry from "All" shows that entry alone; then each click adds
-or removes one; removing the last returns to "All". A click on the pill
+or removes one; removing the last returns to "All". A click on the box
 clears the picks.
 
 ### R29. Group the filters by how often they change
@@ -812,14 +812,23 @@ reason in the tag.
 
 ### R40. A toggle looks like a toggle
 
-An on/off option in a bar is an outlined pill when off and a filled one
-with a check when on (`widgets::toggle_pill`), or an inbuilt switch (R22).
+An on/off option is a check box (`widgets::check_box`, or `check`, which
+flips the value itself): one 20 px box with the check square as its left
+end and the name joined to it. The square is empty when off, filled with a
+check when on, and the width stays the same. Everywhere the same, alone or
+in a row; icon-only ones are inbuilt switches (R22).
+The square means on or off, nothing else. One of several is the joined
+strip (`widgets::segmented`), or, where they wrap or are not known ahead
+(loadouts, tags), `widgets::choice_box`: the same box without the square.
 Never plain text that changes colour. A button that does something is a
 button (`Look::Secondary`); ghost buttons are for minor actions beside a
 primary one.
 
 *Mistakes:* the aiming bar's Blind, Moving vehicle and Off hand read as
-labels; the chase actions in the rigger console read as text.
+labels; the chase actions in the rigger console read as text. On/off
+options were pills: off, only an outline round a word, with nothing to say
+it could be on; the check made them wider and moved their neighbours; and
+the same pill picked one of several.
 
 ### R41. Make your own where you buy
 
