@@ -1201,7 +1201,7 @@ impl GmScreen {
         let mut invite = false;
         let online = self.is_online();
         let enc = &self.campaign.encounters[self.encounter];
-        let (round, pass) = (enc.round, enc.pass);
+        let (round, pass, empty) = (enc.round, enc.pass, enc.combatants.is_empty());
         // The block borrows the pop-outs; the body gets the rest.
         let mut none = PopOuts::default();
         let mut inner = Env { engine: env.engine, lang: env.lang, views: &mut *env.views, status: &mut *env.status, net: &mut *env.net, pops: &mut none };
@@ -1211,7 +1211,7 @@ impl GmScreen {
             lang,
             |ui| match p {
                 Panel::Encounter => {
-                    roll = widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), Look::Secondary, 24.0).on_hover_text(lang.tr("Start the next combat round: everyone rolls")).clicked();
+                    roll = !empty && widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), if round == 0 { Look::Primary } else { Look::Secondary }, 24.0).on_hover_text(lang.tr("Start the next combat round: everyone rolls")).clicked();
                     if round > 0 {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.label(RichText::new(lang.tr_fmt("Pass {0}", &[&pass])).size(12.0).color(ws.muted));
@@ -1356,7 +1356,7 @@ impl GmScreen {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if order.is_empty() {
-                    ui.label(RichText::new(lang.tr("Add combatants: drag characters here from the roster, use their + button, or add quick ones by name.")).size(11.5).color(ws.muted));
+                    widgets::empty_state(ui, icons::SWORD, &lang.tr("Nobody is in this encounter"), &lang.tr("Drag characters here from the roster, or add them below."));
                 }
                 for i in order {
                     let e = &gm.campaign.encounters[gm.encounter];
@@ -1412,13 +1412,16 @@ impl GmScreen {
         let (has_current, has_pass) = (e.current().is_some(), e.round > 0 && e.has_next_pass());
         let mut next = false;
         let mut pass = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                pass = ui.add_enabled_ui(has_pass, |ui| widgets::button(ui, None, &format!("{} −10", lang.tr("Next pass")), Look::Secondary, 28.0)).inner.on_hover_text(lang.tr("Everyone loses 10")).clicked();
-                next = ui.add_enabled_ui(has_current, |ui| widgets::wide_button(ui, Some(icons::SKIP_FORWARD), &lang.tr("Next"), Look::Primary, 28.0)).inner.on_hover_text(lang.tr("Mark the current combatant as acted")).clicked();
+        // (Nothing to step through before the first roll.)
+        if e.round > 0 && !e.combatants.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pass = ui.add_enabled_ui(has_pass, |ui| widgets::button(ui, None, &format!("{} −10", lang.tr("Next pass")), Look::Secondary, 28.0)).inner.on_hover_text(lang.tr("Everyone loses 10")).clicked();
+                    next = ui.add_enabled_ui(has_current, |ui| widgets::wide_button(ui, Some(icons::SKIP_FORWARD), &lang.tr("Next"), Look::Primary, 28.0)).inner.on_hover_text(lang.tr("Mark the current combatant as acted")).clicked();
+                });
             });
-        });
+        }
         if next {
             self.campaign.encounters[self.encounter].advance();
             self.changed = true;
@@ -2595,7 +2598,7 @@ fn encounter_row(ui: &mut egui::Ui, c: &chummer_core::campaign::Combatant, kind:
         icons::paint(row.painter(), caret, icons::CARET_RIGHT, 11.0, ws.accent);
     }
     let (score_rect, _) = row.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::hover());
-    row.painter().text(score_rect.right_center(), egui::Align2::RIGHT_CENTER, c.score.to_string(), egui::FontId::monospace(15.0), if current { ws.accent } else { ws.text });
+    row.painter().text(score_rect.right_center(), egui::Align2::RIGHT_CENTER, if pass > 0 { c.score.to_string() } else { "–".to_owned() }, egui::FontId::monospace(15.0), if current { ws.accent } else if pass > 0 { ws.text } else { ws.muted });
     row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let menu = widgets::icon_button(ui, icons::DOTS_THREE_VERTICAL, 22.0).on_hover_text(lang.tr("Delay, seize or remove"));
@@ -2696,18 +2699,27 @@ fn card_title(ui: &mut egui::Ui, pops: &mut PopOuts, lang: &Language, name: &str
     let ws = theme::ws(ui);
     let mut toggle = false;
     let mut out = TitleOut::default();
+    let mut below = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        out = name_title(ui, name, 17.0, rename, lang);
-        if !tag.is_empty() {
-            widgets::tag(ui, tag, ws.muted, ws.divider);
-        }
+        // The buttons first: a long name ends before them.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             toggle = widgets::icon_button(ui, icons::ARROW_SQUARE_OUT, 22.0).on_hover_text(lang.tr("Pop out into its own window")).clicked();
             extra(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let tag_w = widgets::text_width(ui, tag, &egui::FontId::proportional(11.5)) + 24.0;
+                below = !tag.is_empty() && ui.available_width() < widgets::text_width(ui, name, &widgets::bold(17.0)) + 36.0 + tag_w;
+                out = name_title(ui, name, 17.0, rename, lang);
+                if !tag.is_empty() && !below {
+                    widgets::tag(ui, tag, ws.muted, ws.divider);
+                }
+            });
         });
     });
+    if below {
+        ui.label(RichText::new(tag).size(11.5).color(ws.muted));
+    }
     ui.add_space(8.0);
     if toggle {
         pops.toggle(key(Panel::Card), ui.ctx());
@@ -2736,7 +2748,12 @@ fn name_title(ui: &mut egui::Ui, name: &str, size: f32, rename: Option<&mut Stri
         return out;
     }
     let tip = lang.tr("Click to rename");
-    let label = ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(size)).color(ws.text)).sense(egui::Sense::click())).on_hover_text(&tip).on_hover_cursor(egui::CursorIcon::Text);
+    let w = (ui.available_width() - 28.0).max(40.0);
+    let label = ui.scope(|ui| {
+        ui.set_max_width(w);
+        ui.add(egui::Label::new(RichText::new(name).font(widgets::bold(size)).color(ws.text)).truncate().sense(egui::Sense::click()))
+    });
+    let label = label.inner.on_hover_text(&tip).on_hover_cursor(egui::CursorIcon::Text);
     let hot = ui.rect_contains_pointer(label.rect.expand2(egui::vec2(30.0, 2.0)));
     let pencil = if hot {
         widgets::icon_button(ui, icons::PENCIL_SIMPLE, 20.0).on_hover_text(&tip).clicked()

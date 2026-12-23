@@ -1737,3 +1737,35 @@ fn shots_setup_and_guide() {
         h.shot(&format!("{tag}-guided-853"));
     }
 }
+
+/// The GM's encounter page: empty, before initiative, and under way.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_encounter() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let (mut h, _) = gm_with_campaign(kind);
+        h.size = Vec2::new(1600.0, 1000.0);
+        h.app.home = Some(Home::Campaign);
+        h.frames(5);
+        h.shot(&format!("{tag}-encounter-empty"));
+        let ids: Vec<_> = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).collect();
+        let app = &mut h.app;
+        let gm = app.gm.as_mut().unwrap();
+        for id in ids {
+            gm.add_to_encounter(id, &app.views, true);
+        }
+        gm.adhoc = ("Ganger with a very long nickname".into(), 8, 1);
+        gm.add_adhoc();
+        h.frames(5);
+        h.shot(&format!("{tag}-encounter-ready"));
+        let app = &mut h.app;
+        app.gm.as_mut().unwrap().roll_initiative(&app.views);
+        h.frames(5);
+        h.click_text("Next");
+        h.frames(5);
+        h.shot(&format!("{tag}-encounter-running"));
+        h.size = Vec2::new(1000.0, 700.0);
+        h.frames(6);
+        h.shot(&format!("{tag}-encounter-running-1000"));
+    }
+}

@@ -174,7 +174,7 @@ pub struct GmScreen {
     confirm_remove: bool,
     /// The member whose Delete is being confirmed.
     pub(crate) delete_asked: Option<MemberId>,
-    adhoc: (String, i32, u32),
+    pub(crate) adhoc: (String, i32, u32),
     award: AwardForm,
     /// The players' characters the award leaves out.
     award_not: Vec<MemberId>,
@@ -1010,6 +1010,7 @@ impl GmScreen {
         let Some(e) = self.campaign.encounters.get_mut(self.encounter) else { return };
         let c = Combatant::ad_hoc(self.adhoc.0.trim(), self.adhoc.1, self.adhoc.2, 10, 10);
         self.combatant = Some(c.id);
+        self.selected = None;
         e.combatants.push(c);
         if e.round > 0 {
             let i = e.combatants.len() - 1;
@@ -1070,9 +1071,7 @@ impl GmScreen {
     /// Show combatant `cid` on the card (and its member in the roster).
     pub(crate) fn select_combatant(&mut self, cid: CombatantId, member: Option<MemberId>) {
         self.combatant = Some(cid);
-        if member.is_some() {
-            self.selected = member;
-        }
+        self.selected = member;
     }
 
     pub(crate) fn remove_combatant(&mut self, i: usize) {

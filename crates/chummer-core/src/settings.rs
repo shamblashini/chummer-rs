@@ -275,6 +275,11 @@ impl SettingsLibrary {
         Some(p)
     }
 
+    /// Makes the stand-ins again when next asked for: their presets change.
+    pub(crate) fn drop_stand_ins(&mut self) {
+        self.stand_ins = Default::default();
+    }
+
     /// [`Self::find`] for a character's preset, in its campaign.
     pub fn find_for(&self, ch: &crate::character::Character) -> Option<&CharacterSettings> {
         self.find_in(&ch.field("settings"), ch.settings_scope.as_deref())

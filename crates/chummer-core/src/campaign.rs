@@ -447,7 +447,7 @@ pub struct Campaign {
     pub library: Vec<scene::Asset>,
     /// What the GM wrote about the things in the stash (the things are on
     /// the campaign's server, in a character of their own).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub stash: Vec<StashNote>,
 }
 
@@ -465,7 +465,7 @@ pub struct StashNote {
     /// The GM's heading for it ("Warehouse"); empty for none.
     pub group: String,
     /// The character it is meant for.
-    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "for")]
     pub meant: Option<MemberId>,
 }
 

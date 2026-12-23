@@ -510,7 +510,7 @@ Check these first, using the same rules:
 
 ---
 
-## 6. Screens, tables and actions (R15 to R48)
+## 6. Screens, tables and actions (R15 to R49)
 
 **Adopted** (December 2026). These rules come from a review of the item
 pages (catalog, inventory, item details) and the battle map. Each one names
@@ -989,3 +989,17 @@ same thing looks the same in every block.
 `gm_pages_cut_nothing` (the GM's) open the pages at 853 (1280 at 150 %), 1000,
 1280 and 1600 px. They fail on text or a box cut at the left or right, and
 on edges in one card that miss each other by 1 to 3 px.
+
+### R49. What gives way, and what is never covered
+
+- **The top bar gives way in order.** With too little room the words of
+  the online state go first (its icon stays), then the search field
+  becomes an icon, and only then the tabs scroll. Nothing is drawn over
+  anything else.
+- **A toast never covers a place to write or to send.** A page with a
+  writing line at its bottom keeps the toasts above it.
+- **A setup asks on one page what fits on one page.** A step of its own is
+  for a question that needs explaining or takes a while.
+- **Every script is readable.** Text in Japanese or Chinese needs the
+  computer's own font: call `cjk::want` where such text is certain to
+  come (the app's language, a list of languages).

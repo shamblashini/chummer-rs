@@ -31,7 +31,7 @@ struct Table {
     c1: CharacterId,
 }
 
-fn table() -> Result<Table> {
+fn table(engine: &Engine) -> Result<Table> {
     let (gm, player) = (SecretKey::generate(), SecretKey::generate());
     let p1 = player.public();
     let mut auth = Authority::new(CampaignId::random(), gm.public(), "GM");
@@ -84,7 +84,7 @@ fn round_trips(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     if !(r.wants("sync.replica.") || r.wants("sync.authority.submit")) {
         return Ok(());
     }
-    let mut t = table()?;
+    let mut t = table(&engine)?;
     let mut rep = joined(engine, &mut t);
     let n = r.samples(20);
     let (mut edit, mut submit, mut ack) = (Vec::new(), Vec::new(), Vec::new());
@@ -122,7 +122,7 @@ fn catch_up(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     // replica replays; above it, as a snapshot.
     let window = chummer_sync::authority::LOG_WINDOW;
     let (entries, beyond) = if r.quick { (30, window + 40) } else { (200, 500) };
-    let mut t = table()?;
+    let mut t = table(&engine)?;
     let away = joined(engine, &mut t).to_bytes();
     let mut apply = Vec::new();
     let mut i = 0;
@@ -166,7 +166,7 @@ fn wire_path(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     if !r.wants("sync.wire.") {
         return Ok(());
     }
-    let mut t = table()?;
+    let mut t = table(&engine)?;
     let mut rep = joined(engine, &mut t);
     for i in 0..20 {
         rep.edit(engine, &t.c1, note(i)).map_err(|e| anyhow::anyhow!(e.reason))?;
