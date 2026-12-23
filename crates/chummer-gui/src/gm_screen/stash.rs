@@ -167,14 +167,14 @@ impl GmScreen {
     }
 
     /// The characters things can go to: the players', then the GM's.
-    fn stash_takers(&self) -> (Vec<(MemberId, String)>, Vec<(MemberId, String)>) {
+    fn stash_takers(&self) -> [Vec<(MemberId, String)>; 2] {
         let all = |player: bool| self.campaign.members.iter().filter(|m| !m.archived && m.is_player() == player && self.live.contains_key(&m.id)).map(|m| (m.id, m.name.clone())).collect();
-        (all(true), all(false))
+        [all(true), all(false)]
     }
 
     /// The list of characters in a menu; the one it is meant for first.
     fn stash_menu(&self, ui: &mut egui::Ui, meant: Option<MemberId>, lang: &Language) -> Option<MemberId> {
-        let (players, mine) = self.stash_takers();
+        let [players, mine] = self.stash_takers();
         let mut out = None;
         // As wide as its longest name.
         let font = egui::FontId::proportional(12.5);
@@ -396,7 +396,7 @@ impl GmScreen {
                     if widgets::menu_entry(ui, note.meant.is_none(), None, &nobody, "", true) {
                         note.meant = None;
                     }
-                    let (players, mine) = self.stash_takers();
+                    let [players, mine] = self.stash_takers();
                     for (id, name) in players.into_iter().chain(mine) {
                         if widgets::menu_entry(ui, note.meant == Some(id), None, &name, "", true) {
                             note.meant = Some(id);

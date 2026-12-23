@@ -353,7 +353,7 @@ fn nothing_hidden_reaches_a_player() {
     {
         use chummer_core::campaign::scene::{Kind, Layer, Object, Scene, SceneKind, Visibility};
         let of = |list: &str| secrets.iter().find(|s| s.0 == list).unwrap();
-        let mut token = |label: &str, vehicle: Option<String>, ready: &str| {
+        let token = |label: &str, vehicle: Option<String>, ready: &str| {
             let mut state = chummer_core::combat::TokenState { ready: ready.to_owned(), ..Default::default() };
             state.recoil = 2;
             let mut o = Object::new(Layer::Tokens, 0.0, 0.0, 1.0, 1.0, serde_json::from_value(serde_json::json!({ "Token": { "label": label, "color": [1, 2, 3, 255], "image": null, "member": c.0 } })).unwrap());
