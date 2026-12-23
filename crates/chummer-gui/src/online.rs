@@ -427,14 +427,17 @@ impl Online {
     fn settings_ui(&mut self, ui: &mut egui::Ui, lang: &Language) {
         if let Some(Some(p)) = crate::bg::take::<Option<PathBuf>>(PEM_DIALOG) {
             self.form.ca_files.push(p);
+            self.keep_form();
         }
         ui.horizontal(|ui| {
             widgets::form_label(ui, &lang.tr("Your name"));
-            widgets::text_field(ui, &mut self.form.name, &lang.tr("Shown to your GM"), 300.0);
+            if widgets::text_field(ui, &mut self.form.name, &lang.tr("Shown to your GM"), 300.0).changed() {
+                self.keep_form();
+            }
         });
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(lang.tr("Your servers")).strong());
+            ui.label(widgets::overline(&lang.tr("Your servers"), &crate::theme::ws(ui)));
             let info = widgets::icon_button(ui, icons::INFO, 22.0).on_hover_text(lang.tr("What an authority server is and how to run one (opens the guide in your browser)"));
             if info.clicked() {
                 if let Err(e) = crate::open::open(SERVER_GUIDE_URL) {
@@ -482,8 +485,15 @@ impl Online {
                 ui.spinner();
             }
         });
-        ui.add_space(8.0);
-        ui.label(RichText::new(lang.tr("Trusted certificates")).strong());
+        if let Some((m, err)) = &self.form.message {
+            if *err {
+                ui.colored_label(ui.visuals().error_fg_color, m);
+            } else {
+                ui.label(m);
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(widgets::overline(&lang.tr("Trusted certificates"), &crate::theme::ws(ui)));
         ui.weak(lang.tr("For a server with a private or self-signed certificate: its certificate (.pem)."));
         let mut remove = None;
         for (i, f) in self.form.ca_files.iter().enumerate() {
@@ -496,30 +506,26 @@ impl Online {
         }
         if let Some(i) = remove {
             self.form.ca_files.remove(i);
+            self.keep_form();
         }
         if widgets::button(ui, Some(icons::FILE_PLUS), &lang.tr("Add certificate…"), widgets::Look::Secondary, 26.0).clicked() {
             crate::bg::dialog(ui.ctx(), PEM_DIALOG, || rfd::FileDialog::new().add_filter("PEM", &["pem", "crt"]).add_filter("All files", &["*"]).pick_file());
         }
-        ui.separator();
-        if let Some((m, err)) = &self.form.message {
-            if *err {
-                ui.colored_label(ui.visuals().error_fg_color, m);
-            } else {
-                ui.label(m);
+    }
+
+    /// Save the name and the certificates as they are in the form (kept
+    /// in the form when a certificate cannot be read: the message says why).
+    fn keep_form(&mut self) {
+        let mut s = self.settings.clone();
+        s.name = self.form.name.trim().to_owned();
+        s.ca_files = self.form.ca_files.clone();
+        self.form.message = match s.tls().and_then(|_| s.save().map_err(|e| format!("Could not save: {e}"))) {
+            Err(e) => Some((e, true)),
+            Ok(()) => {
+                self.settings = s;
+                None
             }
-        }
-        if ui.add(crate::theme::primary_button(ui, lang.tr("Save"))).clicked() {
-            let mut s = self.settings.clone();
-            s.name = self.form.name.trim().to_owned();
-            s.ca_files = self.form.ca_files.clone();
-            self.form.message = Some(match s.tls().and_then(|_| s.save().map_err(|e| format!("Could not save: {e}"))) {
-                Err(e) => (e, true),
-                Ok(()) => {
-                    self.settings = s;
-                    (lang.tr("Saved."), false)
-                }
-            });
-        }
+        };
     }
 }
 

@@ -59,7 +59,7 @@ impl Part {
     fn blurb(self) -> &'static str {
         match self {
             Part::Appearance => "How the app looks, how large, in which language, where the catalog is, the guide for new characters, and help learning the rules.",
-            Part::Files => "Autosave, backups of the files you save over, and where your own files are.",
+            Part::Files => "Copies kept of your files, and where your own files are.",
             Part::HouseRules => "The rules a character is built and played with: presets of options, karma costs and books.",
             Part::Sourcebooks => "Link your sourcebook PDFs: page references then open at the page.",
             Part::Online => "Your name and the servers for online campaigns.",
