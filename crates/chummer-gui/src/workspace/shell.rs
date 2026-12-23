@@ -71,6 +71,14 @@ impl App {
                 gm.begin_frame(&engine, &mut self.views, &mut self.online, doc == DocKey::Campaign);
             }
         }
+        // A commlink message, said where the messenger is not on screen.
+        let news = match doc {
+            DocKey::Character(id) => self.ws_index(id).and_then(|i| self.views[i].comm_news(&self.lang)),
+            _ => self.gm.as_mut().and_then(|g| g.comm_news(&self.lang)),
+        };
+        if let Some(line) = news {
+            self.status = Some((line, false));
+        }
         crate::trace::time("top bar", || self.ws_top_bar(ctx, doc));
         crate::trace::time("toasts", || self.ws_toasts(ctx));
         // The GM's chat in its own window: no sidebar.
@@ -376,6 +384,9 @@ impl App {
                         let section = if p == GmPage::Table { Section::Campaign } else { Section::GmPage(p) };
                         // A board players see says so (R45).
                         let note = if matches!(p, GmPage::Scene(_, id) if shared.contains(&id)) { self.lang.tr("Shared") } else { String::new() };
+                        // The commlink's says what is unread.
+                        let unread = if p == GmPage::Commlink { self.gm.as_ref().map_or(0, |g| g.comm_unread()) } else { 0 };
+                        let note = if unread > 0 { self.lang.tr_fmt("{0} new", &[&unread]) } else { note };
                         out.push(DocTab { doc: DocKey::Campaign, section: Some(section), icon: p.icon(), name, note, closable: p != GmPage::Table });
                     }
                 }
@@ -585,7 +596,7 @@ impl App {
             DocKey::Character(id) => {
                 let Some(i) = self.ws_index(id) else { return };
                 self.views[i].ws_go(s);
-                if matches!(s, Section::Play | Section::History) {
+                if matches!(s, Section::Play | Section::Commlink | Section::History) {
                     self.ws.special.insert(id, (s, self.views[i].ws_tab()));
                 } else {
                     self.ws.special.remove(&id);
@@ -993,7 +1004,7 @@ impl App {
         let mut close = false;
         let mut hovered = false;
         // Above the battle map's exchange tray when it is up (the cards
-        // must stay readable).
+        // must stay readable), and the commlink's writing.
         let tray: Option<(egui::Rect, u64)> = ctx.data(|d| d.get_temp(egui::Id::new(crate::combat::TRAY_RECT)));
         // (Right-aligned with the tray, inside the map: not over the side
         // panel beside it.)
@@ -1471,7 +1482,7 @@ impl App {
         // At the table it waits for something picked that it shows (its
         // rolls are in the chat panel).
         let v = &self.views[i];
-        let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| *s == Section::Play && *t == v.ws_tab());
+        let at_table = self.ws.special.get(&v.ws_id()).is_some_and(|(s, t)| matches!(s, Section::Play | Section::Commlink) && *t == v.ws_tab());
         let roomy = width >= super::INSPECTOR_AUTO_WIDTH;
         let picked = v.ws_has_item() || v.ws_selected().is_some() || (v.ws_creating() && !v.guided());
         // The item pages show the selected item under its row: the side

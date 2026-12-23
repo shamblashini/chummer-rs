@@ -265,7 +265,7 @@ const GM_PANELS: [crate::gm_screen::workspace::Panel; 5] = {
 /// Every panel that can pop out.
 fn all_panels() -> Vec<PanelId> {
     use super::Section;
-    let mut out: Vec<PanelId> = [Section::Play, Section::History, Section::Home, Section::DataBrowser, Section::Campaign].into_iter().map(PanelId::Section).collect();
+    let mut out: Vec<PanelId> = [Section::Play, Section::Commlink, Section::History, Section::Home, Section::DataBrowser, Section::Campaign].into_iter().map(PanelId::Section).collect();
     out.extend(crate::view::TABS.iter().map(|(t, _)| PanelId::Section(Section::Page(*t))));
     out.extend((0..8).map(|i| PanelId::Section(Section::Gear(i))));
     out.extend([PanelId::Issues, PanelId::Item, PanelId::Summary, PanelId::Recent, PanelId::Selected, PanelId::Ledger, PanelId::Condition, PanelId::Dice, PanelId::Initiative, PanelId::Activity]);

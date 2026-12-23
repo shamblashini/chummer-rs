@@ -89,7 +89,7 @@ fn badge<'a>(issues: impl Iterator<Item = &'a Issue>) -> Option<Badge> {
     (count > 0).then_some(Badge { count, error })
 }
 
-fn initials(name: &str) -> String {
+pub(crate) fn initials(name: &str) -> String {
     let mut out: String = name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect();
     if out.chars().count() < 2 {
         out = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect();
@@ -188,6 +188,20 @@ impl CharacterView {
         self.gear_tab = i;
     }
 
+    /// The session and id of a player's own campaign character: it has a
+    /// commlink (the GM's is a page of the campaign).
+    fn comm_seat(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId)> {
+        let b = self.doc.backend()?;
+        (b.session().role() == Some(chummer_net::invite::Role::Player)).then(|| (b.session().clone(), b.id().clone()))
+    }
+
+    /// A commlink message that just came, in a line (a player's own
+    /// character).
+    pub fn comm_news(&mut self, lang: &Language) -> Option<String> {
+        let (session, _) = self.comm_seat()?;
+        self.comm.news(&session, lang)
+    }
+
     fn tab_badge(&self, t: Tab) -> Option<Badge> {
         badge(self.issues.iter().filter(|i| i.tab().map(tab_of) == Some(t)))
     }
@@ -201,6 +215,14 @@ impl CharacterView {
         let mut groups = Vec::new();
         if created {
             groups.push(NavGroup { title: lang.tr("Session"), items: vec![item(Section::Play, None)] });
+        }
+        if let Some((session, _)) = self.comm_seat() {
+            let unread = self.comm.unread(&session) as usize;
+            let it = item(Section::Commlink, (unread > 0).then_some(Badge { count: unread, error: false }));
+            match groups.last_mut() {
+                Some(g) => g.items.push(it),
+                None => groups.push(NavGroup { title: lang.tr("Session"), items: vec![it] }),
+            }
         }
         let mut build = Vec::new();
         for (t, _) in TABS {
@@ -320,6 +342,11 @@ impl CharacterView {
         }
         match section {
             Section::Play => changed |= self.ws_play(ui, lang, status, pops),
+            Section::Commlink => {
+                if let Some((session, id)) = self.comm_seat() {
+                    self.comm.ui(ui, lang, &crate::workspace::commlink::Seat { session: &session, me: Some(&id) }, status);
+                }
+            }
             Section::History => {
                 let ws = theme::ws(ui);
                 widgets::card_frame(&ws).show(ui, |ui| {

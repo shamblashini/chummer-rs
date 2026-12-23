@@ -211,8 +211,8 @@ pub struct GmScreen {
     pub(crate) putting: bool,
     /// The AI access dialog, while open.
     pub(crate) ai_access: Option<online::AiAccess>,
-    /// The commlink inbox's state.
-    pub(crate) inbox: comm_inbox::Inbox,
+    /// The commlink messenger's state.
+    pub(crate) inbox: crate::workspace::commlink::Messenger,
     /// The chat's composer and its state.
     pub(crate) chat: crate::gm_screen::chat::ChatState,
     /// The right drawer's tab and filters.
