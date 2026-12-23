@@ -276,7 +276,56 @@ pub enum CommChange {
     /// Messages of one thread to other places and dates, in this order,
     /// all or nothing.
     MoveMessages { moves: Vec<Moved> },
+    /// The campaign's clock.
+    Clock(ClockChange),
 }
+
+/// What the GM does to the campaign's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockChange {
+    /// It is this now: seconds since 1970 on the in-game calendar.
+    Set(i64),
+    /// So many seconds go by.
+    Pass(i64),
+    /// Whether it runs while a GM is connected.
+    Run(bool),
+    /// The campaign has none.
+    Off,
+}
+
+/// The in-game now, as an app is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    /// Seconds since 1970 on the in-game calendar, when this was sent.
+    pub at: i64,
+    /// It runs while a GM is connected.
+    pub running: bool,
+    /// It is running at the moment.
+    pub flows: bool,
+}
+
+/// The campaign's clock as kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    at: i64,
+    running: bool,
+    /// Running since (real ms): `at` was then.
+    since: Option<i64>,
+}
+
+impl Kept {
+    fn at(&self, now: i64) -> i64 {
+        self.at + self.since.map_or(0, |s| (now - s).max(0) / 1000)
+    }
+
+    fn stop(&mut self, now: i64) {
+        self.at = self.at(now);
+        self.since = None;
+    }
+}
+
+/// The years a clock may be in (1900 to 9999), in seconds since 1970.
+const CLOCK_RANGE: std::ops::RangeInclusive<i64> = -2_208_988_800..=253_402_300_799;
 
 impl CommChange {
     /// A message at the end of `thread`.
@@ -307,11 +356,13 @@ pub struct CommReply {
     pub unread: Vec<(ThreadId, u32)>,
     pub acked: Vec<u64>,
     pub refused: Vec<(u64, String)>,
+    /// The campaign's clock, when it changed (`Some(None)`: it has none).
+    pub clock: Option<Option<Clock>>,
 }
 
 impl CommReply {
     pub fn is_empty(&self) -> bool {
-        !self.whole && self.threads.is_empty() && self.gone.is_empty() && self.messages.is_empty() && self.people.is_empty() && self.unread.is_empty() && self.acked.is_empty() && self.refused.is_empty()
+        !self.whole && self.threads.is_empty() && self.gone.is_empty() && self.messages.is_empty() && self.people.is_empty() && self.unread.is_empty() && self.acked.is_empty() && self.refused.is_empty() && self.clock.is_none()
     }
 }
 
@@ -372,6 +423,8 @@ struct Saved {
     read: Vec<(EndpointId, ThreadId, u64)>,
     #[serde(default)]
     portraits: Vec<(CharacterId, BlobRef)>,
+    #[serde(default)]
+    clock: Option<Kept>,
 }
 
 /// What a device was sent.
@@ -382,6 +435,7 @@ struct Sent {
     cursor: BTreeMap<ThreadId, u64>,
     people: Vec<Person>,
     unread: BTreeMap<ThreadId, u32>,
+    clock: Option<Kept>,
 }
 
 /// A campaign's commlinks on the server.
@@ -401,6 +455,9 @@ pub struct CommStore {
     sent: BTreeMap<EndpointId, Sent>,
     seen: VecDeque<(EndpointId, u64)>,
     seen_set: HashSet<(EndpointId, u64)>,
+    clock: Option<Kept>,
+    /// A GM is connected.
+    gm_here: bool,
 }
 
 /// Who writes, and when.
@@ -443,6 +500,8 @@ impl CommStore {
             sent: BTreeMap::new(),
             seen: VecDeque::new(),
             seen_set: HashSet::new(),
+            clock: saved.clock,
+            gm_here: false,
         };
         // delta.11 had no places: the order it showed was by time. What it
         // held for want of a signal is delivered (new for its readers).
@@ -460,6 +519,10 @@ impl CommStore {
             }
         }
         // (Every app gets a fresh view after a restart: no removed ones.)
+        // (A server that broke off: the clock ran until the last it knows of.)
+        if let Some(c) = &mut st.clock {
+            c.stop(messages.iter().map(|s| s.m.at).max().unwrap_or(0));
+        }
         st.messages = messages.into_iter().filter(|s| s.m.body != Body::Removed).map(|s| (s.m.id, s)).collect();
         st
     }
@@ -473,6 +536,7 @@ impl CommStore {
             next_id: self.next_id,
             read: self.read.iter().map(|((p, t), s)| (*p, *t, *s)).collect(),
             portraits: self.portraits.iter().map(|(c, p)| (c.clone(), p.clone())).collect(),
+            clock: self.clock,
         };
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -480,6 +544,49 @@ impl CommStore {
         if let Err(e) = crate::persist::write_atomic(&self.path, &serde_json::to_vec(&s).expect("commlinks serialise")) {
             tracing::warn!("could not save the commlinks: {e}");
         }
+    }
+
+    /// Whether a GM is connected (at `now`): the clock runs only then.
+    /// Returns whether that changed it.
+    pub fn gm_here(&mut self, here: bool, now: i64) -> bool {
+        self.gm_here = here;
+        let Some(c) = &mut self.clock else { return false };
+        let run = here && c.running;
+        if run == c.since.is_some() {
+            return false;
+        }
+        c.stop(now);
+        c.since = run.then_some(now);
+        self.save();
+        true
+    }
+
+    /// The in-game now (seconds since 1970), when the campaign has a clock.
+    pub fn game_now(&self, now: i64) -> Option<i64> {
+        self.clock.map(|c| c.at(now))
+    }
+
+    fn change_clock(&mut self, c: ClockChange, now: i64) -> Result<bool, String> {
+        let old = self.clock;
+        // (A new one runs: it stops when the GM goes.)
+        let mut k = old.unwrap_or(Kept { at: 0, running: true, since: None });
+        k.stop(now);
+        match c {
+            ClockChange::Off => {
+                self.clock = None;
+                return Ok(old.is_some());
+            }
+            ClockChange::Set(at) => k.at = at,
+            _ if old.is_none() => return Err("the campaign has no in-game time yet".into()),
+            ClockChange::Pass(by) => k.at = k.at.saturating_add(by),
+            ClockChange::Run(on) => k.running = on,
+        }
+        if !CLOCK_RANGE.contains(&k.at) {
+            return Err("no such date".into());
+        }
+        k.since = (k.running && self.gm_here).then_some(now);
+        self.clock = Some(k);
+        Ok(true)
     }
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
@@ -687,11 +794,12 @@ impl CommStore {
         let (places, front) = self.places(t, before, lines.len() as u64);
         // In the past: as old as its neighbour, on the same day.
         let near = if past { front.or(before).and_then(|i| self.messages.get(&i)).map(|s| (s.m.at, s.m.game_date.as_deref().map(|d| split_date(d).0.to_owned()).filter(|d| !d.is_empty()))) } else { None };
+        let clock = self.game_now(by.now).map(chummer_core::calendar::stamp);
         for ((from, date, body), pos) in lines.into_iter().zip(places) {
             let seq = self.seq();
             let game_date = date.or_else(|| match &near {
                 Some((_, d)) => d.clone(),
-                None => self.today(t, &from, camp),
+                None => clock.clone().or_else(|| self.today(t, &from, camp)),
             });
             let m = Message { id: seq, seq, pos, thread: t, from, author: Some(by.peer), written_by_gm: by.gm, at: near.as_ref().map_or(by.now, |n| n.0), game_date, body };
             self.messages.insert(seq, Stored { m, fresh: Some(if quiet { 0 } else { seq }), queued: false });
@@ -888,6 +996,7 @@ impl CommStore {
                 }
                 Ok(any)
             }
+            CommChange::Clock(c) => self.change_clock(c, now),
             CommChange::RemoveMessage { id } => {
                 if self.messages.get(&id).is_none_or(|s| s.m.body == Body::Removed) {
                     return Ok(false);
@@ -1091,6 +1200,11 @@ impl CommStore {
             out.people = people.clone();
             sent.people = people;
         }
+        if whole || sent.clock != self.clock {
+            let now = chummer_core::campaign::now_ms();
+            out.clock = Some(self.clock.map(|c| Clock { at: c.at(now), running: c.running, flows: c.since.is_some() }));
+            sent.clock = self.clock;
+        }
         self.sent.insert(peer, sent);
         out
     }
@@ -1137,6 +1251,11 @@ pub struct CommCopies {
     #[serde(default, rename = "pending", skip_serializing)]
     older: Vec<OldOp>,
     next_op: u64,
+    #[serde(default)]
+    clock: Option<Clock>,
+    /// When the clock came (real ms; it stands still in a kept copy).
+    #[serde(skip)]
+    clock_got: Option<i64>,
     /// Counts changes to what is shown.
     rev: u64,
 }
@@ -1229,6 +1348,10 @@ impl CommCopies {
         if !r.people.is_empty() {
             self.people = r.people.iter().map(|p| (p.id.clone(), p.clone())).collect();
         }
+        if let Some(c) = r.clock {
+            self.clock = c;
+            self.clock_got = Some(chummer_core::campaign::now_ms());
+        }
         self.unread.extend(r.unread.iter().copied());
         let answered: HashSet<u64> = r.acked.iter().copied().chain(r.refused.iter().map(|x| x.0)).collect();
         self.outbox.retain(|p| !answered.contains(&p.op));
@@ -1241,6 +1364,17 @@ impl CommCopies {
         let mut v: Vec<&Message> = self.messages.values().filter(|m| m.thread == t).collect();
         v.sort_by_key(|m| (m.pos, m.id));
         v
+    }
+
+    pub fn clock(&self) -> Option<Clock> {
+        self.clock
+    }
+
+    /// The in-game now (seconds since 1970 on its calendar), when the
+    /// campaign has a clock.
+    pub fn game_now(&self) -> Option<i64> {
+        let ran = |got: i64| (chummer_core::campaign::now_ms() - got).max(0) / 1000;
+        self.clock.map(|c| c.at + self.clock_got.filter(|_| c.flows).map_or(0, ran))
     }
 
     /// Unread messages of a thread (none while a read mark is on its way).

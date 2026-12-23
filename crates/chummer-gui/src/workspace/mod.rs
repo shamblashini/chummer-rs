@@ -44,6 +44,7 @@
 pub mod commlink;
 mod commlink_gm;
 mod commlink_when;
+pub(crate) mod game_time;
 pub mod controls;
 pub mod dialog;
 mod home;
@@ -330,6 +331,8 @@ pub struct Workspace {
     /// The tabs' order where it was changed by dragging.
     pub tab_order: Vec<(DocKey, Option<Section>)>,
     /// The tab being dragged.
+    /// The in-game time in the top bar.
+    pub clock: game_time::ClockChip,
     pub tab_drag: Option<(DocKey, Option<Section>)>,
     /// The message shown as a toast, and since when (`ws_toasts`).
     pub toast: (Option<(String, bool)>, f64),

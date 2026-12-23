@@ -106,7 +106,7 @@ impl CampaignHost {
 
 impl Drop for CampaignHost {
     fn drop(&mut self) {
-        self.server.save_all();
+        self.server.rest();
         if let Some(s) = self.stop.take() {
             let _ = s.send(());
         }

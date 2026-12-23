@@ -10,6 +10,7 @@ use chummer_core::lang::Language;
 use chummer_sync::commlink::{split_date, Message, Moved, Place};
 use eframe::egui::{self, Ui};
 
+use super::game_time::{self, day_in, written, Now};
 use super::widgets::{self, Look};
 use super::{dialog, icons};
 use crate::theme;
@@ -50,7 +51,7 @@ impl Stamp {
 }
 
 /// Minutes since 1970 on this computer's clock.
-fn local_minutes(at: i64) -> i64 {
+pub(super) fn local_minutes(at: i64) -> i64 {
     use chrono::{Local, Offset, TimeZone};
     let secs = at.div_euclid(1000);
     let offset = Local.timestamp_opt(secs, 0).single().map_or(0, |t| i64::from(t.offset().fix().local_minus_utc()));
@@ -58,7 +59,7 @@ fn local_minutes(at: i64) -> i64 {
 }
 
 /// "22:10" in minutes.
-fn minutes(t: &str) -> Option<i64> {
+pub(super) fn minutes(t: &str) -> Option<i64> {
     split_date(&format!("x, {t}")).1?;
     let (h, m) = t.split_once(':')?;
     Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?)
@@ -89,13 +90,14 @@ pub(super) struct When {
 }
 
 impl When {
-    /// A message's own.
-    pub fn of(m: &Message) -> When {
+    /// A message's own (one without an in-game date: its time, today in
+    /// the game).
+    pub fn of(m: &Message, now: Now) -> When {
         match m.game_date.as_deref().map(split_date) {
-            Some((d, t)) => When { day: d.to_owned(), time: t.unwrap_or_default().to_owned(), apart: String::new() },
+            Some((d, t)) => When { day: day_in(d, now.year).map_or_else(|| d.to_owned(), written), time: t.unwrap_or_default().to_owned(), apart: String::new() },
             None => {
                 let l = local_minutes(m.at);
-                When { day: write_day(l.div_euclid(DAY), DayStyle::Iso), time: clock(l.rem_euclid(DAY)), apart: String::new() }
+                When { day: written(now.day.unwrap_or(l.div_euclid(DAY))), time: clock(l.rem_euclid(DAY)), apart: String::new() }
             }
         }
     }
@@ -317,8 +319,8 @@ fn told(m: &Message, year: i32) -> (Clock<'_>, i64, Option<i64>) {
 /// person writes in a row within a minute of each other, an answer one to
 /// ten minutes later. Each chat among them (they are apart by a long pause
 /// or by messages not picked) begins when it did and stays before what
-/// follows it. `roll(a, b)`: a random number from a to b.
-pub(super) fn retime(list: &[&Message], picked: &BTreeSet<u64>, year: i32, mut roll: impl FnMut(i64, i64) -> i64) -> Vec<Moved> {
+/// follows it, and before `now` (in-game minutes). `roll(a, b)`: a random number from a to b.
+pub(super) fn retime(list: &[&Message], picked: &BTreeSet<u64>, year: i32, now: Option<i64>, mut roll: impl FnMut(i64, i64) -> i64) -> Vec<Moved> {
     let all: Vec<_> = list.iter().map(|m| told(m, year)).collect();
     // The minute a message is at from now on.
     let mut at: Vec<Option<i64>> = all.iter().map(|x| x.2).collect();
@@ -354,7 +356,7 @@ pub(super) fn retime(list: &[&Message], picked: &BTreeSet<u64>, year: i32, mut r
         let next = (end < list.len() && all[end].0 == clock).then(|| all[end].2).flatten();
         let most = match clock {
             Clock::Real => Some(local_minutes(chummer_core::campaign::now_ms())),
-            Clock::Game => None,
+            Clock::Game => now,
             Clock::Words(_) => Some(DAY - 1),
         };
         let least = low.or(matches!(clock, Clock::Words(_)).then_some(0)).filter(|l| *l <= from);
@@ -408,7 +410,8 @@ pub(super) fn back(list: &[&Message], moves: &[Moved]) -> Vec<Moved> {
 
 /// The day and time to type, with steps earlier and later, the minutes
 /// between messages, and the days on offer.
-pub(super) fn fields(ui: &mut Ui, lang: &Language, w: &mut When, days: &[String], else_day: &str, year: i32, many: bool) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fields(ui: &mut Ui, lang: &Language, w: &mut When, days: &[String], else_day: &str, now: Now, year: i32, many: bool) {
     const W: f32 = 300.0;
     let ws = theme::ws(ui);
     ui.set_width(W);
@@ -439,14 +442,28 @@ pub(super) fn fields(ui: &mut Ui, lang: &Language, w: &mut When, days: &[String]
         let text = if many { lang.tr("minutes between them (empty: as it is)") } else { lang.tr("minutes later after each message sent") };
         ui.label(widgets::text(text, widgets::Role::Caption, ws.muted));
     });
-    if !days.is_empty() {
+    if let Some(d) = pick_day(ui, lang, &w.day, days, else_day, now, year, W) {
+        w.day = d;
+    }
+}
+
+/// A month to pick a day from (those of `days` have a dot), and the days
+/// among them that are words, below it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pick_day(ui: &mut Ui, lang: &Language, on: &str, days: &[String], else_day: &str, now: Now, year: i32, width: f32) -> Option<String> {
+    let marks: BTreeSet<i64> = days.iter().filter_map(|d| day_in(d, year)).collect();
+    let on_day = read_day(on.trim(), year).map(|d| d.0);
+    let home = read_day(else_day, year).map(|d| d.0).or(now.day).or(marks.last().copied()).or_else(|| chummer_core::calendar::day_number(year, 1, 1)).unwrap_or_default();
+    let mut out = game_time::month(ui, lang, on_day, now.day, &marks, home, width).map(written);
+    ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        for d in days {
-            if widgets::menu_entry(ui, w.day.trim() == d, Some(icons::CALENDAR_BLANK), d, "", true) {
-                w.day.clone_from(d);
+        for d in days.iter().filter(|d| day_in(d, year).is_none()) {
+            if widgets::menu_entry(ui, on.trim() == d, Some(icons::CALENDAR_BLANK), d, "", true) {
+                out = Some(d.clone());
             }
         }
-    }
+    });
+    out
 }
 
 /// Whether what is typed can be used.
@@ -495,14 +512,14 @@ mod tests {
         let t = thread(&[Some("Week 11, 2072 (14 Mar), 10:00"), Some("Week 12, 2072 (21 Mar), 9:00"), Some("Week 12, 2072 (21 Mar), 22:10"), Some("Week 12, 2072 (21 Mar), 22:25"), Some("Week 12, 2072 (22 Mar), 0:05")]);
         let list: Vec<&Message> = t.iter().collect();
         let picked = BTreeSet::from([3, 4, 5]);
-        let mut w = When::of(list[2]);
+        let mut w = When::of(list[2], Now { day: None, year: 2072 });
         w.step(-3 * DAY, "", 2072);
         w.step(-60, "", 2072);
-        assert_eq!((w.day.as_str(), w.time.as_str()), ("Week 11, 2072 (18 Mar)", "21:10"));
+        assert_eq!((w.day.as_str(), w.time.as_str()), ("18 Mar 2072", "21:10"));
         let moves = redate(&list, &picked, &w, 2072);
         let got = after(&t, &moves);
         assert_eq!(ids(&got), [1, 3, 4, 5, 2]);
-        assert_eq!([&got[1].1, &got[2].1, &got[3].1], ["Week 11, 2072 (18 Mar), 21:10", "Week 11, 2072 (18 Mar), 21:25", "Week 11, 2072 (18 Mar), 23:05"]);
+        assert_eq!([&got[1].1, &got[2].1, &got[3].1], ["18 Mar 2072, 21:10", "18 Mar 2072, 21:25", "18 Mar 2072, 23:05"]);
         // Undone: all as it was.
         let undo = back(&list, &moves);
         let now: Vec<Message> = got.iter().map(|(id, d)| Message { game_date: Some(d.clone()), ..t[*id as usize - 1].clone() }).collect();
@@ -544,27 +561,27 @@ mod tests {
         let all: BTreeSet<u64> = (1..=7).collect();
         let times = |m: Vec<Moved>| m.into_iter().map(|m| m.game_date.unwrap_or_default().replace(&format!("{day}, "), "")).collect::<Vec<_>>();
         // The slowest answers; the pause in the evening stays.
-        assert_eq!(times(retime(&list, &all, 2080, |_, b| b)), ["19:00", "19:01", "19:11", "19:12", "19:22", "23:30", "23:40"]);
+        assert_eq!(times(retime(&list, &all, 2080, None, |_, b| b)), ["19:00", "19:01", "19:11", "19:12", "19:22", "23:30", "23:40"]);
         // By chance: in order, answers within ten minutes, runs within one.
         for _ in 0..200 {
-            let m = times(retime(&list, &all, 2080, dice));
+            let m = times(retime(&list, &all, 2080, None, dice));
             let min: Vec<i64> = m.iter().map(|x| minutes(x).unwrap()).collect();
             let gaps: Vec<i64> = min.windows(2).map(|w| w[1] - w[0]).collect();
             assert!([0, 2].iter().all(|k| (0..=1).contains(&gaps[*k])) && [1, 3, 5].iter().all(|k| (1..=10).contains(&gaps[*k])), "{m:?}");
         }
         // Before what follows and is not picked: begun earlier.
-        assert_eq!(times(retime(&list, &BTreeSet::from([2, 3, 4]), 2080, |_, b| b)), ["19:00", "19:03", "19:04"]);
-        assert_eq!(times(retime(&list, &BTreeSet::from([1, 2, 3]), 2080, |_, b| b)), ["18:52", "18:53", "19:03"]);
+        assert_eq!(times(retime(&list, &BTreeSet::from([2, 3, 4]), 2080, None, |_, b| b)), ["19:00", "19:03", "19:04"]);
+        assert_eq!(times(retime(&list, &BTreeSet::from([1, 2, 3]), 2080, None, |_, b| b)), ["18:52", "18:53", "19:03"]);
         // Days alone get times; words stay words, within their day.
         let mut t = thread(&[Some(day), Some(day), Some("the night before, 23:55"), Some("the night before, 23:56")]);
         from(&mut t, &[1, 2, 1, 2]);
         let list: Vec<&Message> = t.iter().collect();
-        assert_eq!(times(retime(&list, &all, 2080, |_, b| b)), ["12:00", "12:10", "the night before, 23:49", "the night before, 23:59"]);
+        assert_eq!(times(retime(&list, &all, 2080, None, |_, b| b)), ["12:00", "12:10", "the night before, 23:49", "the night before, 23:59"]);
         // Over midnight; and undated ones by the real clock.
         let mut t = thread(&[Some("18 Mar 2080, 23:55"), Some("18 Mar 2080, 23:56"), None, None]);
         from(&mut t, &[1, 2, 1, 2]);
         let list: Vec<&Message> = t.iter().collect();
-        let m = retime(&list, &all, 2080, |_, b| b);
+        let m = retime(&list, &all, 2080, None, |_, b| b);
         assert_eq!(m[1].game_date.as_deref(), Some("19 Mar 2080, 00:05"));
         assert!(m[2].game_date.is_none() && m[3].at.unwrap() - m[2].at.unwrap() == 600_000);
     }

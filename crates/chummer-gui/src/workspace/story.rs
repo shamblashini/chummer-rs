@@ -327,6 +327,8 @@ impl CharacterView {
         use chummer_core::calendar;
         let ws = theme::ws(ui);
         let mut changed = false;
+        // The campaign's in-game week, when it has a clock.
+        let now = self.comm_seat().and_then(|(s, ..)| s.try_replica()?.commlink().game_now()).map(|s| calendar::week_of(s.div_euclid(86_400)));
         let mut weeks = calendar::weeks(&self.doc);
         weeks.sort_by_key(|w| std::cmp::Reverse((w.year, w.week)));
         if weeks.is_empty() {
@@ -334,11 +336,12 @@ impl CharacterView {
             ui.add_space(6.0);
             widgets::card_frame(&ws).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                changed |= week_form(ui, &mut self.doc, (2080, 1), &lang.tr("Start Calendar"), lang);
+                changed |= week_form(ui, &mut self.doc, now.unwrap_or((2080, 1)), &lang.tr("Start Calendar"), lang);
             });
             return changed;
         }
-        let first = weeks.last().map(|w| if w.week > 1 { (w.year, w.week - 1) } else { (w.year - 1, calendar::weeks_in_year(w.year - 1)) }).unwrap_or((2080, 1));
+        let missing = now.filter(|n| !weeks.iter().any(|w| (w.year, w.week) == *n));
+        let first = missing.or_else(|| weeks.last().map(|w| if w.week > 1 { (w.year, w.week - 1) } else { (w.year - 1, calendar::weeks_in_year(w.year - 1)) })).unwrap_or((2080, 1));
         widgets::heading(ui, &lang.tr("Weeks"), &weeks.len().to_string(), 13.0, |ui| {
             if widgets::button(ui, Some(icons::PLUS), &lang.tr("Next Week"), Look::Secondary, 24.0).clicked() {
                 changed |= self.doc.set(Command::AddWeek);

@@ -190,7 +190,7 @@ impl CharacterView {
 
     /// The session and id of a campaign character, and whether the GM looks
     /// at it: it has a commlink.
-    fn comm_seat(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId, bool)> {
+    pub(crate) fn comm_seat(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId, bool)> {
         let b = self.doc.backend().filter(|_| !self.is_stash())?;
         b.session().role()?;
         Some((b.session().clone(), b.id().clone(), b.is_gm()))

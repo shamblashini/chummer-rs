@@ -44,8 +44,9 @@ use crate::keys::{PublicKey, Signature};
 /// `RemovePicture`, `SetMatrixIcon`). 19: the command
 /// `BringWeapon`; a Natural Weapon power brings its weapon; the command
 /// `FinishCreationAnyway`; commlink messages moved together
-/// (`MoveMessages`).
-pub const PROTOCOL_VERSION: u32 = 19;
+/// (`MoveMessages`). 20: the campaign's in-game
+/// clock (`CommChange::Clock`, `CommReply::clock`).
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
 /// workspace's version).

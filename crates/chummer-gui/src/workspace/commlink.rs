@@ -18,6 +18,7 @@ use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use super::commlink_gm::Tools;
+use super::game_time::{self, Now};
 use super::widgets::{Look, CONTROL_H};
 use super::{dialog, icons, widgets};
 use crate::theme::{self, WsPalette};
@@ -461,7 +462,7 @@ impl Messenger {
         let mut right = rect.right() - 8.0;
         let (top, low) = (rect.top() + 17.0, rect.top() + 35.0);
         if let Some(m) = m {
-            let g = ui.painter().layout_no_wrap(when_short(lang, m), FontId::proportional(11.0), ws.muted);
+            let g = ui.painter().layout_no_wrap(when_short(lang, m, Now::of(&v.c)), FontId::proportional(11.0), ws.muted);
             right -= g.size().x;
             ui.painter().galley(egui::pos2(right, top - g.size().y / 2.0), g, ws.muted);
             right -= 6.0;
@@ -608,7 +609,7 @@ impl Messenger {
                 _ => false,
             };
             if here {
-                going.entry(*before).or_default().push(Message { id: o.op, seq: 0, pos: 0, thread: id, from: from.clone(), author: None, written_by_gm: false, at: chummer_core::campaign::now_ms(), game_date: game_date.clone(), body: body.clone() });
+                going.entry(*before).or_default().push(Message { id: o.op, seq: 0, pos: 0, thread: id, from: from.clone(), author: None, written_by_gm: false, at: chummer_core::campaign::now_ms(), game_date: game_date.clone().or_else(|| v.c.game_now().map(chummer_core::calendar::stamp)), body: body.clone() });
             }
         }
         let mut list: Vec<&Message> = Vec::new();
@@ -635,18 +636,19 @@ impl Messenger {
         ui.add_space(10.0);
         let clip = ui.clip_rect().expand(200.0);
         let mut day = String::new();
+        let now = Now::of(&v.c);
         for (k, m) in list.iter().enumerate() {
-            let (key, label) = day_of(lang, m);
+            let (key, label) = day_of(lang, m, now);
             let new_day = key != day;
             // A run is one sender's; its time shows where it changes.
-            let run = |a: &Message, b: &Message| a.from == b.from && day_of(lang, a).0 == day_of(lang, b).0 && (a.game_date.is_some() || (a.at - b.at).abs() < 15 * 60_000);
+            let run = |a: &Message, b: &Message| a.from == b.from && day_of(lang, a, now).0 == day_of(lang, b, now).0 && (a.game_date.is_some() || (a.at - b.at).abs() < 15 * 60_000);
             let first = new_day || k == 0 || !run(list[k - 1], m);
             let last = k + 1 == list.len() || !run(m, list[k + 1]) || time_of(m) != time_of(list[k + 1]);
             if new_day {
                 day = key;
                 let r = self.day_line(ui, ws, &label);
                 if me.gm && r.is_positive() && m.seq != 0 {
-                    let ids: Vec<u64> = list[k..].iter().take_while(|m| day_of(lang, m).0 == day).filter(|m| m.seq != 0).map(|m| m.id).collect();
+                    let ids: Vec<u64> = list[k..].iter().take_while(|m| day_of(lang, m, now).0 == day).filter(|m| m.seq != 0).map(|m| m.id).collect();
                     self.gm_day(ui, ws, lang, v, m, r, &ids, todo);
                 }
             }
@@ -1502,25 +1504,23 @@ fn bytes_text(n: u64) -> String {
 
 /// The day a message was on: what tells it from others, and how the line
 /// over it says it (the in-game day where there is one).
-fn day_of(lang: &Language, m: &Message) -> (String, String) {
-    if let Some((day, _)) = m.game_date.as_deref().map(split_date).filter(|d| !d.0.is_empty()) {
-        return (day.to_owned(), day.to_owned());
+fn day_of(lang: &Language, m: &Message, now: Now) -> (String, String) {
+    if let Some((words, _)) = m.game_date.as_deref().map(split_date).filter(|d| !d.0.is_empty()) {
+        // (The same day in other words is the same day.)
+        return (game_time::day_in(words, now.year).map_or_else(|| words.to_owned(), |d| format!("day {d}")), game_time::shown(lang, words, now));
     }
-    let key = real_day(m.at);
-    let now = chummer_core::campaign::now_ms();
-    let label = if key == real_day(now) {
-        lang.tr("Today")
-    } else if key == real_day(now - 86_400_000) {
-        lang.tr("Yesterday")
+    let day = real_day(m.at);
+    let label = if now.day.is_some() {
+        lang.tr_fmt("Sent {0}", &[&game_time::long(lang, day)])
     } else {
-        key.clone()
+        game_time::named(lang, day, Some(real_day(chummer_core::campaign::now_ms())))
     };
-    (key, label)
+    (format!("real {day}"), label)
 }
 
-/// "2026-12-21".
-fn real_day(at: i64) -> String {
-    chummer_core::chargen::iso_from_unix(at.div_euclid(1000)).get(..10).unwrap_or_default().to_owned()
+/// The day of this computer's clock, as a day number.
+fn real_day(at: i64) -> i64 {
+    super::commlink_when::local_minutes(at).div_euclid(24 * 60)
 }
 
 /// A message's time: in the game if it is dated so (then nothing when
@@ -1538,16 +1538,25 @@ pub(super) fn day_short(day: &str) -> &str {
 }
 
 /// A message's time in the list: the time today, else the day, short.
-fn when_short(lang: &Language, m: &Message) -> String {
-    match m.game_date.as_deref().map(split_date).filter(|d| !d.0.is_empty()) {
-        Some((day, _)) => {
-            let short = day_short(day);
-            if short.chars().count() > 12 { short.chars().take(11).chain(['…']).collect() } else { short.to_owned() }
-        }
-        None => match day_of(lang, m) {
-            (k, l) if k == l => k.get(5..).unwrap_or_default().to_owned(),
-            (k, _) if k == real_day(chummer_core::campaign::now_ms()) => time_of(m),
-            (_, l) => l,
+fn when_short(lang: &Language, m: &Message, now: Now) -> String {
+    let words = m.game_date.as_deref().map(split_date).filter(|d| !d.0.is_empty()).map(|d| d.0);
+    let (day, today) = match words {
+        Some(w) => match game_time::day_in(w, now.year) {
+            Some(d) => (d, now.day),
+            None => {
+                let short = day_short(w);
+                return if short.chars().count() > 12 { short.chars().take(11).chain(['…']).collect() } else { short.to_owned() };
+            }
         },
+        None => (real_day(m.at), Some(real_day(chummer_core::campaign::now_ms()))),
+    };
+    match today.map(|t| t - day) {
+        Some(0) if !time_of(m).is_empty() => time_of(m),
+        Some(0) => lang.tr("Today"),
+        Some(1) => lang.tr("Yesterday"),
+        _ => {
+            let year = chummer_core::calendar::day_parts(day).0 != today.map_or(now.year, |t| chummer_core::calendar::day_parts(t).0);
+            chummer_core::calendar::write_day(day, chummer_core::calendar::DayStyle::DayMonth { year })
+        }
     }
 }

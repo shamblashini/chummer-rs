@@ -6,6 +6,7 @@
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke};
 
+use super::game_time::Room;
 use super::palette::{self, Cmd, Entry, Kind, Target};
 use super::popout::{self, Panel, PopKey};
 use super::widgets::{self, Look};
@@ -676,10 +677,20 @@ impl App {
                 // state leave; nothing is drawn over them.
                 let (state_glyph, state_text, state_color) = self.ws_sync_state(doc);
                 let state_w = widgets::text_width(ui, &state_text, &FontId::proportional(12.0)) + 30.0;
-                let all = ui.available_width();
+                // The in-game time of the campaign shown.
+                let seat = self.ws_clock_seat(doc);
+                if let Some((session, _)) = &seat {
+                    self.ws.clock.read(session);
+                }
+                let clock_w = |ui: &egui::Ui, room| seat.as_ref().and_then(|(_, gm)| self.ws.clock.width(ui, &self.lang, *gm, room)).map_or(0.0, |w| w + 8.0);
+                let clocks = [Room::Full, Room::Short, Room::Icon].map(|r| (r, clock_w(ui, r)));
+                let whole = ui.available_width();
                 // Before a tab is cut, the state's words go, then the field.
                 let tabs_id = egui::Id::new("ws_tabs_width");
                 let tabs_w = ui.data(|d| d.get_temp::<f32>(tabs_id)).unwrap_or(0.0) + PLUS_ROOM;
+                // (The state's words go before the clock's.)
+                let (clock_room, clock_w) = clocks.into_iter().find(|c| tabs_w + SEARCH_MIN + STATE_ICON + c.1 <= whole).unwrap_or(clocks[2]);
+                let all = whole - clock_w;
                 let words = tabs_w + SEARCH_MIN + state_w <= all;
                 let field = tabs_w + SEARCH_MIN + STATE_ICON <= all;
                 let reserve = PLUS_ROOM + if field { SEARCH_MIN } else { SEARCH_ICON } + if words { state_w } else { STATE_ICON };
@@ -884,6 +895,9 @@ impl App {
                             }
                         }
                     }
+                    if let Some((session, gm)) = &seat {
+                        self.ws.clock.ui(ui, &self.lang, session, *gm, clock_room);
+                    }
                     ui.add_space(4.0);
                     if search_field(ui, &self.lang.tr("Search or run a command"), &self.lang.tr("Search"), field).clicked() {
                         self.ws.palette.show();
@@ -966,6 +980,17 @@ impl App {
                 self.home = Some(Home::Roster);
             }
             None => {}
+        }
+    }
+
+    /// Whose in-game time the top bar shows: the campaign's session, and
+    /// whether we are its GM.
+    fn ws_clock_seat(&self, doc: DocKey) -> Option<(chummer_sync::PlayerSession, bool)> {
+        match doc {
+            DocKey::Character(id) => self.views[self.ws_index(id)?].comm_seat().map(|(s, _, gm)| (s, gm)),
+            DocKey::Campaign => self.gm.as_ref()?.notes_session().map(|s| (s, true)),
+            DocKey::Joined(k) => self.joined_index(k).map(|i| (self.online.joined[i].session.clone(), self.online.joined[i].gm)),
+            DocKey::Home => None,
         }
     }
 

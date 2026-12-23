@@ -275,7 +275,7 @@ fn moves_in_time(kind: ThemeKind, tag: &str) {
     step(h, "1 day");
     step(h, "1 day");
     step(h, "1 hour");
-    assert!(h.find_where(|t| t.starts_with("Week 12, 2080 (16 Mar), 21:15") || t.starts_with("Week 11, 2080 (16 Mar), 21:15")).is_some(), "what comes of it: {:?}", h.on_screen());
+    assert!(h.find_text("Saturday, 16 March 2080, 21:15 to 21:30").is_some(), "what comes of it: {:?}", h.on_screen());
     if shots {
         h.shot(&format!("{tag}-move-date"));
     }
@@ -284,7 +284,7 @@ fn moves_in_time(kind: ThemeKind, tag: &str) {
     frames_until(h, "moved", |_| l()[1].0 == "charlie");
     let now = list();
     assert_eq!(now.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["alpha", "charlie", "delta", "bravo", "echo"]);
-    assert!(now[1].1.ends_with("(16 Mar), 21:15") && now[2].1.ends_with("(16 Mar), 21:30"), "{now:?}");
+    assert!(now[1].1.ends_with("16 Mar 2080, 21:15") && now[2].1.ends_with("16 Mar 2080, 21:30"), "{now:?}");
     h.frames(4);
     if shots {
         h.shot(&format!("{tag}-move-done"));
@@ -294,7 +294,7 @@ fn moves_in_time(kind: ThemeKind, tag: &str) {
     frames_until(h, "as it was", |_| l() == w);
     // By its day's line, to another place.
     h.frames(4);
-    h.click_text("Week 12, 2080 (18 Mar)");
+    h.click_text("Monday, 18 March 2080");
     h.frames(3);
     assert!(h.find_text("3 messages selected").is_some(), "{:?}", h.on_screen());
     h.click_text("Move…");
@@ -319,14 +319,14 @@ fn moves_in_time(kind: ThemeKind, tag: &str) {
     assert_eq!([&now[0].1, &now[1].1, &now[2].1].map(|d| d.rsplit_once(", ").unwrap()), ["09:40", "09:45", "10:00"].map(|t| ("Week 11, 2080 (14 Mar)", t)));
     // Like a real chat; and the day gets a name, by its pencil.
     h.frames(4);
-    h.click_text("Week 11, 2080 (14 Mar)");
+    h.click_text("Thursday, 14 March 2080");
     h.frames(3);
     h.click_text("Re-time");
     let l = list.clone();
     frames_until(h, "re-timed", |_| l() != now);
     h.frames(4);
     assert!(h.find_text("Changed the time of 4 messages").is_some(), "{:?}", h.on_screen());
-    let line = h.settled(|h| h.find_text("Week 11, 2080 (14 Mar)")).unwrap();
+    let line = h.settled(|h| h.find_text("Thursday, 14 March 2080")).unwrap();
     h.click_at(Pos2::new(line.right() + 19.0, line.center().y));
     h.frames(3);
     if shots {
@@ -365,6 +365,92 @@ fn moves_in_time(kind: ThemeKind, tag: &str) {
     h.click_text("Delete");
     let l = list.clone();
     frames_until(h, "gone", |_| l().len() == 3);
+}
+
+/// The campaign's in-game time: the GM starts it from the top bar and lets
+/// a day go by; live messages get it, days are told from it, and a player
+/// sees it.
+#[test]
+fn the_gm_keeps_the_in_game_time() {
+    keeps_time(ThemeKind::Dark, "dark");
+}
+
+/// (For its pictures.)
+#[test]
+fn shots_in_game_time_light() {
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        keeps_time(ThemeKind::Light, "light");
+    }
+}
+
+fn keeps_time(kind: ThemeKind, tag: &str) {
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    let mut s = Scene::new(kind);
+    let bob = s.bob_pc.clone();
+    s.gm(CommChange::say(PARTY, bob.clone(), text("before the clock")));
+    s.anna.frames(3);
+    assert!(s.anna.find_text("In-game time").is_none(), "nothing for a player to set");
+    let (gs, a) = (s.gs.clone(), s.a.clone());
+    let h = &mut s.gm;
+    h.frames(4);
+    h.click_text("Party");
+    h.frames(3);
+    assert!(h.find_where(|t| t.starts_with("Today, ")).is_some(), "the real day: {:?}", h.on_screen());
+    h.click_text("In-game time");
+    h.frames(3);
+    // Another month and day, then the time.
+    let first = h.find_where(|t| t.ends_with(" 2080") && t.split(' ').count() == 2).expect("the month");
+    assert!(first.width() > 0.0);
+    h.click_text(crate::workspace::icons::CARET_DOUBLE_RIGHT);
+    h.frames(2);
+    assert!(h.find_where(|t| t.ends_with(" 2081") && t.split(' ').count() == 2).is_some(), "{:?}", h.on_screen());
+    h.click_text(crate::workspace::icons::CARET_DOUBLE_LEFT);
+    h.frames(2);
+    h.click_text("15");
+    h.frames(2);
+    h.click_text("19:00");
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("21:30");
+    h.frames(2);
+    if shots {
+        h.shot(&format!("{tag}-clock-start"));
+    }
+    h.click_text("Start the clock here");
+    let now = |s: &PlayerSession| s.try_replica().and_then(|r| r.commlink().game_now());
+    frames_until(h, "the clock at the player's", |_| now(&a).is_some());
+    let at = now(&a).unwrap();
+    let (y, _, d) = chummer_core::calendar::day_parts(at.div_euclid(86_400));
+    assert_eq!((y, d, at.rem_euclid(86_400) / 60), (2080, 15, 21 * 60 + 30));
+    assert!(a.replica().commlink().clock().unwrap().flows, "it runs: the GM is here");
+    h.frames(3);
+    h.click_text("1 day");
+    frames_until(h, "a day later", |_| now(&a).is_some_and(|n| n >= at + 86_400));
+    h.frames(4);
+    if shots {
+        h.shot(&format!("{tag}-clock-set"));
+    }
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(3);
+    // A live message gets it; the real one keeps its own day.
+    s.bob.edit_commlink(|c| c.queue(CommChange::say(PARTY, bob, text("after"))));
+    s.bob.sync_soon();
+    let h = &mut s.gm;
+    frames_until(h, "Bob's message", |_| gs.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == text("after"))));
+    let date = gs.replica().commlink().messages.values().find(|m| m.body == text("after")).unwrap().game_date.clone().unwrap();
+    assert!(date.starts_with("16 ") && date.contains(" 2080, 21:3"), "{date}");
+    h.frames(4);
+    assert!(h.find_where(|t| t.starts_with("Today, 16 ")).is_some() && h.find_where(|t| t.starts_with("Sent ")).is_some(), "{:?}", h.on_screen());
+    if shots {
+        h.shot(&format!("{tag}-clock-chat"));
+        h.size = Vec2::new(900.0, 800.0);
+        h.frames(4);
+        h.shot(&format!("{tag}-clock-900"));
+    }
+    s.anna.frames(5);
+    assert!(s.anna.find_where(|t| t.contains("16 ") && t.contains("21:3")).is_some(), "in her top bar: {:?}", s.anna.on_screen());
+    if shots {
+        s.anna.shot(&format!("{tag}-clock-player"));
+    }
 }
 
 /// The GM at a player's character: the same page as the player's, with

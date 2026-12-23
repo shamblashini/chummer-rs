@@ -403,6 +403,15 @@ impl Server {
         }
     }
 
+    /// The server stops: the campaigns' in-game time stands still, and all
+    /// is saved.
+    pub fn rest(&self) {
+        for c in self.campaigns() {
+            c.stop_clock();
+        }
+        self.save_all();
+    }
+
     /// The HTTP routes.
     pub fn router(&self) -> Router {
         let mut r = Router::new();
@@ -434,7 +443,7 @@ impl Server {
         let r = axum::serve(listener, app).with_graceful_shutdown(shutdown).await;
         save_task.abort();
         let s = self.clone();
-        let _ = tokio::task::spawn_blocking(move || s.save_all()).await;
+        let _ = tokio::task::spawn_blocking(move || s.rest()).await;
         r
     }
 

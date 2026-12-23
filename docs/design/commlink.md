@@ -51,6 +51,14 @@ list becomes the first screen and the conversation has a Back button.
   by chance. A pause of three hours or more stays.
 - **Rename a day.** The pencil on a day's line (or its right-click menu)
   gives all its messages another day, or any words; times and places stay.
+- **In-game time.** One clock per campaign, in the top bar: the GM sets the
+  day and time (a month to pick from), lets time go by, or takes it away;
+  players see it. It runs as fast as real time while a GM is connected
+  (when ticked) and stands still otherwise. A live message gets its date
+  and time, "Today" and "Yesterday" are told from it, and a character's
+  Calendar offers its week. Days read "Monday, 18 March 2080" whatever way
+  they were written; words of one's own stay. Without a clock, or before
+  it was set, a message shows the real day it was sent.
 - **Quick icons.** While Shift is held, the message under the pointer shows
   its whole menu as icons beside it.
 - **Paste a conversation.** Lines as `Name: text` become messages, with a
@@ -81,4 +89,7 @@ only a record: it moves no money unless "Move the money" is ticked.
   of them, and speaking as another's character, from anyone but a GM.
 - The author device of a message is sent to GMs only (today it would tell
   a player's app who really wrote it).
+- The clock is kept with the commlinks (`commlink.json`): in-game seconds
+  since 1970, and since when it runs. `CommChange::Clock` changes it,
+  `CommReply::clock` tells the apps (protocol 20).
 - Protocol 18.

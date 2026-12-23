@@ -636,3 +636,38 @@ async fn a_transfer_on_a_server() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// The campaign's clock: the GM's alone; live messages get its date and
+/// time; every app hears of it; it runs only while a GM is there.
+#[test]
+fn the_campaign_has_an_in_game_now() {
+    use chummer_core::calendar::{day_number, stamp};
+    use chummer_sync::commlink::ClockChange;
+    let mut t = Table::new("clock");
+    t.sync_all();
+    assert!(t.apps[ANNA].clock().is_none());
+    assert!(t.ask(GM, CommChange::Clock(ClockChange::Pass(60))).is_err(), "none to move yet");
+    let at = day_number(2080, 3, 18).unwrap() * 86_400 + 19 * 3600 + 4 * 60;
+    assert!(t.ask(ANNA, CommChange::Clock(ClockChange::Set(at))).is_err(), "the GM's");
+    t.ask(GM, CommChange::Clock(ClockChange::Set(at))).unwrap();
+    assert_eq!(t.apps[ANNA].game_now(), Some(at));
+    t.ask(ANNA, CommChange::say(PARTY, pc(ANNA), text("live"))).unwrap();
+    assert_eq!(t.find("live").game_date.as_deref(), Some("18 Mar 2080, 19:04"));
+    // A date of its own stays; what is written into the past takes that day.
+    t.ask(GM, CommChange::Clock(ClockChange::Pass(5 * 3600))).unwrap();
+    t.ask(BOB, CommChange::say(PARTY, pc(BOB), text("late"))).unwrap();
+    assert_eq!(t.find("late").game_date.as_deref(), Some("19 Mar 2080, 00:04"));
+    // It runs with the GM (real time), and stands still without; the file
+    // keeps it.
+    let now = chummer_core::campaign::now_ms();
+    assert!(t.st.gm_here(true, now) && !t.st.gm_here(true, now + 1));
+    assert_eq!(t.st.game_now(now + 90_000), Some(at + 5 * 3600 + 90));
+    assert!(t.st.gm_here(false, now + 90_000));
+    let st = CommStore::open(&t.dir.join("commlink.json"));
+    assert_eq!(st.game_now(now + 9_000_000).map(stamp).as_deref(), Some("19 Mar 2080, 00:05"));
+    t.ask(GM, CommChange::Clock(ClockChange::Run(false))).unwrap();
+    assert!(!t.st.gm_here(true, now) && !t.apps[GM].clock().unwrap().running);
+    assert!(t.ask(GM, CommChange::Clock(ClockChange::Set(i64::MAX))).is_err());
+    t.ask(GM, CommChange::Clock(ClockChange::Off)).unwrap();
+    assert!(t.apps[CAROL].clock().is_none() && t.apps[CAROL].game_now().is_none());
+}

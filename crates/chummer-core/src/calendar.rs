@@ -226,6 +226,39 @@ pub fn read_day(text: &str, year: i32) -> Option<(i64, DayStyle)> {
     Some((real_day(y.unwrap_or(year), m, d)?, style))
 }
 
+/// A day number's year, month and day.
+pub fn day_parts(day: i64) -> (i32, u32, u32) {
+    civil_from_days(day)
+}
+
+/// The number of a day that exists.
+pub fn day_number(y: i32, m: u32, d: u32) -> Option<i64> {
+    real_day(y, m, d)
+}
+
+/// A day number's weekday, Monday = 0.
+pub fn day_of_week(day: i64) -> usize {
+    weekday(day) as usize
+}
+
+/// The year and number of the week a day is in.
+pub fn week_of(day: i64) -> (i32, i32) {
+    let monday = day - weekday(day);
+    // (The year of a week is its Thursday's.)
+    let (year, ..) = civil_from_days(monday + 3);
+    let (y, m, d) = iso_week_start(year, 1);
+    (year, ((monday - days_from_civil(y, m, d)) / 7 + 1) as i32)
+}
+
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/// "18 Mar 2080, 19:04" for in-game seconds (since 1970, no time zone).
+pub fn stamp(secs: i64) -> String {
+    let min = secs.rem_euclid(86_400) / 60;
+    format!("{}, {:02}:{:02}", write_day(secs.div_euclid(86_400), DayStyle::DayMonth { year: true }), min / 60, min % 60)
+}
+
 /// The number of a day that exists.
 fn real_day(y: i32, m: u32, d: u32) -> Option<i64> {
     if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
@@ -240,11 +273,7 @@ pub fn write_day(day: i64, style: DayStyle) -> String {
     let (y, m, d) = civil_from_days(day);
     match style {
         DayStyle::Week => {
-            // (The year of a week is its Thursday's.)
-            let monday = day - weekday(day);
-            let (year, ..) = civil_from_days(monday + 3);
-            let (fy, fm, fd) = iso_week_start(year, 1);
-            let week = (monday - days_from_civil(fy, fm, fd)) / 7 + 1;
+            let (year, week) = week_of(day);
             format!("Week {week}, {year} ({d} {})", month(m))
         }
         DayStyle::DayMonth { year: true } => format!("{d} {} {y}", month(m)),

@@ -81,8 +81,9 @@ use serde::{Deserialize, Serialize};
 /// hides something). 19: the command `BringWeapon`; a Natural Weapon
 /// power brings its weapon; the command `FinishCreationAnyway`, and
 /// `FinishCreation` is refused while creation has errors; commlink
-/// messages moved together (`CommChange::MoveMessages`).
-pub const SYNC_VERSION: u8 = 19;
+/// messages moved together (`CommChange::MoveMessages`). 20: the campaign's in-game
+/// clock (`CommChange::Clock`, `CommReply::clock`).
+pub const SYNC_VERSION: u8 = 20;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];

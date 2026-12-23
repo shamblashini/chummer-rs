@@ -368,8 +368,16 @@ impl CampaignHub {
         }
         drop(s);
         self.authority().gm_changed();
+        // (The in-game time stops when the last GM goes.)
         let gms = self.gm_devices();
-        self.sweep(&gms);
+        let stopped = gms.is_empty() && self.stop_clock();
+        self.sweep(&if stopped { self.online() } else { gms });
+    }
+
+    /// The campaign's clock stands still: no GM is here, or the server
+    /// stops.
+    pub fn stop_clock(&self) -> bool {
+        self.commlink().gm_here(false, now_ms())
     }
 
     /// Hangs up on `device` (its invite was revoked, replaced or removed),
@@ -529,6 +537,9 @@ impl CampaignHub {
                 self.knowledge().forget(&peer);
                 self.notes().forget(&peer);
                 self.commlink().forget(&peer);
+                if self.authority().role(&peer) == Some(Role::Gm) && self.commlink().gm_here(true, now_ms()) {
+                    notify.extend(self.online());
+                }
                 // What else it was not sent (rolls, chat, the GM's view)
                 // follows as pushes.
                 notify.push(peer);

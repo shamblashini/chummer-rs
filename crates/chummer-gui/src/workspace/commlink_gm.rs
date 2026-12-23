@@ -12,6 +12,7 @@ use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Response, RichText,
 
 use super::commlink::{choice_row, day_short, face, initials, preview, same_name, words, Draft, Messenger, Pay, View};
 use super::commlink_when::{self as when, When};
+use super::game_time::{self, Now};
 use super::share::{self, Share, Words};
 use super::widgets::{Look, CONTROL_H};
 use super::{dialog, icons, widgets};
@@ -247,7 +248,7 @@ impl Messenger {
     /// The picked messages go before `before` (none: to the end).
     fn put_picked(&mut self, lang: &Language, v: &View, t: ThreadId, before: Option<u64>, todo: &mut Vec<CommChange>) {
         let list: Vec<&Message> = v.messages(t).collect();
-        let moves = when::put(&list, &self.gm.picked, before, when::year(&self.days, &list));
+        let moves = when::put(&list, &self.gm.picked, before, self.year(v, t));
         self.moved(lang, t, &list, moves, todo);
     }
 
@@ -266,7 +267,7 @@ impl Messenger {
 
     /// The year of dates that do not say theirs.
     pub(super) fn year(&self, v: &View, t: ThreadId) -> i32 {
-        when::year(&self.days, &v.messages(t).collect::<Vec<_>>())
+        Now::of(&v.c).day.map_or_else(|| when::year(&self.days, &v.messages(t).collect::<Vec<_>>()), |d| chummer_core::calendar::day_parts(d).0)
     }
 
     fn write_before(&mut self, id: u64) {
@@ -435,7 +436,7 @@ impl Messenger {
     /// The picked messages get the times of a real chat.
     fn retime(&mut self, lang: &Language, v: &View, t: ThreadId, todo: &mut Vec<CommChange>) {
         let list: Vec<&Message> = v.messages(t).collect();
-        let moves = when::retime(&list, &self.gm.picked, when::year(&self.days, &list), when::dice);
+        let moves = when::retime(&list, &self.gm.picked, self.year(v, t), v.c.game_now().map(|s| s.div_euclid(60)), when::dice);
         self.moved(lang, t, &list, moves, todo);
     }
 
@@ -470,35 +471,32 @@ impl Messenger {
             icons::paint(ui.painter(), pen, icons::PENCIL_SIMPLE, 13.0, if p.hovered() { ws.text } else { ws.muted });
         }
         let ask = self.gm.day_open.take_if(|x| *x == m.id).is_some();
-        let own = m.game_date.as_deref().map(split_date).map_or("", |d| d.0);
+        let own = m.game_date.as_ref().map(|_| When::of(m, Now::of(&v.c)).day).unwrap_or_default();
         if ask || p.clicked() && !open {
-            self.gm.day = own.to_owned();
+            self.gm.day.clone_from(&own);
         }
         if ask {
             egui::Popup::open_id(ui.ctx(), menu);
         }
         let p = if open { p } else { p.on_hover_text(lang.tr("Rename the day")) };
-        let days: Vec<String> = v.c.threads.get(&m.thread).map(|t| self.days_offered(v, t)).unwrap_or_default().into_iter().filter(|d| d != own).collect();
+        let days: Vec<String> = v.c.threads.get(&m.thread).map(|t| self.days_offered(v, t)).unwrap_or_default();
+        let year = self.year(v, m.thread);
         let mut done = false;
         popup(&p).show(|ui| {
-            const W: f32 = 260.0;
+            const W: f32 = 280.0;
             ui.set_width(W);
             ui.spacing_mut().item_spacing.y = 6.0;
             let field = egui::Id::new(("comm_day_name", m.id));
-            let e = widgets::text_field_with_id(ui, field, &mut self.gm.day, &lang.tr("Week 12, 2080 (18 Mar), or any words"), W);
+            let e = widgets::text_field_with_id(ui, field, &mut self.gm.day, &lang.tr("18 Mar 2080, or any words"), W);
             if ask || !open {
                 e.request_focus();
             }
             done = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(d) = when::pick_day(ui, lang, &self.gm.day, &days, "", Now::of(&v.c), year, W) {
+                self.gm.day = d;
+            }
             ui.add(egui::Label::new(widgets::text(lang.tr("All its messages get it. Their times stay."), widgets::Role::Caption, ws.muted)).wrap().halign(egui::Align::Min));
             done |= ui.add_enabled_ui(!self.gm.day.trim().is_empty(), |ui| widgets::button(ui, Some(icons::CHECK), &lang.tr("Rename"), Look::Primary, CONTROL_H)).inner.clicked();
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for d in &days {
-                if widgets::menu_entry(ui, false, Some(icons::CALENDAR_BLANK), d, "", true) {
-                    self.gm.day.clone_from(d);
-                    done = true;
-                }
-            }
             if done {
                 ui.close();
             }
@@ -705,29 +703,35 @@ impl Messenger {
             let ask = std::mem::take(&mut self.gm.when_open);
             let first = list.iter().find(|m| self.gm.picked.contains(&m.id));
             if let Some(m) = first.filter(|_| r.clicked() || ask) {
-                self.gm.when = When::of(m);
+                self.gm.when = When::of(m, Now::of(&v.c));
             }
             if ask {
                 egui::Popup::open_id(ui.ctx(), r.id.with("menu"));
             }
             let days = self.days_offered(v, t);
-            let year = when::year(&self.days, &list);
+            let year = self.year(v, t.id);
             popup(&r).show(|ui| {
                 ui.set_width(300.0);
                 if n > 1 {
                     ui.add(egui::Label::new(widgets::text(lang.tr("When the first was. The others follow it."), widgets::Role::Caption, ws.muted)).wrap().halign(egui::Align::Min));
                 }
-                when::fields(ui, lang, &mut self.gm.when, &days, "", year, n > 1);
+                when::fields(ui, lang, &mut self.gm.when, &days, "", Now::of(&v.c), year, n > 1);
                 let ok = when::usable(&self.gm.when);
                 let moves = if ok { when::redate(&list, &self.gm.picked, &self.gm.when, year) } else { Vec::new() };
                 ui.add_space(6.0);
                 if let (Some(a), Some(b)) = (moves.first(), moves.last()) {
+                    let at = Now { year, ..Now::of(&v.c) };
+                    let say = |d: &str| {
+                        let (day, time) = split_date(d);
+                        let day = game_time::shown(lang, day, at);
+                        time.map_or(day.clone(), |t| format!("{day}, {t}"))
+                    };
                     let text = match (&a.game_date, &b.game_date) {
                         (Some(a), Some(b)) if a != b => {
                             let same = split_date(a).0 == split_date(b).0;
-                            lang.tr_fmt("{0} to {1}", &[a, &split_date(b).1.filter(|_| same).unwrap_or(b)])
+                            lang.tr_fmt("{0} to {1}", &[&say(a), &split_date(b).1.filter(|_| same).map_or_else(|| say(b), str::to_owned)])
                         }
-                        (Some(a), _) => a.clone(),
+                        (Some(a), _) => say(a),
                         _ => lang.tr("No date of its own"),
                     };
                     ui.add(egui::Label::new(widgets::text(text, widgets::Role::Caption, ws.text)).wrap().halign(egui::Align::Min));
@@ -879,7 +883,7 @@ impl Messenger {
     /// calendar's.
     fn date_field(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, width: f32) {
         let now = self.gm.date();
-        let mut tip = lang.tr("The in-game date of what you write. Left empty, it is the calendar's; in the past, that of the message there.");
+        let mut tip = lang.tr("The in-game date of what you write. Left empty, it is now; in the past, the day of the message there.");
         if let Some(d) = &now {
             tip = format!("{d}\n{tip}");
         }
@@ -888,8 +892,10 @@ impl Messenger {
         icons::paint(ui.painter(), Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.center().y - 7.0), Vec2::splat(14.0)), icons::CALENDAR_BLANK, 13.0, ink);
         if width > 60.0 {
             let font = FontId::proportional(12.0);
-            let text = now.as_deref().map_or_else(|| lang.tr("Date"), |d| {
+            let text = now.as_deref().map_or_else(|| lang.tr(if v.c.clock().is_some() { "Now" } else { "Date" }), |d| {
                 let (day, time) = split_date(d);
+                let known = game_time::day_in(day, 2080).map(|d| chummer_core::calendar::write_day(d, chummer_core::calendar::DayStyle::DayMonth { year: false }));
+                let day = known.as_deref().unwrap_or(day);
                 // (What does not fit is in the hover text.)
                 time.map_or_else(|| day_short(day).to_owned(), |t| if day_short(day).chars().count() > 6 { t.to_owned() } else { format!("{}, {t}", day_short(day)) })
             });
@@ -900,9 +906,9 @@ impl Messenger {
         let year = self.year(v, t.id);
         // (Steps begin at the message it is written before, or the last.)
         let near = self.gm.place.and_then(|p| v.c.messages.get(&p)).or_else(|| v.messages(t.id).next_back());
-        let near = near.map(|m| When::of(m).day).or_else(|| days.first().cloned()).unwrap_or_default();
+        let near = near.map(|m| When::of(m, Now::of(&v.c)).day).or_else(|| days.first().cloned()).unwrap_or_default();
         popup(&r).show(|ui| {
-            when::fields(ui, lang, &mut self.gm.dated, &days, &near, year, false);
+            when::fields(ui, lang, &mut self.gm.dated, &days, &near, Now::of(&v.c), year, false);
             if self.gm.dated != When::default() && widgets::menu_entry(ui, false, Some(icons::X), &lang.tr("No date of its own"), "", true) {
                 self.gm.dated = When::default();
             }
