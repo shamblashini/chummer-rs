@@ -204,3 +204,44 @@ fn custom_gun(kind: ThemeKind) {
     h.frames(4);
     assert!(h.find_text("Colt Cobra TZ-120").is_some() && h.find_text("Cyber Submachine Gun").is_some(), "{:?}", h.on_screen());
 }
+
+/// The GM's switch in Finish creation: off, errors stop it; on, it asks
+/// and finishes.
+#[test]
+fn creation_finishes_with_its_rules_ignored() {
+    finish_anyway(ThemeKind::Dark);
+}
+
+#[test]
+#[ignore = "pictures"]
+fn shots_finish_anyway_light() {
+    finish_anyway(ThemeKind::Light);
+}
+
+fn finish_anyway(kind: ThemeKind) {
+    let tag = if kind == ThemeKind::Dark { "dark" } else { "light" };
+    let mut h = Harness::new(kind);
+    let i = h.open(&fixture("Munin.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.size = Vec2::new(1500.0, 1100.0);
+    for n in ["Quenya", "Sindarin"] {
+        h.app.views[i].doc_mut().apply(Command::AddKnowledgeSkill { name: n.into(), kind: "Language".into(), native: true }).unwrap();
+    }
+    h.app.views[i].ws_go(Section::Page(crate::view::Tab::Skills));
+    h.frames(20);
+    h.app.status = None;
+    h.shot(&format!("{tag}-finish-off"));
+    h.click_text("Finish creation");
+    h.frames(4);
+    assert!(h.find_text("Finish creation?").is_none(), "errors stop it");
+    h.click_text(crate::workspace::icons::PROHIBIT);
+    h.frames(6);
+    h.shot(&format!("{tag}-finish-on"));
+    h.click_text("Finish creation");
+    h.frames(6);
+    h.shot(&format!("{tag}-finish-ask"));
+    h.click_text("Finish");
+    h.frames(6);
+    assert!(h.app.views[i].ch().created, "{:?}", h.on_screen());
+}

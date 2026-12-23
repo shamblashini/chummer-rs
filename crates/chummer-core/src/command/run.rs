@@ -418,12 +418,21 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             chargen::add_life_module(ch, store, module, version.as_deref()).map_err(Rejected::new)?;
             changed()
         }
-        FinishCreation => {
+        FinishCreation | FinishCreationAnyway => {
+            if ch.created {
+                return Ok(Done::Unchanged);
+            }
+            let anyway = matches!(cmd, FinishCreationAnyway);
             let settings = engine.settings().resolve_for(ch).cloned().ok_or_else(|| Rejected::new("the character's settings preset is missing"))?;
             let rules = engine.rules_for(ch);
             let sheet = crate::calc::compute(ch, &rules, Some(store), Some(&engine.catalog));
             let budget = chargen::budget_with(ch, &sheet, &rules, &settings, Some(store));
-            chargen::finalize(ch, &budget, &settings);
+            if !anyway {
+                if let Some(p) = chargen::validity_problems(ch, &sheet, &budget, &settings, Some(store)).first() {
+                    return Err(Rejected::new(format!("creation can't be finished yet: {p}")));
+                }
+            }
+            chargen::finalize(ch, &budget, &settings, anyway);
             changed()
         }
 

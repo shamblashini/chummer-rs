@@ -168,6 +168,8 @@ struct Clicked {
     jump: Option<Issue>,
     go: Option<usize>,
     finish: bool,
+    /// The switch in Finish creation, clicked: what it is now.
+    ignore: Option<bool>,
     hide: bool,
     dismiss: bool,
 }
@@ -398,6 +400,9 @@ impl CharacterView {
             self.set_reviewing(false);
             self.jump_to(&i);
         }
+        if let Some(on) = c.ignore {
+            self.ignore_creation = on;
+        }
         if c.finish {
             self.confirm_finish = true;
         }
@@ -475,9 +480,9 @@ impl CharacterView {
                             c.dismiss = ink.icon(ui, icons::X).on_hover_text(lang.tr("Hide until something changes")).clicked();
                         }
                         if review {
-                            let ok = !self.issues.iter().any(Issue::is_error);
-                            let r = ui.add_enabled_ui(ok, |ui| ink.button(ui, icons::CHECK, &lang.tr("Finish creation"), true)).inner;
-                            c.finish = r.on_disabled_hover_text(lang.tr("Fix the problems above first")).clicked();
+                            let mut ignore = self.ignore_creation;
+                            c.finish = self.finish_button(ui, lang, &mut ignore, 24.0);
+                            c.ignore = (ignore != self.ignore_creation).then_some(ignore);
                         } else if let Some((n, ns)) = step.and_then(|h| h.next) {
                             let label = format!("{}: {}", lang.tr("Next"), lang.tr(ns.title()));
                             if ink.button(ui, icons::ARROW_RIGHT, &label, false).on_hover_text(lang.tr("The next step with something left to do")).clicked() {

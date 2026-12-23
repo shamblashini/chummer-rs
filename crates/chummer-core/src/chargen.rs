@@ -829,10 +829,14 @@ pub fn validity_problems(ch: &Character, sheet: &Sheet, b: &Budget, settings: &C
 }
 
 /// Finish creation: keep up to 7 karma and 5,000¥, switch to career mode
-/// and log the starting values (`SaveCharacterAsCreated`).
-pub fn finalize(ch: &mut Character, b: &Budget, settings: &CharacterSettings) {
-    let karma = b.karma_left().clamp(0, settings.karma("karmacarryover", 7).max(0));
-    let nuyen = b.nuyen_left().clamp(0.0, f64::from(settings.int("nuyencarryover", 5000)));
+/// and log the starting values (`SaveCharacterAsCreated`). `keep_all`:
+/// everything left carries over (the GM ignores the creation rules).
+pub fn finalize(ch: &mut Character, b: &Budget, settings: &CharacterSettings, keep_all: bool) {
+    let (karma, nuyen) = if keep_all {
+        (b.karma_left().max(0), b.nuyen_left().max(0.0))
+    } else {
+        (b.karma_left().clamp(0, settings.karma("karmacarryover", 7).max(0)), b.nuyen_left().clamp(0.0, f64::from(settings.int("nuyencarryover", 5000))))
+    };
     ch.karma = karma;
     ch.nuyen = nuyen;
     ch.created = true;

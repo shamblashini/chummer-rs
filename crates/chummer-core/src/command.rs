@@ -309,6 +309,11 @@ pub enum Command {
     /// The weapon an item brings, where it lacks it: the attack in a
     /// Natural Weapon power's text, a cybergun's gun, a throwing knife.
     BringWeapon { from: String },
+    /// [`Command::FinishCreation`] whatever the creation rules say: the
+    /// GM allows this character as it is. Its errors do not stop it, and
+    /// all the karma and nuyen left carry over. The rules apply again
+    /// from then on (unlike [`Command::SetIgnoreRules`]).
+    FinishCreationAnyway,
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -363,7 +368,7 @@ impl Command {
 
     /// Only the GM may do these.
     pub fn gm_only(&self) -> bool {
-        matches!(self, Command::ReceiveItem { .. } | Command::TakeItem { .. } | Command::SetHidden { .. } | Command::AddHidden { .. })
+        matches!(self, Command::ReceiveItem { .. } | Command::TakeItem { .. } | Command::SetHidden { .. } | Command::AddHidden { .. } | Command::FinishCreationAnyway)
     }
 
     /// What a revert takes back, in words (nothing for any other).
@@ -537,6 +542,7 @@ impl Command {
             SetMatrixIcon { picture: Some(crate::blob::BlobRef { id: crate::blob::BlobId::of(b"icon"), width: 256, height: 256 }) },
             LinkContactMember { contact: g.clone(), character: s("00000000000000000000000000000007"), name: s("Rex"), metatype: s("Dog") },
             BringWeapon { from: g },
+            FinishCreationAnyway,
             AddHidden { tag: s("quality"), record: record.clone(), purchase: Purchase { rating: 0, qty: 1.0, grade: None, answer: None, parent: None, free: true, cost_multiplier: 1.0, location: None, custom: None }, spell: None, hint: s("An itch") },
         ]
     }
@@ -711,7 +717,7 @@ pub fn apply(ch: &mut Character, engine: &Engine, env: &Envelope) -> Result<Appl
             // As loading does (LB-44): what is saved is what is in memory.
             ch.improvements.list.iter_mut().for_each(crate::improvement::Improvement::clamp_values);
             if let Some(key) = essence_before {
-                refresh_derived(ch, engine, key, matches!(env.cmd, Command::FinishCreation));
+                refresh_derived(ch, engine, key, matches!(env.cmd, Command::FinishCreation | Command::FinishCreationAnyway));
             }
             ch.dirty = true;
             let description = describe::describe(&env.cmd, &before, ch, engine);

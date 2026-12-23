@@ -174,7 +174,7 @@ fn career_programs_cost_karma_and_undo_refunds() {
     let lib = engine.settings();
     let settings = lib.resolve(STANDARD).unwrap();
     let b = chargen::budget(&ch, &sheet, &rules, settings);
-    chargen::finalize(&mut ch, &b, settings);
+    chargen::finalize(&mut ch, &b, settings, false);
     let start = ch.karma;
     career::karma_gained(&mut ch, &CareerRules::default(), &ManualExpense { amount: 20.0, reason: "Run".into(), ..Default::default() }).unwrap();
     let rec = program(&engine, "Browse");

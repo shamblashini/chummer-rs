@@ -92,7 +92,7 @@ fn elf_magician_gets_magic_and_free_skills() {
     // Finish creation.
     let (_, b3) = sheet(&engine, &ch);
     let settings = engine.settings().resolve(STANDARD).unwrap().clone();
-    chargen::finalize(&mut ch, &b3, &settings);
+    chargen::finalize(&mut ch, &b3, &settings, false);
     assert!(ch.created);
     assert_eq!(ch.karma, 7, "unspent karma carries over up to 7");
     assert_eq!(ch.nuyen, 5000.0, "unspent nuyen carries over up to 5000");
@@ -285,4 +285,25 @@ fn mystic_adept_talent_magic_goes_to_mag_only() {
         assert_eq!(s.attr("MAG"), magic);
         assert_eq!(s.attr("MAGAdept"), 1);
     }
+}
+
+/// Two native languages without the quality: creation does not finish,
+/// unless the GM ignores its rules; then everything left carries over.
+#[test]
+fn the_gm_finishes_creation_whatever_the_rules_say() {
+    use chummer_core::command::{Command, Session};
+    let e = Engine::load().unwrap();
+    let spec = NewCharacter { settings_id: "223a11ff-80e0-428b-89a9-6ef1c243b8b6".into(), metatype: "Human".into(), metavariant: None, priorities: Priorities(['D', 'E', 'A', 'B', 'C']), talent: "Mundane".into(), talent_skills: vec![], name: "Early".into() };
+    let mut s = Session::with_seed(chargen::create(&e, &spec).unwrap(), 3);
+    for n in ["English", "Polish"] {
+        s.apply(&e, Command::AddKnowledgeSkill { name: n.into(), kind: "Language".into(), native: true }).unwrap();
+    }
+    let b = chargen::budget_with(s.ch(), &e.sheet(s.ch()), &e.rules_for(s.ch()), e.settings().resolve_for(s.ch()).unwrap(), Some(&e.store));
+    assert!(b.karma_left() > 7 && b.nuyen_left() > 5000.0);
+    let no = s.apply(&e, Command::FinishCreation).unwrap_err();
+    assert!(no.reason.contains("Native"), "{}", no.reason);
+    assert!(!s.ch().created && Command::FinishCreationAnyway.gm_only());
+    s.apply(&e, Command::FinishCreationAnyway).unwrap();
+    assert!(s.ch().created && !s.ch().flag("ignorerules"));
+    assert_eq!((s.ch().karma, s.ch().nuyen), (b.karma_left(), b.nuyen_left()));
 }

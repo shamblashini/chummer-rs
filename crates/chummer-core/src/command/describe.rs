@@ -129,6 +129,7 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
         SetTradition { name } => format!("Chose the {name} tradition"),
         AddLifeModule { .. } => "Added a life module".into(),
         FinishCreation => "Finished creation".into(),
+        FinishCreationAnyway => "Finished creation, ignoring its rules".into(),
         RaiseAttribute { attribute } => {
             let v = a.attribute(attribute).map(|x| x.base + x.karma + x.metatype_min);
             match v {

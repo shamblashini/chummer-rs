@@ -163,6 +163,9 @@ pub struct CharacterView {
     guide_hidden: bool,
     settings: Option<CharacterSettings>,
     confirm_finish: bool,
+    /// Finish creation whatever its rules say (this once, the GM's
+    /// switch by the button).
+    ignore_creation: bool,
     new_kno: (String, String, bool),
     relationships: crate::relationships_ui::RelationshipsPanel,
     /// Life module picker: (stage, module id, version id).
@@ -374,6 +377,7 @@ impl CharacterView {
             guide_hidden: false,
             settings,
             confirm_finish: false,
+            ignore_creation: false,
             new_kno: (String::new(), "Academic".into(), false),
             relationships: Default::default(),
             life: (String::new(), String::new(), String::new()),
@@ -834,6 +838,12 @@ impl CharacterView {
         }
     }
 
+    /// Whether whoever looks may ignore the creation rules: the GM, or
+    /// the owner of a character that is in no online campaign.
+    pub(crate) fn may_ignore_creation(&self) -> bool {
+        self.gm_sees() || !self.doc.is_online()
+    }
+
     fn finish_dialog(&mut self, ctx: &egui::Context, lang: &Language) -> bool {
         if !self.confirm_finish {
             return false;
@@ -843,7 +853,14 @@ impl CharacterView {
             dialog::heading(ui, &lang.tr("Finish creation?"));
             ui.label(lang.tr("The character switches to career mode. Creation budgets go away; karma and nuyen become plain resources."));
             // Everything still open, as Chummer's "are you sure?" prompts.
-            for i in self.issues.iter().filter(|i| i.severity != chargen::issues::Severity::Info) {
+            let anyway = self.ignore_creation;
+            if anyway {
+                let (karma, nuyen) = self.budget.as_ref().map_or((0, 0.0), |b| (b.karma_left().max(0), b.nuyen_left().max(0.0)));
+                ui.label(lang.tr_fmt("The creation rules are ignored: nothing below stops it, and everything left carries over ({0} karma, {1}).", &[&karma, &chummer_core::format::nuyen(nuyen)]));
+            }
+            // (Then nothing of karma and nuyen is lost.)
+            let lost = |i: &chargen::issues::Issue| matches!(i.kind, chargen::issues::IssueKind::KarmaCarryOver | chargen::issues::IssueKind::NuyenCarryOver);
+            for i in self.issues.iter().filter(|i| i.severity != chargen::issues::Severity::Info && !(anyway && lost(i))) {
                 let color = if i.is_error() { ui.visuals().error_fg_color } else { crate::theme::warn(ui) };
                 ui.colored_label(color, format!("• {}", issues_ui::message(lang, i)));
             }
@@ -859,7 +876,8 @@ impl CharacterView {
         match choice {
             Some(true) => {
                 self.confirm_finish = false;
-                self.settings.is_some() && self.doc.set(Command::FinishCreation)
+                let anyway = std::mem::take(&mut self.ignore_creation);
+                self.settings.is_some() && self.doc.set(if anyway { Command::FinishCreationAnyway } else { Command::FinishCreation })
             }
             Some(false) => {
                 self.confirm_finish = false;

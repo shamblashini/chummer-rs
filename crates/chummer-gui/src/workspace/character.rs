@@ -20,7 +20,7 @@ use super::issues_ui::{gear_sub_tab, tab_of};
 use super::{CharacterView, Tab, STREET_GEAR, TABS};
 use crate::pdf_ui::Status;
 use crate::theme::{self, Badge};
-use crate::workspace::widgets::{self, Look, Tone};
+use crate::workspace::widgets::{self, Tone};
 use crate::workspace::popout::PopOuts;
 use crate::workspace::{icons, NavGroup, NavItem, Section};
 
@@ -417,14 +417,32 @@ impl CharacterView {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         self.issue_list(ui, lang);
         ui.add_space(6.0);
-        let ok = !self.issues.iter().any(Issue::is_error);
-        if !ok {
+        if !self.ignore_creation && self.issues.iter().any(Issue::is_error) {
             ui.label(RichText::new(lang.tr("Fix the problems in red to finish creation.")).size(11.5).color(ws.muted));
         }
-        let r = ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::CHECK), &lang.tr("Finish creation"), Look::Primary, 26.0)).inner;
-        if r.on_disabled_hover_text(lang.tr("Fix the problems above first")).clicked() {
+        let mut ignore = self.ignore_creation;
+        if self.finish_button(ui, lang, &mut ignore, 26.0) {
             self.confirm_finish = true;
         }
+        self.ignore_creation = ignore;
+    }
+
+    /// Finish creation, with the GM's switch to ignore the creation rules
+    /// in it; true when clicked.
+    pub(crate) fn finish_button(&self, ui: &mut egui::Ui, lang: &Language, ignore: &mut bool, height: f32) -> bool {
+        let ok = *ignore || !self.issues.iter().any(Issue::is_error);
+        let mut parts = Vec::new();
+        if self.may_ignore_creation() {
+            parts.push(widgets::InbuiltSwitch {
+                on: ignore,
+                glyph: icons::PROHIBIT,
+                tip: lang.tr("Ignore the creation rules: finish whatever is in red, and keep all the karma and nuyen left (the GM allowed it). Only for finishing: the rules apply again after it. The history says so."),
+                usable: true,
+            });
+        }
+        let r = widgets::split_button(ui, icons::CHECK, &lang.tr("Finish creation"), ok, &mut parts, height);
+        let r = if ok { r } else { r.on_hover_text(lang.tr("Fix the problems above first")) };
+        ok && r.clicked()
     }
 
     /// Whether an item is open in the item pane.
