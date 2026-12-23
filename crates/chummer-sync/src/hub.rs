@@ -592,15 +592,22 @@ impl CampaignHub {
             ClientMessage::History { character, before, limit } => (Some(self.history_page(&peer, &character, before, limit)), Vec::new()),
             ClientMessage::Admin(req) => self.admin(caller, req),
             ClientMessage::Scenes(ops) => {
-                let (role, secrets) = {
+                let (role, secrets, attacks) = {
                     let a = self.authority();
                     let Some(role) = a.role(&peer) else { return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new()) };
-                    (role, a.hidden_from(&peer))
+                    // Attacks that name something hidden.
+                    let attacks: Vec<_> = ops.iter().filter_map(|op| op.attack().map(|(s, x)| (op.op, s, x.id, a.named_in(x)))).filter(|x| !x.3.is_empty()).collect();
+                    (role, a.hidden_from(&peer), attacks)
                 };
                 let mut st = self.scenes();
+                let new: Vec<_> = attacks.into_iter().filter(|(_, s, x, _)| !st.has_attack(s, *x)).collect();
                 let (acked, refused, changed) = st.apply(peer, role, ops);
+                let blank: Vec<CharacterId> = new.into_iter().filter(|(op, ..)| acked.contains(op)).flat_map(|(_, s, _, of)| of.into_iter().filter(|(_, p)| st.sees(p, Role::Player, &s)).map(|(c, _)| c).collect::<Vec<_>>()).collect();
                 let updates = st.outgoing_but(peer, role, &secrets);
                 drop(st);
+                if !blank.is_empty() {
+                    self.authority().tell_withheld(&blank, true, now_ms());
+                }
                 let notify = if changed { self.online() } else { Vec::new() };
                 (Some(ServerMessage::Scenes(ScenesReply { updates, acked, refused })), notify)
             }
@@ -820,6 +827,28 @@ impl CampaignHub {
         self.history.state_at(&self.engine, id, version, Some(&scope))
     }
 
+    /// The changes the history has that say where items went, for going
+    /// back: of `id` after `since` (`None`: the log window has them all),
+    /// and, when something of `id`'s was taken, of the others.
+    fn transfers(&self, id: &CharacterId, since: Option<u64>) -> Vec<(CharacterId, msg::Entry)> {
+        let (others, base, mut taken) = {
+            let a = self.authority();
+            let others: Vec<CharacterId> = a.characters().filter(|i| *i != id).cloned().collect();
+            (others, a.window_base(id).unwrap_or(0), a.log(id).iter().any(|e| matches!(e.env.cmd, command::Command::TakeItem { .. })))
+        };
+        let mut out = Vec::new();
+        if let Some(v) = since.filter(|v| *v < base) {
+            out.extend(self.history.entries(id).into_iter().filter(|e| e.version > v && matches!(e.env.cmd, command::Command::ReceiveItem { .. } | command::Command::TakeItem { .. } | command::Command::SetHidden { .. })).map(|e| (id.clone(), e)));
+            taken |= out.iter().any(|(_, e)| matches!(e.env.cmd, command::Command::TakeItem { .. }));
+        }
+        if taken {
+            for i in others {
+                out.extend(self.history.entries(&i).into_iter().filter(|e| matches!(e.env.cmd, command::Command::ReceiveItem { .. })).map(|e| (i.clone(), e)));
+            }
+        }
+        out
+    }
+
     fn admin(&self, caller: &Caller, req: AdminRequest) -> (Option<ServerMessage>, Vec<EndpointId>) {
         let peer = caller.device;
         let role = self.authority().role(&peer);
@@ -927,14 +956,17 @@ impl CampaignHub {
                     (AdminReply::Done, n)
                 }
                 AdminRequest::Revert { id, version } => {
-                    let r = a.revert_by(&self.engine, &id, version, peer)?;
-                    (AdminReply::Reverted { version: r.applied.accepted.version, dropped: r.dropped }, r.applied.notify)
+                    drop(a);
+                    let past = self.transfers(&id, None);
+                    let r = self.authority().revert_by(&self.engine, &id, version, peer, &past)?;
+                    (AdminReply::Reverted { version: r.applied.accepted.version, dropped: r.dropped, stayed: r.stayed }, r.applied.notify)
                 }
                 AdminRequest::Restore { id, version } => {
                     drop(a);
                     let state = self.state_at(&id, version).map_err(|e| if gm { e } else { "the character can't go back to that version".into() })?;
-                    let r = self.authority().restore_to(&self.engine, &id, version, &state, peer)?;
-                    (AdminReply::Reverted { version: r.applied.accepted.version, dropped: r.dropped }, r.applied.notify)
+                    let past = self.transfers(&id, Some(version));
+                    let r = self.authority().restore_to(&self.engine, &id, version, &state, peer, &past)?;
+                    (AdminReply::Reverted { version: r.applied.accepted.version, dropped: r.dropped, stayed: r.stayed }, r.applied.notify)
                 }
                 AdminRequest::SetRollSettings(s) => {
                     a.set_roll_settings(s);

@@ -347,6 +347,23 @@ fn nothing_hidden_reaches_a_player() {
     t.gm.ask(&t.hub, ClientMessage::Chat(post));
     t.anna.pump();
     assert_eq!(t.anna.r.table_rolls().iter().map(|r| r.roll.label.as_str()).collect::<Vec<_>>(), ["Pistols"], "the other roll names what is hidden");
+    // The GM is told; the player is not.
+    fn told(d: &mut Dev) -> Vec<String> {
+        d.pump();
+        let line = |l: &msg::ChatLine| if let ChatBody::System(s) = &l.body { Some(s.clone()) } else { None };
+        d.r.chat().iter().filter_map(line).filter(|s| s.contains("hidden")).collect()
+    }
+    let who = t.hub.authority().character(&c).unwrap().display_name();
+    let unseen = format!("{who}'s player can't see this: it names something hidden");
+    assert_eq!(told(&mut t.gm), [unseen.as_str()]);
+    let ask = |label: &str| ChatBody::Request(msg::RollAsk { characters: vec![c.clone()], key: "attr:AGI".into(), label: label.into(), modifier: 0, note: String::new(), threshold: None, limit: None, damage: None });
+    for label in ["Agility", named.as_str()] {
+        let post = t.gm.r.post(None, false, ask(label));
+        t.gm.ask(&t.hub, ClientMessage::Chat(post));
+    }
+    assert_eq!(told(&mut t.gm), [unseen.as_str(), unseen.as_str()]);
+    t.anna.pump();
+    assert_eq!(t.anna.r.chat().iter().filter(|l| matches!(l.body, ChatBody::Request(_))).count(), 1);
 
     // A battle map: the GM's token of a hidden drone, and one that holds
     // a hidden weapon.
@@ -362,6 +379,7 @@ fn nothing_hidden_reaches_a_player() {
             o
         };
         let mut scene = Scene::new("Docks", SceneKind::Battle);
+        let docks = scene.id;
         scene.visibility = Visibility::Players;
         let (drone, gun) = (of("vehicles"), of("weapons"));
         scene.objects = vec![token(&format!("{} 1", drone.2), Some(drone.1.clone()), ""), token("Soma", None, &gun.1)];
@@ -387,6 +405,19 @@ fn nothing_hidden_reaches_a_player() {
             })
             .collect();
         assert_eq!(seen, ["Unknown 1", "Soma"]);
+        // Attack cards, with the hidden weapon and with another.
+        let post = t.gm.r.post(None, false, ChatBody::Text("Roll for initiative".into()));
+        t.gm.ask(&t.hub, ClientMessage::Chat(post));
+        for (id, weapon, guid) in [(1, gun.2.as_str(), gun.1.as_str()), (2, "Club", "")] {
+            let mut x = chummer_core::combat::Exchange { id, log: vec![format!("Soma attacks with {weapon}")], ..Default::default() };
+            (x.attack.weapon, x.attack.weapon_name) = (guid.to_owned(), weapon.to_owned());
+            let cmd = chummer_core::campaign::scene::SceneCmd::PutExchange(Box::new(x));
+            t.gm.ask(&t.hub, ClientMessage::Scenes(vec![chummer_sync::scenes::SceneOp { op: 1 + id, change: chummer_sync::scenes::SceneChange::Cmd { scene: docks, cmd } }]));
+        }
+        assert_eq!(told(&mut t.gm)[2..], [format!("{who}'s player sees \"Unknown\" on this attack: it names something hidden")]);
+        t.anna.pump();
+        let cards = t.anna.got.iter().filter(|b| String::from_utf8_lossy(b).contains("Soma attacks with")).count();
+        assert_eq!(cards, 2, "both cards are there");
     }
 
     // Older versions: what is hidden stays.
@@ -437,6 +468,8 @@ fn nothing_hidden_reaches_a_player() {
     t.anna.edit(&t.hub, &c, expense(false, true, 8.0)).unwrap();
     t.agree("a new copy");
 
+    assert_eq!(told(&mut t.anna), [] as [&str; 0], "the GM's notes are the GM's");
+
     // Every byte the player was sent.
     let mut words: Vec<String> = secrets.iter().flat_map(|(_, g, n, r)| [g.clone(), n.clone(), r.clone()]).collect();
     words.extend([g, "Zanzibar".into(), "Catlike".into(), "gmhidden".into()]);
@@ -460,6 +493,61 @@ fn nothing_hidden_reaches_a_player() {
     t.agree("revealed");
     assert!(t.anna.r.character(&c).unwrap().doc.child(list).unwrap().elements().any(|e| e.get("name") == *name));
     assert!(t.anna.r.feed().iter().any(|f| f.text.contains(name) && f.text.starts_with("Found out")), "{:?}", t.anna.r.feed().back());
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
+
+/// The server's files as they are on disk.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap().flatten() {
+        let at = to.join(f.file_name());
+        if f.path().is_file() {
+            std::fs::copy(f.path(), at).unwrap();
+        } else if f.file_name() == "history" {
+            copy(&f.path(), &at);
+        }
+    }
+}
+
+/// What went with another item: taken apart and put together since, it is
+/// where it is now.
+#[test]
+fn parts_of_a_moved_item_stay_where_they_are() {
+    let mut ch = fixture("Soma (Career).chum5");
+    let gear = |n: u32| {
+        let donor = fixture("Soma (Career).chum5");
+        let mut e = donor.items("gears", "gear").into_iter().find(|e| e.get("parentid").is_empty()).unwrap().clone();
+        e.remove_children("children");
+        e.set_child_text("guid", format!("deadbeef-{n:04}-4000-8000-00000000feed"));
+        e.set_child_text("name", format!("Part {n}"));
+        e
+    };
+    let (bag, a, b) = (gear(1), gear(2), gear(3));
+    let of = |e: &Element| e.get("guid");
+    let (bg, ag, bgg) = (of(&bag), of(&a), of(&b));
+    let mut full = bag;
+    full.child_or_insert("children").push(a);
+    ch.items_mut("gears").push(full);
+    ch.items_mut("gears").push(b);
+    let mut t = table("parts", ch);
+    let (c, stash) = (t.c.clone(), CharacterId::new(STASH));
+    let has = |t: &Table, id: &CharacterId, g: &str| t.hub.authority().character(id).unwrap().to_xml_string().matches(&format!("<guid>{g}</guid>")).count();
+    let once = |t: &Table, when: &str| {
+        for g in [&bg, &ag, &bgg] {
+            assert_eq!(has(t, &c, g) + has(t, &stash, g), 1, "{when}: {g}");
+        }
+    };
+    // One part comes out and the other goes in; the bag goes away.
+    let out = |t: &mut Table, item: &str, to| t.gm.edit(&t.hub, &c, Command::MoveItem { item: item.into(), to });
+    use chummer_core::items::place::Dest;
+    out(&mut t, &ag, Dest::Top).unwrap();
+    out(&mut t, &bgg, Dest::Item(bg.clone())).unwrap();
+    t.gm.admin(&t.hub, AdminRequest::MoveItem { from: c.clone(), to: stash.clone(), guid: bg.clone(), hidden: None }).unwrap();
+    once(&t, "moved");
+    let AdminReply::Reverted { stayed, .. } = t.gm.admin(&t.hub, AdminRequest::Restore { id: c.clone(), version: 0 }).unwrap() else { panic!() };
+    assert_eq!(stayed, ["Part 3", "Part 1"]);
+    once(&t, "back to the start");
+    assert_eq!((has(&t, &c, &ag), has(&t, &c, &bg), has(&t, &c, &bgg)), (1, 0, 0));
     let _ = std::fs::remove_dir_all(&t.dir);
 }
 
@@ -488,10 +576,7 @@ fn an_item_moves_exactly_once() {
     assert!(t.anna.r.feed().iter().any(|f| f.text == format!("Received {name}")), "{:?}", t.anna.r.feed());
     // The server stops at once: both sides are on disk.
     let crash = t.dir.join("crash");
-    std::fs::create_dir_all(&crash).unwrap();
-    for f in std::fs::read_dir(&t.dir).unwrap().flatten().filter(|f| f.path().is_file()) {
-        std::fs::copy(f.path(), crash.join(f.file_name())).unwrap();
-    }
+    copy(&t.dir, &crash);
     let back = CampaignHub::open(&crash, engine().clone()).unwrap();
     assert!(back.authority().character(&stash).unwrap().items("weapons", "weapon").is_empty());
     assert_eq!(back.authority().character(&c).unwrap().items("weapons", "weapon").iter().filter(|w| w.get("guid") == g).count(), 1);
@@ -502,5 +587,104 @@ fn an_item_moves_exactly_once() {
     }
     t.agree("taken back");
     assert!(t.gm.admin(&t.hub, AdminRequest::MoveItem { from: c.clone(), to: stash.clone(), guid: "nothing".into(), hidden: None }).is_err());
-    let _ = std::fs::remove_dir_all(&t.dir);
+
+    // Older versions put back: the item stays where it is.
+    let take = AdminRequest::MoveItem { from: c.clone(), to: stash.clone(), guid: g.clone(), hidden: None };
+    let version = |t: &Table, id: &CharacterId| t.hub.authority().version(id).unwrap();
+    // The server stops without saving; the journal gives the same.
+    let root = t.dir.clone();
+    let restart = |t: &mut Table, n: usize| {
+        let to = root.join(format!("crash{n}"));
+        copy(&t.dir, &to);
+        let back = CampaignHub::open(&to, engine().clone()).unwrap();
+        for id in [&c, &stash] {
+            assert_eq!(back.authority().hash(id), t.hub.authority().hash(id), "{id} from the journal");
+            assert_eq!(back.authority().version(id), t.hub.authority().version(id));
+        }
+        (t.hub, t.dir) = (back, to);
+        t.gm.join(&t.hub);
+        t.anna.join(&t.hub);
+    };
+    let back = |t: &mut Table, gm: bool, id: &CharacterId, version: u64| {
+        let dev = if gm { &mut t.gm } else { &mut t.anna };
+        match dev.admin(&t.hub, AdminRequest::Restore { id: id.clone(), version }) {
+            Ok(AdminReply::Reverted { stayed, .. }) => stayed,
+            Err(e) if e.starts_with("going back to that version changes nothing") => e.contains(&name).then(|| name.clone()).into_iter().collect(),
+            r => panic!("{r:?}"),
+        }
+    };
+    let note = |t: &mut Table, text: &str| t.gm.edit(&t.hub, &c, Command::SetField { key: "notes".into(), value: text.into() }).unwrap();
+    let cash = || Command::ManualExpense { karma: false, gain: true, expense: chummer_core::career::ManualExpense { amount: 100.0, reason: "Tips".into(), ..Default::default() } };
+    let before = version(&t, &c);
+    note(&mut t, "one");
+    let stocked = version(&t, &stash);
+    t.gm.admin(&t.hub, give.clone()).unwrap();
+    let given = version(&t, &c);
+    t.anna.edit(&t.hub, &c, cash()).unwrap();
+    for gm in [false, true] {
+        assert_eq!(back(&mut t, gm, &c, before), [name.as_str()], "it was given since");
+        assert_eq!((count(&t, &stash), count(&t, &c)), (0, 1));
+        assert_eq!(t.hub.authority().character(&c).unwrap().nuyen, nuyen, "their own changes are taken back");
+        t.anna.edit(&t.hub, &c, cash()).unwrap();
+    }
+    t.agree("back to before it was given");
+    assert_eq!(back(&mut t, true, &stash, stocked), [name.as_str()], "the stash gave it since");
+    assert_eq!((count(&t, &stash), count(&t, &c)), (0, 1));
+    restart(&mut t, 1);
+    t.gm.admin(&t.hub, give.clone()).unwrap();
+    assert_eq!((count(&t, &stash), count(&t, &c)), (0, 1));
+    // One change taken back after a whole version was.
+    let tips = version(&t, &c);
+    t.anna.admin(&t.hub, AdminRequest::Revert { id: c.clone(), version: tips }).unwrap();
+    assert_eq!((count(&t, &stash), count(&t, &c)), (0, 1));
+    t.agree("one change after a restore");
+    let had = version(&t, &c);
+    t.gm.admin(&t.hub, take.clone()).unwrap();
+    assert_eq!((count(&t, &stash), count(&t, &c)), (1, 0));
+    t.anna.edit(&t.hub, &c, cash()).unwrap();
+    assert_eq!(back(&mut t, false, &c, before), [] as [&str; 0], "neither had it then nor has it now");
+    assert_eq!((count(&t, &stash), count(&t, &c)), (1, 0));
+    restart(&mut t, 2);
+    for v in [given, had] {
+        t.anna.edit(&t.hub, &c, cash()).unwrap();
+        assert_eq!(back(&mut t, false, &c, v), [name.as_str()], "it was taken back since");
+        assert_eq!((count(&t, &stash), count(&t, &c)), (1, 0));
+    }
+    t.agree("back to when it was theirs");
+    // Sold after it was given: the sale is taken back, not the gift.
+    let empty = version(&t, &stash);
+    t.gm.admin(&t.hub, give.clone()).unwrap();
+    let mine = version(&t, &c);
+    t.anna.edit(&t.hub, &c, Command::RemoveItem { container: "weapons".into(), guid: g.clone() }).unwrap();
+    assert_eq!(count(&t, &c), 0);
+    back(&mut t, false, &c, before);
+    assert_eq!((count(&t, &stash), count(&t, &c)), (0, 1));
+    // Older than what the server keeps in memory.
+    for i in 0..chummer_sync::authority::LOG_WINDOW + 5 {
+        note(&mut t, &format!("day {i}"));
+    }
+    assert!(t.hub.authority().window_base(&c).unwrap() > mine);
+    assert_eq!(back(&mut t, false, &c, before), [name.as_str()]);
+    assert_eq!((count(&t, &stash), count(&t, &c)), (0, 1));
+    t.agree("back to long before");
+    // Handed out hidden, then shown to the player: so it stays.
+    t.gm.admin(&t.hub, take.clone()).unwrap();
+    back(&mut t, true, &stash, empty);
+    assert_eq!((count(&t, &stash), count(&t, &c)), (1, 0));
+    t.gm.admin(&t.hub, AdminRequest::MoveItem { from: stash.clone(), to: c.clone(), guid: g.clone(), hidden: Some("Heavy bag".into()) }).unwrap();
+    let hidden_now = |t: &Table| hidden::hint(hidden::thing(t.hub.authority().character(&c).unwrap(), "weapons", &g).unwrap()).is_some();
+    t.agree("given hidden");
+    t.anna.edit(&t.hub, &c, cash()).unwrap();
+    assert_eq!(back(&mut t, false, &c, before), [] as [&str; 0], "the player is not told");
+    assert_eq!((count(&t, &c), hidden_now(&t)), (1, true));
+    t.gm.edit(&t.hub, &c, Command::SetHidden { container: "weapons".into(), guid: g.clone(), hidden: None }).unwrap();
+    for gm in [false, true] {
+        t.anna.edit(&t.hub, &c, cash()).unwrap();
+        back(&mut t, gm, &c, before);
+        assert_eq!((count(&t, &c), hidden_now(&t)), (1, false));
+    }
+    t.agree("shown, and back to before it was given");
+    restart(&mut t, 3);
+    t.agree("after the last restart");
+    let _ = std::fs::remove_dir_all(&root);
 }

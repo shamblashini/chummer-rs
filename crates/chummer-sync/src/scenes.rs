@@ -38,6 +38,16 @@ pub struct SceneOp {
     pub change: SceneChange,
 }
 
+impl SceneOp {
+    /// The attack it puts on a scene.
+    pub fn attack(&self) -> Option<(SceneId, &chummer_core::combat::Exchange)> {
+        match &self.change {
+            SceneChange::Cmd { scene, cmd: SceneCmd::PutExchange(x) } => Some((*scene, x)),
+            _ => None,
+        }
+    }
+}
+
 /// What a [`SceneOp`] does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
@@ -332,6 +342,11 @@ impl SceneStore {
     /// Whether `peer` (a `role`) may ping `scene` (and pull views: the GM only).
     pub fn may_ping(&self, peer: &EndpointId, role: Role, p: &Ping) -> bool {
         p.at.iter().all(|v| v.is_finite()) && p.pull.is_none_or(|z| z.is_finite() && z > 0.0) && (role == Role::Gm || p.pull.is_none()) && self.sees(peer, role, &p.scene)
+    }
+
+    /// Whether `scene` has the attack `id`.
+    pub fn has_attack(&self, scene: &SceneId, id: u64) -> bool {
+        self.scenes.get(scene).is_some_and(|s| s.combat.iter().any(|x| x.id == id))
     }
 
     /// Whether `peer` (a `role`) sees `scene`.

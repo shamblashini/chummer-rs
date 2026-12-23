@@ -704,8 +704,12 @@ impl GmScreen {
                         a.made = Some((a.asked.take().unwrap_or_default(), secret.0));
                     }
                 }
-                Event::Admin(AdminReply::Reverted { dropped, .. }) => {
-                    *status = Some(if dropped.is_empty() { ("Reverted.".into(), false) } else { (format!("Reverted; dropped: {}", dropped.join("; ")), false) });
+                Event::Admin(AdminReply::Reverted { dropped, stayed, .. }) => {
+                    let mut said = if dropped.is_empty() { "Reverted.".to_owned() } else { format!("Reverted; dropped: {}.", dropped.join("; ")) };
+                    if let Some(s) = chummer_sync::stayed(&stayed) {
+                        said = format!("{said} {s}");
+                    }
+                    *status = Some((said, false));
                 }
                 Event::Admin(AdminReply::Rules { unswitched }) if !unswitched.is_empty() => {
                     *status = Some((format!("Some characters could not switch to the campaign's settings: {}", unswitched.join("; ")), true));

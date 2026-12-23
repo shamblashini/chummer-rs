@@ -235,6 +235,30 @@ fn unpack(bundle: &str) -> Result<Unpacked, String> {
     Ok(Unpacked { main, items, improvements })
 }
 
+/// The packed item's guid, lowercase.
+pub fn main(bundle: &str) -> Option<String> {
+    crate::xml::parse(bundle).ok().filter(|r| r.name == ROOT)?.attr("main").map(str::to_ascii_lowercase)
+}
+
+/// Every guid in the bundle, lowercase.
+pub fn guids(bundle: &str) -> Vec<String> {
+    fn walk(e: &Element, out: &mut Vec<String>) {
+        for c in e.elements() {
+            match c.name.as_str() {
+                "guid" => out.push(c.text().trim().to_ascii_lowercase()),
+                "improvements" => {}
+                _ => walk(c, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(root) = crate::xml::parse(bundle) {
+        walk(&root, &mut out);
+    }
+    out.retain(|g| !g.is_empty());
+    out
+}
+
 /// The packed item's name.
 pub fn name(bundle: &str) -> String {
     unpack(bundle).ok().and_then(|u| u.items.iter().find(|(_, e)| e.get_eq_ignore_case("guid", &u.main)).map(|(_, e)| shown_name(e))).unwrap_or_default()

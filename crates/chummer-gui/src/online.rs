@@ -364,7 +364,10 @@ impl Online {
                         self.news.entry((c.key.clone(), id)).or_default().1 = true;
                     }
                     chummer_sync::Event::Error(e) => *status = Some((e, true)),
-                    chummer_sync::Event::Admin(chummer_sync::msg::AdminReply::Reverted { .. }) => *status = Some((lang.tr("Done: the character changed back."), false)),
+                    chummer_sync::Event::Admin(chummer_sync::msg::AdminReply::Reverted { stayed: names, .. }) => {
+                        let done = lang.tr("Done: the character changed back.");
+                        *status = Some((chummer_sync::stayed(&names).map_or(done.clone(), |s| format!("{done} {s}")), false));
+                    }
                     _ => {}
                 }
             }

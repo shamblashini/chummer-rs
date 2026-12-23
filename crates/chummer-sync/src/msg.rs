@@ -626,8 +626,10 @@ pub enum AdminReply {
     Done,
     /// A new or re-issued invite's member key.
     Invite { id: InviteId, member: MemberSecret },
-    /// What a revert or restore did.
-    Reverted { version: u64, dropped: Vec<String> },
+    /// What a revert or restore did. `stayed`: items that changed hands
+    /// since and stay where they are now, so the character is not quite
+    /// as it was.
+    Reverted { version: u64, dropped: Vec<String>, stayed: Vec<String> },
     /// Rules set; the characters required rules could not switch (with
     /// why).
     Rules { unswitched: Vec<String> },
