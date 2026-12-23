@@ -34,6 +34,8 @@ mod guide_ui;
 mod issues_ui;
 pub use guide_ui::{guided_offer, guided_preference, paint_step_mark, save_guided_preference};
 // The Workspace layout's access to the view (`crate::workspace`).
+#[path = "workspace/pictures.rs"]
+pub(crate) mod pictures;
 #[path = "workspace/character.rs"]
 pub(crate) mod workspace;
 // The Workspace's Play screen ("At the table").
@@ -196,8 +198,10 @@ pub struct CharacterView {
     ws_build: workspace::build::State,
     /// The Workspace's item pages: the inline catalog and item inspector.
     ws_gear: ws_items::GearState,
-    /// The commlink page's (a player's campaign character).
+    /// The commlink page's (a campaign character).
     comm: crate::workspace::commlink::Messenger,
+    /// Character Info's pictures.
+    pictures: pictures::State,
     /// Career upgrade costs (each takes a whole sheet; see
     /// [`CharacterView::career_costs`]).
     career_costs: crate::memo::Memo<(), Arc<career::SkillCosts>>,
@@ -393,6 +397,7 @@ impl CharacterView {
             ws_build: Default::default(),
             ws_gear: Default::default(),
             comm: Default::default(),
+            pictures: Default::default(),
             career_costs: Default::default(),
             weapon_stats: Default::default(),
             spec_suggestions: Default::default(),

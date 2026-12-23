@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use chummer_core::blob::BlobRef;
 use chummer_core::lang::Language;
 use chummer_sync::commlink::{split_date, Body, CommChange, Ident, Message, MessageChange, Pasted, PersonChange, Thread, ThreadChange, ThreadId, ThreadKind, Who, PARTY};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use super::commlink::{copy_entry, face, initials, preview, same_name, words, Draft, Messenger, Pay, View};
+use super::commlink::{choice_row, copy_entry, day_short, face, initials, preview, same_name, words, Draft, Messenger, Pay, View};
 use super::share::{self, Share, Words};
 use super::widgets::{Look, CONTROL_H};
 use super::{dialog, icons, widgets};
@@ -33,8 +33,10 @@ pub(super) struct Tools {
     kept: Option<Kept>,
     /// The place the pointer is at: painted over the messages.
     mark: Option<(Rect, String)>,
-    /// The name typed for someone else to write as.
+    /// What is typed to find someone (or a new name).
     other: String,
+    /// The members when their list was opened, in this order.
+    listed: Vec<Who>,
     about: Option<About>,
     paste: Option<String>,
     delete: Option<Delete>,
@@ -48,7 +50,7 @@ struct Kept {
     dated: (String, String),
 }
 
-/// The Name and members dialog.
+/// The Names and pictures dialog.
 #[derive(Default)]
 struct About {
     title: String,
@@ -109,7 +111,7 @@ impl Messenger {
         egui::Popup::menu(&b).show(|ui| {
             ui.set_width(220.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            if widgets::menu_entry(ui, false, Some(icons::USERS), &lang.tr("Name and members…"), "", true) {
+            if widgets::menu_entry(ui, false, Some(icons::PENCIL_SIMPLE), &lang.tr("Names and pictures…"), "", true) {
                 self.gm.about = Some(About { title: t.title.clone(), ..About::default() });
             }
             if widgets::menu_entry(ui, false, Some(icons::CLIPBOARD_TEXT), &lang.tr("Paste a conversation…"), "", true) {
@@ -312,10 +314,9 @@ impl Messenger {
 
     // ----- who writes, when -----
 
-    /// Above the field: what it is doing when that is not simply writing;
-    /// the members, the lit one writing (Alt+Up and Alt+Down switch); the
-    /// date.
-    pub(super) fn gm_speaker(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread) -> Option<Who> {
+    /// Who writes (Alt+Up and Alt+Down switch); above the field, what it
+    /// is doing when that is not simply writing.
+    pub(super) fn gm_speaker(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, me: Option<&Ident>) -> Option<Who> {
         let there = |i: &Option<u64>| i.and_then(|i| v.c.messages.get(&i)).filter(|m| m.thread == t.id);
         if self.gm.editing.is_some() && there(&self.gm.editing).is_none() {
             let mut d = self.drafts.remove(&t.id).unwrap_or_default();
@@ -353,7 +354,9 @@ impl Messenger {
         let mut all: Vec<Who> = v.shown_members(t, None).into_iter().map(Who::Is).collect();
         // In the party's conversation nobody is lit before a pick: what is
         // written there would be a player's words by accident.
-        let mut on = self.speaking.get(&t.id).cloned().or_else(|| all.iter().find(|w| t.kind != ThreadKind::Party && v.known(w).is_some_and(|i| !party.contains(&i))).cloned());
+        // (On the page of a character of the GM's own, that one.)
+        let own = me.filter(|m| !party.contains(m)).cloned().map(Who::Is);
+        let mut on = self.speaking.get(&t.id).cloned().or(own).or_else(|| all.iter().find(|w| t.kind != ThreadKind::Party && v.known(w).is_some_and(|i| !party.contains(&i))).cloned());
         if let Some(w) = on.as_mut() {
             if let Some(i) = v.known(w) {
                 *w = Who::Is(i);
@@ -369,78 +372,143 @@ impl Messenger {
             on = Some(all[at as usize].clone());
             self.speaking.insert(t.id, all[at as usize].clone());
         }
-        let mut pick = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for w in &all {
-                if speaker(ui, ws, v, w, on.as_ref() == Some(w)).on_hover_text(lang.tr("Write as them (Alt+Up, Alt+Down)")).clicked() {
-                    pick = Some(w.clone());
-                }
-            }
-            widgets::wrap_for(ui, 24.0);
-            let b = widgets::icon_button(ui, icons::USER_PLUS, 24.0).on_hover_text(lang.tr("Write as someone else: they join the conversation"));
-            egui::Popup::menu(&b).id(egui::Id::new("comm_other")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                pick = pick.take().or_else(|| self.someone_else(ui, ws, lang, v, &all));
-            });
-            self.date_chip(ui, lang, v, t);
-        });
-        if let Some(w) = pick {
-            self.speaking.insert(t.id, w.clone());
-            self.focus = true;
-            on = Some(w);
-        }
         on
     }
 
-    /// Everyone there is, or a new name.
-    fn someone_else(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, here: &[Who]) -> Option<Who> {
-        let mut out = None;
-        ui.set_width(230.0);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let id = egui::Id::new("comm_other_name");
-        let r = widgets::text_field_with_id(ui, id, &mut self.gm.other, &lang.tr("Find, or type a new name"), 230.0);
-        if !r.has_focus() && !r.lost_focus() {
-            r.request_focus();
+    /// Between the field and Send: who writes, the date, the members, in
+    /// `width` ([`tools_width`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gm_tools(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, me: Option<&Ident>, on: Option<&Who>, width: f32, todo: &mut Vec<CommChange>) {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let roomy = width >= ROOMY;
+        self.sender(ui, ws, lang, v, t, on, if roomy { 146.0 } else { 46.0 });
+        self.date_field(ui, ws, lang, v, t, if roomy { 92.0 } else { 34.0 });
+        self.members(ui, ws, lang, v, t, me, if roomy { 92.0 } else { 46.0 }, todo);
+    }
+
+    /// Who writes: the members, then everyone else (they join).
+    #[allow(clippy::too_many_arguments)]
+    fn sender(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, on: Option<&Who>, width: f32) {
+        let name = on.map(|w| v.who_name(w)).unwrap_or_else(|| lang.tr("Who writes?"));
+        let tip = format!("{}\n{}", lang.tr_fmt("Write as: {0}", &[&name]), lang.tr("Alt+Up and Alt+Down switch"));
+        let (r, rect) = tool(ui, ws, "comm_sender", width, &tip);
+        let pic = Rect::from_min_size(egui::pos2(rect.left() + 5.0, rect.center().y - 10.0), Vec2::splat(20.0));
+        match on {
+            Some(w) => match v.known(w) {
+                Some(i) => face(ui, ws, v, &i, pic),
+                None => initials(ui, ws, &name, pic),
+            },
+            None => icons::paint(ui.painter(), pic, icons::USER, 15.0, ws.warning),
         }
-        ui.add_space(4.0);
-        let typed = self.gm.other.trim().to_owned();
-        let needle = typed.to_lowercase();
-        let mut list: Vec<_> = v.c.people.values().filter(|p| !here.contains(&Who::Is(p.id.clone())) && p.name.to_lowercase().contains(&needle)).collect();
-        list.sort_by_key(|p| p.name.to_lowercase());
-        let new = !typed.is_empty() && !v.c.people.values().any(|p| same_name(&p.name, &typed));
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            if new && (widgets::menu_entry(ui, false, Some(icons::PLUS), &typed, &lang.tr("new"), true) || enter && list.is_empty()) {
-                out = Some(Who::Named(typed.clone()));
-            }
-            for (k, p) in list.iter().enumerate() {
-                if widgets::menu_entry(ui, false, Some(icons::USER), &p.name, "", true) || enter && k == 0 {
-                    out = Some(p.id.clone().into());
-                }
-            }
-            if list.is_empty() && !new {
-                ui.label(widgets::text(lang.tr("Type a name."), widgets::Role::Caption, ws.muted));
+        if width > 60.0 {
+            let font = FontId::proportional(12.5);
+            let shown = widgets::fit_text(ui, &name, &font, rect.right() - 22.0 - pic.right() - 6.0);
+            ui.painter().text(egui::pos2(pic.right() + 6.0, rect.center().y), Align2::LEFT_CENTER, shown, font, if on.is_some() { ws.text } else { ws.warning });
+        }
+        if r.clicked() {
+            self.gm.other.clear();
+        }
+        let mut pick = None;
+        popup(&r).show(|ui| {
+            let mut here: Vec<Who> = v.shown_members(t, None).into_iter().map(Who::Is).collect();
+            here.extend(on.filter(|w| !here.contains(w)).cloned());
+            let ticked: Vec<Who> = on.cloned().into_iter().collect();
+            pick = people(ui, ws, lang, v, &mut self.gm.other, &here, &lang.tr("Someone else: they join"), &ticked, &|_| false);
+            if pick.is_some() {
+                ui.close();
             }
         });
-        if out.is_some() {
-            self.gm.other.clear();
-            ui.close();
+        if let Some(w) = pick {
+            self.speaking.insert(t.id, w);
+            self.focus = true;
         }
-        out
+    }
+
+    /// The conversation's members: a few faces and how many more; the list
+    /// ticks people in and out.
+    #[allow(clippy::too_many_arguments)]
+    fn members(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, me: Option<&Ident>, width: f32, todo: &mut Vec<CommChange>) {
+        // (With what is on its way: two quick ticks both count.)
+        let asked = v.c.outbox().iter().rev().find_map(|o| match &o.change {
+            CommChange::EditThread { id, change: ThreadChange::Members(m) } if *id == t.id => Some(m.clone()),
+            _ => None,
+        });
+        let now: Vec<Who> = asked.unwrap_or_else(|| v.shown_members(t, None).into_iter().map(Who::Is).collect());
+        let names = now.iter().map(|w| v.who_name(w)).collect::<Vec<_>>().join(", ");
+        let (r, rect) = tool(ui, ws, "comm_members", width, &lang.tr_fmt("In the conversation: {0}", &[&names]));
+        let faces = if width > 60.0 { 3 } else { 1 };
+        let shown = if now.len() > faces { faces - usize::from(faces > 1) } else { now.len() };
+        let mut x = rect.left() + 5.0;
+        if faces == 1 {
+            icons::paint(ui.painter(), Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), Vec2::splat(16.0)), icons::USERS, 14.0, ws.muted);
+        } else {
+            for w in &now[..shown] {
+                let pic = Rect::from_min_size(egui::pos2(x, rect.center().y - 10.0), Vec2::splat(20.0));
+                ui.painter().circle_filled(pic.center(), 11.5, ws.well);
+                match v.known(w) {
+                    Some(i) => face(ui, ws, v, &i, pic),
+                    None => initials(ui, ws, &v.who_name(w), pic),
+                }
+                x += 16.0;
+            }
+            if now.len() > shown {
+                ui.painter().text(egui::pos2(x + 7.0, rect.center().y), Align2::LEFT_CENTER, format!("+{}", now.len() - shown), FontId::proportional(11.5), ws.muted);
+            }
+        }
+        // The list keeps the order it opened with: a tick moves nothing.
+        if r.clicked() || self.gm.listed.is_empty() {
+            self.gm.listed.clone_from(&now);
+            self.gm.other.clear();
+        }
+        let party = v.party();
+        let least = if t.kind == ThreadKind::Party { 0 } else { 2 };
+        let fixed = |w: &Who| {
+            let i = v.known(w);
+            let ours = i.as_ref().is_some_and(|i| t.kind == ThreadKind::Party && party.contains(i) || Some(i) == me);
+            ours || now.contains(w) && now.len() <= least
+        };
+        let mut flip = None;
+        popup(&r).show(|ui| {
+            let listed = self.gm.listed.clone();
+            flip = people(ui, ws, lang, v, &mut self.gm.other, &listed, &lang.tr("Everyone else"), &now, &fixed);
+        });
+        if let Some(w) = flip {
+            let mut list = now;
+            if list.contains(&w) {
+                list.retain(|x| *x != w);
+            } else {
+                if !self.gm.listed.contains(&w) && matches!(w, Who::Named(_)) {
+                    self.gm.listed.push(w.clone());
+                }
+                list.push(w);
+            }
+            todo.push(CommChange::EditThread { id: t.id, change: ThreadChange::Members(list) });
+        }
     }
 
     /// The in-game date the next messages get, when it is not the
     /// calendar's.
-    fn date_chip(&mut self, ui: &mut Ui, lang: &Language, v: &View, t: &Thread) {
+    fn date_field(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, width: f32) {
         let now = self.gm.date();
-        let text = now.clone().unwrap_or_else(|| lang.tr("Date"));
-        let text = widgets::fit_text(ui, &text, &FontId::proportional(12.5), 230.0);
-        let w = widgets::dropdown_width(ui, Some(icons::CALENDAR_BLANK), &text) + 4.0;
-        widgets::wrap_for(ui, w);
-        let tip = lang.tr("The in-game date of what you write. Left empty, it is the calendar's; in the past, that of the message there.");
-        let ink = now.is_none().then(|| theme::ws(ui).muted);
+        let mut tip = lang.tr("The in-game date of what you write. Left empty, it is the calendar's; in the past, that of the message there.");
+        if let Some(d) = &now {
+            tip = format!("{d}\n{tip}");
+        }
+        let (r, rect) = tool(ui, ws, "comm_date", width, &tip);
+        let ink = if now.is_some() { ws.accent } else { ws.muted };
+        icons::paint(ui.painter(), Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.center().y - 7.0), Vec2::splat(14.0)), icons::CALENDAR_BLANK, 13.0, ink);
+        if width > 60.0 {
+            let font = FontId::proportional(12.0);
+            let text = now.as_deref().map_or_else(|| lang.tr("Date"), |d| {
+                let (day, time) = split_date(d);
+                // (What does not fit is in the hover text.)
+                time.map_or_else(|| day_short(day).to_owned(), |t| if day_short(day).chars().count() > 6 { t.to_owned() } else { format!("{}, {t}", day_short(day)) })
+            });
+            let text = widgets::fit_text(ui, &text, &font, rect.right() - 20.0 - (rect.left() + 24.0));
+            ui.painter().text(egui::pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, text, font, if now.is_some() { ws.text } else { ws.muted });
+        }
         let days = self.days_offered(v, t);
-        widgets::dropdown(ui, "comm_date", Some(icons::CALENDAR_BLANK), "", &text, ink, &tip, egui::vec2(w, CONTROL_H), |ui| {
+        popup(&r).show(|ui| {
             ui.set_width(270.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
@@ -573,16 +641,13 @@ impl Messenger {
         }
     }
 
-    /// The conversation's name, its people: their names and portraits, who
-    /// is in it.
+    /// The conversation's name, its people's names and portraits (a
+    /// character's are on their sheet).
     fn about_dialog(&mut self, ctx: &egui::Context, lang: &Language, v: &View, t: &Thread, todo: &mut Vec<CommChange>, status: &mut Option<(String, bool)>) {
         let Some(mut a) = self.gm.about.take() else { return };
-        let party = v.party();
         let members = v.shown_members(t, None);
         let mut open = true;
-        let set_members = |list: Vec<Who>| CommChange::EditThread { id: t.id, change: ThreadChange::Members(list) };
-        let all = || members.iter().cloned().map(Who::Is).collect::<Vec<_>>();
-        dialog::window(ctx, "comm_about", &lang.tr("Name and members"), &mut open, egui::vec2(400.0, 0.0), false, |ui| {
+        dialog::window(ctx, "comm_about", &lang.tr("Names and pictures"), &mut open, egui::vec2(400.0, 0.0), false, |ui| {
             let ws = theme::ws(ui);
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(widgets::overline(&lang.tr("Name"), &ws));
@@ -598,12 +663,15 @@ impl Messenger {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (rect, r) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
                     face(ui, &ws, v, m, rect);
-                    let r = r.on_hover_text(lang.tr("Their picture")).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.hovered() {
+                    let sheet = matches!(m, Ident::Pc(_));
+                    let r = if sheet { r.on_hover_text(lang.tr("Their Matrix icon: it is on their sheet, on Character Info.")) } else { r };
+                    let r = if sheet { r } else { r.on_hover_text(lang.tr("Their picture")).on_hover_cursor(egui::CursorIcon::PointingHand) };
+                    if !sheet && r.hovered() {
                         ui.painter().circle_stroke(rect.center(), 15.0, Stroke::new(1.5_f32, ws.accent));
                     }
                     let has = v.c.people.get(m).is_some_and(|p| p.portrait.is_some());
-                    egui::Popup::menu(&r).show(|ui| {
+                    if !sheet {
+                        egui::Popup::menu(&r).show(|ui| {
                         ui.set_width(180.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
                         if widgets::menu_entry(ui, false, Some(icons::IMAGE), &lang.tr("Choose a picture…"), "", true) && crate::bg::dialog(ui.ctx(), PORTRAIT, pick_portrait) {
@@ -613,8 +681,8 @@ impl Messenger {
                             todo.push(CommChange::EditPerson { id: m.clone(), change: PersonChange::Portrait(None) });
                         }
                     });
-                    let fixed = t.kind == ThreadKind::Party && party.contains(m);
-                    let w = ui.available_width() - if fixed { 0.0 } else { 32.0 };
+                    }
+                    let w = ui.available_width();
                     let name = v.c.name(m);
                     match m {
                         Ident::Npc(_) => {
@@ -630,26 +698,7 @@ impl Messenger {
                             widgets::cell(ui, w, CONTROL_H, |ui| ui.add(egui::Label::new(RichText::new(&name).size(13.0).color(ws.text)).truncate()).on_hover_text(lang.tr("A character's name is on their sheet.")));
                         }
                     }
-                    if !fixed && ui.add_enabled_ui(members.len() > 2 || t.kind == ThreadKind::Party, |ui| widgets::icon_button(ui, icons::X, 24.0).on_hover_text(lang.tr("Take out of the conversation"))).inner.clicked() {
-                        todo.push(set_members(all().into_iter().filter(|w| *w != Who::Is(m.clone())).collect()));
-                    }
                 });
-            }
-            ui.add_space(2.0);
-            let mut others: Vec<_> = v.c.people.values().filter(|p| !members.contains(&p.id)).collect();
-            others.sort_by_key(|p| p.name.to_lowercase());
-            let options: Vec<widgets::PickOption> = others.iter().map(|p| widgets::PickOption { icon: icons::USER, label: &p.name, note: "" }).collect();
-            let add = lang.tr("Add someone");
-            let w = ui.available_width();
-            let who = match widgets::pick_or_create(ui, egui::Id::new(("comm_add", t.id)), icons::USER_PLUS, &add, &options, &lang.tr("Add"), w, CONTROL_H) {
-                Some(widgets::Picked::Option(i)) => Some(Who::Is(others[i].id.clone())),
-                Some(widgets::Picked::Create(n)) => Some(Who::Named(n)),
-                None => None,
-            };
-            if let Some(w) = who {
-                let mut list = all();
-                list.push(w);
-                todo.push(set_members(list));
             }
         });
         if let Some(who) = a.portrait.clone() {
@@ -771,25 +820,78 @@ fn players(v: &View, t: &Thread) -> Vec<(String, String)> {
     t.members.iter().filter(|m| party.contains(m)).filter_map(|m| if let Ident::Pc(c) = m { Some((c.to_string(), v.c.name(m))) } else { None }).collect()
 }
 
-/// Someone who can write: a pill with their face, filled when it is them.
-fn speaker(ui: &mut Ui, ws: &WsPalette, v: &View, w: &Who, on: bool) -> Response {
-    let font = FontId::proportional(12.0);
-    let name = v.who_name(w);
-    let shown = widgets::fit_text(ui, &name, &font, 170.0);
-    let ink = if on { ws.text } else { ws.muted };
-    let g = ui.painter().layout_no_wrap(shown, font, ink);
-    let size = egui::vec2(g.size().x + 36.0, CONTROL_H);
-    widgets::wrap_for(ui, size.x);
-    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if on { ws.selection } else if r.hovered() { ws.hover } else { Color32::TRANSPARENT };
-    ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0_f32, if on { ws.primary } else { ws.divider }), StrokeKind::Inside);
-    let pic = Rect::from_min_size(rect.min + Vec2::splat(3.0), Vec2::splat(18.0));
-    match v.known(w) {
-        Some(i) => face(ui, ws, v, &i, pic),
-        None => initials(ui, ws, &name, pic),
+/// The [`Messenger::gm_tools`]' width with names, and with icons only.
+const ROOMY: f32 = 146.0 + 92.0 + 92.0 + 2.0 * 6.0;
+
+pub(super) fn tools_width(row: f32) -> f32 {
+    if row >= 590.0 { ROOMY } else { 46.0 + 34.0 + 46.0 + 2.0 * 6.0 }
+}
+
+/// A field as tall as the writing's that opens a list; its contents are
+/// painted by the caller.
+fn tool(ui: &mut Ui, ws: &WsPalette, id: &str, width: f32, tip: &str) -> (Response, Rect) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::hover());
+    let id = egui::Id::new(id);
+    let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let open = egui::Popup::is_id_open(ui.ctx(), id.with("menu"));
+    ui.painter().rect(rect, CornerRadius::same(8), if r.hovered() || open { ws.hover } else { ws.well }, Stroke::new(1.0_f32, if open { ws.primary } else { ws.control }), StrokeKind::Inside);
+    if width > 40.0 {
+        icons::paint(ui.painter(), Rect::from_center_size(egui::pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(12.0)), icons::CARET_DOWN, 10.0, ws.muted);
     }
-    ui.painter().galley(egui::pos2(rect.left() + 27.0, rect.center().y - g.size().y / 2.0), g, ink);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    (if open { r } else { r.on_hover_text(tip) }, rect)
+}
+
+fn popup(r: &Response) -> egui::Popup<'_> {
+    egui::Popup::menu(r).id(r.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+/// A list of people with a search: `first`, then everyone else under
+/// `rest`; a name typed that is nobody's is a new person. Returns who was
+/// clicked (Enter: the first shown). `fixed` ones cannot be.
+#[allow(clippy::too_many_arguments)]
+fn people(ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, find: &mut String, first: &[Who], rest: &str, ticked: &[Who], fixed: &dyn Fn(&Who) -> bool) -> Option<Who> {
+    const W: f32 = 250.0;
+    ui.set_width(W);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let r = widgets::boxed_field(ui, Some(egui::Id::new("comm_people_find")), Some(icons::MAGNIFYING_GLASS), find, &lang.tr("Find, or type a new name"), W);
+    if !r.has_focus() && !r.lost_focus() {
+        r.request_focus();
+    }
+    let typed = find.trim().to_owned();
+    let needle = typed.to_lowercase();
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut others: Vec<_> = v.c.people.values().filter(|p| !first.contains(&Who::Is(p.id.clone())) && !first.iter().any(|w| same_name(&v.who_name(w), &p.name))).collect();
+    others.sort_by_key(|p| p.name.to_lowercase());
+    let hit = |w: &Who| needle.is_empty() || v.who_name(w).to_lowercase().contains(&needle);
+    let here: Vec<Who> = first.iter().filter(|w| hit(w)).cloned().collect();
+    let others: Vec<Who> = others.into_iter().map(|p| Who::Is(p.id.clone())).filter(|w| hit(w)).collect();
+    let new = !typed.is_empty() && !v.c.people.values().any(|p| same_name(&p.name, &typed)) && !first.iter().any(|w| same_name(&v.who_name(w), &typed));
+    let mut out = None;
+    ui.add_space(2.0);
+    // (One height whatever is found: nothing jumps while typing.)
+    egui::ScrollArea::vertical().max_height(270.0).min_scrolled_height(270.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if new && (choice_row(ui, ws, v, &Who::Named(typed.clone()), &lang.tr("new"), false).clicked() || enter && here.is_empty() && others.is_empty()) {
+            out = Some(Who::Named(typed.clone()));
+        }
+        for (k, (group, list)) in [("", &here), (rest, &others)].into_iter().enumerate() {
+            if !group.is_empty() && !list.is_empty() {
+                ui.add_space(4.0);
+                ui.label(widgets::overline(group, ws));
+            }
+            for (n, w) in list.iter().enumerate() {
+                let free = !fixed(w);
+                let r = ui.add_enabled_ui(free, |ui| choice_row(ui, ws, v, w, "", ticked.contains(w))).inner;
+                if free && (r.clicked() || enter && n == 0 && (k == 0 || here.is_empty())) {
+                    out = Some(w.clone());
+                }
+            }
+        }
+    });
+    if out.is_some() {
+        find.clear();
+    }
+    out
 }
 
 /// One pasted message.

@@ -136,6 +136,7 @@ yet.
 |---|---|---|
 | `character.xml` | yes | The character as Chummer XML (below). |
 | `mugshots/<n>.<ext>` | when there are mugshots | One image per mugshot. |
+| `pictures/<hash>` | when there are | The Matrix icon (`<matrixicon>`) and the reference art (`<referenceart>`) that `character.xml` names by the hash of their bytes. |
 | `history.json` | no | What was changed, across sessions. |
 | `guide.json` | no | Where guided creation was. |
 

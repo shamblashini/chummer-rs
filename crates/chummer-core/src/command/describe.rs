@@ -309,6 +309,10 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
         Revert { what, .. } => format!("Reverted: {what}"),
         ReceiveItem { item, .. } => format!("Received {}", crate::items::bundle::name(item)),
         TakeItem { guid } => format!("Handed over {}", item_name(b, guid)),
+        AddPicture { .. } => "Added a reference picture".to_owned(),
+        RemovePicture { .. } => "Removed a reference picture".to_owned(),
+        SetMatrixIcon { picture: Some(_) } => "Changed the Matrix icon".to_owned(),
+        SetMatrixIcon { picture: None } => "Removed the Matrix icon".to_owned(),
         SetHidden { container, guid, hidden } => {
             let name = crate::hidden::name_of(b, container, guid);
             if hidden.is_some() { format!("Hid {name} from the player") } else { format!("Found out about {name}") }

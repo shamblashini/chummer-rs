@@ -535,10 +535,12 @@ impl CampaignHub {
                 (Some(reply), notify)
             }
             ClientMessage::Submit(batch) => {
+                // (Names and Matrix icons show on everyone's commlinks.)
+                let known = batch.ops.iter().any(|o| matches!(&o.env.cmd, chummer_core::command::Command::SetMatrixIcon { .. }) || matches!(&o.env.cmd, chummer_core::command::Command::SetField { key, .. } if key == "alias" || key == "name"));
                 let r = self.authority().submit(&self.engine, peer, batch);
                 self.touch();
                 match r {
-                    Ok(s) => (Some(ServerMessage::Ack(s.ack)), s.notify),
+                    Ok(s) => (Some(ServerMessage::Ack(s.ack)), if known { self.online() } else { s.notify }),
                     Err(e) => (Some(ServerMessage::Error(e)), Vec::new()),
                 }
             }
@@ -739,10 +741,10 @@ impl CampaignHub {
     }
 
     /// A picture, for the holder of `token`: the GM any, a player those
-    /// shown in the boards they see.
+    /// shown in the boards, notes, commlinks and sheets they see.
     pub fn blob_get(&self, token: &str, id: &chummer_core::blob::BlobId) -> Result<Vec<u8>, BlobRefusal> {
         let (peer, role) = self.token_member(token).ok_or(BlobRefusal::Unauthorized)?;
-        if role != Role::Gm && !self.scenes().may_fetch(&peer, role, id) && !self.knowledge().may_fetch(&peer, id) && !self.notes().may_fetch(&peer, role, id) && !self.comm_may_fetch(&peer, id) {
+        if role != Role::Gm && !self.scenes().may_fetch(&peer, role, id) && !self.knowledge().may_fetch(&peer, id) && !self.notes().may_fetch(&peer, role, id) && !self.comm_may_fetch(&peer, id) && !self.sheet_may_fetch(&peer, id) {
             return Err(BlobRefusal::NotFound);
         }
         self.media.get(&self.id, id).ok().flatten().ok_or(BlobRefusal::NotFound)
@@ -753,6 +755,13 @@ impl CampaignHub {
         let v = comm_viewer(&a, peer);
         let camp = HubCamp { a: &mut a, engine: &self.engine, by: *peer, notify: Vec::new() };
         self.commlink().may_fetch(&v, id, &camp)
+    }
+
+    /// A picture on a character `peer` sees.
+    fn sheet_may_fetch(&self, peer: &EndpointId, id: &chummer_core::blob::BlobId) -> bool {
+        let a = self.authority();
+        let found = a.characters().filter(|c| a.can_see(peer, c)).filter_map(|c| a.character(c)).any(|ch| chummer_core::pictures::refs(&ch.doc).iter().any(|p| p.id == *id));
+        found
     }
 
     /// Whether the campaign has blob `id`.
@@ -1131,6 +1140,11 @@ impl crate::commlink::Campaign for HubCamp<'_> {
 
     fn name(&self, c: &CharacterId) -> String {
         self.a.character(c).map(|ch| ch.display_name()).unwrap_or_else(|| c.to_string())
+    }
+
+    fn icon(&self, c: &CharacterId) -> Option<Option<chummer_core::blob::BlobRef>> {
+        let doc = &self.a.character(c)?.doc;
+        chummer_core::pictures::has_matrix_icon_entry(doc).then(|| chummer_core::pictures::matrix_icon(doc))
     }
 
     fn ledger(&mut self, c: &CharacterId, gain: bool, amount: u64, reason: &str) -> Result<(), String> {

@@ -229,7 +229,7 @@ pub enum ThreadChange {
 /// A change to a person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PersonChange {
-    /// (Not a character's: that is the sheet's.)
+    /// (Not a character's: that is the sheet's, as is the portrait.)
     Name(String),
     Portrait(Option<BlobRef>),
 }
@@ -310,6 +310,11 @@ pub trait Campaign {
     fn nuyen(&self, c: &CharacterId) -> Option<f64>;
     /// A character's name.
     fn name(&self, c: &CharacterId) -> String;
+    /// The Matrix icon on a character's sheet (none: the sheet says
+    /// nothing of one; `Some(None)`: it has none).
+    fn icon(&self, _c: &CharacterId) -> Option<Option<BlobRef>> {
+        None
+    }
     /// Writes one side of a transfer in a character's ledger: `gain`
     /// (received, or an expense taken back) or an expense.
     fn ledger(&mut self, c: &CharacterId, gain: bool, amount: u64, reason: &str) -> Result<(), String>;
@@ -362,7 +367,8 @@ pub struct CommStore {
     path: PathBuf,
     threads: BTreeMap<ThreadId, Thread>,
     npcs: BTreeMap<NpcId, Npc>,
-    /// The characters' portraits the GM set.
+    /// The characters' portraits the GM set in delta.11 (since then a
+    /// character's picture is the Matrix icon on the sheet).
     portraits: BTreeMap<CharacterId, BlobRef>,
     /// By id.
     messages: BTreeMap<u64, Stored>,
@@ -891,15 +897,7 @@ impl CommStore {
                     (Ident::Pc(_), PersonChange::Name(_)) => return Err("a character's name is on their sheet".into()),
                     (_, PersonChange::Portrait(Some(p))) if !p.id.is_valid() => return Err("not a picture of the campaign".into()),
                     (Ident::Npc(n), PersonChange::Portrait(p)) => self.npcs.get_mut(&n).ok_or("nobody of that name")?.portrait = p,
-                    (Ident::Pc(c), PersonChange::Portrait(Some(p))) => {
-                        if !camp.characters().contains(&c) {
-                            return Err("nobody of that name".into());
-                        }
-                        self.portraits.insert(c, p);
-                    }
-                    (Ident::Pc(c), PersonChange::Portrait(None)) => {
-                        self.portraits.remove(&c);
-                    }
+                    (Ident::Pc(_), PersonChange::Portrait(_)) => return Err("a character's picture is the Matrix icon on their sheet".into()),
                 }
                 Ok(true)
             }
@@ -977,7 +975,7 @@ impl CommStore {
         ids.into_iter()
             .filter_map(|id| {
                 let (name, portrait) = match &id {
-                    Ident::Pc(c) => (camp.name(c), self.portraits.get(c).cloned()),
+                    Ident::Pc(c) => (camp.name(c), camp.icon(c).unwrap_or_else(|| self.portraits.get(c).cloned())),
                     Ident::Npc(n) => self.npcs.get(n).map(|n| (n.name.clone(), n.portrait.clone()))?,
                 };
                 Some(Person { id, name, portrait })

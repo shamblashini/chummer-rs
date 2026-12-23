@@ -542,8 +542,8 @@ impl GmScreen {
             }
             // Tokens given their character's portrait.
             for (tid, m) in wanted {
-                let shot = self.campaign.members.iter().find(|x| x.id.to_string() == m).and_then(|x| super::doc_ref(&self.live, env.views, x.id)).and_then(|d| chummer_core::contacts::main_mugshot(&d.doc));
-                let img = shot.and_then(|b| chummer_core::contacts::decode_base64(&b)).ok_or_else(|| lang.tr("The character has no portrait")).and_then(|bytes| crate::canvas::images::import_file(&bytes));
+                let shot = self.campaign.members.iter().find(|x| x.id.to_string() == m).and_then(|x| super::doc_ref(&self.live, env.views, x.id)).and_then(|d| chummer_core::pictures::portrait(&d.doc));
+                let img = shot.ok_or_else(|| lang.tr("The character has no portrait")).and_then(|bytes| crate::canvas::images::import_file(&bytes));
                 match img {
                     Ok(img) => {
                         if let Some(mut o) = scene.get(tid).cloned() {
@@ -869,7 +869,7 @@ impl GmScreen {
         for m in &self.campaign.members {
             let Some(doc) = super::doc_ref(&self.live, env.views, m.id) else { continue };
             let Some(sheet) = self.live.get(&m.id).map(|l| &l.sheet) else { continue };
-            let mut info = crate::canvas::draw::TokenInfo { physical: (chummer_core::play::ai::physical_filled(doc), sheet.physical_cm), stun: (chummer_core::play::ai::stun_filled(doc), sheet.stun_cm), agility: Some(sheet.attr("AGI")).filter(|a| *a > 0), portrait: chummer_core::contacts::main_mugshot(&doc.doc).is_some(), ..Default::default() };
+            let mut info = crate::canvas::draw::TokenInfo { physical: (chummer_core::play::ai::physical_filled(doc), sheet.physical_cm), stun: (chummer_core::play::ai::stun_filled(doc), sheet.stun_cm), agility: Some(sheet.attr("AGI")).filter(|a| *a > 0), portrait: chummer_core::pictures::has_portrait(&doc.doc), ..Default::default() };
             if let Some(e) = enc {
                 if let Some((i, c)) = e.combatants.iter().enumerate().find(|(_, c)| c.member == Some(m.id)) {
                     if e.round > 0 {

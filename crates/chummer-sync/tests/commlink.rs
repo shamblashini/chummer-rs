@@ -262,6 +262,8 @@ fn a_player_cannot_do_what_is_the_gms() {
     assert_eq!(t.st.messages().cloned().collect::<Vec<_>>(), before);
     assert_eq!(t.st.threads().cloned().collect::<Vec<_>>(), threads);
     assert_eq!(t.apps[GM].people, people, "a refused change leaves nobody behind");
+    // A character's picture is their sheet's: not even the GM's to set here.
+    assert!(t.ask(GM, CommChange::EditPerson { id: pc(BOB), change: PersonChange::Portrait(None) }).is_err());
 }
 
 #[test]

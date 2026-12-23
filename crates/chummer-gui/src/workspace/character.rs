@@ -188,18 +188,18 @@ impl CharacterView {
         self.gear_tab = i;
     }
 
-    /// The session and id of a player's own campaign character: it has a
-    /// commlink (the GM's is a page of the campaign).
-    fn comm_seat(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId)> {
-        let b = self.doc.backend()?;
-        (b.session().role() == Some(chummer_net::invite::Role::Player)).then(|| (b.session().clone(), b.id().clone()))
+    /// The session and id of a campaign character, and whether the GM looks
+    /// at it: it has a commlink.
+    fn comm_seat(&self) -> Option<(chummer_sync::PlayerSession, chummer_sync::CharacterId, bool)> {
+        let b = self.doc.backend().filter(|_| !self.is_stash())?;
+        b.session().role()?;
+        Some((b.session().clone(), b.id().clone(), b.is_gm()))
     }
 
-    /// A commlink message that just came, in a line (a player's own
-    /// character).
+    /// A commlink message to this character that just came, in a line.
     pub fn comm_news(&mut self, lang: &Language) -> Option<String> {
-        let (session, _) = self.comm_seat()?;
-        self.comm.news(&session, lang)
+        let (session, id, _) = self.comm_seat()?;
+        self.comm.news(&session, Some(&id), lang)
     }
 
     fn tab_badge(&self, t: Tab) -> Option<Badge> {
@@ -221,8 +221,8 @@ impl CharacterView {
         if created {
             groups.push(NavGroup { title: lang.tr("Session"), items: vec![item(Section::Play, None)] });
         }
-        if let Some((session, _)) = self.comm_seat() {
-            let unread = self.comm.unread(&session) as usize;
+        if let Some((session, id, _)) = self.comm_seat() {
+            let unread = self.comm.unread(&session, Some(&id)) as usize;
             let it = item(Section::Commlink, (unread > 0).then_some(Badge { count: unread, error: false }));
             match groups.last_mut() {
                 Some(g) => g.items.push(it),
@@ -346,6 +346,7 @@ impl CharacterView {
     #[allow(clippy::too_many_arguments)]
     pub fn ws_page(&mut self, ui: &mut egui::Ui, section: Section, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, roll: &mut Option<u32>, pops: &mut PopOuts) -> bool {
         let mut changed = false;
+        self.pictures_sync(ui, status);
         // Leaving the item pages ends the visit ("Added since you opened
         // this page").
         if !matches!(section, Section::Gear(_) | Section::Page(Tab::Cyberware | Tab::Vehicles | Tab::StreetGear)) {
@@ -354,8 +355,8 @@ impl CharacterView {
         match section {
             Section::Play => changed |= self.ws_play(ui, lang, status, pops),
             Section::Commlink => {
-                if let Some((session, id)) = self.comm_seat() {
-                    self.comm.ui(ui, lang, &crate::workspace::commlink::Seat { session: &session, me: Some(&id) }, status);
+                if let Some((session, id, gm)) = self.comm_seat() {
+                    self.comm.ui(ui, lang, &crate::workspace::commlink::Seat { session: &session, me: Some(&id), gm }, status);
                 }
             }
             Section::History => {

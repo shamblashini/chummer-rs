@@ -825,6 +825,9 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             items::bundle::take(ch, guid).map_err(Rejected::new)?;
             changed()
         }
+        AddPicture { picture } => flag(crate::pictures::add(&mut ch.doc, picture).map_err(Rejected::new)?),
+        RemovePicture { id } => flag(crate::pictures::remove(&mut ch.doc, id)),
+        SetMatrixIcon { picture } => flag(crate::pictures::set_matrix_icon(&mut ch.doc, picture.as_ref()).map_err(Rejected::new)?),
         SetHidden { container, guid, hidden } => flag(crate::hidden::set(ch, engine, container, guid, hidden.as_deref()).map_err(Rejected::new)?),
         AddHidden { tag, record, purchase, spell, hint } => {
             if purchase.parent.is_some() {

@@ -176,7 +176,7 @@ fn the_gm_makes_up_a_conversation() {
     };
     menu(h, two.center(), "Write before this");
     assert!(h.find_where(|t| t.starts_with("Writing before")).is_some(), "{:?}", h.on_screen());
-    h.click_text("Date");
+    h.click_text(crate::workspace::icons::CALENDAR_BLANK);
     h.frames(2);
     h.click_text("Day");
     h.type_text("Week 3, 2080");
@@ -209,6 +209,92 @@ fn the_gm_makes_up_a_conversation() {
     assert_eq!(s.hers(t), ["Is that you?", "Say something", "Who is this?"]);
     let r = a.replica();
     assert!(r.commlink().unread(t) == 0 && r.commlink().messages.values().all(|m| !m.written_by_gm && m.author.is_none()));
+}
+
+/// The GM at a player's character: the same page as the player's, with
+/// that character's conversations and the GM's tools; members ticked in
+/// and out in the row of the field.
+#[test]
+fn the_gm_has_the_commlink_on_a_characters_tab() {
+    let mut s = Scene::new(ThemeKind::Dark);
+    let (anna, bob) = (s.anna_pc.clone(), s.bob_pc.clone());
+    let named = |n: &str| Who::Named(n.to_owned());
+    s.gm(CommChange::NewThread { title: String::new(), members: vec![anna.clone().into(), named("Fixer")], shared: true });
+    s.gm(CommChange::NewThread { title: String::new(), members: vec![bob.clone().into(), named("Tailor")], shared: true });
+    s.gm(CommChange::NewThread { title: String::new(), members: vec![anna.clone().into(), bob.clone().into()], shared: true });
+    let t = s.thread(ThreadKind::Direct, "Fixer");
+    let Ident::Pc(id) = &anna else { unreachable!() };
+    let h = &mut s.gm;
+    let m = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).find(|m| crate::gm_screen::online::character_id(*m) == *id).unwrap();
+    let rows = |h: &Harness, name: &str| h.texts.iter().filter(|(t, r)| t == name && r.left() < 700.0).count();
+    h.app.open_member(m);
+    h.app.home = None;
+    h.frames(6);
+    let nav = h.settled(|h| h.find_text("Commlink")).unwrap_or_else(|| panic!("the page: {:?}", h.on_screen()));
+    h.click_at(nav.center());
+    frames_until(h, "her conversations", |h| h.find_text("Fixer").is_some());
+    assert!(rows(h, "Tailor") == 0, "{:?}", h.on_screen());
+    h.click_text("Fixer");
+    h.frames(4);
+    // The fixer writes to her, as on the campaign's page.
+    h.type_text("Got work.");
+    h.key(Key::Enter, Modifiers::NONE);
+    let gs = s.gs.clone();
+    let said = |b: &'static str| {
+        let gs = gs.clone();
+        move |_: &Harness| gs.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == text(b)))
+    };
+    frames_until(h, "his message", said("Got work."));
+    let from = |b: &str| gs.replica().commlink().messages.values().find(|m| m.body == text(b)).unwrap().from.clone();
+    assert_ne!(from("Got work."), anna);
+    // As her: picked in the field's row.
+    let field = h.settled(|h| h.find_text("Write a message")).expect("the field");
+    let sender = h.texts.iter().filter(|(t, r)| t == "Fixer" && r.left() > field.right() && (r.center().y - field.center().y).abs() < 8.0).map(|x| x.1).next().unwrap_or_else(|| panic!("who writes, right of the field: {:?}", h.on_screen()));
+    h.click_at(sender.center());
+    h.frames(3);
+    h.type_text(&gs.replica().commlink().name(&anna));
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    h.type_text("What kind?");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(h, "hers", said("What kind?"));
+    assert_eq!(from("What kind?"), anna);
+    // Someone joins, by the members' list.
+    h.frames(3);
+    let at = egui::Id::new("comm_members");
+    let r = h.ctx.read_response(at).expect("the members").rect;
+    h.click_at(r.center());
+    h.frames(3);
+    h.type_text("Tailor");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(h, "three of them", |_| gs.try_replica().is_some_and(|r| r.commlink().threads[&t].members.len() == 3));
+    let again = h.ctx.read_response(at).expect("the members").rect;
+    assert_eq!(again.width(), r.width());
+}
+
+/// A Matrix icon on the sheet is the character's picture on everyone's
+/// commlink; reference art goes to those who see the sheet only.
+#[test]
+fn a_matrix_icon_reaches_the_other_players() {
+    use chummer_core::command::Command;
+    let mut s = Scene::new(ThemeKind::Dark);
+    let px = |c: u8| crate::canvas::images::import_rgba(40, 40, &[c, 90, 200, 255].repeat(1600)).unwrap();
+    let (icon, art) = (px(10), px(250));
+    s.anna.frames(3);
+    let doc = s.anna.app.views[0].doc_mut();
+    assert!(doc.set(Command::SetMatrixIcon { picture: Some(icon.clone()) }) && doc.set(Command::AddPicture { picture: art.clone() }));
+    let (bob, anna) = (s.bob.clone(), s.anna_pc.clone());
+    frames_until(&mut s.anna, "her icon at Bob's", |_| bob.try_replica().is_some_and(|r| r.commlink().people.get(&anna).is_some_and(|p| p.portrait.as_ref() == Some(&icon))));
+    // The server has both; Bob may fetch the one he sees.
+    let rt = s.anna.app.online.handle();
+    let get = |id: &chummer_core::blob::BlobId| {
+        let (token, _) = rt.block_on(s.bob.blob_token()).unwrap();
+        let url = format!("{}/blob/{}/{id}", s.bob.server().as_str(), s.bob.campaign_id());
+        rt.block_on(reqwest::Client::new().get(url).bearer_auth(token).send()).unwrap().status().as_u16()
+    };
+    let hub = s._server.campaigns().into_iter().next().unwrap();
+    frames_until(&mut s.anna, "the uploads", |_| hub.has_blob(&icon.id) && hub.has_blob(&art.id));
+    assert_eq!((get(&icon.id), get(&art.id)), (200, 404));
 }
 
 /// The pictures for a look by eye (`CHUMMER_SHOTS` names the folder; else
@@ -299,6 +385,16 @@ fn shots_commlink() {
             h.size = Vec2::new(1280.0, 850.0);
             h.frames(5);
         }
+        // The members' and the sender's lists.
+        click(h, back, "The ware");
+        for id in ["comm_members", "comm_sender"] {
+            let r = h.ctx.read_response(egui::Id::new(id)).expect("in the row").rect;
+            h.click_at(r.center());
+            h.frames(5);
+            h.shot(&format!("{tag}-gm-{id}"));
+            h.key(Key::Escape, Modifiers::NONE);
+            h.frames(3);
+        }
         // The GM at work: writing into the past, the dialogs.
         click(h, back, "Mr. Johnson");
         h.app.status = None;
@@ -315,14 +411,14 @@ fn shots_commlink() {
         h.shot(&format!("{tag}-gm-menu"));
         h.click_text("Write before this");
         h.frames(3);
-        h.click_text("Date");
+        h.click_text(crate::workspace::icons::CALENDAR_BLANK);
         h.settled(|h| h.find_text("Day")).unwrap_or_else(|| panic!("the date's popup: {:?}", h.on_screen()));
         h.shot(&format!("{tag}-gm-date"));
         h.key(Key::Escape, Modifiers::NONE);
         h.frames(2);
         h.key(Key::Escape, Modifiers::NONE);
         h.frames(3);
-        for (entry, name, typed) in [("Name and members…", "about", ""), ("Paste a conversation…", "paste", "Mr. Johnson: Is this still your number?\nMunin: Who asks?\nA friend of a friend: He does.\n[Week 14, 2080, 09:30]\nMr. Johnson: Good morning.")] {
+        for (entry, name, typed) in [("Names and pictures…", "about", ""), ("Paste a conversation…", "paste", "Mr. Johnson: Is this still your number?\nMunin: Who asks?\nA friend of a friend: He does.\n[Week 14, 2080, 09:30]\nMr. Johnson: Good morning.")] {
             h.click_text(crate::workspace::icons::DOTS_THREE_VERTICAL);
             h.frames(3);
             h.click_text(entry);

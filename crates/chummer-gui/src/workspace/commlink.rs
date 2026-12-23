@@ -1,8 +1,9 @@
 //! The commlink messenger (docs/design/commlink.md): the conversations on
 //! the left, the open one on the right. One widget in two places: a
-//! player's campaign character has it as a page (that character writes),
-//! and the GM's Commlink page has it with the GM's tools (`commlink_gm`:
-//! writing as anyone, into the past, unseen).
+//! campaign character has it as a page, with that character's
+//! conversations (the player writes as them; the GM has the GM's tools,
+//! `commlink_gm`: writing as anyone, into the past, unseen), and the
+//! campaign has a Commlink page with everyone's for the GM.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -35,8 +36,24 @@ type Status = Option<(String, bool)>;
 /// Who looks at the messenger.
 pub struct Seat<'a> {
     pub session: &'a PlayerSession,
-    /// Their character; none: the GM.
+    /// Whose commlink it is; none: everyone's (the campaign's page).
     pub me: Option<&'a CharacterId>,
+    /// With the GM's tools.
+    pub gm: bool,
+}
+
+/// [`Seat`] as the parts of the messenger need it.
+#[derive(Clone, Copy)]
+pub(super) struct At<'a> {
+    /// Whose conversations, on the right side of them.
+    pub me: Option<&'a Ident>,
+    pub gm: bool,
+}
+
+impl At<'_> {
+    fn has(&self, t: &Thread) -> bool {
+        self.me.is_none_or(|m| t.members.contains(m))
+    }
 }
 
 /// A copy of what the app has, taken when it changed.
@@ -201,24 +218,28 @@ pub struct Messenger {
 impl Messenger {
     /// The newest message, when one came since the last look and the
     /// messenger was not on screen: a line to say it with.
-    pub fn news(&mut self, session: &PlayerSession, lang: &Language) -> Option<String> {
-        let now = self.unread(session);
+    pub fn news(&mut self, session: &PlayerSession, of: Option<&CharacterId>, lang: &Language) -> Option<String> {
+        let now = self.unread(session, of);
         let before = self.told.replace(now)?;
         if now <= before {
             return None;
         }
         let r = session.try_replica()?;
         let c = r.commlink();
-        let m = c.messages.values().filter(|m| c.unread(m.thread) > 0).max_by_key(|m| m.seq)?;
+        let of = of.map(|c| Ident::Pc(c.clone()));
+        let at = At { me: of.as_ref(), gm: false };
+        let m = c.messages.values().filter(|m| c.unread(m.thread) > 0 && c.threads.get(&m.thread).is_some_and(|t| at.has(t))).max_by_key(|m| m.seq)?;
         Some(lang.tr_fmt("Commlink, {0}: {1}", &[&c.name(&m.from), &preview(lang, &m.body)]))
     }
 
-    /// Unread messages of all conversations (the last count while the
-    /// session is busy).
-    pub fn unread(&self, session: &PlayerSession) -> u32 {
+    /// Unread messages of all conversations, or those `of` is in (the last
+    /// count while the session is busy).
+    pub fn unread(&self, session: &PlayerSession, of: Option<&CharacterId>) -> u32 {
         if let Some(r) = session.try_replica() {
             let c = r.commlink();
-            self.unread.set(c.threads.keys().map(|t| c.unread(*t)).sum());
+            let of = of.map(|c| Ident::Pc(c.clone()));
+            let at = At { me: of.as_ref(), gm: false };
+            self.unread.set(c.threads.values().filter(|t| at.has(t)).map(|t| c.unread(t.id)).sum());
         }
         self.unread.get()
     }
@@ -232,7 +253,7 @@ impl Messenger {
                 self.view = Some(Arc::new(View::of(c.clone())));
             }
             let now = ui.input(|i| i.time);
-            if seat.me.is_none() && self.days_read.is_none_or(|t| now - t > 3.0) {
+            if seat.gm && self.days_read.is_none_or(|t| now - t > 3.0) {
                 self.days_read = Some(now);
                 self.days.clear();
                 for ch in r.characters().filter_map(|c| r.character(c)) {
@@ -249,10 +270,10 @@ impl Messenger {
             return;
         };
         let me = seat.me.map(|c| Ident::Pc(c.clone()));
-        let me = me.as_ref();
-        self.told = Some(self.unread(seat.session));
+        let me = At { me: me.as_ref(), gm: seat.gm };
+        self.told = Some(self.unread(seat.session, seat.me));
         let mut todo: Vec<CommChange> = Vec::new();
-        self.settle(&v, me);
+        self.settle(&v, me.me);
         self.transfers(ui, seat, &v, status);
         self.take_files(ui, status);
 
@@ -275,12 +296,12 @@ impl Messenger {
             self.talk(&mut right, &ws, lang, &v, me, narrow, &mut todo);
         }
         self.pick(ui.ctx(), lang, seat, &v, me, &mut todo);
-        if me.is_none() {
+        if me.gm {
             if let Open::Thread(t) = self.open {
                 self.gm_dialogs(ui.ctx(), lang, &v, t, &mut todo, status);
             }
         }
-        self.look(ui.ctx(), &ws, lang);
+        self.look(ui.ctx(), lang);
         if !todo.is_empty() {
             seat.session.edit_commlink(|c| {
                 for x in todo {
@@ -369,7 +390,7 @@ impl Messenger {
 
     // ----- the list -----
 
-    fn list(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>) {
+    fn list(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At) {
         let new = lang.tr("New");
         let new_w = widgets::button_width(ui, Some(icons::PLUS), &new, CONTROL_H);
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -382,13 +403,13 @@ impl Messenger {
         ui.add_space(HEAD - CONTROL_H - 8.0);
         let find = self.find.trim().to_lowercase();
         let mut rows: Vec<(i64, &Thread, String, Option<&Message>)> = Vec::new();
-        for t in v.c.threads.values() {
+        for t in v.c.threads.values().filter(|t| me.has(t)) {
             let last = v.messages(t.id).next_back();
             // (A talk nobody has said anything in is no news to a player.)
-            if me.is_some() && last.is_none() && t.kind == ThreadKind::Direct {
+            if !me.gm && last.is_none() && t.kind == ThreadKind::Direct {
                 continue;
             }
-            let title = v.title(t, me, lang);
+            let title = v.title(t, me.me, lang);
             // A search finds names, and the newest message that says it.
             let shown = if find.is_empty() || title.to_lowercase().contains(&find) || t.members.iter().any(|m| v.c.name(m).to_lowercase().contains(&find)) {
                 last
@@ -424,7 +445,7 @@ impl Messenger {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>, t: &Thread, title: &str, m: Option<&Message>) -> Response {
+    fn row(&self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, t: &Thread, title: &str, m: Option<&Message>) -> Response {
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.0), Sense::click());
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
         if !ui.is_rect_visible(rect) {
@@ -445,7 +466,7 @@ impl Messenger {
             ui.painter().galley(egui::pos2(right, top - g.size().y / 2.0), g, ws.muted);
             right -= 6.0;
         }
-        if me.is_none() && !t.shared {
+        if me.gm && !t.shared {
             right -= 14.0;
             icons::paint(ui.painter(), Rect::from_center_size(egui::pos2(right + 7.0, top), Vec2::splat(14.0)), icons::EYE_SLASH, 13.0, ws.muted);
             right -= 6.0;
@@ -469,9 +490,9 @@ impl Messenger {
             None => lang.tr("No messages yet"),
             Some(m) => {
                 let line = preview(lang, &m.body);
-                if Some(&m.from) == me {
+                if !me.gm && Some(&m.from) == me.me {
                     lang.tr_fmt("You: {0}", &[&line])
-                } else if me.is_none() || t.kind != ThreadKind::Direct {
+                } else if me.gm || t.kind != ThreadKind::Direct {
                     format!("{}: {line}", v.c.name(&m.from))
                 } else {
                     line
@@ -484,8 +505,8 @@ impl Messenger {
     }
 
     /// A conversation's picture: the other's, or a group's sign.
-    fn thread_face(&self, ui: &Ui, ws: &WsPalette, v: &View, me: Option<&Ident>, t: &Thread, rect: Rect) {
-        let who = v.shown_members(t, me);
+    fn thread_face(&self, ui: &Ui, ws: &WsPalette, v: &View, me: At, t: &Thread, rect: Rect) {
+        let who = v.shown_members(t, me.me);
         match who.first() {
             Some(i) if t.kind == ThreadKind::Direct => face(ui, ws, v, i, rect),
             _ => {
@@ -498,7 +519,7 @@ impl Messenger {
     // ----- a conversation -----
 
     #[allow(clippy::too_many_arguments)]
-    fn talk(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>, narrow: bool, todo: &mut Vec<CommChange>) {
+    fn talk(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, narrow: bool, todo: &mut Vec<CommChange>) {
         let (id, thread) = match &self.open {
             Open::Nothing => {
                 let r = ui.max_rect();
@@ -524,8 +545,8 @@ impl Messenger {
             let (title, about) = match (thread, &self.open) {
                 (Some(t), _) => {
                     self.thread_face(ui, ws, v, me, t, rect);
-                    let title = v.title(t, me, lang);
-                    let who = v.shown_members(t, me);
+                    let title = v.title(t, me.me, lang);
+                    let who = v.shown_members(t, me.me);
                     let names = who.iter().map(|m| v.c.name(m)).collect::<Vec<_>>().join(", ");
                     let about = if names == title { String::new() } else { names };
                     (title, about)
@@ -542,7 +563,7 @@ impl Messenger {
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if let (None, Some(t)) = (me, thread) {
+                if let (true, Some(t)) = (me.gm, thread) {
                     self.gm_head(ui, lang, v, t, todo);
                 }
                 let room = ui.available_rect_before_wrap();
@@ -576,7 +597,7 @@ impl Messenger {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn messages(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>, id: ThreadId, thread: Option<&Thread>, todo: &mut Vec<CommChange>) {
+    fn messages(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, id: ThreadId, thread: Option<&Thread>, todo: &mut Vec<CommChange>) {
         // What is on its way stands where it will be.
         let mut going: BTreeMap<Option<u64>, Vec<Message>> = BTreeMap::new();
         for o in v.c.outbox() {
@@ -600,14 +621,14 @@ impl Messenger {
             ui.add_space((ui.available_height() / 2.0 - 20.0).max(20.0));
             ui.vertical_centered(|ui| {
                 ui.label(widgets::text(lang.tr("No messages yet"), widgets::Role::Body, ws.muted));
-                if me.is_none() && thread.is_some_and(|t| !t.shared) {
+                if me.gm && thread.is_some_and(|t| !t.shared) {
                     ui.label(widgets::text(lang.tr("Only you see this conversation until you share it."), widgets::Role::Caption, ws.muted));
                 }
             });
             return;
         }
         let party = v.party();
-        let right_side = |i: &Ident| match me {
+        let right_side = |i: &Ident| match me.me {
             Some(me) => i == me,
             None => !party.contains(i),
         };
@@ -625,7 +646,7 @@ impl Messenger {
                 day = key;
                 self.day_line(ui, ws, &label);
             }
-            if me.is_none() {
+            if me.gm {
                 self.gm_gap(ui, lang, m, first && !new_day, todo);
             } else if !new_day {
                 ui.add_space(if first { 10.0 } else { 3.0 });
@@ -640,11 +661,11 @@ impl Messenger {
                     continue;
                 }
             }
-            let named = if me.is_none() { true } else { !right_side(&m.from) && thread.is_some_and(|t| t.kind != ThreadKind::Direct) };
+            let named = if me.gm { true } else { !right_side(&m.from) && thread.is_some_and(|t| t.kind != ThreadKind::Direct) };
             self.message(ui, ws, lang, v, me, m, Place { right: right_side(&m.from), named, first, last });
             self.heights.insert(m.id, (key, ui.cursor().top() - top));
         }
-        if me.is_none() {
+        if me.gm {
             self.gm_end(ui, ws, lang, todo);
         }
         ui.add_space(8.0);
@@ -668,7 +689,7 @@ impl Messenger {
     /// One message: the sender's face and name at the start of a run, the
     /// time at its end.
     #[allow(clippy::too_many_arguments)]
-    fn message(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>, m: &Message, at: Place) {
+    fn message(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, m: &Message, at: Place) {
         // (Room for the scroll bar.)
         let width = ui.available_width() - 12.0;
         let gutter = if at.named { AVATAR + 8.0 } else { 0.0 };
@@ -733,28 +754,19 @@ impl Messenger {
         if m.seq == 0 {
             return;
         }
-        match me {
-            Some(_) => {
-                if !words(&m.body).is_empty() {
-                    r.context_menu(|ui| copy_entry(ui, lang, &m.body));
-                }
-            }
-            None => self.gm_message(ui, ws, lang, v, m, &r, rect, at.right),
+        if me.gm {
+            self.gm_message(ui, ws, lang, v, m, &r, rect, at.right);
+        } else if !words(&m.body).is_empty() {
+            r.context_menu(|ui| copy_entry(ui, lang, &m.body));
         }
     }
 
     // ----- writing -----
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>, id: ThreadId, thread: Option<&Thread>, todo: &mut Vec<CommChange>) {
+    fn write(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, id: ThreadId, thread: Option<&Thread>, todo: &mut Vec<CommChange>) {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        let from: Option<Who> = match me {
-            Some(me) => Some(me.clone().into()),
-            None => match thread {
-                Some(t) => self.gm_speaker(ui, ws, lang, v, t),
-                None => None,
-            },
-        };
+        let from: Option<Who> = if me.gm { thread.and_then(|t| self.gm_speaker(ui, ws, lang, v, t, me.me)) } else { me.me.cloned().map(Who::Is) };
         let editing = self.gm.editing.is_some();
         let mut d = self.drafts.remove(&id).unwrap_or_default();
         // What goes with it.
@@ -776,6 +788,7 @@ impl Messenger {
             send |= self.pay_form(ui, ws, lang, v, me, id, thread, &from, &mut d);
         }
         let paying = d.pay.is_some();
+        let mut tools_below = paying;
         if !paying {
             let ready = from.is_some() && (!d.text.trim().is_empty() || !d.attached.is_empty() || self.wordless(v));
             let field = egui::Id::new(("comm_field", ui.id()));
@@ -795,7 +808,11 @@ impl Messenger {
                 _ => lang.tr("Write a message"),
             };
             let side = 28.0;
-            let field_w = ui.available_width() - 2.0 * (side + 6.0);
+            // The GM's tools (who writes, when, the members) between the
+            // field and Send; under it when that would squeeze the field.
+            let under = me.gm && ui.available_width() < 400.0;
+            let tools = if me.gm && !under { super::commlink_gm::tools_width(ui.available_width()) + 6.0 } else { 0.0 };
+            let field_w = ui.available_width() - 2.0 * (side + 6.0) - tools;
             let font = FontId::proportional(13.0);
             let text_h = ui.painter().layout(d.text.clone(), font.clone(), ws.text, field_w - 20.0).size().y + if d.text.ends_with('\n') { 16.0 } else { 0.0 };
             let h = (text_h + 13.0).clamp(30.0, 150.0).ceil();
@@ -828,6 +845,9 @@ impl Messenger {
                 if back.clicked() || std::mem::take(&mut self.focus) {
                     edit.inner.request_focus();
                 }
+                if let (true, Some(t)) = (me.gm && !under, thread) {
+                    self.gm_tools(ui, ws, lang, v, t, me.me, from.as_ref(), tools - 6.0, todo);
+                }
                 let (r, _) = ui.allocate_exact_size(egui::vec2(side, h), Sense::hover());
                 let r = Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 29.0), r.max);
                 let b = ui.interact(r, ui.id().with("comm_send"), if ready { Sense::click() } else { Sense::hover() });
@@ -839,6 +859,11 @@ impl Messenger {
                 icons::paint(ui.painter(), r, if editing { icons::CHECK } else { icons::PAPER_PLANE_RIGHT }, 15.0, if ready { ws.on_primary } else { ws.muted.gamma_multiply(0.6) });
                 send |= b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && ready;
             });
+            tools_below = under;
+        }
+        if let (true, Some(t)) = (me.gm && tools_below, thread) {
+            let w = super::commlink_gm::tools_width(ui.available_width());
+            ui.horizontal(|ui| self.gm_tools(ui, ws, lang, v, t, me.me, from.as_ref(), w, todo));
         }
         if let (true, Some(from)) = (send, from) {
             if editing {
@@ -853,17 +878,17 @@ impl Messenger {
     }
 
     /// Everything of the draft, in order.
-    fn send(&mut self, d: &mut Draft, id: ThreadId, from: Who, me: Option<&Ident>, v: &View, todo: &mut Vec<CommChange>) {
+    fn send(&mut self, d: &mut Draft, id: ThreadId, from: Who, me: At, v: &View, todo: &mut Vec<CommChange>) {
         let (thread, to) = match &self.open {
             Open::To(w) => (None, Some(v.known(w).map_or_else(|| w.clone(), Who::Is))),
             _ => (Some(id), None),
         };
-        let (before, game_date) = if me.is_none() { (self.gm.place, self.gm.date()) } else { (None, None) };
+        let (before, game_date) = if me.gm { (self.gm.place, self.gm.date()) } else { (None, None) };
         let mut say = |body: Body, move_money: bool| todo.push(CommChange::Send { thread, to: to.clone(), from: from.clone(), body, before, game_date: game_date.clone(), move_money });
         if let Some(p) = d.pay.take() {
             let to = p.to.clone().or_else(|| self.payee(v, me, id, &from));
             if let (Some(amount), Some(to)) = (amount_of(&p.amount), to) {
-                let live = me.is_none() && p.move_money.unwrap_or_else(|| self.moves_money(v, &from));
+                let live = me.gm && p.move_money.unwrap_or_else(|| self.moves_money(v, &from));
                 say(Body::Transfer { amount, to, note: p.note.trim().to_owned() }, live);
             }
             return;
@@ -882,8 +907,8 @@ impl Messenger {
     }
 
     /// Whom a payment goes to when nobody was picked.
-    fn payee(&self, v: &View, me: Option<&Ident>, id: ThreadId, from: &Who) -> Option<Ident> {
-        let from = me.cloned().or_else(|| v.known(from));
+    fn payee(&self, v: &View, me: At, id: ThreadId, from: &Who) -> Option<Ident> {
+        let from = me.me.filter(|_| !me.gm).cloned().or_else(|| v.known(from));
         v.c.threads.get(&id)?.members.iter().find(|m| Some(*m) != from.as_ref()).cloned()
     }
 
@@ -895,7 +920,7 @@ impl Messenger {
 
     /// The payment form. Returns whether to send it.
     #[allow(clippy::too_many_arguments)]
-    fn pay_form(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: Option<&Ident>, id: ThreadId, thread: Option<&Thread>, from: &Option<Who>, d: &mut Draft) -> bool {
+    fn pay_form(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, id: ThreadId, thread: Option<&Thread>, from: &Option<Who>, d: &mut Draft) -> bool {
         let Some(p) = d.pay.as_mut() else { return false };
         let editing = self.gm.editing.is_some();
         let sender = from.as_ref().and_then(|w| v.known(w));
@@ -911,7 +936,7 @@ impl Messenger {
                     first.request_focus();
                 }
                 let name = to.as_ref().map(|t| lang.tr_fmt("To {0}", &[&v.c.name(t)])).unwrap_or_default();
-                let members = thread.map(|t| v.shown_members(t, me)).unwrap_or_default();
+                let members = thread.map(|t| v.shown_members(t, me.me.filter(|_| !me.gm))).unwrap_or_default();
                 widgets::dropdown(ui, ("comm_pay_to", id), Some(icons::USER), "", &name, None, "", egui::vec2(cols[1], CONTROL_H), |ui| {
                     ui.set_width((cols[1] - 12.0).max(180.0));
                     for m in members.iter().filter(|m| Some(*m) != sender.as_ref()) {
@@ -929,7 +954,7 @@ impl Messenger {
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && ready;
                 send = ui.add_enabled_ui(ready, |ui| widgets::button(ui, None, &label, Look::Primary, CONTROL_H)).inner.clicked() || enter;
                 close = widgets::button(ui, None, &lang.tr("Cancel"), Look::Secondary, CONTROL_H).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if let (None, Some(f), false) = (me, from, editing) {
+                if let (true, Some(f), false) = (me.gm, from, editing) {
                     let mut on = p.move_money.unwrap_or_else(|| self.moves_money(v, f));
                     if widgets::check(ui, &mut on, &lang.tr("Move the money")).on_hover_text(lang.tr("Books it on the characters' sheets. Without it the message is only a record.")).changed() {
                         p.move_money = Some(on);
@@ -1020,48 +1045,30 @@ impl Messenger {
         }
     }
 
-    /// The picture looked at, as large as the window takes.
-    fn look(&mut self, ctx: &egui::Context, ws: &WsPalette, lang: &Language) {
+    /// The picture looked at.
+    fn look(&mut self, ctx: &egui::Context, lang: &Language) {
         let Some(p) = self.looking.clone() else { return };
-        let room = ctx.content_rect().size() - egui::vec2(80.0, 130.0);
-        let size = egui::vec2(p.width.max(1) as f32, p.height.max(1) as f32);
-        let size = (size * (room.x / size.x).min(room.y / size.y).min(1.0)).max(Vec2::splat(40.0));
-        let mut close = false;
-        dialog::modal(ctx, "comm_look", size.x.max(220.0), |ui| {
-            ui.vertical_centered(|ui| {
-                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                if !picture(ui, &p, rect, CornerRadius::same(4)) {
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, lang.tr("Picture on its way…"), FontId::proportional(12.0), ws.muted);
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                close |= widgets::button(ui, None, &lang.tr("Close"), Look::Primary, CONTROL_H).clicked();
-                if widgets::button(ui, Some(icons::DOWNLOAD_SIMPLE), &lang.tr("Save…"), Look::Secondary, CONTROL_H).clicked() {
-                    self.saving = Some((p.id.clone(), "picture.png".to_owned()));
-                    close = true;
-                }
-            });
-            close |= ui.input(|i| i.key_pressed(egui::Key::Escape));
-        });
-        if close {
+        if let Some(save) = crate::view::pictures::look(ctx, lang, &p) {
             self.looking = None;
+            if save {
+                self.saving = Some((p.id, "picture.png".to_owned()));
+            }
         }
     }
 
     // ----- a new conversation -----
 
-    fn pick(&mut self, ctx: &egui::Context, lang: &Language, seat: &Seat, v: &View, me: Option<&Ident>, todo: &mut Vec<CommChange>) {
+    fn pick(&mut self, ctx: &egui::Context, lang: &Language, seat: &Seat, v: &View, me: At, todo: &mut Vec<CommChange>) {
         let Some(p) = self.picker.as_mut() else { return };
         if p.choices.is_none() {
-            p.choices = choices(seat, v, me);
+            p.choices = choices(seat, v, me.me);
         }
         let mut open = true;
         let mut go = false;
         dialog::window(ctx, "comm_new", &lang.tr("New conversation"), &mut open, egui::vec2(400.0, 460.0), true, |ui| {
             let ws = theme::ws(ui);
-            // (A GM's conversation is between others: two at least.)
-            let least = if me.is_some() { 1 } else { 2 };
+            // (On the campaign's page a conversation is between others: two at least.)
+            let least = if me.me.is_some() { 1 } else { 2 };
             let ticked = p.ticked.clone();
             let mut start = false;
             dialog::with_footer(
@@ -1073,7 +1080,7 @@ impl Messenger {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let group = ticked.len() >= 2;
                         let label = match ticked.as_slice() {
-                            [one] if me.is_some() => lang.tr_fmt("Write to {0}", &[&v.who_name(one)]),
+                            [one] if !me.gm => lang.tr_fmt("Write to {0}", &[&v.who_name(one)]),
                             _ => lang.tr("Start"),
                         };
                         let font = FontId::proportional(12.0);
@@ -1081,7 +1088,7 @@ impl Messenger {
                         start = ui.add_enabled_ui(ticked.len() >= least, |ui| widgets::button(ui, None, &label, Look::Primary, CONTROL_H)).inner.clicked();
                         if group {
                             widgets::text_field(ui, &mut p.title, &lang.tr("Name (optional)"), ui.available_width());
-                        } else if me.is_none() {
+                        } else if me.me.is_none() {
                             ui.label(widgets::text(lang.tr("Pick two or more people."), widgets::Role::Caption, ws.muted));
                         }
                     });
@@ -1123,7 +1130,7 @@ impl Messenger {
                             ui.label(widgets::overline(&lang.tr(group), &ws));
                         }
                         let r = choice_row(ui, &ws, v, &c.who, &c.note, p.ticked.contains(&c.who));
-                        if r.double_clicked() && me.is_some() {
+                        if r.double_clicked() && me.me.is_some() {
                             p.ticked = vec![c.who.clone()];
                             go = true;
                         } else if r.clicked() {
@@ -1155,15 +1162,15 @@ impl Messenger {
         self.leave();
         self.find.clear();
         let known: Vec<Who> = p.ticked.iter().map(|w| v.known(w).map_or_else(|| w.clone(), Who::Is)).collect();
-        match (me, known.as_slice()) {
-            (Some(_), [one]) => {
+        match (me.gm, known.as_slice()) {
+            (false, [one]) => {
                 self.open = Open::To(one.clone());
                 self.focus = true;
                 // (An existing conversation opens on the next frame.)
             }
             _ => {
                 let mut members = known;
-                members.extend(me.map(|m| Who::Is(m.clone())));
+                members.extend(me.me.map(|m| Who::Is(m.clone())));
                 let title = p.title.trim().to_owned();
                 if let ([Who::Is(a), Who::Is(b)], true) = (members.as_slice(), title.is_empty()) {
                     if let Some(t) = v.direct(a, b) {
@@ -1173,7 +1180,7 @@ impl Messenger {
                 }
                 let names = members.iter().map(|w| v.who_name(w).trim().to_lowercase()).collect();
                 self.awaited = Some((names, v.c.threads.keys().copied().collect(), v.c.rev()));
-                todo.push(CommChange::NewThread { title, members, shared: me.is_some() });
+                todo.push(CommChange::NewThread { title, members, shared: !me.gm });
             }
         }
         ctx.request_repaint();
@@ -1206,7 +1213,7 @@ fn choices(seat: &Seat, v: &View, me: Option<&Ident>) -> Option<Vec<Choice>> {
     }
     let mut contacts = Vec::new();
     for c in r.characters() {
-        if seat.me.is_some_and(|m| m != c) || !party.contains(&Ident::Pc(c.clone())) {
+        if seat.me.map_or_else(|| !party.contains(&Ident::Pc(c.clone())), |m| m != c) {
             continue;
         }
         let Some(ch) = r.character(c) else { continue };
@@ -1237,7 +1244,7 @@ fn choices(seat: &Seat, v: &View, me: Option<&Ident>) -> Option<Vec<Choice>> {
     Some(out)
 }
 
-fn choice_row(ui: &mut Ui, ws: &WsPalette, v: &View, w: &Who, note: &str, on: bool) -> Response {
+pub(super) fn choice_row(ui: &mut Ui, ws: &WsPalette, v: &View, w: &Who, note: &str, on: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 12.0, 34.0), Sense::click());
     if on || r.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), if on { ws.selection } else { ws.hover });
@@ -1386,7 +1393,7 @@ impl Laid {
 
 /// Paints picture `p` filling `rect` (cut to its shape). Whether it is
 /// here.
-pub(super) fn picture(ui: &Ui, p: &BlobRef, rect: Rect, radius: CornerRadius) -> bool {
+pub(crate) fn picture(ui: &Ui, p: &BlobRef, rect: Rect, radius: CornerRadius) -> bool {
     let images = crate::canvas::images::Images::of(ui.ctx());
     let shown = images.lock().unwrap_or_else(|e| e.into_inner()).get(ui.ctx(), p);
     let crate::canvas::images::Shown::Ready(tiles) = shown else { return false };
@@ -1508,12 +1515,16 @@ fn time_of(m: &Message) -> String {
     }
 }
 
+/// "Week 12, 2072 (21 Mar)": the part in brackets.
+pub(super) fn day_short(day: &str) -> &str {
+    day.rsplit_once('(').and_then(|x| x.1.split_once(')')).map_or(day, |x| x.0).trim()
+}
+
 /// A message's time in the list: the time today, else the day, short.
 fn when_short(lang: &Language, m: &Message) -> String {
     match m.game_date.as_deref().map(split_date).filter(|d| !d.0.is_empty()) {
-        // "Week 12, 2072 (21 Mar)": the part in brackets.
         Some((day, _)) => {
-            let short = day.rsplit_once('(').and_then(|x| x.1.split_once(')')).map_or(day, |x| x.0).trim();
+            let short = day_short(day);
             if short.chars().count() > 12 { short.chars().take(11).chain(['…']).collect() } else { short.to_owned() }
         }
         None => match day_of(lang, m) {

@@ -259,6 +259,7 @@ impl CharacterView {
                 });
             }
         });
+        changed |= self.ws_pictures(ui, lang);
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::heading(ui, &lang.tr("Reputation"), "", 13.0, |_| {});

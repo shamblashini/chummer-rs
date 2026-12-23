@@ -518,7 +518,7 @@ impl LinkedCharacter {
             metavariant: ch.field("metavariant"),
             gender,
             age: ch.field("age"),
-            mugshot: main_mugshot(&ch.doc),
+            mugshot: main_mugshot(&ch.doc).or_else(|| crate::pictures::portrait(&ch.doc).map(|b| crate::chumrs::encode_base64(&b))),
         }
     }
 

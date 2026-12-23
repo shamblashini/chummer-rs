@@ -1307,6 +1307,15 @@ fn shots_audit_rest() {
         h.app.active = i;
         h.app.home = None;
         h.app.views[i].ws_go(Section::Page(Tab::CharacterInfo));
+        let px = |w: u32, t: u32, c: u8| crate::canvas::images::import_rgba(w, t, &(0..w * t).flat_map(|i| [c, (i % w * 255 / w) as u8, (i / w * 255 / t) as u8, 255]).collect::<Vec<_>>()).unwrap();
+        h.frames(3);
+        h.shot(&format!("{tag}-audit-character-info-no-pictures"));
+        h.app.views[i].doc_mut().set(chummer_core::command::Command::SetMatrixIcon { picture: Some(px(200, 200, 90)) });
+        for (w, t, c) in [(300, 400, 40), (640, 360, 160), (200, 900, 220)] {
+            h.app.views[i].doc_mut().set(chummer_core::command::Command::AddPicture { picture: px(w, t, c) });
+        }
+        h.frames(10);
+        std::thread::sleep(std::time::Duration::from_millis(300));
         h.frames(6);
         h.shot(&format!("{tag}-audit-character-info"));
         h.app.views[i].ws_go(Section::History);

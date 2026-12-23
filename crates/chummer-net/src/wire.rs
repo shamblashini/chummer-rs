@@ -40,7 +40,8 @@ use crate::keys::{PublicKey, Signature};
 /// unshared threads; no signal); the GM's stash and hidden things
 /// (commands `ReceiveItem`, `TakeItem`, `SetHidden`, `AddHidden`;
 /// `AdminRequest::MoveItem`; what players are sent of a character that
-/// hides something).
+/// hides something); a character's pictures (`AddPicture`,
+/// `RemovePicture`, `SetMatrixIcon`).
 pub const PROTOCOL_VERSION: u32 = 18;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the

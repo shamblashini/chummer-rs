@@ -121,13 +121,18 @@ fn mugshots(ctx: &Ctx, out: &mut Element) {
 }
 
 /// `PrintMugshots` of a character or contact: the `<mugshots>` and
-/// `<mainmugshotindex>` of `e`.
+/// `<mainmugshotindex>` of `e`, then its reference art (the first is the
+/// main one when there are no mugshots).
 pub(super) fn mugshots_of(e: &Element, out: &mut Element) {
-    let shots: Vec<String> = e.child("mugshots").map(|m| m.children_named("mugshot").map(Element::text).collect()).unwrap_or_default();
+    let mut shots: Vec<String> = e.child("mugshots").map(|m| m.children_named("mugshot").map(Element::text).collect()).unwrap_or_default();
+    let own = shots.len();
+    if let Some(s) = crate::blob::Store::user() {
+        shots.extend(crate::pictures::art(e).iter().filter_map(|p| s.get(&p.id)).map(|b| crate::chumrs::encode_base64(&b)));
+    }
     if shots.is_empty() {
         return;
     }
-    let main = e.get_i32("mainmugshotindex").filter(|i| *i >= 0 && (*i as usize) < shots.len()).map(|i| i as usize);
+    let main = e.get_i32("mainmugshotindex").filter(|i| *i >= 0 && (*i as usize) < shots.len()).map(|i| i as usize).or_else(|| (own == 0).then_some(0));
     if let Some(i) = main {
         add(out, "mainmugshotbase64", shots[i].clone());
     }

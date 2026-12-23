@@ -12,9 +12,10 @@ Status: proposed 2026-12-23. Replaces the phone drawer and the GM inbox.
 
 ## One messenger, two places
 
-The same widget for players (a page of the character, **Commlink**, with
-the unread count in the page list) and for the GM (the Commlink page of
-the campaign). Conversations left, the open one right; below 560 px the
+The same widget on a campaign character's page **Commlink** (that
+character's conversations, with the unread count in the page list; the
+player writes as them, the GM has the GM's tools there) and on the
+campaign's Commlink page (everyone's, for the GM). Conversations left, the open one right; below 560 px the
 list becomes the first screen and the conversation has a Back button.
 
 - List: search on top, newest first. Avatar (portrait or initials), name,
@@ -28,17 +29,21 @@ list becomes the first screen and the conversation has a Back button.
 
 ## What the GM can do besides
 
-- **Write as anyone.** Above the field stand the members of the
-  conversation; the lit one is speaking. This includes the players'
-  characters. Alt+Up / Alt+Down switch.
+- **Write as anyone.** Right of the field, in its row: who writes (the
+  members, then everyone else or a new name: they join; the players'
+  characters too; Alt+Up / Alt+Down switch), the in-game date, and the
+  members (a list with a search and ticks, one size whatever their
+  number). Under 590 px they show icons only, under 400 px they go
+  below the field.
 - **Write at any point.** Between two messages, "Write here" sets the
   place; the field says so until it is closed. A message can get its
   in-game date and time.
 - **Paste a conversation.** Lines as `Name: text` become messages, with a
   preview before they go in.
 - **Change what is there.** Edit, move, change the sender or the date,
-  delete: any message. Rename conversations and people, set portraits,
-  add or remove members, delete conversations.
+  delete: any message. Rename conversations and people, set portraits (a
+  character's picture is the Matrix icon on their Character Info),
+  delete conversations.
 - **Prepare unseen.** A conversation is "GM only" until it is shared
   (the app's usual sharing chip). A back-fill is written in peace and
   then shown as a whole.

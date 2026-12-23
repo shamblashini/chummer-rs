@@ -8,6 +8,8 @@
 //!   the totals Chummer reads only for export), with each mugshot moved out
 //!   to its own entry: the `<mugshot>` stays, empty, with an
 //!   `entry="mugshots/0.png"` attribute naming the image;
+//! - `pictures/<hash>`: the reference art and the Matrix icon
+//!   ([`crate::pictures`]);
 //! - `mugshots/<n>.<ext>`: the images, as the bytes the base64 decoded to
 //!   (stored, not compressed again);
 //! - `history.json` (optional): what was changed when, for the History
@@ -35,6 +37,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const CHARACTER: &str = "character.xml";
 pub const HISTORY: &str = "history.json";
 pub const GUIDE: &str = "guide.json";
+/// The folder of the pictures the document names ([`crate::pictures`]).
+const PICTURES: &str = "pictures/";
 /// The attribute on an emptied `<mugshot>` naming its image entry.
 pub const MUGSHOT_ATTR: &str = "entry";
 
@@ -189,6 +193,13 @@ pub fn to_bytes(ch: &Character, extras: &Extras) -> Vec<u8> {
     for (name, bytes) in shots {
         a.put(name, bytes);
     }
+    if let Some(store) = crate::blob::Store::user() {
+        for p in crate::pictures::refs(&ch.doc) {
+            if let Some(b) = store.get(&p.id) {
+                a.put(format!("{PICTURES}{}", p.id), b);
+            }
+        }
+    }
     if !extras.history.is_empty() {
         let skip = extras.history.len().saturating_sub(HISTORY_LIMIT);
         a.put(HISTORY, serde_json::to_vec_pretty(&extras.history[skip..]).expect("history serialises"));
@@ -218,6 +229,15 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Character, Extras), LoadError> {
         }
     }
     let ch = Character::from_document(doc)?;
+    // Its pictures, for this computer to show (one that cannot be kept is
+    // missing, no reason not to open the character).
+    if let Some(store) = crate::blob::Store::user() {
+        for p in crate::pictures::refs(&ch.doc).iter().filter(|p| !store.has(&p.id)) {
+            if let Some(b) = a.get(&format!("{PICTURES}{}", p.id)).filter(|b| crate::blob::BlobId::of(b) == p.id) {
+                let _ = store.put(b);
+            }
+        }
+    }
     // Extras are a convenience: a damaged one is dropped, not fatal.
     let history = a.get(HISTORY).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
     let guide = a.get(GUIDE).and_then(|b| serde_json::from_slice(b).ok());

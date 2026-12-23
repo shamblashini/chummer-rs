@@ -6,6 +6,7 @@
 pub mod xml;
 pub mod data;
 pub mod paths;
+pub mod pictures;
 pub mod custom_data;
 pub mod lang;
 pub mod expr;
