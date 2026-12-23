@@ -155,6 +155,13 @@ impl Doc {
         self.apply(Command::Revert { snapshot, what: "Restored to when it was opened".into(), from: 0, to: 0 }).is_ok_and(|r| r.changed)
     }
 
+    /// Make a local character what `ch` (a kept copy of it) is: one change
+    /// (it can be undone). False when nothing would change.
+    pub fn restore_copy(&mut self, ch: &Character, what: &str) -> bool {
+        let snapshot = chummer_core::command::snapshot(ch);
+        matches!(self.kind, Kind::Local(_)) && self.apply(Command::Revert { snapshot, what: what.to_owned(), from: 0, to: 0 }).is_ok_and(|r| r.changed)
+    }
+
     /// Take what a `.chumrs` kept besides the character (see
     /// [`chummer_core::chumrs::load_any`]).
     pub fn set_extras(&mut self, extras: Extras) {

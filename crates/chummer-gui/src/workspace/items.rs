@@ -463,7 +463,7 @@ impl CharacterView {
         let kinds = page_kinds(sec.container);
         let empty = EmptyCard {
             title: lang.tr_fmt("No {0} yet", &[&kind_noun(lang, sec.label)]),
-            sub: if kinds.is_empty() { lang.tr("Build one from its components.") } else { lang.tr("Buy from the catalog; it opens next to this list.") },
+            sub: if kinds.is_empty() { lang.tr("Build one from its components. Ready-made drugs are in the Gear catalog.") } else { lang.tr("Buy from the catalog; it opens next to this list.") },
             button: if kinds.is_empty() { lang.tr("Build custom drug…") } else { lang.tr("Buy…") },
             glyph: icons::PLUS,
         };

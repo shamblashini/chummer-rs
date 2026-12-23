@@ -349,9 +349,10 @@ impl CharacterView {
             }
             Section::History => {
                 let ws = theme::ws(ui);
+                let file = self.path();
                 widgets::card_frame(&ws).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().id_salt("ws_history").auto_shrink([false, true]).show(ui, |ui| changed |= crate::history_ui::panel(ui, &mut self.doc, lang));
+                    egui::ScrollArea::vertical().id_salt("ws_history").auto_shrink([false, true]).show(ui, |ui| changed |= crate::history_ui::panel(ui, &mut self.doc, lang, file.as_deref()));
                 });
             }
             Section::Review => {
@@ -529,7 +530,7 @@ impl CharacterView {
     pub fn ws_history(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
         // Long entries wrap instead of widening the inspector.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        crate::history_ui::panel(ui, &mut self.doc, lang)
+        crate::history_ui::panel(ui, &mut self.doc, lang, None)
     }
 
     /// The character's items, for the palette.

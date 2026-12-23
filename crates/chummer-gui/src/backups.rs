@@ -117,6 +117,11 @@ pub struct FileBackups {
     pub backups: Vec<Backup>,
 }
 
+/// The backups of `file` under `root`, newest first.
+pub fn of_file(root: &Path, file: &Path) -> Vec<Backup> {
+    list_in(&folder_for(root, file))
+}
+
 /// Every backed-up file under `root`, the most recently backed up first.
 pub fn list(root: &Path) -> Vec<FileBackups> {
     let mut out: Vec<FileBackups> = std::fs::read_dir(root)

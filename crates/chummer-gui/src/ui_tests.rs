@@ -3910,6 +3910,7 @@ mod item_dock;
 mod perf;
 mod raster;
 mod shots;
+mod versions;
 
 // ----- free-text specializations -----
 

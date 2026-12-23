@@ -11,6 +11,10 @@
 //! the GM sees every change to the character with its author, and can
 //! revert one.
 
+use std::path::Path;
+use std::sync::Arc;
+use std::time::SystemTime;
+
 use chummer_core::command::Session;
 use chummer_core::lang::Language;
 use chummer_sync::SyncMode;
@@ -29,10 +33,16 @@ pub fn short_time(at_ms: i64) -> String {
     iso.get(5..16).unwrap_or("").replace('T', " ")
 }
 
-/// Draws the panel; returns whether the character changed.
-pub fn panel(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
+/// Draws the panel; returns whether the character changed. `file`: the
+/// local character's, to list the copies kept of it.
+pub fn panel(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language, file: Option<&Path>) -> bool {
     match doc.session() {
-        Some(_) => local(ui, doc, lang),
+        Some(_) => {
+            let changed = local(ui, doc, lang);
+            let back = file.is_some_and(|f| copies(ui, doc, lang, f));
+            earlier(ui, doc, lang);
+            changed || back
+        }
         None => online(ui, doc, lang),
     }
 }
@@ -49,6 +59,8 @@ struct Line {
     refused: bool,
     revert: bool,
     back: bool,
+    /// A kept copy of the file, not a change.
+    copy: bool,
 }
 
 /// What a line was asked to do, by its place in the list.
@@ -90,7 +102,7 @@ fn lines(ui: &mut egui::Ui, id: &str, rows: &[Line], lang: &Language) -> Option<
                         buttons.push((icons::ARROW_U_UP_LEFT, lang.tr("Revert"), lang.tr("Take this change back; later changes that needed it are dropped"), true));
                     }
                     if l.back {
-                        buttons.push((icons::CLOCK_COUNTER_CLOCKWISE, lang.tr("Back to this"), lang.tr("Set the character to how it was right after this change"), false));
+                        buttons.push((icons::CLOCK_COUNTER_CLOCKWISE, lang.tr("Back to this"), if l.copy { lang.tr("Make the character what this copy is (Undo takes it back)") } else { lang.tr("Set the character to how it was right after this change") }, false));
                     }
                     let taken: f32 = buttons.iter().map(|b| 8.0 + if wide { widgets::button_width(ui, None, &b.1, 22.0) } else { 22.0 }).sum();
                     let ink = if l.refused { ws.error } else if l.undone { ws.muted } else { ws.text };
@@ -128,7 +140,6 @@ fn local(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
     let Some(session): Option<&Session> = doc.session() else { return changed };
     if session.log().is_empty() && !session.can_redo() {
         note(ui, lang.tr("No changes yet this session."));
-        earlier(ui, doc, lang);
         return changed;
     }
     note(ui, lang.tr("Every change saves itself. Going back is a change too: Undo takes it back."));
@@ -145,8 +156,47 @@ fn local(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language) -> bool {
         let version = n.saturating_sub(i - undone);
         changed |= if version == 0 { doc.restore_opened() } else { doc.restore_version(version, &lang.tr_fmt("Back to: {0}", &[&rows[i].text])) };
     }
-    earlier(ui, doc, lang);
     changed
+}
+
+/// The copies kept of its file (the newest first): going back to one is a
+/// change like any other.
+fn copies(ui: &mut egui::Ui, doc: &mut Doc, lang: &Language, file: &Path) -> bool {
+    let Some(root) = crate::backups::backups_dir() else { return false };
+    // (Read again now and then: saves add to them.)
+    let id = egui::Id::new(("history_copies", file));
+    let now = ui.input(|i| i.time);
+    let kept: Arc<Vec<crate::backups::Backup>> = match ui.data(|d| d.get_temp::<(f64, Arc<Vec<crate::backups::Backup>>)>(id)) {
+        Some((at, v)) if now - at < 3.0 => v,
+        _ => {
+            let v = Arc::new(crate::backups::of_file(&root, file));
+            ui.data_mut(|d| d.insert_temp(id, (now, v.clone())));
+            v
+        }
+    };
+    if kept.is_empty() {
+        return false;
+    }
+    ui.add_space(10.0);
+    widgets::heading(ui, &lang.tr("Saved copies"), "", 12.5, |_| {});
+    note(ui, lang.tr("Kept from time to time while the file is saved."));
+    let ms = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let rows: Vec<Line> = kept.iter().map(|b| Line { at: Some(ms(b.modified)), text: crate::backups::age(b.modified, SystemTime::now(), lang), back: true, copy: true, ..Default::default() }).collect();
+    let err = id.with("error");
+    if let Some(e) = ui.data(|d| d.get_temp::<String>(err)) {
+        ui.label(RichText::new(e).size(12.0).color(crate::theme::ws(ui).error));
+    }
+    let Some(Act::Back(i)) = lines(ui, "history_copies", &rows, lang) else { return false };
+    match chummer_core::character::Character::load(&kept[i].path) {
+        Ok(ch) => {
+            ui.data_mut(|d| d.remove::<String>(err));
+            doc.restore_copy(&ch, &lang.tr_fmt("Back to the copy of {0}", &[&short_time(ms(kept[i].modified))]))
+        }
+        Err(e) => {
+            ui.data_mut(|d| d.insert_temp(err, e.to_string()));
+            false
+        }
+    }
 }
 
 /// The history saved in the file, newest first.
