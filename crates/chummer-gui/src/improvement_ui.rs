@@ -63,20 +63,23 @@ fn type_name(lang: &Language, t: &ImprovementType) -> String {
 
 /// What a row shows for an improvement (`RefreshSelectedImprovement`).
 fn summary(lang: &Language, i: &Improvement) -> String {
+    let num = |v: f64| format!("{}{}", if v > 0.0 { "+" } else { "" }, chummer_core::improvement::fmt_num(v)).replace('-', "−");
     let mut parts = Vec::new();
-    let mut put = |label: &str, v: String| parts.push(format!("{} {v}", lang.tr(label)));
     if !i.improved_name.is_empty() {
-        put("Selected Value:", i.improved_name.clone());
+        parts.push(i.improved_name.clone());
+    }
+    if i.val != 0.0 {
+        parts.push(num(i.val));
     }
     if i.rating != 0 && i.rating != 1 {
-        put("Rating:", i.rating.to_string());
+        parts.push(format!("{} {}", lang.tr("Rating"), i.rating));
     }
-    for (label, v) in [("Value:", i.val), ("Minimum:", i.min), ("Maximum:", i.max), ("Augmented:", i.aug)] {
+    for (label, v) in [("Minimum", i.min), ("Maximum", i.max), ("Augmented", i.aug)] {
         if v != 0.0 {
-            put(label, chummer_core::improvement::fmt_num(v));
+            parts.push(format!("{} {}", lang.tr(label), num(v)));
         }
     }
-    parts.join("   ")
+    parts.join("  ")
 }
 
 impl ImprovementsPanel {

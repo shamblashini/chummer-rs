@@ -37,7 +37,7 @@ use chummer_sync::{CharacterId, PlayerSession, SyncMode};
 use crate::pdf_ui::Status;
 
 /// What Undo does on online characters (a tooltip).
-pub const ONLINE_UNDO: &str = "Online character: it saves itself on the campaign's server. Undo takes back your last change there; the History panel goes back to any earlier version.";
+pub const ONLINE_UNDO: &str = "Online character: it saves itself on the campaign's server. Undo takes back your last change there; Versions goes back to any earlier version.";
 
 /// Where an online character's changes go: a campaign session (a
 /// player's, or the GM's) and the character's id in the campaign.
@@ -333,6 +333,7 @@ impl Doc {
         self.apply(cmd).is_ok_and(|r| r.changed)
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         match &self.kind {
             Kind::Local(s) => s.can_undo(),
@@ -351,6 +352,7 @@ impl Doc {
         r.feed().iter().rev().filter(|f| f.character == *id && f.author == me && f.rejected.is_none() && !f.revert).filter_map(|f| f.version).find(|v| !undone.contains(v))
     }
 
+    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         self.session().is_some_and(Session::can_redo)
     }

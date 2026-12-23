@@ -34,12 +34,31 @@ impl Week {
         iso_week_start(self.year, self.week)
     }
 
-    /// "Week 12, 2072 (Mar 21)".
+    /// "Week 12, 2072 (21 Mar)".
     pub fn label(&self) -> String {
         let (_, m, d) = self.monday();
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        format!("Week {}, {} ({} {})", self.week, self.year, MONTHS[(m as usize).saturating_sub(1).min(11)], d)
+        format!("Week {}, {} ({d} {})", self.week, self.year, month(m))
     }
+
+    /// Its days: "21 to 27 Mar 2072", "28 Mar to 3 Apr 2072", "28 Dec 2071
+    /// to 3 Jan 2072".
+    pub fn days(&self) -> String {
+        let (y1, m1, d1) = self.monday();
+        let (y2, m2, d2) = civil_from_days(days_from_civil(y1, m1, d1) + 6);
+        let end = format!("{d2} {} {y2}", month(m2));
+        if y1 != y2 {
+            format!("{d1} {} {y1} to {end}", month(m1))
+        } else if m1 != m2 {
+            format!("{d1} {} to {end}", month(m1))
+        } else {
+            format!("{d1} to {end}")
+        }
+    }
+}
+
+fn month(m: u32) -> &'static str {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    MONTHS[(m as usize).saturating_sub(1).min(11)]
 }
 
 /// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
@@ -89,8 +108,12 @@ pub fn weeks_in_year(year: i32) -> i32 {
     }
 }
 
+/// The weeks of the calendar, the latest last (a file may keep them in
+/// any order).
 pub fn weeks(ch: &Character) -> Vec<Week> {
-    ch.items("calendar", "week").into_iter().map(Week::from_xml).collect()
+    let mut all: Vec<Week> = ch.items("calendar", "week").into_iter().map(Week::from_xml).collect();
+    all.sort_by_key(|w| (w.year, w.week));
+    all
 }
 
 /// Add the week after the latest one, or the given start week when the
@@ -105,6 +128,20 @@ pub fn add_next_week(ch: &mut Character, start: Option<(i32, i32)>) -> Week {
     let w = Week { guid: new_guid(), year, week, notes: String::new() };
     ch.items_mut("calendar").push(w.to_xml());
     w
+}
+
+/// Add one week by its date. An error for a week that does not exist or
+/// is in the calendar already.
+pub fn add_week_at(ch: &mut Character, year: i32, week: i32) -> Result<Week, String> {
+    if !(1..=9999).contains(&year) || !(1..=weeks_in_year(year)).contains(&week) {
+        return Err(format!("There is no week {week} in {year}"));
+    }
+    if weeks(ch).iter().any(|w| (w.year, w.week) == (year, week)) {
+        return Err(format!("Week {week} of {year} is in the calendar already"));
+    }
+    let w = Week { guid: new_guid(), year, week, notes: String::new() };
+    ch.items_mut("calendar").push(w.to_xml());
+    Ok(w)
 }
 
 pub fn set_notes(ch: &mut Character, guid: &str, notes: &str) -> bool {
@@ -146,5 +183,11 @@ mod tests {
         assert_eq!((w.year, w.week), (2076, 1));
         assert!(set_notes(&mut ch, &w.guid, "Run in Redmond"));
         assert_eq!(weeks(&ch)[1].notes, "Run in Redmond");
+        // By date: once only, and only weeks there are.
+        assert!(add_week_at(&mut ch, 2076, 1).is_err());
+        assert!(add_week_at(&mut ch, 2075, 53).is_err());
+        assert_eq!(add_week_at(&mut ch, 2080, 12).unwrap().days(), "18 to 24 Mar 2080");
+        assert_eq!(add_next_week(&mut ch, None).days(), "25 to 31 Mar 2080");
+        assert_eq!(add_week_at(&mut ch, 2020, 53).unwrap().days(), "28 Dec 2020 to 3 Jan 2021");
     }
 }

@@ -30,6 +30,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { workspace = true, features = ["ring"] }
 sha2 = "0.11"
 serde_json.workspace = true
+# The computer's time zone, for the times shown (history_ui::short_time).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [dev-dependencies]

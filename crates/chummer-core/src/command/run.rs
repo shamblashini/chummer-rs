@@ -778,6 +778,10 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
             calendar::add_next_week(ch, None);
             changed()
         }
+        AddWeekAt { year, week } => {
+            calendar::add_week_at(ch, *year, *week).map_err(Rejected::new)?;
+            changed()
+        }
         SetWeekNotes { week, notes } => {
             calendar::set_notes(ch, week, notes);
             changed()

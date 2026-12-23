@@ -208,6 +208,8 @@ pub enum Command {
 
     // ----- calendar -----
     AddWeek,
+    /// A week of the calendar by its date: the first one, or one left out.
+    AddWeekAt { year: i32, week: i32 },
     SetWeekNotes { week: String, notes: String },
     RemoveWeek { week: String },
 
@@ -467,6 +469,7 @@ impl Command {
             LinkContact { contact: g.clone(), file: s("/home/x/fixer.chum5"), startup: s("/opt/chummer") },
             UnlinkContact { contact: g.clone() },
             AddWeek,
+            AddWeekAt { year: 2080, week: 12 },
             SetWeekNotes { week: g.clone(), notes: s("Run in Redmond") },
             RemoveWeek { week: g.clone() },
             SetPhysicalDamage { filled: 3 },

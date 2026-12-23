@@ -1673,6 +1673,32 @@ fn suggest_at(body: &str, at: usize, pages: &[NotePage], me: PageId) -> Option<S
     Some(Suggest { start: line + open + 2, end: at, query: q.to_owned(), items, choice: 0, at: egui::Pos2::ZERO, rect: egui::Rect::NOTHING })
 }
 
+/// A Markdown text of a character's own (no links, no secrets), styled as
+/// it is typed; `height` high, longer text scrolls inside.
+pub fn markdown_area(ui: &mut egui::Ui, id: impl std::hash::Hash, text: &mut String, hint: &str, height: f32) -> egui::Response {
+    let ws = crate::theme::ws(ui);
+    let id = egui::Id::new(id);
+    let on = ui.memory(|m| m.has_focus(id));
+    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+        let mut job = highlight(buf.as_str(), false, &ws);
+        job.wrap.max_width = wrap;
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    egui::Frame::new()
+        .fill(ws.well)
+        .stroke(egui::Stroke::new(1.0_f32, if on { ws.primary } else { ws.control }))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            let inside = (height - 26.0).max(40.0);
+            egui::ScrollArea::vertical().id_salt(id.with("scroll")).auto_shrink([false, true]).min_scrolled_height(inside).max_height(inside).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(text).id(id).frame(false).margin(egui::Margin::ZERO).hint_text(hint).desired_width(f32::INFINITY).min_size(egui::vec2(0.0, inside)).layouter(&mut layouter))
+            })
+        })
+        .inner
+        .inner
+}
+
 /// The Markdown source, coloured as it reads: headings larger and bold
 /// by level, **bold**, *italic*, `code` and fenced code in the monospace
 /// font, links and embeds in the accent colour, #tags marked, secret

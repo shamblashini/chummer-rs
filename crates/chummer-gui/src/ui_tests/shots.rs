@@ -1325,6 +1325,66 @@ fn shots_audit_print_export() {
     }
 }
 
+/// The story pages: contacts (closed, open, narrow), pets, the calendar
+/// (empty and kept) and the game notes.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_story_pages() {
+    use chummer_core::command::Command;
+    use chummer_core::contacts::ContactType;
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1500.0, 900.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Calendar));
+        h.frames(6);
+        h.shot(&format!("{tag}-calendar-empty"));
+        let d = h.app.views[i].doc_mut();
+        d.set(Command::AddWeekAt { year: 2080, week: 9 });
+        d.set(Command::AddWeek);
+        d.set(Command::AddWeek);
+        for (w, text) in chummer_core::calendar::weeks(d).into_iter().zip(["Met the Johnson at the noodle bar.", "The warehouse job.\nTwo guards, one drone, no alarm.\nPaid in full.\nLay low until the heat is gone."]) {
+            d.set(Command::SetWeekNotes { week: w.guid, notes: text.into() });
+        }
+        d.set(Command::SetField { key: "gamenotes".into(), value: "# Open jobs\n\n- **Warehouse**: the crates are still *missing*\n- Pay back the fixer\n\n## Rumours\n\nSomeone is buying up old drones.\n".into() });
+        let contacts: Vec<String> = chummer_core::contacts::of_type(d, ContactType::Contact).iter().map(|c| c.get("guid")).collect();
+        d.set(Command::SetContactField { contact: contacts[0].clone(), key: "family".into(), value: "True".into() });
+        d.set(Command::SetContactField { contact: contacts[0].clone(), key: "notes".into(), value: "Owes me one since the warehouse.".into() });
+        h.app.views[i].doc_mut().set(Command::AddContact { kind: ContactType::Pet });
+        h.frames(4);
+        h.shot(&format!("{tag}-calendar"));
+        h.app.views[i].ws_go(Section::Page(Tab::Notes));
+        h.frames(4);
+        h.shot(&format!("{tag}-game-notes"));
+        for (tab, name) in [(Tab::Karma, "karma"), (Tab::Improvements, "improvements")] {
+            h.app.views[i].ws_go(Section::Page(tab));
+            h.frames(4);
+            h.shot(&format!("{tag}-{name}"));
+        }
+        let doc = crate::workspace::DocKey::Character(h.app.views[i].ws_id());
+        h.app.ws_go(doc, Section::History);
+        h.frames(4);
+        h.shot(&format!("{tag}-versions"));
+        h.app.ws_go(doc, Section::Page(Tab::Relationships));
+        h.app.views[i].ws_go(Section::Page(Tab::Relationships));
+        h.frames(4);
+        h.shot(&format!("{tag}-contacts"));
+        h.click_text("Add Contact");
+        h.frames(6);
+        h.shot(&format!("{tag}-contact-new"));
+        h.size = Vec2::new(1000.0, 800.0);
+        h.frames(6);
+        h.shot(&format!("{tag}-contacts-narrow"));
+        h.size = Vec2::new(1500.0, 900.0);
+        h.frames(2);
+        h.click_where("Pets", |t| t.starts_with("Pets"));
+        h.frames(4);
+        h.shot(&format!("{tag}-pets"));
+    }
+}
+
 /// A contact a quality added (Made Man): read-only, its values as text.
 #[test]
 #[ignore = "writes screenshots; run by hand"]

@@ -1571,6 +1571,7 @@ impl App {
         let engine = self.engine.clone();
         let doc = DocKey::Character(self.views[i].ws_id());
         let key = |p| PopKey::new(doc, p);
+        let on_versions_page = self.ws_section(doc) == Section::History;
         let lang = &self.lang;
         let mut changed = false;
         let v = &mut self.views[i];
@@ -1627,21 +1628,9 @@ impl App {
         }
         let title = if v.ws_creating() { lang.tr("Karma Summary") } else { lang.tr("Stats") };
         Panel::inspector(key(PanelId::Summary), &title).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_summary(ui, lang, roll));
-        let undo = v.doc().undo_label().map(str::to_owned);
-        let mut do_undo = false;
-        Panel::inspector(key(PanelId::Recent), &lang.tr("Versions")).show(
-            ui,
-            &mut self.ws.pops,
-            lang,
-            |ui| {
-                if let Some(w) = &undo {
-                    do_undo = widgets::button(ui, Some(icons::ARROW_U_UP_LEFT), &lang.tr("Undo"), Look::Ghost, 22.0).on_hover_text(lang.tr_fmt("Undo: {0}", &[w])).clicked();
-                }
-            },
-            |ui| changed |= v.ws_history(ui, lang),
-        );
-        if do_undo {
-            self.undo();
+        // (Not beside its own page.)
+        if !on_versions_page {
+            Panel::inspector(key(PanelId::Recent), &lang.tr("Versions")).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_history(ui, lang));
         }
         changed
     }

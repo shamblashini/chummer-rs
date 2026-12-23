@@ -24,6 +24,32 @@ fn text_area(ui: &mut egui::Ui, id: &str, text: &mut String, rows: usize) -> egu
     r.expect("drawn")
 }
 
+/// Year and week, the days that is, and the button that adds it.
+fn week_form(ui: &mut egui::Ui, doc: &mut crate::doc::Doc, from: (i32, i32), action: &str, lang: &Language) -> bool {
+    use chummer_core::calendar;
+    let ws = theme::ws(ui);
+    let id = ui.id().with("week form");
+    let (mut year, mut week) = ui.data(|d| d.get_temp::<(i32, i32)>(id)).unwrap_or(from);
+    let mut added = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (key, label, v, max) in [("year", lang.tr("Year"), &mut year, 2999), ("week", lang.tr("Week"), &mut week, 53)] {
+            ui.label(RichText::new(&label).size(12.0).color(ws.muted));
+            widgets::stepper(ui, key, v, if key == "year" { 1900 } else { 1 }, max, &lang.tr_fmt("Lower {0}", &[&label]), &lang.tr_fmt("Raise {0}", &[&label]));
+        }
+        week = week.min(calendar::weeks_in_year(year));
+        let w = calendar::Week { guid: String::new(), year, week, notes: String::new() };
+        ui.label(RichText::new(w.days()).size(12.0).color(ws.text));
+        let taken = calendar::weeks(doc).iter().any(|w| (w.year, w.week) == (year, week));
+        let r = ui.add_enabled_ui(!taken, |ui| widgets::button(ui, Some(icons::PLUS), action, Look::Primary, 24.0)).inner;
+        if r.on_disabled_hover_text(lang.tr("This week is in the calendar already")).clicked() {
+            added = doc.set(Command::AddWeekAt { year, week });
+        }
+    });
+    ui.data_mut(|d| if added { d.remove_temp::<(i32, i32)>(id); } else { d.insert_temp(id, (year, week)); });
+    added
+}
+
 /// The label column of the Character Info cards.
 const DETAIL_LABEL: f32 = 104.0;
 
@@ -79,12 +105,78 @@ impl<'a> Guids<'a> {
         self.name(&i.improved_name).unwrap_or_else(|| i.improved_name.clone())
     }
 
-    /// Where an improvement comes from: "Quality · Hawk Eye".
-    fn source(&self, i: &chummer_core::improvement::Improvement) -> String {
-        match self.name(&i.source_name) {
-            Some(n) => format!("{} ({n})", crate::workspace::widgets::humanize(&i.source)),
-            None => crate::workspace::widgets::humanize(&i.source),
+    /// Where an improvement comes from: its name and its kind ("Hawk Eye",
+    /// "Quality"); the kind twice when it has no name.
+    fn source(&self, i: &chummer_core::improvement::Improvement) -> (String, String) {
+        let kind = widgets::humanize(&i.source);
+        (self.name(&i.source_name).unwrap_or_else(|| kind.clone()), kind)
+    }
+}
+
+/// One thing a source does to the character, in words.
+#[derive(PartialEq)]
+struct Effect {
+    what: String,
+    amount: String,
+    when: String,
+    /// It counts now (switched on, and its condition holds).
+    on: bool,
+}
+
+impl Effect {
+    /// None: it says nothing its source's name does not.
+    fn of(i: &chummer_core::improvement::Improvement, target: &str, source: &str, on: bool, lang: &Language) -> Option<Effect> {
+        use chummer_core::improvement::fmt_num;
+        let about = |text: &str| Some(lang.tr_fmt(text, &[&target]));
+        let what = match i.kind.as_str() {
+            // What was chosen: the source's name has it already.
+            "Text" | "SpecificQuality" | "MentorSpirit" if source.contains(target) => return None,
+            "Text" => about("{0}"),
+            "Attribute" if i.val == 0.0 && i.aug == 0.0 && i.max == 0.0 && i.min == 0.0 => Some(lang.tr_fmt("Has {0}", &[&super::attr_long(lang, target)])),
+            "Attribute" => Some(super::attr_long(lang, target)),
+            "SpecificQuality" => about("Gives {0}"),
+            "Skill" | "LimitModifier" => about("{0}"),
+            "SkillBase" => about("{0}, free ratings"),
+            "SkillCategory" => about("{0} skills"),
+            "SkillGroup" => about("{0} skill group"),
+            "SkillCategoryKarmaCost" | "SkillCategoryKarmaCostMultiplier" => about("Karma cost of {0} skills"),
+            "SkillCategorySpecializationKarmaCost" | "SkillCategorySpecializationKarmaCostMultiplier" => about("Karma cost of {0} specializations"),
+            "SkillCategoryPointCostMultiplier" => about("Skill point cost of {0} skills"),
+            "SpecialTab" | "SpecialSkills" => about("Opens the {0} rules and skills"),
+            "CMThresholdOffset" => Some(lang.tr("Damage taken before the first wound modifier")),
+            "CMThreshold" => Some(lang.tr("Damage for each wound modifier")),
+            "PhysicalCM" => Some(lang.tr("Physical condition monitor boxes")),
+            "StunCM" => Some(lang.tr("Stun condition monitor boxes")),
+            "CyberwareEssCost" => Some(lang.tr("Essence cost of cyberware")),
+            "BiowareEssCost" => Some(lang.tr("Essence cost of bioware")),
+            _ => None,
+        };
+        let what = what.unwrap_or_else(|| {
+            let kind = widgets::humanize(&i.kind);
+            if target.is_empty() { kind } else { format!("{kind}: {target}") }
+        });
+        let percent = ["Multiplier", "EssCost", "LifestyleCost", "Percent"].iter().any(|e| i.kind.ends_with(e));
+        let signed = |v: f64| format!("{}{}", if v > 0.0 { "+" } else { "" }, fmt_num(v)).replace('-', "−");
+        let mut amount = Vec::new();
+        if i.val != 0.0 {
+            // A cost at 120% says so; what is added to one keeps its sign.
+            amount.push(if percent && i.kind != "LifestyleCost" { format!("{}%", fmt_num(i.val)) } else if percent { format!("{}%", signed(i.val)) } else { signed(i.val) });
         }
+        if i.aug != 0.0 {
+            amount.push(signed(i.aug));
+        }
+        if i.max != 0.0 {
+            amount.push(lang.tr_fmt("maximum {0}", &[&signed(i.max)]));
+        }
+        if i.min != 0.0 {
+            amount.push(lang.tr_fmt("from {0}", &[&fmt_num(i.min)]));
+        }
+        let when = match i.condition.as_str() {
+            "create" => lang.tr("At creation"),
+            "career" => lang.tr("In career mode"),
+            c => c.to_owned(),
+        };
+        Some(Effect { what, amount: amount.join(", "), when, on })
     }
 }
 
@@ -130,7 +222,7 @@ impl CharacterView {
                 let what = el.map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| if i.unique_name.is_empty() { lang.tr("Limit bonus") } else { i.unique_name.clone() });
                 let condition = if i.condition.is_empty() { el.map(|e| e.get("condition")).unwrap_or_default() } else { i.condition.clone() };
                 let bonus = format!("{}{}", if i.val > 0.0 { "+" } else { "" }, chummer_core::improvement::fmt_num(i.val));
-                let cells = [(limit, ink), (what, ink), (bonus, ws.accent), (guids.source(i), ws.muted), (condition, ws.muted)];
+                let cells = [(limit, ink), (what, ink), (bonus, ws.accent), (guids.source(i).0, ws.muted), (condition, ws.muted)];
                 widgets::table_row(ui, ("limit", n), false, 26.0, |ui| {
                     for ((t, c), w) in cells.into_iter().zip(&widths) {
                         widgets::cell(ui, *w, 26.0, |ui| {
@@ -225,21 +317,12 @@ impl CharacterView {
         changed
     }
 
-    /// Game Notes (career).
+    /// Game Notes (career): Markdown, shown as it reads while it is typed.
     pub(super) fn ws_notes(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let ws = theme::ws(ui);
-        let mut changed = false;
-        widgets::card_frame(&ws).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // The page title says what this is; a hint says what it is for.
-            ui.label(RichText::new(lang.tr("Notes for the table: runs, debts, rumours, who owes whom. They stay with the character.")).size(12.0).color(ws.muted));
-            ui.add_space(4.0);
-            let mut v = self.doc.field("gamenotes");
-            if text_area(ui, "gamenotes", &mut v, 24).changed() {
-                changed |= self.doc.set(Command::SetField { key: "gamenotes".into(), value: v });
-            }
-        });
-        changed
+        let mut v = self.doc.field("gamenotes");
+        let hint = lang.tr("Runs, debts, rumours, who owes whom. # makes a heading, - a list, **bold** what matters.");
+        let r = crate::notes_ui::markdown_area(ui, "gamenotes", &mut v, &hint, (ui.available_height() - 8.0).max(240.0));
+        r.changed() && self.doc.set(Command::SetField { key: "gamenotes".into(), value: v })
     }
 
     /// The career calendar: in-game weeks with notes, newest first.
@@ -249,41 +332,75 @@ impl CharacterView {
         let mut changed = false;
         let mut weeks = calendar::weeks(&self.doc);
         weeks.sort_by_key(|w| std::cmp::Reverse((w.year, w.week)));
-        let mut add = false;
-        widgets::heading(ui, &lang.tr("Weeks"), &weeks.len().to_string(), 13.0, |ui| {
-            add = widgets::button(ui, Some(icons::PLUS), &lang.tr("Add Week"), Look::Secondary, 24.0).clicked();
-        });
-        if add {
-            changed |= self.doc.set(Command::AddWeek);
-        }
         if weeks.is_empty() {
-            widgets::empty_state(ui, icons::CALENDAR_BLANK, &lang.tr("No weeks recorded yet"), &lang.tr("Add Week starts the character's calendar; each week can hold notes about what happened."));
+            widgets::empty_state(ui, icons::CALENDAR_BLANK, &lang.tr("No weeks recorded yet"), &lang.tr("Say when the story starts; each week can hold notes about what happened."));
+            ui.add_space(6.0);
+            widgets::card_frame(&ws).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                changed |= week_form(ui, &mut self.doc, (2080, 1), &lang.tr("Start Calendar"), lang);
+            });
             return changed;
         }
+        let first = weeks.last().map(|w| if w.week > 1 { (w.year, w.week - 1) } else { (w.year - 1, calendar::weeks_in_year(w.year - 1)) }).unwrap_or((2080, 1));
+        widgets::heading(ui, &lang.tr("Weeks"), &weeks.len().to_string(), 13.0, |ui| {
+            if widgets::button(ui, Some(icons::PLUS), &lang.tr("Next Week"), Look::Secondary, 24.0).clicked() {
+                changed |= self.doc.set(Command::AddWeek);
+            }
+            let other = widgets::button(ui, None, &lang.tr("Another Week…"), Look::Ghost, 24.0);
+            egui::Popup::menu(&other).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                if week_form(ui, &mut self.doc, first, &lang.tr("Add Week"), lang) {
+                    changed = true;
+                    ui.close();
+                }
+            });
+        });
         let mut edits = Vec::new();
         widgets::table_frame(&ws).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns(ui, &[200.0, 0.0, 24.0]);
-            let caps = [lang.tr("Week"), lang.tr("Notes"), String::new()];
-            let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
-            widgets::table_header(ui, &caps, &widths);
-            for w in &weeks {
-                widgets::table_row(ui, &w.guid, false, 32.0, |ui| {
-                    widgets::cell(ui, widths[0], 32.0, |ui| ui.label(RichText::new(w.label()).size(12.5).color(ws.text)));
-                    widgets::cell(ui, widths[1], 32.0, |ui| {
-                        let mut notes = w.notes.clone();
-                        if widgets::text_field(ui, &mut notes, "", widths[1]).changed() {
-                            edits.push(Command::SetWeekNotes { week: w.guid.clone(), notes });
-                        }
+            let narrow = ui.available_width() < 560.0;
+            for (n, w) in weeks.iter().enumerate() {
+                if n > 0 {
+                    widgets::hline(ui, ws.divider);
+                }
+                let mut notes = w.notes.clone();
+                let when = |ui: &mut egui::Ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(lang.tr_fmt("Week {0}", &[&w.week])).font(widgets::bold(13.0)).color(ws.text));
+                        ui.label(RichText::new(w.days()).size(11.5).color(ws.muted));
                     });
-                    widgets::cell(ui, widths[2], 32.0, |ui| {
-                        if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove")).clicked() {
-                            edits.push(Command::RemoveWeek { week: w.guid.clone() });
-                        }
+                };
+                let mut field = |ui: &mut egui::Ui| {
+                    let width = (ui.available_width() - 34.0).max(80.0);
+                    let height = widgets::notes_height(ui, &notes, width);
+                    let r = ui.allocate_ui(egui::vec2(width, height), |ui| {
+                        ui.set_min_size(egui::vec2(width, height));
+                        widgets::notes_field(ui, ("week", &w.guid), &mut notes, &lang.tr("What happened"))
                     });
+                    if r.inner.changed() {
+                        edits.push(Command::SetWeekNotes { week: w.guid.clone(), notes: notes.clone() });
+                    }
+                    if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove this week and its notes")).clicked() {
+                        edits.push(Command::RemoveWeek { week: w.guid.clone() });
+                    }
+                };
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 6.0);
+                    if narrow {
+                        when(ui);
+                        ui.horizontal_top(|ui| field(ui));
+                    } else {
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui(egui::vec2(170.0, widgets::TILE_H), |ui| {
+                                ui.set_min_width(170.0);
+                                when(ui);
+                            });
+                            field(ui);
+                        });
+                    }
                 });
             }
-            ui.add_space(4.0);
         });
         for c in edits {
             changed |= self.doc.set(c);
@@ -302,33 +419,68 @@ impl CharacterView {
             changed |= self.custom_improvements.tab(ui, &mut self.doc, &self.store, lang);
         });
         let imps = &self.doc.improvements;
-        widgets::heading(ui, &lang.tr("Improvements"), &lang.tr_fmt("{0} improvements ({1} active). These modifiers come from qualities, ware, powers and gear.", &[&imps.list.len(), &imps.active().count()]), 13.0, |_| {});
         if imps.list.is_empty() {
             return changed;
         }
+        let find_id = egui::Id::new("improvements_find");
+        let mut find = ui.data(|d| d.get_temp::<String>(find_id)).unwrap_or_default();
+        ui.add_space(6.0);
+        widgets::heading(ui, &lang.tr("Where the numbers come from"), "", 13.0, |ui| {
+            crate::workspace::dialog::search(ui, &mut find, &lang.tr("Search"), 220.0);
+        });
+        let want = find.trim().to_lowercase();
+        ui.data_mut(|d| d.insert_temp(find_id, find));
+        // Each source once, in the order they were added, with what it does.
         let guids = Guids::of(&self.doc);
+        let mut sources: Vec<((String, String), Vec<Effect>)> = Vec::new();
+        for i in &imps.list {
+            let source = guids.source(i);
+            let Some(e) = Effect::of(i, &guids.target(i), &source.0, imps.applies(i), lang) else { continue };
+            if !want.is_empty() && ![&source.0, &source.1, &e.what].iter().any(|t| t.to_lowercase().contains(&want)) {
+                continue;
+            }
+            match sources.iter_mut().find(|s| s.0 == source) {
+                Some(s) if s.1.contains(&e) => {}
+                Some(s) => s.1.push(e),
+                None => sources.push((source, vec![e])),
+            }
+        }
+        if sources.is_empty() {
+            widgets::empty_state(ui, icons::MAGNIFYING_GLASS, &lang.tr("Nothing found"), "");
+            return changed;
+        }
         widgets::table_frame(&ws).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let widths = widgets::table_columns_room(ui, &[190.0, 0.0, 52.0, 44.0, 64.0, 230.0, 110.0], 120.0, &[(5, 150.0), (0, 150.0), (4, 0.0), (3, 0.0), (6, 80.0), (5, 120.0), (0, 130.0)]);
-            let caps = lang.tr_all(["Type", "Target", "Value", "Aug", "Min/Max", "Source", "Condition"]);
+            let widths = widgets::table_columns_room(ui, &[230.0, 0.0, 120.0, 8.0, 200.0], 160.0, &[(4, 110.0), (0, 140.0), (2, 90.0)]);
+            let caps = lang.tr_all(["Source", "Effect", "Amount", "", "When"]);
             let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
-            widgets::table_header(ui, &caps, &widths);
-            let num = |v: f64| if v == 0.0 { String::new() } else { chummer_core::improvement::fmt_num(v) };
-            for (n, i) in imps.list.iter().enumerate() {
-                let ink = if imps.applies(i) { ws.text } else { ws.muted };
-                let minmax = if i.min != 0.0 || i.max != 0.0 { format!("{}/{}", i.min, i.max) } else { String::new() };
-                let cells = [(widgets::humanize(&i.kind), ink), (guids.target(i), ink), (num(i.val), ws.accent), (num(i.aug), ws.accent), (minmax, ws.muted), (guids.source(i), ws.muted), (i.condition.clone(), ws.muted)];
-                widgets::table_row(ui, ("imp", n), false, 24.0, |ui| {
-                    for ((t, c), w) in cells.into_iter().zip(&widths) {
-                        widgets::cell(ui, *w, 24.0, |ui| {
-                            let tip = t.clone();
-                            let r = ui.add(egui::Label::new(RichText::new(t).size(12.0).color(c)).truncate());
-                            if !tip.is_empty() {
-                                r.on_hover_text(tip);
-                            }
+            widgets::table_header_aligned(ui, &caps, &widths, &[false, false, true, false, false]);
+            for (n, ((name, kind), effects)) in sources.iter().enumerate() {
+                if n > 0 {
+                    widgets::hline(ui, ws.divider);
+                }
+                for (k, e) in effects.iter().enumerate() {
+                    let ink = if e.on { ws.text } else { ws.muted };
+                    widgets::table_row(ui, ("effect", n, k), false, 26.0, |ui| {
+                        let cell = |ui: &mut egui::Ui, w: f32, text: RichText, tip: String| {
+                            widgets::cell(ui, w, 26.0, |ui| {
+                                let r = ui.add(egui::Label::new(text).truncate());
+                                if !tip.is_empty() {
+                                    r.on_hover_text(tip);
+                                }
+                            });
+                        };
+                        // The source once, on its first line.
+                        let (text, tip) = if k == 0 { (name.as_str(), if kind == name { name.clone() } else { format!("{name}\n{kind}") }) } else { ("", String::new()) };
+                        cell(ui, widths[0], RichText::new(text).font(widgets::bold(12.5)).color(ws.text), tip);
+                        cell(ui, widths[1], RichText::new(&e.what).size(12.5).color(ink), e.what.clone());
+                        widgets::cell(ui, widths[2], 26.0, |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(widgets::mono(&e.amount, 12.5, if e.on { ws.accent } else { ws.muted })));
                         });
-                    }
-                });
+                        ui.add_space(widths[3]);
+                        cell(ui, widths[4], RichText::new(&e.when).size(12.0).color(ws.muted), e.when.clone());
+                    });
+                }
             }
             ui.add_space(4.0);
         });
@@ -353,13 +505,13 @@ impl CharacterView {
     pub(super) fn ws_karma_page(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) -> bool {
         let ws = theme::ws(ui);
         let mut changed = false;
-        self.ws_karma_tiles(ui, engine, lang, 4);
+        self.ws_karma_tiles(ui, engine, lang);
         if self.doc.created {
-            widgets::card_frame(&ws).show(ui, |ui| {
+            changed |= self.ws_manual_entry(ui, lang, false);
+            widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 changed |= crate::career_ui::actions_ui(ui, &mut self.doc, engine, lang);
             });
-            changed |= self.ws_manual_entry(ui, lang, false);
         }
         ui.add_space(4.0);
         changed |= self.ws_ledger(ui, lang, None);

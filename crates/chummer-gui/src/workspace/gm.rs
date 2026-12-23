@@ -2263,62 +2263,100 @@ impl GmScreen {
     }
 
     /// The activity feed: the GM's rolls, every change with its author,
-    /// Revert where the campaign is online.
+    /// by day; Revert where the campaign is online.
     fn ws_activity(&mut self, ui: &mut egui::Ui, env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
-        let mut rows = self.feed_rows();
-        rows.extend(self.rolls.iter().map(|r| super::FeedRow { at: r.at(), who: lang.tr("Dice"), text: r.line(lang), refused: false, note: true, revert: None }));
-        rows.sort_by_key(|r| std::cmp::Reverse(r.at));
+        let id = egui::Id::new("gm_activity_filter");
+        let (mut kind, mut find) = ui.data(|d| d.get_temp::<(usize, String)>(id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let names = lang.tr_all(["All", "Changes", "Rolls"]);
+            let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+            if let Some(i) = widgets::segmented(ui, &items, kind, widgets::CONTROL_H) {
+                kind = i;
+            }
+            let w = ui.available_width().min(260.0);
+            crate::workspace::dialog::search(ui, &mut find, &lang.tr("Search"), w);
+        });
+        ui.add_space(8.0);
+        // (Whether it is a roll, and the line.)
+        let mut rows: Vec<(bool, super::FeedRow)> = Vec::new();
+        if kind != 2 {
+            rows.extend(self.feed_rows().into_iter().map(|r| (false, r)));
+        }
+        if kind != 1 {
+            rows.extend(self.rolls.iter().map(|r| (true, super::FeedRow { at: r.at(), who: lang.tr("Dice"), text: r.line(lang), refused: false, note: true, revert: None })));
+        }
+        let any = !rows.is_empty();
+        let want = find.trim().to_lowercase();
+        if !want.is_empty() {
+            rows.retain(|(_, r)| r.who.to_lowercase().contains(&want) || r.text.to_lowercase().contains(&want));
+        }
+        ui.data_mut(|d| d.insert_temp(id, (kind, find)));
+        rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.at));
+        rows.truncate(200);
+        if rows.is_empty() {
+            let (title, hint) = if any { (lang.tr("Nothing found"), String::new()) } else { (lang.tr("Nothing yet"), lang.tr("Changes to the campaign's characters and the rolls show here.")) };
+            widgets::empty_state(ui, icons::CLOCK_COUNTER_CLOCKWISE, &title, &hint);
+            return;
+        }
         let mut revert = None;
         ui.spacing_mut().item_spacing.y = 0.0;
-        if rows.is_empty() {
-            ui.label(RichText::new(lang.tr("Changes to the campaign's characters show here.")).size(11.5).color(ws.muted));
-        }
-        for r in rows.iter().take(200) {
-            let resp = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 5)).show(ui, |ui| {
+        let mut rest = rows.as_slice();
+        while let Some((_, first)) = rest.first() {
+            let (day, _) = day_and_time(first.at);
+            let n = rest.iter().position(|(_, r)| day_and_time(r.at).0 != day).unwrap_or(rest.len());
+            let (today, later) = rest.split_at(n);
+            rest = later;
+            widgets::heading(ui, &if day.is_empty() { lang.tr("Today") } else { day }, "", 13.0, |_| {});
+            ui.add_space(4.0);
+            widgets::table_frame(&ws).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let t = crate::history_ui::short_time(r.at);
-                    ui.label(widgets::mono(t.get(t.len().saturating_sub(5)..).unwrap_or(""), 11.0, ws.muted)).on_hover_text(&t);
-                    let revert_w = if r.revert.is_some() { 56.0 } else { 0.0 };
-                    let w = (ui.available_width() - revert_w).max(60.0);
-                    ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                        ui.set_width(w);
-                        let mut job = egui::text::LayoutJob::default();
-                        let font = egui::FontId::proportional(12.0);
-                        let who = if !r.who.is_empty() {
-                            Some((r.who.as_str(), if r.note { ws.accent } else { ws.stun }))
-                        } else if r.note {
-                            Some(("GM", ws.accent))
-                        } else {
-                            None
-                        };
-                        if let Some((who, color)) = who {
-                            job.append(who, 0.0, egui::TextFormat { font_id: widgets::bold(12.0), color, ..Default::default() });
-                            job.append(" ", 0.0, egui::TextFormat { font_id: font.clone(), color: ws.text, ..Default::default() });
-                        }
-                        job.append(&r.text, 0.0, egui::TextFormat { font_id: font, color: if r.refused { ws.error } else { ws.text }, ..Default::default() });
-                        ui.add(egui::Label::new(job).wrap());
-                    });
-                    if let Some(v) = &r.revert {
-                        if widgets::button(ui, None, &lang.tr("Revert"), Look::Ghost, 20.0).on_hover_text(lang.tr("Take this change back")).clicked() {
-                            revert = Some(v.clone());
-                        }
+                for (k, (roll, r)) in today.iter().enumerate() {
+                    if k > 0 {
+                        widgets::hline(ui, ws.divider);
                     }
-                });
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let line = |ui: &mut egui::Ui, w: f32, text: egui::RichText, wrap: bool| {
+                                ui.allocate_ui_with_layout(egui::vec2(w, 18.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(w);
+                                    ui.add_space(1.0);
+                                    let l = egui::Label::new(text);
+                                    ui.add(if wrap { l.wrap() } else { l.truncate() });
+                                });
+                            };
+                            line(ui, 38.0, widgets::mono(day_and_time(r.at).1, 11.5, ws.muted), false);
+                            let (who, ink) = if *roll { (r.who.as_str(), ws.muted) } else if r.who.is_empty() { (if r.note { "GM" } else { "" }, ws.accent) } else { (r.who.as_str(), ws.text) };
+                            line(ui, 130.0, RichText::new(who).font(widgets::bold(12.5)).color(ink), false);
+                            let revert_w = if r.revert.is_some() { 70.0 } else { 0.0 };
+                            let w = (ui.available_width() - revert_w).max(60.0);
+                            line(ui, w, RichText::new(&r.text).size(12.5).color(if r.refused { ws.error } else { ws.text }), true);
+                            if let Some(v) = &r.revert {
+                                if widgets::button(ui, None, &lang.tr("Revert"), Look::Ghost, 20.0).on_hover_text(lang.tr("Take this change back; later changes are re-applied on top")).clicked() {
+                                    revert = Some(v.clone());
+                                }
+                            }
+                        });
+                    });
+                }
             });
-            ui.painter().hline(resp.response.rect.x_range(), resp.response.rect.bottom(), egui::Stroke::new(1.0_f32, ws.divider));
-        }
-        if self.is_online() && !rows.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr("Revert takes a change back; later changes are re-applied on top.")).size(11.0).color(ws.muted));
+            ui.add_space(12.0);
         }
         if let Some((c, v)) = revert {
             self.revert(&c, v, env.views, env.status);
         }
     }
+}
+
+/// A time's day (empty: today) and its clock time.
+fn day_and_time(at: i64) -> (String, String) {
+    let t = crate::history_ui::short_time(at);
+    let now = crate::history_ui::short_time(chummer_core::campaign::now_ms());
+    let (day, clock) = t.split_once(' ').unwrap_or(("", &t));
+    (if now.starts_with(day) { String::new() } else { day.to_owned() }, clock.to_owned())
 }
 
 // ----- drawing helpers -----
