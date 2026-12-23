@@ -3883,6 +3883,7 @@ fn campaign_default_preset_starts_the_wizards() {
 mod alignment;
 mod boards;
 mod catalog_panel;
+mod commlink;
 mod inventory_org;
 mod item_details;
 mod item_dock;
