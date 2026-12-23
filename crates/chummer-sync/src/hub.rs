@@ -415,9 +415,10 @@ impl CampaignHub {
                 }
             }
             let role = a.role(&peer);
+            let secrets = a.hidden_from(&peer);
             drop(a);
             if let Some(role) = role {
-                let updates = self.scenes().outgoing(peer, role);
+                let updates = self.scenes().outgoing_but(peer, role, &secrets);
                 if !updates.is_empty() {
                     msgs.push(ServerMessage::Scenes(ScenesReply { updates, ..Default::default() }));
                 }
@@ -591,10 +592,14 @@ impl CampaignHub {
             ClientMessage::History { character, before, limit } => (Some(self.history_page(&peer, &character, before, limit)), Vec::new()),
             ClientMessage::Admin(req) => self.admin(caller, req),
             ClientMessage::Scenes(ops) => {
-                let Some(role) = self.authority().role(&peer) else { return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new()) };
+                let (role, secrets) = {
+                    let a = self.authority();
+                    let Some(role) = a.role(&peer) else { return (Some(ServerMessage::Denied(DenyReason::NotInvited)), Vec::new()) };
+                    (role, a.hidden_from(&peer))
+                };
                 let mut st = self.scenes();
                 let (acked, refused, changed) = st.apply(peer, role, ops);
-                let updates = st.outgoing(peer, role);
+                let updates = st.outgoing_but(peer, role, &secrets);
                 drop(st);
                 let notify = if changed { self.online() } else { Vec::new() };
                 (Some(ServerMessage::Scenes(ScenesReply { updates, acked, refused })), notify)

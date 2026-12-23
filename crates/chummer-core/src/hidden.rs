@@ -175,6 +175,61 @@ impl Secrets {
         self.guids.is_empty()
     }
 
+    /// `text` with what it says of something hidden taken out.
+    fn blank(&self, text: &str) -> String {
+        if self.is_guid(text) {
+            return String::new();
+        }
+        let mut out = text.to_owned();
+        for w in self.guids.iter().chain(&self.names) {
+            // (By letters as they are in `out`: lowercase may be longer.)
+            let mut from = 0;
+            while let Some((at, len)) = out[from..].char_indices().find_map(|(i, _)| {
+                let rest = &out[from + i..];
+                let mut left = w.as_str();
+                for (k, c) in rest.char_indices() {
+                    if left.is_empty() {
+                        return Some((from + i, k));
+                    }
+                    let low: String = c.to_lowercase().collect();
+                    left = left.strip_prefix(low.as_str())?;
+                }
+                left.is_empty().then_some((from + i, rest.len()))
+            }) {
+                out.replace_range(at..at + len, UNKNOWN);
+                from = at + UNKNOWN.len();
+            }
+        }
+        out
+    }
+
+    /// Takes what it says of something hidden out of `what`. False when
+    /// that can't be done: it must not be shown.
+    pub fn scrub<T: serde::Serialize + serde::de::DeserializeOwned>(&self, what: &mut T) -> bool {
+        fn named(v: &serde_json::Value, s: &Secrets, at: &str, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::String(t) if s.in_text(t) => out.push(at.to_owned()),
+                serde_json::Value::Array(l) => l.iter().enumerate().for_each(|(i, v)| named(v, s, &format!("{at}/{i}"), out)),
+                serde_json::Value::Object(m) => m.iter().for_each(|(k, v)| named(v, s, &format!("{at}/{}", k.replace('~', "~0").replace('/', "~1")), out)),
+                _ => {}
+            }
+        }
+        let Ok(mut v) = serde_json::to_value(&*what) else { return false };
+        let mut at = Vec::new();
+        named(&v, self, "", &mut at);
+        for p in at {
+            let Some(text) = v.pointer(&p).and_then(|t| t.as_str()).map(str::to_owned) else { return false };
+            *v.pointer_mut(&p).expect("just read") = self.blank(&text).into();
+            match serde_json::from_value(v.clone()) {
+                Ok(t) => *what = t,
+                Err(_) if self.guids.iter().any(|g| text.to_lowercase().contains(g.as_str())) => return false,
+                // (No name but one of our own words, such as a side.)
+                Err(_) => *v.pointer_mut(&p).expect("just read") = text.into(),
+            }
+        }
+        true
+    }
+
     /// Whether `t` is the guid of something hidden (with what an
     /// improvement's source adds to it).
     fn is_guid(&self, t: &str) -> bool {

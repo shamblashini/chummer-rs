@@ -348,6 +348,47 @@ fn nothing_hidden_reaches_a_player() {
     t.anna.pump();
     assert_eq!(t.anna.r.table_rolls().iter().map(|r| r.roll.label.as_str()).collect::<Vec<_>>(), ["Pistols"], "the other roll names what is hidden");
 
+    // A battle map: the GM's token of a hidden drone, and one that holds
+    // a hidden weapon.
+    {
+        use chummer_core::campaign::scene::{Kind, Layer, Object, Scene, SceneKind, Visibility};
+        let of = |list: &str| secrets.iter().find(|s| s.0 == list).unwrap();
+        let mut token = |label: &str, vehicle: Option<String>, ready: &str| {
+            let mut state = chummer_core::combat::TokenState { ready: ready.to_owned(), ..Default::default() };
+            state.recoil = 2;
+            let mut o = Object::new(Layer::Tokens, 0.0, 0.0, 1.0, 1.0, serde_json::from_value(serde_json::json!({ "Token": { "label": label, "color": [1, 2, 3, 255], "image": null, "member": c.0 } })).unwrap());
+            let Kind::Token { state: s, vehicle: v, .. } = &mut o.kind else { panic!("a token") };
+            (*s, *v) = (state, vehicle);
+            o
+        };
+        let mut scene = Scene::new("Docks", SceneKind::Battle);
+        scene.visibility = Visibility::Players;
+        let (drone, gun) = (of("vehicles"), of("weapons"));
+        scene.objects = vec![token(&format!("{} 1", drone.2), Some(drone.1.clone()), ""), token("Soma", None, &gun.1)];
+        t.gm.ask(&t.hub, ClientMessage::Scenes(vec![chummer_sync::scenes::SceneOp { op: 1, change: chummer_sync::scenes::SceneChange::Put(Box::new(scene)) }]));
+        t.anna.pump();
+        let seen: Vec<String> = t
+            .anna
+            .got
+            .iter()
+            .filter_map(|b| match chummer_sync::msg::decode::<ServerMessage>(b) {
+                Ok(ServerMessage::Scenes(s)) => Some(s),
+                _ => None,
+            })
+            .flat_map(|s| s.updates)
+            .filter_map(|u| match u {
+                chummer_sync::scenes::SceneUpdate::Snapshot(s) => Some(s.objects),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|o| match o.kind {
+                Kind::Token { label, .. } => Some(label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, ["Unknown 1", "Soma"]);
+    }
+
     // Older versions: what is hidden stays.
     let hides = |t: &Table| t.hub.authority().character(&c).map(|ch| hidden::KINDS.iter().flat_map(|(l, k)| ch.items(l, k)).filter(|e| hidden::hint(e).is_some()).count()).unwrap();
     let n = hides(&t);

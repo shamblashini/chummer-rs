@@ -293,10 +293,22 @@ impl SceneStore {
 
     /// What `peer` (a `role`) has not been sent yet; marks it sent.
     pub fn outgoing(&mut self, peer: EndpointId, role: Role) -> Vec<SceneUpdate> {
+        self.outgoing_but(peer, role, &[])
+    }
+
+    /// [`SceneStore::outgoing`], without what is hidden from the players:
+    /// a hidden drone's token and an attack with a hidden weapon show,
+    /// not what they are.
+    pub fn outgoing_but(&mut self, peer: EndpointId, role: Role, secrets: &[chummer_core::hidden::Secrets]) -> Vec<SceneUpdate> {
         let mut out = Vec::new();
         let mut visible = BTreeSet::new();
         for (id, s) in &self.scenes {
-            let Some(view) = view_for(s, role, &peer) else { continue };
+            let Some(mut view) = view_for(s, role, &peer) else { continue };
+            for s in secrets {
+                view.objects.retain_mut(|o| !matches!(o.kind, chummer_core::campaign::scene::Kind::Token { .. }) || s.scrub(o));
+                view.combat.retain_mut(|e| s.scrub(e));
+                view.tracker.rows.retain_mut(|r| s.scrub(r));
+            }
             visible.insert(*id);
             match self.sent.get(&(peer, *id)) {
                 Some(old) if *old == view => {}

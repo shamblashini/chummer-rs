@@ -1060,6 +1060,14 @@ impl Authority {
         !self.is_player(peer) || self.chars.get(id).and_then(|c| c.side.as_ref()).is_none_or(|s| s.may_tell(version, text))
     }
 
+    /// What is hidden from the players, each character's.
+    pub fn hidden_from(&self, peer: &EndpointId) -> Vec<hidden::Secrets> {
+        if !self.is_player(peer) {
+            return Vec::new();
+        }
+        self.chars.values().filter_map(|c| c.side.as_ref()).map(|s| s.secrets()).filter(|s| !s.is_empty()).cloned().collect()
+    }
+
     /// Whether `what` names something hidden from the player of `id`.
     fn names_hidden<T: Serialize>(&self, id: &CharacterId, what: &T) -> bool {
         let Some(side) = self.chars.get(id).and_then(|c| c.side.as_ref()).filter(|s| !s.secrets().is_empty()) else { return false };
