@@ -42,6 +42,7 @@
 //!   with groups and subtotals, sorting, row states and actions).
 
 pub mod commlink;
+mod commlink_gm;
 pub mod controls;
 pub mod dialog;
 mod home;
@@ -99,6 +100,8 @@ pub enum Space {
 pub enum Section {
     /// Character, career mode: the table view (condition monitor, Edge).
     Play,
+    /// Character of a campaign: its messages.
+    Commlink,
     /// Character: a Classic tab page.
     Page(Tab),
     /// Character: a Street Gear sub-tab (Gear, Clothing & Armor, Weapons,
@@ -127,6 +130,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Play => "At the table",
+            Section::Commlink => "Commlink",
             Section::Page(Tab::Common) => "Attributes & Qualities",
             Section::Page(t) => crate::view::TABS.iter().find(|(x, _)| *x == t).map_or("", |(_, l)| l),
             Section::Gear(i) => crate::view::workspace::gear_label(i),
@@ -145,6 +149,7 @@ impl Section {
         use icons::*;
         match self {
             Section::Play => HEARTBEAT,
+            Section::Commlink => DEVICE_MOBILE,
             Section::Page(t) => match t {
                 Tab::Common => USER_CIRCLE,
                 Tab::Skills => LIGHTNING,
@@ -352,8 +357,6 @@ pub struct Workspace {
     pub leave_sure: Option<u64>,
     /// A character brought into a campaign, opened once it arrives.
     pub open_on_arrival: Option<(String, chummer_sync::CharacterId)>,
-    /// The commlink drawer, when open.
-    pub comm: Option<commlink::CommUi>,
     /// An older campaign file's server being asked about it.
     pub server_check: Option<ServerCheckState>,
     /// A backup of a campaign that exists, asked about.

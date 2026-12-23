@@ -407,16 +407,10 @@ async fn a_campaign_moves_to_another_server() -> Result<()> {
     page.share = chummer_core::campaign::notes::NoteShare::Everyone;
     gm.edit_notes(|n| n.put(page.clone()));
     // A commlink photo between two NPCs (the GM writes as them).
-    use chummer_sync::commlink::{Body, CommChange, Ident};
-    gm.edit_commlink(|c| {
-        c.queue(CommChange::Npc { name: "Mr. Johnson".into() });
-        c.queue(CommChange::Npc { name: "Ms. Smith".into() })
-    });
-    gm.sync_soon();
-    until("the NPCs", || gm.replica().commlink().npcs.len() >= 2).await?;
-    let npc = |name: &str| gm.replica().commlink().npcs.values().find(|n| n.name == name).map(|n| n.id).unwrap();
-    let (johnson, smith) = (npc("Mr. Johnson"), npc("Ms. Smith"));
-    gm.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Npc(smith)), from: Ident::Npc(johnson), body: Body::Photo { picture: chummer_core::blob::BlobRef { id: photo.clone(), width: 1, height: 1 }, caption: "The van".into() } }));
+    use chummer_sync::commlink::{Body, CommChange};
+    let named = |n: &str| chummer_sync::commlink::Who::Named(n.into());
+    let picture = chummer_core::blob::BlobRef { id: photo.clone(), width: 1, height: 1 };
+    gm.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(named("Smith")), from: named("Johnson"), body: Body::Photo { picture, caption: "The van".into() }, before: None, game_date: None, move_money: false }));
     gm.sync_soon();
     until("the page on the server", || a.server.campaign(&campaign).is_some_and(|h| h.notes().pages().any(|p| p.id == page.id))).await?;
     until("the photo on the server", || hub_a.commlink().messages().any(|m| matches!(&m.body, Body::Photo { picture, .. } if picture.id == photo))).await?;
