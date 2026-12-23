@@ -163,6 +163,8 @@ fn stash_and_hidden(kind: ThemeKind, tag: Option<&str>) {
     frames_until(&mut h, "given", |h| has(h, pc, "Ares Alpha") == 1 && has(h, STASH, "Ares Alpha") == 0);
     frames_until(&mut h, "said", |h| h.app.status.as_ref().is_some_and(|s| !s.1 && s.0.starts_with("Gave Ares Alpha")));
     frames_until(&mut p, "it reaches the player, who is told", |p| p.app.status.as_ref().is_some_and(|s| s.0.contains("got Ares Alpha")));
+    // (The chat can say so before the character's change is there.)
+    frames_until(&mut p, "it is on the sheet", |p| p.app.views[0].doc().ch().items("weapons", "weapon").iter().any(|w| w.get("guid") == gun));
     assert_eq!(p.app.views[0].doc().ch().items("weapons", "weapon").iter().find(|w| w.get("guid") == gun).unwrap().child("accessories").unwrap().elements().filter(|a| a.get("name") == "Laser Sight").count(), 1, "with what is on it");
     // Given hidden: the numbers, not the thing.
     h.app.gm.as_mut().unwrap().stash_give(&h.app.engine.clone(), &crate::gm_screen::stash::DragStash { guid: ware.clone(), name: "Cybereyes".into() }, pc, true, &h.app.lang);

@@ -172,8 +172,8 @@ pub struct Messenger {
     pub(super) speaking: BTreeMap<ThreadId, Who>,
     picker: Option<Picker>,
     /// A conversation just asked for: its members' names, the threads
-    /// there were.
-    awaited: Option<(BTreeSet<String>, BTreeSet<ThreadId>)>,
+    /// there were, and the revision it was asked at.
+    awaited: Option<(BTreeSet<String>, BTreeSet<ThreadId>, u64)>,
     /// A picture looked at large.
     looking: Option<BlobRef>,
     blobs: crate::canvas::remote::BlobSync,
@@ -304,14 +304,15 @@ impl Messenger {
 
     /// Opens what was asked for once it is there; leaves what is gone.
     fn settle(&mut self, v: &View, me: Option<&Ident>) {
-        if let Some((names, old)) = &self.awaited {
+        if let Some((names, old, rev)) = &self.awaited {
             let found = v.c.threads.values().filter(|t| !old.contains(&t.id)).filter(|t| t.members.iter().map(|m| v.c.name(m).trim().to_lowercase()).collect::<BTreeSet<_>>() == *names).map(|t| t.id).max();
             if let Some(t) = found {
                 self.open = Open::Thread(t);
                 self.focus = true;
                 self.awaited = None;
-            } else if v.c.outbox().is_empty() {
-                // (Refused: the app says why.)
+            } else if v.c.rev() != *rev && v.c.outbox().is_empty() {
+                // (Refused: the app says why. A copy from before the
+                // request, while the session is busy, tells nothing.)
                 self.awaited = None;
             }
         }
@@ -1171,7 +1172,7 @@ impl Messenger {
                     }
                 }
                 let names = members.iter().map(|w| v.who_name(w).trim().to_lowercase()).collect();
-                self.awaited = Some((names, v.c.threads.keys().copied().collect()));
+                self.awaited = Some((names, v.c.threads.keys().copied().collect(), v.c.rev()));
                 todo.push(CommChange::NewThread { title, members, shared: me.is_some() });
             }
         }
