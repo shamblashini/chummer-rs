@@ -43,6 +43,7 @@ pub mod roster;
 pub mod calendar;
 pub mod play;
 pub mod command;
+pub mod hidden;
 pub mod campaign;
 pub mod combat;
 pub mod blob;

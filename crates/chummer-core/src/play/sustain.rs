@@ -82,9 +82,11 @@ pub fn list(ch: &Character) -> Vec<Sustained> {
     out
 }
 
-/// The dice modifier the sustained spells give (0 or negative).
+/// The dice modifier the sustained spells give (0 or negative), with
+/// what stands for those the player doesn't know of ([`crate::hidden`]).
 pub fn modifier(ch: &Character) -> i32 {
-    -PENALTY * list(ch).iter().filter(|s| s.costs()).count() as i32
+    let unknown: f64 = ch.improvements.list.iter().filter(|i| i.source == crate::hidden::UNKNOWN && i.kind == crate::hidden::ALL_DICE).map(|i| i.val).sum();
+    -PENALTY * list(ch).iter().filter(|s| s.costs()).count() as i32 + unknown as i32
 }
 
 /// The spells the character can sustain (duration Sustained).
