@@ -419,3 +419,27 @@ fn critter_constant_limits_are_not_raised() {
     assert_eq!(limits(&sprite, "BOD"), (0, 0));
     assert_eq!(limits(&sprite, "RES"), (3, 3));
 }
+
+/// Every option can be picked from any other state, and is then the
+/// only one of its question.
+#[test]
+fn choosing_replaces_the_other() {
+    for cat in ["Combat", "Detection", "Health", "Illusion", "Manipulation"] {
+        let n = custom_spell::modifier_table(cat).len();
+        let mut asked: Vec<usize> = custom_spell::questions(cat).iter().flat_map(|q| q.1.iter().copied()).collect();
+        asked.sort();
+        assert_eq!(asked, (0..n).collect::<Vec<_>>(), "{cat}: every option is asked for once");
+        for (_, options, _) in custom_spell::questions(cat).iter().filter(|q| q.2) {
+            for from in 0..n {
+                for &to in *options {
+                    let mut d = custom_spell::SpellDesign::default();
+                    custom_spell::set_category(&mut d, cat);
+                    custom_spell::set_modifier(&mut d, from, true);
+                    custom_spell::choose(&mut d, to);
+                    assert!(d.mods[to], "{cat}: {to} after {from}");
+                    assert_eq!(options.iter().filter(|o| d.mods[**o]).count(), 1, "{cat}: {to} after {from}");
+                }
+            }
+        }
+    }
+}

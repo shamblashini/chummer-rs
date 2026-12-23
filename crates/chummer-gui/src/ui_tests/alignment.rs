@@ -159,7 +159,7 @@ fn gm_pages_cut_nothing() {
         h.key(Key::Enter, Modifiers::NONE);
         h.frames(4);
     }
-    for p in [GmPage::Table, GmPage::Encounter, GmPage::Players, GmPage::Activity, GmPage::Notes, GmPage::Commlink] {
+    for p in [GmPage::Table, GmPage::Encounter, GmPage::Players, GmPage::Stash, GmPage::Activity, GmPage::Notes, GmPage::Commlink] {
         h.app.gm.as_mut().unwrap().page = p;
         check(&mut h, &format!("GM {}", p.label()), &mut faults, &mut near);
     }

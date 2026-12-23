@@ -1,0 +1,363 @@
+//! The commlink messenger: a player's page and the GM's, over a server.
+
+use super::*;
+use chummer_sync::commlink::{Body, CommChange, Ident, Pasted, ThreadId, ThreadKind, Who, PARTY};
+use chummer_sync::msg::{AdminReply, AdminRequest};
+use chummer_sync::{CharacterId, PlayerSession};
+
+/// The GM's app, Anna's app at her character's Commlink page, and Bob's
+/// session, all on one server.
+struct Scene {
+    gm: Harness,
+    anna: Harness,
+    gs: PlayerSession,
+    a: PlayerSession,
+    bob: PlayerSession,
+    anna_pc: Ident,
+    bob_pc: Ident,
+    _server: chummer_sync::server::Server,
+}
+
+fn text(s: &str) -> Body {
+    Body::Text(s.to_owned())
+}
+
+impl Scene {
+    fn new(kind: ThemeKind) -> Scene {
+        let mut h = Harness::new(kind);
+        let (_file, server) = online_campaign(&mut h);
+        let members: Vec<_> = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).collect();
+        let pc = |i: usize| crate::gm_screen::online::character_id(members[i]);
+        let rt = h.app.online.handle();
+        let gm = gm_session(&h);
+        let invite = |c: &CharacterId, label: &str| {
+            let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: label.into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
+            chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() }
+        };
+        let (la, lb) = (invite(&pc(0), "Anna"), invite(&pc(1), "Bob"));
+        let join = |h: &Harness, key, name: &str, link| {
+            let rt = h.app.online.handle();
+            let _g = rt.enter();
+            let s = PlayerSession::new(key, h.app.engine.clone(), chummer_sync::PlayerConfig::new(name, link)).unwrap();
+            assert_eq!(rt.block_on(s.sync()), chummer_sync::SyncMode::Online);
+            rt.spawn(s.clone().keep_synced(std::time::Duration::from_secs(30)));
+            s
+        };
+        let bob = join(&h, chummer_net::SecretKey::generate(), "Bob", lb);
+        let mut hp = Harness::new(kind);
+        let key = hp.app.online.secret().unwrap();
+        let a = join(&hp, key, "Anna", la);
+        frames_until(&mut hp, "her character", |_| a.try_replica().is_some_and(|r| r.character(&pc(0)).is_some() && r.commlink().threads.contains_key(&PARTY)));
+        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: a.clone(), gm: false });
+        hp.app.open_player(0, pc(0));
+        hp.app.home = None;
+        h.app.home = Some(Home::Campaign);
+        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Commlink;
+        let (anna_pc, bob_pc) = (Ident::Pc(pc(0)), Ident::Pc(pc(1)));
+        Scene { gm: h, anna: hp, gs: gm, a, bob, anna_pc, bob_pc, _server: server }
+    }
+
+    /// The GM's app sends `c`; waits for its answer.
+    fn gm(&mut self, c: CommChange) {
+        self.gs.edit_commlink(|x| x.queue(c));
+        self.gs.sync_soon();
+        let s = self.gs.clone();
+        frames_until(&mut self.gm, "the GM's change", |_| s.try_replica().is_some_and(|r| r.commlink().outbox().is_empty()));
+        assert!(!self.gm.app.status.as_ref().is_some_and(|s| s.1), "{:?}", self.gm.app.status);
+    }
+
+    /// The GM's conversation of `kind` with `who` by name.
+    fn thread(&self, kind: ThreadKind, who: &str) -> ThreadId {
+        let r = self.gs.replica();
+        let c = r.commlink();
+        c.threads.values().find(|t| t.kind == kind && t.members.iter().any(|m| c.name(m) == who)).unwrap_or_else(|| panic!("no {kind:?} with {who}")).id
+    }
+
+    /// What Anna's app has of `t`, in order.
+    fn hers(&self, t: ThreadId) -> Vec<String> {
+        self.a.replica().commlink().thread_messages(t).iter().map(|m| if let Body::Text(t) = &m.body { t.clone() } else { "…".into() }).collect()
+    }
+}
+
+/// A player: a message said wherever she is, the unread count in the
+/// page list, reading, writing (Enter
+/// sends, Shift+Enter does not), a new conversation by a typed name.
+#[test]
+fn a_player_reads_and_writes_on_the_commlink_page() {
+    let mut s = Scene::new(ThemeKind::Dark);
+    s.anna.frames(3);
+    s.bob.edit_commlink(|c| c.queue(CommChange::say_to(s.anna_pc.clone(), s.bob_pc.clone(), text("Got the van?"))));
+    s.bob.sync_soon();
+    let h = &mut s.anna;
+    let a = s.a.clone();
+    frames_until(h, "Bob's message", |_| a.try_replica().is_some_and(|r| r.commlink().threads.keys().any(|t| r.commlink().unread(*t) == 1)));
+    h.frames(2);
+    // Said on whatever page she is.
+    assert!(h.app.status.as_ref().is_some_and(|x| x.0.starts_with("Commlink, ") && x.0.ends_with(": Got the van?")), "{:?}", h.app.status);
+    let nav = h.find_text("Commlink").expect("a page of the list");
+    assert!(h.texts.iter().any(|(t, r)| t == "1" && (r.center().y - nav.center().y).abs() < 6.0 && r.left() > nav.right()), "its unread count: {:?}", h.on_screen());
+    h.click_at(nav.center());
+    h.click_text("Got the van?");
+    frames_until(h, "read", |_| a.try_replica().is_some_and(|r| r.commlink().threads.keys().all(|t| r.commlink().unread(*t) == 0)));
+    h.type_text("Not yet");
+    h.key(Key::Enter, Modifiers::SHIFT);
+    h.type_text("Tomorrow");
+    h.key(Key::Enter, Modifiers::NONE);
+    let bob = s.bob.clone();
+    frames_until(h, "her answer at Bob's", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == text("Not yet\nTomorrow"))));
+    assert!(h.find_text("Pick who writes").is_none() && h.find_text("GM only").is_none(), "no GM tools");
+    // Someone she only has the name of.
+    h.click_text("New");
+    h.frames(3);
+    h.type_text("Whistler");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    h.click_text("Write to Whistler");
+    h.frames(3);
+    h.type_text("Is this line safe?");
+    h.key(Key::Enter, Modifiers::NONE);
+    let gs = s.gs.clone();
+    frames_until(h, "at the GM's", |_| gs.try_replica().is_some_and(|r| r.commlink().people.values().any(|p| p.name == "Whistler")));
+    h.frames(6);
+    assert!(h.find_text("Is this line safe?").is_some(), "{:?}", h.on_screen());
+}
+
+/// The GM: a conversation prepared unseen, written as a player's
+/// character and as someone new, into the past, dated, edited, pasted,
+/// then shown.
+#[test]
+fn the_gm_makes_up_a_conversation() {
+    let mut s = Scene::new(ThemeKind::Dark);
+    let (gs, anna) = (s.gs.clone(), s.gs.replica().commlink().name(&s.anna_pc));
+    let h = &mut s.gm;
+    frames_until(h, "the page", |h| h.find_text("New").is_some());
+    h.click_text("New");
+    h.frames(3);
+    h.type_text("Old Friend");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    // (Her row, not one of her contacts': those name her too.)
+    let row = h.texts.iter().find(|(t, r)| *t == anna && r.left() > 400.0).expect("Anna's row").1;
+    h.click_at(row.center());
+    h.frames(2);
+    h.click_text("Start");
+    frames_until(h, "the conversation", |h| h.find_text("GM only").is_some());
+    let count = |n: usize| {
+        let gs = gs.clone();
+        move |_: &Harness| gs.try_replica().is_some_and(|r| r.commlink().messages.len() == n && r.commlink().outbox().is_empty())
+    };
+    // He is lit first (Anna's words are never written by accident); then
+    // she, by the keys.
+    h.type_text("Is it you?");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(h, "his message", count(1));
+    h.key(Key::ArrowDown, Modifiers::ALT);
+    h.frames(2);
+    h.type_text("Who is this?");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(h, "hers", count(2));
+    h.frames(3);
+    let t = s.thread(ThreadKind::Direct, "Old Friend");
+    let h = &mut s.gm;
+    // Between the two, dated.
+    let (one, two) = (h.find_text("Is it you?").unwrap(), h.find_text("Who is this?").unwrap());
+    let id_of = |b: &str| gs.replica().commlink().messages.values().find(|m| m.body == text(b)).unwrap().clone();
+    assert_eq!((id_of("Who is this?").from, id_of("Who is this?").written_by_gm), (s.anna_pc.clone(), true));
+    assert!(two.left() < one.left(), "the player's on the left, the GM's on the right");
+    let menu = |h: &mut Harness, at: Pos2, entry: &str| {
+        let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.frame(vec![b(true)]);
+        h.frame(vec![b(false)]);
+        h.frames(2);
+        h.click_text(entry);
+        h.frames(2);
+    };
+    menu(h, two.center(), "Write before this");
+    assert!(h.find_where(|t| t.starts_with("Writing before")).is_some(), "{:?}", h.on_screen());
+    h.click_text("Date");
+    h.frames(2);
+    h.click_text("Day");
+    h.type_text("Week 3, 2080");
+    h.click_text("22:10");
+    h.type_text("23:05");
+    h.click_text("Write a message");
+    h.type_text("Say something");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(h, "in place", count(3));
+    assert_eq!(gs.replica().commlink().thread_messages(t).iter().map(|m| m.body.clone()).collect::<Vec<_>>(), [text("Is it you?"), text("Say something"), text("Who is this?")]);
+    assert_eq!(id_of("Say something").game_date.as_deref(), Some("Week 3, 2080, 23:05"));
+    // Changed: its words; the sender and the date stay.
+    h.frames(3);
+    let at = h.find_text("Is it you?").unwrap();
+    menu(h, at.center(), "Edit");
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("Is that you?");
+    h.key(Key::Enter, Modifiers::NONE);
+    frames_until(h, "the edit", |_| gs.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == text("Is that you?"))));
+    assert!(h.find_where(|t| t.starts_with("Writing before")).is_some(), "back to what it was doing");
+    // Nothing of it at Anna's; then shown, quietly.
+    assert!(!s.a.replica().commlink().threads.contains_key(&t) && !s.a.replica().commlink().people.values().any(|p| p.name == "Old Friend"));
+    h.click_text("GM only");
+    h.frames(2);
+    h.click_text("The players in it");
+    h.frames(2);
+    h.click_text("Show to them");
+    let a = s.a.clone();
+    frames_until(&mut s.gm, "at Anna's", |_| a.try_replica().is_some_and(|r| r.commlink().thread_messages(t).len() == 3));
+    assert_eq!(s.hers(t), ["Is that you?", "Say something", "Who is this?"]);
+    let r = a.replica();
+    assert!(r.commlink().unread(t) == 0 && r.commlink().messages.values().all(|m| !m.written_by_gm && m.author.is_none()));
+}
+
+/// The pictures for a look by eye (`CHUMMER_SHOTS` names the folder; else
+/// nothing is done).
+#[test]
+fn shots_commlink() {
+    if std::env::var_os("CHUMMER_SHOTS").is_none() {
+        return;
+    }
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut s = Scene::new(kind);
+        let (anna, bob) = (s.anna_pc.clone(), s.bob_pc.clone());
+        let new = |members: Vec<Who>, title: &str, shared| CommChange::NewThread { title: title.into(), members, shared };
+        let named = |n: &str| Who::Named(n.to_owned());
+        s.gm.frames(4);
+        s.gm.shot(&format!("{tag}-gm-empty"));
+        // A long one with a date, a direct one with a picture, a payment
+        // and a file, a group with a long name, one being prepared.
+        s.gm(new(vec![anna.clone().into(), named("Mr. Johnson")], "", true));
+        s.gm(new(vec![anna.clone().into(), bob.clone().into(), named("Professor Maximiliana Featherstonehaugh-Montgomery"), named("Dispatcher")], "The warehouse on the far side of the river, and who pays for it", true));
+        s.gm(new(vec![anna.clone().into(), named("Old Friend")], "", false));
+        let (direct, group, old) = (s.thread(ThreadKind::Direct, "Mr. Johnson"), s.thread(ThreadKind::Group, "Dispatcher"), s.thread(ThreadKind::Direct, "Old Friend"));
+        let line = |w: Who, d: Option<&str>, t: &str| Pasted { from: w, game_date: d.map(Into::into), body: text(t) };
+        let (d1, d2) = ("Week 12, 2080 (21 Mar), 22:10", "Week 13, 2080 (28 Mar), 08:45");
+        let j = || named("Mr. Johnson");
+        let a = || Who::Is(anna.clone());
+        s.gm(CommChange::SendMany { thread: direct, before: None, lines: vec![
+            line(j(), Some(d1), "Good evening. I am told you find things that do not want to be found."),
+            line(j(), Some(d1), "Are you free this week?"),
+            line(a(), Some(d1), "Depends on the thing."),
+            line(j(), Some(d2), "A case. Grey, about this wide, no markings. It left the airport on Friday in the wrong van, and the people who have it do not know yet what it is worth. I would like it back before they do.\n\nHalf now, half when it is on my desk."),
+            line(a(), Some(d2), "How wide is “this wide”?"),
+        ] });
+        let rgba: Vec<u8> = (0..320 * 200).flat_map(|i| { let (x, y) = (i % 320, i / 320); [(x * 255 / 320) as u8, (y * 255 / 200) as u8, if (x / 20 + y / 20) % 2 == 0 { 200 } else { 120 }, 255] }).collect();
+        let picture = crate::canvas::images::import_rgba(320, 200, &rgba).unwrap();
+        let face = crate::canvas::images::import_rgba(200, 200, &rgba[..200 * 200 * 4]).unwrap();
+        let file = chummer_core::blob::Store::user().unwrap().put(&[7u8; 48_000]).unwrap();
+        let from = |who: Who, body: Body, thread: ThreadId, date: &str| CommChange::Send { thread: Some(thread), to: None, from: who, body, before: None, game_date: Some(date.to_owned()), move_money: false };
+        s.gm(from(j(), Body::Photo { picture: picture.clone(), caption: "Like this one.".into() }, direct, d2));
+        s.gm(from(j(), Body::Transfer { amount: 12_500, to: anna.clone(), note: "The first half".into() }, direct, d2));
+        s.gm(from(j(), Body::File { blob: file, name: "flight-manifest-and-crew-list-final-v3.pdf".into(), size: 48_000 }, direct, d2));
+        s.gm(from(a(), text("Fine."), direct, d2));
+        let johnson = s.gs.replica().commlink().people.values().find(|p| p.name == "Mr. Johnson").unwrap().id.clone();
+        s.gm(CommChange::EditPerson { id: johnson, change: chummer_sync::commlink::PersonChange::Portrait(Some(face)) });
+        let who = [named("Dispatcher"), a(), Who::Is(bob.clone()), named("Professor Maximiliana Featherstonehaugh-Montgomery")];
+        s.gm(CommChange::SendMany { thread: group, before: None, lines: (0..120).map(|i| line(who[(i / 2 + i / 7) % 4].clone(), Some(&format!("Week {}, 2080 (day {}), {:02}:{:02}", 10 + i / 40, i / 40, 9 + (i % 40) / 4, (i * 7) % 60)), ["Van 4 is at the gate.", "Copy.", "The night shift changes at ten, the dogs an hour later. Nobody walks the north fence when it rains.", "Did anyone feed the dogs?"][i % 4])).collect() });
+        s.gm(CommChange::SendMany { thread: old, before: None, lines: vec![line(named("Old Friend"), Some("Week 2, 2079, 03:15"), "You said you would never come back here."), line(a(), Some("Week 2, 2079, 03:20"), "I remember nothing of that.")] });
+        s.gm(CommChange::say(PARTY, bob.clone(), text("Dinner first.")));
+        let (h, hp) = (&mut s.gm, &mut s.anna);
+        let sa = s.a.clone();
+        frames_until(hp, "all at Anna's", |_| sa.try_replica().is_some_and(|r| r.commlink().messages.len() == 130));
+        let nav = hp.settled(|h| h.find_text("Commlink")).expect("the page");
+        hp.click_at(nav.center());
+        let sizes = [("wide", Vec2::new(1500.0, 950.0), 1.0), ("900", Vec2::new(900.0, 800.0), 1.0), ("narrow", Vec2::new(700.0, 800.0), 1.0), ("wide-150", Vec2::new(1280.0, 800.0), 1.5)];
+        let click = |h: &mut Harness, back: &str, row: &str| {
+            if h.find_where(|t| t.starts_with(row)).is_none() {
+                h.click_text(back);
+                h.frames(3);
+            }
+            h.click_where(row, |t| t.starts_with(row));
+            h.frames(20);
+        };
+        let back = crate::workspace::icons::ARROW_LEFT;
+        for (size, v, zoom) in sizes {
+            for (who, h) in [("player", &mut *hp), ("gm", &mut *h)] {
+                h.ctx.set_zoom_factor(zoom);
+                h.size = v;
+                h.frames(6);
+                if h.find_text(back).is_some() {
+                    h.click_text(back);
+                    h.frames(3);
+                }
+                h.shot(&format!("{tag}-{who}-{size}-list"));
+                click(h, back, "Mr. Johnson");
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                h.frames(10);
+                h.shot(&format!("{tag}-{who}-{size}-direct"));
+                click(h, back, "The ware");
+                h.shot(&format!("{tag}-{who}-{size}-group"));
+                if who == "gm" {
+                    click(h, back, "Old F");
+                    h.shot(&format!("{tag}-{who}-{size}-unseen"));
+                }
+            }
+        }
+        for h in [&mut *h, &mut *hp] {
+            h.ctx.set_zoom_factor(1.0);
+            h.size = Vec2::new(1280.0, 850.0);
+            h.frames(5);
+        }
+        // The GM at work: writing into the past, the dialogs.
+        click(h, back, "Mr. Johnson");
+        h.app.status = None;
+        h.frames(3);
+        let at = h.find_text("Fine.").unwrap().center();
+        let right = |h: &mut Harness, at: Pos2| {
+            let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frame(vec![b(true)]);
+            h.frame(vec![b(false)]);
+            h.frames(3);
+        };
+        right(h, at);
+        h.shot(&format!("{tag}-gm-menu"));
+        h.click_text("Write before this");
+        h.frames(3);
+        h.click_text("Date");
+        h.settled(|h| h.find_text("Day")).unwrap_or_else(|| panic!("the date's popup: {:?}", h.on_screen()));
+        h.shot(&format!("{tag}-gm-date"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(2);
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(3);
+        for (entry, name, typed) in [("Name and members…", "about", ""), ("Paste a conversation…", "paste", "Mr. Johnson: Is this still your number?\nMunin: Who asks?\nA friend of a friend: He does.\n[Week 14, 2080, 09:30]\nMr. Johnson: Good morning.")] {
+            h.click_text(crate::workspace::icons::DOTS_THREE_VERTICAL);
+            h.frames(3);
+            h.click_text(entry);
+            h.frames(5);
+            if !typed.is_empty() {
+                h.type_text(typed);
+                h.frames(3);
+            }
+            h.shot(&format!("{tag}-gm-{name}"));
+            h.key(Key::Escape, Modifiers::NONE);
+            h.frames(3);
+        }
+        click(h, back, "Old F");
+        h.click_text("GM only");
+        h.frames(3);
+        h.shot(&format!("{tag}-gm-chip"));
+        h.click_text("The players in it");
+        h.frames(3);
+        h.shot(&format!("{tag}-gm-show"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.frames(3);
+        for (who, h) in [("player", &mut *hp), ("gm", &mut *h)] {
+            click(h, back, "Mr. Johnson");
+            h.click_text(crate::workspace::icons::PLUS);
+            h.frames(3);
+            h.shot(&format!("{tag}-{who}-plus"));
+            h.click_text("Payment");
+            h.frames(3);
+            h.shot(&format!("{tag}-{who}-pay"));
+            h.click_text("Cancel");
+            h.frames(3);
+            h.click_text("New");
+            h.frames(5);
+            h.shot(&format!("{tag}-{who}-new"));
+            h.key(Key::Escape, Modifiers::NONE);
+            h.frames(3);
+        }
+    }
+}

@@ -80,6 +80,13 @@ fn gm_shots(kind: ThemeKind, tag: &str) {
     h.app.home = Some(Home::Campaign);
     h.frames(5);
     h.shot(&format!("{tag}-gm-screen"));
+    h.size = Vec2::new(1000.0, 700.0);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Table;
+    h.frames(6);
+    h.shot(&format!("{tag}-gm-table-narrow"));
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.frames(6);
+    h.shot(&format!("{tag}-gm-table"));
     // The chat with rolls of every kind, and the drawer's tabs.
     for cmd in ["/r 1d6 + 10", "/r 12d6 Pistols", "/r 8 t2 limit 3 Perception", "/r 4d6kh3", "hoi chummers"] {
         h.click_text("Message, or / for commands");
@@ -289,6 +296,11 @@ fn shots_commands_players() {
         let ws_id = hp.app.views.last().expect("her tab").ws_id();
         hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), Section::Play);
         frames_until(&mut hp, "her chat", |hp| hp.find_text("Message, or / for commands").is_some());
+        hp.app.home = Some(Home::Joined(hp.app.online.joined.first().map(|c| crate::workspace::space_key(&c.key)).unwrap()));
+        hp.frames(6);
+        hp.shot(&format!("{tag}-player-campaign"));
+        hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), Section::Play);
+        hp.frames(4);
         strips(&mut hp, tag, &[("player-start", "/"), ("player-roll", "/r Pistols t2 "), ("player-w", "/w "), ("player-gm", "/gm Pistols ")]);
         hp.app.online.joined.clear();
         anna.close();
@@ -1278,6 +1290,12 @@ fn shots_audit_rest() {
         h.app.home = Some(Home::MasterIndex);
         h.frames(10);
         h.shot(&format!("{tag}-audit-master-index"));
+        h.click_where("the search", |t| t.starts_with("Search name"));
+        h.type_text("smart");
+        h.frames(4);
+        h.click_text("Smartlink");
+        h.frames(4);
+        h.shot(&format!("{tag}-audit-master-index-found"));
         h.app.home = Some(Home::Roster);
         h.frames(2);
         crate::knowledge_ui::request(&h.ctx, crate::knowledge_ui::Request::Open);
@@ -1322,6 +1340,66 @@ fn shots_audit_print_export() {
         super::go_special(&mut h, Section::History);
         h.frames(6);
         h.shot(&format!("{tag}-audit-history"));
+    }
+}
+
+/// The story pages: contacts (closed, open, narrow), pets, the calendar
+/// (empty and kept) and the game notes.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_story_pages() {
+    use chummer_core::command::Command;
+    use chummer_core::contacts::ContactType;
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1500.0, 900.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Calendar));
+        h.frames(6);
+        h.shot(&format!("{tag}-calendar-empty"));
+        let d = h.app.views[i].doc_mut();
+        d.set(Command::AddWeekAt { year: 2080, week: 9 });
+        d.set(Command::AddWeek);
+        d.set(Command::AddWeek);
+        for (w, text) in chummer_core::calendar::weeks(d).into_iter().zip(["Met the Johnson at the noodle bar.", "The warehouse job.\nTwo guards, one drone, no alarm.\nPaid in full.\nLay low until the heat is gone."]) {
+            d.set(Command::SetWeekNotes { week: w.guid, notes: text.into() });
+        }
+        d.set(Command::SetField { key: "gamenotes".into(), value: "# Open jobs\n\n- **Warehouse**: the crates are still *missing*\n- Pay back the fixer\n\n## Rumours\n\nSomeone is buying up old drones.\n".into() });
+        let contacts: Vec<String> = chummer_core::contacts::of_type(d, ContactType::Contact).iter().map(|c| c.get("guid")).collect();
+        d.set(Command::SetContactField { contact: contacts[0].clone(), key: "family".into(), value: "True".into() });
+        d.set(Command::SetContactField { contact: contacts[0].clone(), key: "notes".into(), value: "Owes me one since the warehouse.".into() });
+        h.app.views[i].doc_mut().set(Command::AddContact { kind: ContactType::Pet });
+        h.frames(4);
+        h.shot(&format!("{tag}-calendar"));
+        h.app.views[i].ws_go(Section::Page(Tab::Notes));
+        h.frames(4);
+        h.shot(&format!("{tag}-game-notes"));
+        for (tab, name) in [(Tab::Karma, "karma"), (Tab::Improvements, "improvements")] {
+            h.app.views[i].ws_go(Section::Page(tab));
+            h.frames(4);
+            h.shot(&format!("{tag}-{name}"));
+        }
+        let doc = crate::workspace::DocKey::Character(h.app.views[i].ws_id());
+        h.app.ws_go(doc, Section::History);
+        h.frames(4);
+        h.shot(&format!("{tag}-versions"));
+        h.app.ws_go(doc, Section::Page(Tab::Relationships));
+        h.app.views[i].ws_go(Section::Page(Tab::Relationships));
+        h.frames(4);
+        h.shot(&format!("{tag}-contacts"));
+        h.click_text("Add Contact");
+        h.frames(6);
+        h.shot(&format!("{tag}-contact-new"));
+        h.size = Vec2::new(1000.0, 800.0);
+        h.frames(6);
+        h.shot(&format!("{tag}-contacts-narrow"));
+        h.size = Vec2::new(1500.0, 900.0);
+        h.frames(2);
+        h.click_where("Pets", |t| t.starts_with("Pets"));
+        h.frames(4);
+        h.shot(&format!("{tag}-pets"));
     }
 }
 
@@ -1523,9 +1601,48 @@ fn chat_card_edge_after_the_roll() {
     }
 }
 
-/// What the other shots do not show: the calendar with weeks, the critter
-/// wizard, the PACKS kit window, Create Spell; and pages at a UI size of
-/// 125 and 150 % in a window of 1600 × 1000 px.
+/// Create Spell (a choice made, an option on), Create PACKS Kit and the
+/// critter wizard.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_make_dialogs() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1280.0, 900.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Magician));
+        h.frames(4);
+        h.click_text("Create Spell…");
+        h.frames(6);
+        h.click_text("Indirect");
+        h.click_text("Element effects (+2)");
+        h.click_text("Restricted (-1)");
+        h.frames(3);
+        h.app.status = None;
+        h.shot(&format!("{tag}-create-spell"));
+        h.click_text("Combat");
+        h.frames(2);
+        h.click_text("Detection");
+        h.frames(3);
+        h.shot(&format!("{tag}-create-spell-detection"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.reset_windows();
+        h.app.critter = Some(crate::gm_ui::CritterWizard::new());
+        h.frames(4);
+        h.click_text("Ghoul");
+        h.frames(3);
+        h.shot(&format!("{tag}-critter-wizard-variant"));
+        h.click_text("Search");
+        h.type_text("spirit of");
+        h.frames(6);
+        h.shot(&format!("{tag}-critter-wizard"));
+        h.app.critter = None;
+    }
+}
+
+/// Pages at a UI size of 125 and 150 % in a window of 1600 × 1000 px.
 #[test]
 #[ignore = "writes screenshots; run by hand"]
 fn shots_dialogs_and_ui_sizes() {
@@ -1535,25 +1652,6 @@ fn shots_dialogs_and_ui_sizes() {
         let i = h.open(&fixture("Munin_Career.chum5"));
         h.app.active = i;
         h.app.home = None;
-        h.app.views[i].ws_go(Section::Page(Tab::Calendar));
-        h.frames(4);
-        for _ in 0..3 {
-            h.click_text("Add Week");
-            h.frames(2);
-        }
-        h.app.status = None;
-        h.shot(&format!("{tag}-calendar-weeks"));
-        h.app.views[i].ws_go(Section::Page(Tab::Magician));
-        h.frames(4);
-        h.click_text("Create Spell…");
-        h.frames(6);
-        h.shot(&format!("{tag}-create-spell"));
-        h.key(Key::Escape, Modifiers::NONE);
-        h.reset_windows();
-        h.app.critter = Some(crate::gm_ui::CritterWizard::new());
-        h.frames(6);
-        h.shot(&format!("{tag}-critter-wizard"));
-        h.app.critter = None;
         for zoom in [1.25, 1.5] {
             let pc = (zoom * 100.0) as i32;
             h.ctx.set_zoom_factor(zoom);

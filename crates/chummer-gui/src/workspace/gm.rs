@@ -3,8 +3,8 @@
 //! the encounter board and the combatant's card, and on the right a
 //! drawer: the characters (search, filters, players' first, NPCs by kind
 //! and folder; a click opens one as a tab), the players and invites, the
-//! activity feed, and the GM's award and notes. The encounter and the card
-//! pop out ([`Panel`]).
+//! activity feed, and the GM's notes. The encounter and the card pop out
+//! ([`Panel`]). The Table tab is `gm_table`'s.
 //!
 //! A child module of `gm_screen` (declared there with `#[path]`) so it
 //! can use the screen's state: it draws the same campaign through the
@@ -40,7 +40,6 @@ pub enum Panel {
     Card,
     /// Online: hosting, per-player invites, the members and the mailbox.
     Players,
-    Award,
     Notes,
     /// The chat (the sidebar).
     Chat,
@@ -57,7 +56,6 @@ impl Panel {
             Panel::Encounter => "Encounter",
             Panel::Card => "Combatant",
             Panel::Players => "Players & invites",
-            Panel::Award => "GM award",
             Panel::Notes => "GM Notes",
             Panel::Chat => "Chat",
             Panel::Roster => "Characters",
@@ -850,7 +848,6 @@ impl GmScreen {
     /// Encounter are laid out by `ws_ui`).
     fn page_body(&mut self, ui: &mut egui::Ui, page: super::drawer::GmPage, env: &mut Env) {
         use super::drawer::GmPage;
-        let lang = env.lang;
         match page {
             GmPage::Table | GmPage::Encounter | GmPage::Scene(..) | GmPage::City => {}
             GmPage::Players => {
@@ -862,12 +859,6 @@ impl GmScreen {
             GmPage::Stash => {}
             GmPage::Commlink => self.ws_commlink(ui, env),
             GmPage::Notes => {
-                // The award folds away above the vault.
-                if widgets::fold_line(ui, egui::Id::new("ws_gm_award"), &lang.tr("GM award")) {
-                    ui.add_space(6.0);
-                    self.ws_award(ui, env);
-                }
-                ui.add_space(6.0);
                 self.ws_notes(ui, env);
             }
         }
@@ -921,7 +912,7 @@ impl GmScreen {
             ui.label(widgets::text(lang.tr("The settings (sourcebooks, house rules) the campaign's characters are made with. Online, they reach the players with the campaign."), widgets::Role::Caption, ws.muted));
             let scope = self.rules_scope();
             let current = if self.campaign.default_settings.is_empty() {
-                lang.tr("None (the wizard's first)")
+                lang.tr("None chosen")
             } else {
                 let lib = env.engine.settings();
                 let found = match &scope {
@@ -943,7 +934,7 @@ impl GmScreen {
                 }
             });
             if scope.is_some() {
-                ui.label(widgets::text(lang.tr("The campaign keeps its own copy of its settings. Edit them in Character Settings, under this campaign: every player gets your changes at once."), widgets::Role::Caption, ws.muted));
+                ui.label(widgets::text(lang.tr("The campaign keeps its own copy of its settings. Edit them in Settings under House rules, at this campaign: every player gets your changes at once."), widgets::Role::Caption, ws.muted));
             }
         });
     }
@@ -964,7 +955,7 @@ impl GmScreen {
             }
         };
         let current = self.campaign.default_settings.clone();
-        pick(ui, String::new(), lang.tr("None (the wizard's first)"), current.is_empty());
+        pick(ui, String::new(), lang.tr("None chosen"), current.is_empty());
         let lib = engine.settings();
         let creation = |p: &&CharacterSettings| matches!(p.build_method().as_str(), "Priority" | "SumtoTen" | "Karma" | "LifeModule");
         let campaign: Vec<&CharacterSettings> = scope.map(|s| lib.campaign_presets(s).filter(creation).collect()).unwrap_or_default();
@@ -1070,9 +1061,12 @@ impl GmScreen {
             return action;
         }
         if self.page == super::drawer::GmPage::Table {
-            // The dashboard: empty for now.
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 40, bottom: 8 })).show(ctx, |ui| {
-                widgets::empty_state(ui, icons::USERS_THREE, &env.lang.tr("The table"), &env.lang.tr("The campaign's dashboard is still to come. The encounter, initiative and combatants are on the Encounter tab; the chat is on the left."));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
+                crate::workspace::page_scroll(ui, "ws_gm_table", |ui| {
+                    if let Some(a) = self.ws_table(ui, env) {
+                        action = Some(a);
+                    }
+                });
             });
             if self.ws_dialogs.here(ctx) {
                 self.windows(ctx, env.engine, env.lang, env.views, env.status);
@@ -1249,7 +1243,6 @@ impl GmScreen {
                 }
             }
             Panel::Players => self.ws_players(ui, env),
-            Panel::Award => self.ws_award(ui, env),
             Panel::Notes => self.ws_notes(ui, env),
             Panel::Chat => {
                 let h = ui.available_height();
@@ -1264,6 +1257,15 @@ impl GmScreen {
             }
             Panel::Page(super::drawer::GmPage::Encounter) => {
                 egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| self.encounter_view(ui, env, action));
+            }
+            Panel::Page(super::drawer::GmPage::Table) => {
+                egui::ScrollArea::vertical().id_salt("ws_gm_table_window").auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        if let Some(a) = self.ws_table(ui, env) {
+                            *action = Some(a);
+                        }
+                    });
+                });
             }
             Panel::Page(super::drawer::GmPage::Notes) => self.page_body(ui, super::drawer::GmPage::Notes, env),
             Panel::Page(p) => {
@@ -1634,12 +1636,24 @@ impl GmScreen {
         let vehicles: Vec<_> = doc.items("vehicles", "vehicle").into_iter().take(4).cloned().collect();
         // Name, stats, guid, whether it has a choke and the choke set.
         type Choke = Option<chummer_core::play::choke::Choke>;
-        let weapons: Vec<(String, chummer_core::items::weapon::WeaponStats, String, bool, Choke)> = doc
+        let mut weapons: Vec<(String, chummer_core::items::weapon::WeaponStats, String, bool, Choke)> = doc
             .items("weapons", "weapon")
             .into_iter()
-            .take(5)
             .map(|w| ({ let n = w.get("weaponname"); if n.is_empty() { w.get("name") } else { n } }, chummer_core::items::weapon::stats(doc, &sheet, w), w.get("guid"), chummer_core::play::choke::has_choke(w), chummer_core::play::choke::choke(w)))
             .collect();
+        // The same weapon again (a critter's four spurs) is one row.
+        let mut n = 0;
+        while n < weapons.len() {
+            let (name, st, _, _, set) = weapons[n].clone();
+            let mut at = 0;
+            weapons.retain(|w| {
+                at += 1;
+                at <= n + 1 || !(w.0 == name && w.1 == st && w.4 == set)
+            });
+            n += 1;
+        }
+        let more_weapons = weapons.len().saturating_sub(5);
+        weapons.truncate(5);
         let mut rated: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
         rated.sort_by(|a, b| b.rating.cmp(&a.rating).then(a.name.cmp(&b.name)));
         // A list cut short says how many more there are.
@@ -1862,6 +1876,10 @@ impl GmScreen {
                     ui.label(RichText::new(n).size(11.0).color(ws.muted));
                 }
             }
+        }
+        if more_weapons > 0 {
+            ui.add_space(4.0);
+            ui.label(RichText::new(lang.tr_fmt("+{0} more", &[&more_weapons])).size(11.5).color(ws.muted));
         }
         // Skills, gear and qualities.
         ui.add_space(12.0);
@@ -2135,9 +2153,6 @@ impl GmScreen {
         }
         if !v.online {
             ui.label(small(lang.tr("This campaign is on this computer only. Put it online to invite players: their characters then live on the campaign's server, save themselves there, and every change shows here."), ws.muted));
-            if v.local {
-                ui.add_enabled_ui(false, |ui| widgets::button(ui, Some(icons::USER_PLUS), &lang.tr("New invite…"), Look::Ghost, 22.0)).inner.on_disabled_hover_text(lang.tr("Invites need the campaign online: Put online… first"));
-            }
             let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
             if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 26.0)).inner.clicked() {
                 self.put_form = Some(env.net.settings.servers.first().map(|s| s.url.clone()));
@@ -2228,110 +2243,101 @@ impl GmScreen {
         }
     }
 
-    fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {
-        let ws = theme::ws(ui);
-        let lang = env.lang;
-        let target = match self.card() {
-            Card::Member(m) => doc_ref(&self.live, env.views, m).map(|d| (m, d.created, d.display_name())),
-            _ => None,
-        };
-        let career = target.as_ref().is_some_and(|t| t.1);
-        let mut give = None;
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add_enabled_ui(career, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let karma = lang.tr("Karma");
-                let nuyen = lang.tr("Nuyen");
-                if let Some(i) = widgets::segmented(ui, &[(karma.as_str(), karma.as_str()), (nuyen.as_str(), nuyen.as_str())], usize::from(!self.award.karma), widgets::CONTROL_H) {
-                    self.award.karma = i == 0;
-                }
-                let (step, max) = if self.award.karma { (1.0, 1000.0) } else { (100.0, 10_000_000.0) };
-                widgets::qty_stepper(ui, "gm_award_amount", &mut self.award.amount, 0.0, max, step, 0, &lang.tr("Less"), &lang.tr("More"));
-            });
-            widgets::text_field(ui, &mut self.award.note, &lang.tr("Reason"), ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let ok = self.award.amount > 0.0;
-                let name = target.as_ref().map(|t| t.2.clone()).unwrap_or_default();
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::GIFT), &lang.tr_fmt("Give to {0}", &[&name]), Look::Primary, widgets::CONTROL_H)).inner.clicked() {
-                    give = Some(true);
-                }
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &lang.tr("Take"), Look::Secondary, widgets::CONTROL_H)).inner.clicked() {
-                    give = Some(false);
-                }
-            });
-        });
-        let note = if target.is_none() {
-            lang.tr("Select a character to give it karma or nuyen.")
-        } else if !career {
-            lang.tr("Awards are for characters in Career Mode.")
-        } else {
-            lang.tr("Shown in the character's Karma & Nuyen log.")
-        };
-        ui.label(RichText::new(note).size(11.0).color(ws.muted));
-        if let (Some(gain), Some((m, _, _))) = (give, target) {
-            self.award_member(m, gain, env.views, env.status);
-        }
-    }
-
     /// The activity feed: the GM's rolls, every change with its author,
-    /// Revert where the campaign is online.
+    /// by day; Revert where the campaign is online.
     fn ws_activity(&mut self, ui: &mut egui::Ui, env: &mut Env) {
         let ws = theme::ws(ui);
         let lang = env.lang;
-        let mut rows = self.feed_rows();
-        rows.extend(self.rolls.iter().map(|r| super::FeedRow { at: r.at(), who: lang.tr("Dice"), text: r.line(lang), refused: false, note: true, revert: None }));
-        rows.sort_by_key(|r| std::cmp::Reverse(r.at));
+        let id = egui::Id::new("gm_activity_filter");
+        let (mut kind, mut find) = ui.data(|d| d.get_temp::<(usize, String)>(id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let names = lang.tr_all(["All", "Changes", "Rolls"]);
+            let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+            if let Some(i) = widgets::segmented(ui, &items, kind, widgets::CONTROL_H) {
+                kind = i;
+            }
+            let w = ui.available_width().min(260.0);
+            crate::workspace::dialog::search(ui, &mut find, &lang.tr("Search"), w);
+        });
+        ui.add_space(8.0);
+        // (Whether it is a roll, and the line.)
+        let mut rows: Vec<(bool, super::FeedRow)> = Vec::new();
+        if kind != 2 {
+            rows.extend(self.feed_rows().into_iter().map(|r| (false, r)));
+        }
+        if kind != 1 {
+            rows.extend(self.rolls.iter().map(|r| (true, super::FeedRow { at: r.at(), who: lang.tr("Dice"), text: r.line(lang), refused: false, note: true, revert: None })));
+        }
+        let any = !rows.is_empty();
+        let want = find.trim().to_lowercase();
+        if !want.is_empty() {
+            rows.retain(|(_, r)| r.who.to_lowercase().contains(&want) || r.text.to_lowercase().contains(&want));
+        }
+        ui.data_mut(|d| d.insert_temp(id, (kind, find)));
+        rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.at));
+        rows.truncate(200);
+        if rows.is_empty() {
+            let (title, hint) = if any { (lang.tr("Nothing found"), String::new()) } else { (lang.tr("Nothing yet"), lang.tr("Changes to the campaign's characters and the rolls show here.")) };
+            widgets::empty_state(ui, icons::CLOCK_COUNTER_CLOCKWISE, &title, &hint);
+            return;
+        }
         let mut revert = None;
         ui.spacing_mut().item_spacing.y = 0.0;
-        if rows.is_empty() {
-            ui.label(RichText::new(lang.tr("Changes to the campaign's characters show here.")).size(11.5).color(ws.muted));
-        }
-        for r in rows.iter().take(200) {
-            let resp = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 5)).show(ui, |ui| {
+        let mut rest = rows.as_slice();
+        while let Some((_, first)) = rest.first() {
+            let (day, _) = day_and_time(first.at);
+            let n = rest.iter().position(|(_, r)| day_and_time(r.at).0 != day).unwrap_or(rest.len());
+            let (today, later) = rest.split_at(n);
+            rest = later;
+            widgets::heading(ui, &if day.is_empty() { lang.tr("Today") } else { day }, "", 13.0, |_| {});
+            ui.add_space(4.0);
+            widgets::table_frame(&ws).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let t = crate::history_ui::short_time(r.at);
-                    ui.label(widgets::mono(t.get(t.len().saturating_sub(5)..).unwrap_or(""), 11.0, ws.muted)).on_hover_text(&t);
-                    let revert_w = if r.revert.is_some() { 56.0 } else { 0.0 };
-                    let w = (ui.available_width() - revert_w).max(60.0);
-                    ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                        ui.set_width(w);
-                        let mut job = egui::text::LayoutJob::default();
-                        let font = egui::FontId::proportional(12.0);
-                        let who = if !r.who.is_empty() {
-                            Some((r.who.as_str(), if r.note { ws.accent } else { ws.stun }))
-                        } else if r.note {
-                            Some(("GM", ws.accent))
-                        } else {
-                            None
-                        };
-                        if let Some((who, color)) = who {
-                            job.append(who, 0.0, egui::TextFormat { font_id: widgets::bold(12.0), color, ..Default::default() });
-                            job.append(" ", 0.0, egui::TextFormat { font_id: font.clone(), color: ws.text, ..Default::default() });
-                        }
-                        job.append(&r.text, 0.0, egui::TextFormat { font_id: font, color: if r.refused { ws.error } else { ws.text }, ..Default::default() });
-                        ui.add(egui::Label::new(job).wrap());
-                    });
-                    if let Some(v) = &r.revert {
-                        if widgets::button(ui, None, &lang.tr("Revert"), Look::Ghost, 20.0).on_hover_text(lang.tr("Take this change back")).clicked() {
-                            revert = Some(v.clone());
-                        }
+                for (k, (roll, r)) in today.iter().enumerate() {
+                    if k > 0 {
+                        widgets::hline(ui, ws.divider);
                     }
-                });
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let line = |ui: &mut egui::Ui, w: f32, text: egui::RichText, wrap: bool| {
+                                ui.allocate_ui_with_layout(egui::vec2(w, 18.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(w);
+                                    ui.add_space(1.0);
+                                    let l = egui::Label::new(text);
+                                    ui.add(if wrap { l.wrap() } else { l.truncate() });
+                                });
+                            };
+                            line(ui, 38.0, widgets::mono(day_and_time(r.at).1, 11.5, ws.muted), false);
+                            let (who, ink) = if *roll { (r.who.as_str(), ws.muted) } else if r.who.is_empty() { (if r.note { "GM" } else { "" }, ws.accent) } else { (r.who.as_str(), ws.text) };
+                            line(ui, 130.0, RichText::new(who).font(widgets::bold(12.5)).color(ink), false);
+                            let revert_w = if r.revert.is_some() { 70.0 } else { 0.0 };
+                            let w = (ui.available_width() - revert_w).max(60.0);
+                            line(ui, w, RichText::new(&r.text).size(12.5).color(if r.refused { ws.error } else { ws.text }), true);
+                            if let Some(v) = &r.revert {
+                                if widgets::button(ui, None, &lang.tr("Revert"), Look::Ghost, 20.0).on_hover_text(lang.tr("Take this change back; later changes are re-applied on top")).clicked() {
+                                    revert = Some(v.clone());
+                                }
+                            }
+                        });
+                    });
+                }
             });
-            ui.painter().hline(resp.response.rect.x_range(), resp.response.rect.bottom(), egui::Stroke::new(1.0_f32, ws.divider));
-        }
-        if self.is_online() && !rows.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(lang.tr("Revert takes a change back; later changes are re-applied on top.")).size(11.0).color(ws.muted));
+            ui.add_space(12.0);
         }
         if let Some((c, v)) = revert {
             self.revert(&c, v, env.views, env.status);
         }
     }
+}
+
+/// A time's day (empty: today) and its clock time.
+pub(super) fn day_and_time(at: i64) -> (String, String) {
+    let t = crate::history_ui::short_time(at);
+    let now = crate::history_ui::short_time(chummer_core::campaign::now_ms());
+    let (day, clock) = t.split_once(' ').unwrap_or(("", &t));
+    (if now.starts_with(day) { String::new() } else { day.to_owned() }, clock.to_owned())
 }
 
 // ----- drawing helpers -----
@@ -2802,7 +2808,6 @@ mod tests {
         assert_eq!(fraction(Some((3, 10))), 0.3);
         assert_eq!(fraction(Some((0, 0))), 0.0);
         assert_eq!(fraction(None), 0.0);
-        assert_eq!(Panel::Award.title(), "GM award");
     }
 }
 

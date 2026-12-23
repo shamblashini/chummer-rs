@@ -229,6 +229,35 @@ fn apply_rules(d: &mut SpellDesign) {
     }
 }
 
+/// The options of a category as asked for: what is asked, the options
+/// (0-based), and whether it is one of them (else any of them).
+pub fn questions(category: &str) -> &'static [(&'static str, &'static [usize], bool)] {
+    match category {
+        "Detection" => &[("Shape", &[0, 1], true), ("Way", &[3, 4], true), ("Options", &[2, 5, 6, 7, 8, 9, 10, 11, 12, 13], false)],
+        "Health" => &[("Options", &[0, 1, 2, 3, 4], false)],
+        "Illusion" => &[("Look", &[0, 1], true), ("Senses", &[2, 3], true), ("Options", &[4], false)],
+        "Manipulation" => &[("Affects", &[0, 1, 2], true), ("Change", &[3, 4], true), ("Options", &[5], false)],
+        _ => &[("Attack", &[0, 1], true), ("Damage", &[3, 4], true), ("Options", &[2], false)],
+    }
+}
+
+/// Pick option `i` of a one-of question: the others, and what would hold
+/// them (element effects need an indirect spell), go.
+pub fn choose(d: &mut SpellDesign, i: usize) {
+    let combat = effects_slot(&d.category) == Some(2);
+    if combat && i == 0 {
+        set_modifier(d, 2, false);
+    }
+    if d.category == "Detection" && i == 0 {
+        set_modifier(d, 13, false);
+    }
+    let others = questions(&d.category).iter().find(|(_, o, one)| *one && o.contains(&i)).map_or(&[][..], |q| q.1);
+    for &o in others.iter().filter(|o| **o != i) {
+        set_modifier(d, o, false);
+    }
+    set_modifier(d, i, true);
+}
+
 /// Whether the number-of-effects field is usable (Direct disables it).
 pub fn effects_enabled(d: &SpellDesign) -> bool {
     match effects_slot(&d.category) {

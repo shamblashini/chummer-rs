@@ -127,7 +127,7 @@ pub enum Event {
     Scenes,
     /// Notes vault pages changed ([`Replica::notes`]).
     Notes,
-    /// Commlink threads, messages or devices changed ([`Replica::commlink`]).
+    /// Commlink threads, messages or people changed ([`Replica::commlink`]).
     Commlink,
     /// Edits made on an old revision of a page, kept as these new pages.
     NoteConflicts(Vec<chummer_core::campaign::PageId>),
@@ -795,8 +795,7 @@ impl Replica {
                 ev
             }
             ServerMessage::Commlink(r) => {
-                let me = self.me();
-                let refused = self.commlink.take(&r, me);
+                let refused = self.commlink.take(&r);
                 let mut ev = vec![Event::Commlink];
                 ev.extend(refused.into_iter().map(|e| Event::Error(format!("the commlink: {e}"))));
                 ev
@@ -1111,7 +1110,11 @@ impl Replica {
             history: BTreeMap::new(),
             scenes: f.scenes,
             notes: f.notes,
-            commlink: f.commlink,
+            commlink: {
+                let mut c = f.commlink;
+                c.upgrade();
+                c
+            },
             pings: VecDeque::new(),
             knowledge: None,
             knowledge_outbox: Vec::new(),

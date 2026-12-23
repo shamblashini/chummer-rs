@@ -4,7 +4,8 @@
 /// The pages of a campaign's space, shown as its first tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum GmPage {
-    /// The table's dashboard (the chat is in the sidebar).
+    /// The party at a glance, the award, the last changes (the chat is in
+    /// the sidebar).
     #[default]
     Table,
     /// The encounter: initiative, the combatants and the selected one's
@@ -14,7 +15,7 @@ pub enum GmPage {
     Players,
     /// Every change, with Revert.
     Activity,
-    /// The GM award and the GM's notes.
+    /// The GM's notes.
     Notes,
     /// One board or battle map, in a tab of its own (opened and made
     /// from the tab bar's + menu).

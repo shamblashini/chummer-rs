@@ -74,8 +74,9 @@ use serde::{Deserialize, Serialize};
 /// ([`AdminRequest::PutCampaignDoc`], [`AdminRequest::CampaignDoc`],
 /// [`ServerMessage::CampaignDoc`]); the notes vault ([`ClientMessage::Notes`],
 /// [`ServerMessage::Notes`]); commlinks ([`ClientMessage::Commlink`],
-/// [`ServerMessage::Commlink`]). 18: the GM's stash and hidden
-/// things (commands `ReceiveItem`, `TakeItem`, `SetHidden`, `AddHidden`;
+/// [`ServerMessage::Commlink`]). 18: commlinks anew (`CommChange`,
+/// `CommReply`, `commlink::Message`); the GM's stash and hidden things
+/// (commands `ReceiveItem`, `TakeItem`, `SetHidden`, `AddHidden`;
 /// `AdminRequest::MoveItem`; what players are sent of a character that
 /// hides something).
 pub const SYNC_VERSION: u8 = 18;
@@ -764,7 +765,7 @@ pub enum ServerMessage {
     /// Notes vault pages this member sees (their view), and the answer to
     /// their [`ClientMessage::Notes`].
     Notes(crate::notes::NotesReply),
-    /// The commlink threads, messages and devices this member sees, and
+    /// The commlink threads, messages and people this member sees, and
     /// the answer to their [`ClientMessage::Commlink`].
     Commlink(crate::commlink::CommReply),
 }

@@ -104,10 +104,10 @@ fn initials(name: &str) -> String {
     out.to_uppercase()
 }
 
-/// "Elf · Street samurai".
+/// "Elf, Street samurai".
 fn about(e: &Entry) -> String {
     let concept = e.concept.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    [e.metatype.as_str(), concept].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ")
+    [e.metatype.as_str(), concept].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// "Career · 14 karma" or "Creation · Priority".
@@ -131,6 +131,49 @@ fn heading(ui: &mut egui::Ui, title: &str, note: &str) {
 /// A campaign card's frame.
 fn card(ws: &theme::WsPalette) -> egui::Frame {
     egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(CornerRadius::same(7)).inner_margin(Margin::same(12))
+}
+
+/// A character of yours in a campaign, in a line and four facts.
+struct Brief {
+    about: String,
+    facts: Vec<(&'static str, String, bool)>,
+}
+
+impl Brief {
+    fn of(lang: &Language, ch: &chummer_core::character::Character) -> Brief {
+        use chummer_core::play::ai;
+        let metatype = ch.field("metatype");
+        let metatype = if metatype.is_empty() { metatype } else { lang.data_name("metatypes.xml", "", &metatype) };
+        let concept = ch.field("concept");
+        let concept = concept.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
+        let stage = if ch.created { String::new() } else { lang.tr("in creation") };
+        let (p, s) = (ai::physical_filled(ch), ai::stun_filled(ch));
+        let mut facts = vec![("Karma", ch.karma.to_string(), false), ("Nuyen", chummer_core::format::nuyen(ch.nuyen), false)];
+        // Only what hurts.
+        if p > 0 {
+            facts.push(("Physical damage", p.to_string(), true));
+        }
+        if s > 0 {
+            facts.push(("Stun damage", s.to_string(), true));
+        }
+        Brief { about: [metatype, concept, stage].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "), facts }
+    }
+
+    fn ui(&self, ui: &mut egui::Ui, ws: &theme::WsPalette, lang: &Language) {
+        if !self.about.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&self.about).size(12.0).color(ws.muted)).truncate());
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(18.0, 4.0);
+            for (label, value, hurt) in &self.facts {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(lang.tr(label)).size(12.0).color(ws.muted));
+                    ui.label(widgets::mono(value.clone(), 12.5, if *hurt { ws.warning } else { ws.text }));
+                });
+            }
+        });
+    }
 }
 
 /// What Home asks the app for this frame.
@@ -242,10 +285,11 @@ impl App {
                     let r = c.session.replica();
                     let me = r.me();
                     let gm = r.membership().and_then(|m| m.members.iter().find(|x| x.role == chummer_net::invite::Role::Gm).map(|x| x.name.clone()));
-                    let chars: Vec<(chummer_sync::CharacterId, String)> = r.membership().map(|m| m.characters.iter().filter(|x| x.owner.is_some() && x.owner == me).map(|x| (x.id.clone(), x.name.clone())).collect()).unwrap_or_default();
+                    let chars: Vec<(chummer_sync::CharacterId, String, Option<Brief>)> = r.membership().map(|m| m.characters.iter().filter(|x| x.owner.is_some() && x.owner == me).map(|x| (x.id.clone(), x.name.clone(), r.character(&x.id).map(|ch| Brief::of(lang, ch)))).collect()).unwrap_or_default();
+                    let others: Vec<String> = r.membership().map(|m| m.members.iter().filter(|x| Some(x.id) != me && x.role != chummer_net::invite::Role::Gm).map(|x| x.name.clone()).collect()).unwrap_or_default();
                     let rules = r.membership().and_then(|m| m.rules.clone());
                     drop(r);
-                    let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(c.session.label().map(|l| lang.tr_fmt("you joined as {0}", &[&l]))).collect();
+                    let who: Vec<String> = gm.filter(|g| g != "GM").map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(c.session.label().map(|l| lang.tr_fmt("you joined as {0}", &[&l]))).collect();
                     if !who.is_empty() {
                         ui.label(RichText::new(who.join(", ")).size(12.0).color(ws.muted));
                     }
@@ -267,16 +311,16 @@ impl App {
                                 act = Some(JoinedDo::Bring);
                             }
                             let tip = if rules.is_some() { lang.tr("Make a character with the campaign's rules; it joins the campaign") } else { lang.tr("Make a character; it joins the campaign") };
-                            if widgets::button(ui, Some(icons::USER_PLUS), &lang.tr("New character"), Look::Primary, 24.0).on_hover_text(tip).clicked() {
+                            if widgets::button(ui, Some(icons::USER_PLUS), &lang.tr("New character"), if chars.is_empty() { Look::Primary } else { Look::Secondary }, 24.0).on_hover_text(tip).clicked() {
                                 act = Some(JoinedDo::New);
                             }
                         });
                     });
                     if chars.is_empty() {
-                        ui.label(RichText::new(lang.tr("None yet. Add one of yours (or make a new one) with the button above, or ask the GM to give you one.")).size(12.0).color(ws.muted));
+                        ui.label(RichText::new(lang.tr("None yet. Add one of yours or make a new one, or ask the GM to give you one.")).size(12.0).color(ws.muted));
                     }
                     let confirm = self.ws.home_page.remove.clone();
-                    for (id, name) in chars {
+                    for (id, name, brief) in chars {
                         card(&ws).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -299,6 +343,19 @@ impl App {
                                     }
                                 });
                             });
+                            if let Some(b) = &brief {
+                                b.ui(ui, &ws, lang);
+                            }
+                        });
+                    }
+                    if !others.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(widgets::overline(&lang.tr("Also at this table"), &ws));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                            for n in &others {
+                                widgets::small_chip(ui, n, ws.text);
+                            }
                         });
                     }
                 });
@@ -834,14 +891,17 @@ impl App {
                 }
             }
             let end_of = |i: usize, right: f32, left: f32| xs[i + 1..].iter().flatten().next().map_or(right - 10.0, |n| left + n - 8.0);
-            let (head, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
-            for (i, ((t, _), x)) in cols.iter().zip(&xs).enumerate() {
+            let (head, _) = ui.allocate_exact_size(egui::vec2(width, if rows.is_empty() { 1.0 } else { 24.0 }), Sense::hover());
+            // (No captions over nothing.)
+            for (i, ((t, _), x)) in cols.iter().zip(&xs).enumerate().filter(|_| !rows.is_empty()) {
                 let Some(x) = x else { continue };
                 let font = egui::FontId::proportional(10.5);
                 let t = widgets::fit_text(ui, t, &font, end_of(i, head.right(), head.left()) - head.left() - x);
                 ui.painter().text(egui::pos2(head.left() + x, head.center().y), egui::Align2::LEFT_CENTER, t, font, ws.muted);
             }
-            ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
+            if !rows.is_empty() {
+                ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
+            }
             if rows.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -974,7 +1034,7 @@ impl App {
                     widgets::tag(ui, &lang.tr("Player"), ws.muted, ws.divider);
                 });
             });
-            let who: Vec<String> = gm.map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(label.as_ref().map(|l| lang.tr_fmt("you joined as {0}", &[l]))).collect();
+            let who: Vec<String> = gm.filter(|g| g != "GM").map(|g| lang.tr_fmt("GM {0}", &[&g])).into_iter().chain(label.as_ref().map(|l| lang.tr_fmt("you joined as {0}", &[l]))).collect();
             if !who.is_empty() {
                 ui.label(RichText::new(who.join(", ")).size(11.5).color(ws.muted));
             }
@@ -1178,7 +1238,7 @@ mod tests {
     fn initials_and_lines() {
         assert_eq!(initials("Davis Jones"), "DJ");
         let e = Entry { metatype: "Elf".into(), concept: "Street samurai".into(), career: true, karma: "14".into(), ..Default::default() };
-        assert_eq!(about(&e), "Elf · Street samurai");
+        assert_eq!(about(&e), "Elf, Street samurai");
         assert_eq!(mode(&Language::default(), &e), "Career (14 karma)");
     }
 }

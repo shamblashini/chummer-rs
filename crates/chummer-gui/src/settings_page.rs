@@ -389,7 +389,14 @@ impl App {
                 ui.label(RichText::new(format!("{} {}", chummer_brand::DISPLAY, env!("CARGO_PKG_VERSION"))).font(widgets::bold(13.0)).color(ws.text));
                 help(ui, &self.lang.tr("A Rust rewrite of Chummer5a, the Shadowrun 5e character manager."));
                 help(ui, &self.lang.tr("Game data and translations come from Chummer5a (GPL-3.0)."));
-                ui.hyperlink("https://github.com/chummer5a/chummer5a");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    let repo = env!("CARGO_PKG_REPOSITORY");
+                    ui.hyperlink_to(self.lang.tr("This app's source"), repo);
+                    ui.hyperlink_to(self.lang.tr("Releases and what changed"), format!("{repo}/releases"));
+                    ui.hyperlink_to(self.lang.tr("Report a problem"), format!("{repo}/issues"));
+                    ui.hyperlink_to("Chummer5a", "https://github.com/chummer5a/chummer5a");
+                });
                 heading(ui, &self.lang.tr("Help"));
                 ui.horizontal_wrapped(|ui| {
                     if widgets::button(ui, Some(icons::ARROW_COUNTER_CLOCKWISE), &self.lang.tr("Run the first-start setup again…"), widgets::Look::Secondary, 26.0).clicked() {

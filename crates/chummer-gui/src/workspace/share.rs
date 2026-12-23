@@ -123,6 +123,9 @@ pub enum Words {
     Chat,
     /// A roll: "Roll for the GM", "Roll for everyone" (no chosen players).
     Roll,
+    /// A conversation: "GM only", or the players in it by name (they are
+    /// its members: nobody is chosen here).
+    Members,
 }
 
 /// "Anna", "Anna and Bob", "Anna, Bob and Cleo".
@@ -137,7 +140,7 @@ pub fn names(lang: &Language, names: &[&str]) -> String {
 /// The words of the three choices, in the popover's order.
 fn choice_words(lang: &Language, words: Words) -> [String; 3] {
     let gm = match words {
-        Words::Item => lang.tr("GM only"),
+        Words::Item | Words::Members => lang.tr("GM only"),
         Words::Own => lang.tr("You and the GM"),
         Words::Chat => lang.tr("To the GM"),
         Words::Roll => lang.tr("Roll for the GM"),
@@ -146,6 +149,7 @@ fn choice_words(lang: &Language, words: Words) -> [String; 3] {
         Words::Item | Words::Own => lang.tr("All players"),
         Words::Chat => lang.tr("To everyone"),
         Words::Roll => lang.tr("Roll for everyone"),
+        Words::Members => lang.tr("The players in it"),
     };
     [gm, all, lang.tr("Choose players")]
 }
@@ -156,6 +160,7 @@ pub fn chip_text(ui: &Ui, lang: &Language, share: &Share, words: Words, players:
     let [gm, all, _] = choice_words(lang, words);
     match share.normal() {
         Share::Gm => (icons::EYE_SLASH, gm),
+        Share::All if words == Words::Members => (icons::USERS, chosen_names(ui, lang, &players.iter().map(|p| p.0.clone()).collect::<Vec<_>>(), players, room)),
         Share::All => (icons::USERS, all),
         Share::Chosen(k) => {
             let text = chosen_names(ui, lang, &k, players, room);
@@ -239,7 +244,7 @@ fn chip(ui: &mut Ui, id: impl std::hash::Hash, share: &Share, words: Words, play
     // Compact: the words are on hover.
     let resp = if compact { resp.on_hover_text(format!("{text}: {tip}")) } else { resp.on_hover_text(tip) };
     let mut out = None;
-    let choose = words != Words::Roll;
+    let choose = !matches!(words, Words::Roll | Words::Members);
     let id = egui::Id::new(("visibility_chip", id));
     // "Choose players" picked while no one is chosen yet: the ticks show.
     let choosing_id = id.with("choosing");

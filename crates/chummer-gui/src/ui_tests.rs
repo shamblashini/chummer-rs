@@ -1126,6 +1126,39 @@ fn gm_with_campaign(kind: ThemeKind) -> (Harness, Vec<(chummer_core::campaign::M
     (h, members)
 }
 
+/// The campaign's front page: a number rolls that pool where only the GM
+/// sees it, a caption rolls it for the party, the award goes to those
+/// chosen.
+#[test]
+fn gm_front_page_rolls_and_awards() {
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.app.home = Some(Home::Campaign);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Table;
+    h.frames(6);
+    assert!(h.find_text("The party").is_some(), "{:?}", h.on_screen());
+    let party: Vec<_> = members.iter().filter(|(id, _)| h.app.gm.as_ref().unwrap().campaign.member(*id).is_some_and(|m| m.is_player())).cloned().collect();
+    assert!(party.len() >= 2);
+    let rolls = |h: &Harness| h.app.gm.as_ref().unwrap().rolls().iter().map(|r| (r.member, r.rec.label.clone(), r.private)).collect::<Vec<_>>();
+    // (Captions are upper case.)
+    h.click_text("PERCEPTION");
+    h.frames(3);
+    let now = rolls(&h);
+    assert_eq!(now.len(), party.len(), "{now:?}");
+    assert!(now.iter().all(|(m, label, private)| m.is_some() && label == "Perception" && *private), "{now:?}");
+    // The award: not for the first one.
+    let karma = |h: &Harness, id| h.app.gm.as_ref().unwrap().karma_of(id, &h.app.views);
+    let before: Vec<_> = party.iter().map(|(id, _)| karma(&h, *id)).collect();
+    let career: Vec<usize> = (0..party.len()).filter(|i| before[*i].0).collect();
+    assert!(!career.is_empty());
+    h.click_where("the award", |t| t.starts_with("Give to"));
+    h.frames(3);
+    for (i, (id, name)) in party.iter().enumerate() {
+        let want = before[i].1 + if career.contains(&i) { 5 } else { 0 };
+        assert_eq!(karma(&h, *id).1, want, "{name}");
+    }
+}
+
 /// The GM chat's "Only on this computer" is a chip that opens the
 /// Players page (the one place with "Put online…").
 #[test]
@@ -3549,40 +3582,27 @@ fn setup_buttons_reachable_in_a_short_window() {
     }
 }
 
-/// The print window can be made larger, keeps its button on screen when
-/// small, and its sheet list is not squeezed into the window's height.
+/// The print window lists the sheets at once, with its button on screen.
 #[test]
-fn print_window_resizes_and_its_list_is_tall() {
-    let kind = ThemeKind::Dark;
-    let mut h = Harness::new(kind);
+fn print_window_lists_every_sheet() {
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = Vec2::new(1000.0, 650.0);
     let screen = Rect::from_min_size(Pos2::ZERO, h.size);
     h.open(&fixture("Munin_Career.chum5"));
     h.app.show_print = true;
     h.frames(4);
-    let before = window_rect(&h, "character_sheet");
-    assert!(inside(before, screen), "{kind:?}: {before:?}");
-    let open = h.find_text("Open sheet").expect("Open sheet");
-    assert!(inside(open, before), "{kind:?}: the button is in the window");
-    // Drag the bottom right corner.
-    drag(&mut h, before.max - Vec2::splat(3.0), before.max + Vec2::new(160.0, 140.0));
-    let after = window_rect(&h, "character_sheet");
-    assert!(after.width() > before.width() + 100.0 && after.height() > before.height() + 100.0, "{kind:?}: resized from {before:?} to {after:?}");
-    assert!(inside(h.find_text("Open sheet").unwrap(), after));
-
-    // The sheet list, opened: taller than the window.
-    let sheet = h.app.print_sheet.clone();
-    h.click_text(&sheet);
-    h.frames(4);
+    let win = window_rect(&h, "character_sheet");
+    assert!(inside(win, screen), "{win:?}");
+    assert!(inside(h.find_text("Open sheet").expect("Open sheet"), win), "the button is in the window");
     let names: Vec<String> = chummer_core::print::available_sheets(&h.app.lang.code).into_iter().map(|(n, _)| n).collect();
-    let rows: Vec<Rect> = names.iter().filter_map(|n| h.find_text(n)).collect();
-    let top = rows.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
-    let bottom = rows.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
-    assert!(rows.len() >= 8, "{kind:?}: the list is open: {:?}", h.on_screen());
-    // Taller than the window as it opened and than egui's 200 points.
-    assert!(bottom - top > before.height().max(250.0), "{kind:?}: the list ({} rows, {top}..{bottom}) is taller than the window {before:?}", rows.len());
-    assert!(bottom <= screen.bottom() + 1.0 && top >= screen.top() - 1.0, "{kind:?}: and stays on screen");
-    h.key(Key::Escape, Modifiers::NONE);
+    // (It was named by its file, was not in the list, and "Calendar" opened.)
+    assert!(h.app.print_sheet.starts_with("Shadowrun 5") && names.contains(&h.app.print_sheet), "the default is a listed sheet: {}", h.app.print_sheet);
+    assert!(h.find_text(&h.app.print_sheet.clone()).is_some(), "and it is in view");
+    let rows = names.iter().filter(|n| h.find_text(n).is_some()).count();
+    assert!(rows >= 10.min(names.len()), "the sheets are listed: {:?}", h.on_screen());
+    let other = names.iter().find(|n| **n != h.app.print_sheet && h.find_text(n).is_some()).unwrap().clone();
+    h.click_text(&other);
+    assert_eq!(h.app.print_sheet, other);
     h.reset();
 }
 
@@ -3883,6 +3903,7 @@ fn campaign_default_preset_starts_the_wizards() {
 mod alignment;
 mod boards;
 mod catalog_panel;
+mod commlink;
 mod inventory_org;
 mod item_details;
 mod item_dock;
@@ -5856,129 +5877,4 @@ fn quitting_waits_for_writes_and_tells_about_unsent_changes() {
     h.frames(2);
     assert!(h.find_where(|t| t.contains("could not reach the campaign's server")).is_some(), "{:?}", h.on_screen());
     h.app.online.joined.pop().unwrap().session.close();
-}
-
-/// The commlink drawer of a player's campaign character: the threads
-/// (the Party, a direct one) and the GM-reads notice; a thread with a
-/// photo and a transfer card; switched off: no signal, a message queued;
-/// both themes.
-#[test]
-fn commlink_drawer_of_a_player() {
-    use chummer_sync::commlink::{Body, CommChange, Ident, PARTY};
-    use chummer_sync::msg::{AdminReply, AdminRequest};
-    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
-    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
-        let mut h = Harness::new(kind);
-        let (_file, _server) = online_campaign(&mut h);
-        let members: Vec<_> = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).collect();
-        let (a, b) = (crate::gm_screen::online::character_id(members[0]), crate::gm_screen::online::character_id(members[1]));
-        let rt = h.app.online.handle();
-        let gm = gm_session(&h);
-        let invite = |c: &chummer_sync::CharacterId, label: &str| {
-            let AdminReply::Invite { member, .. } = rt.block_on(gm.admin(AdminRequest::CreateInvite { label: label.into(), assign: Some(c.clone()), expires: None })).unwrap() else { panic!("an invite") };
-            chummer_net::invite::InviteLink { member: Some(member), ..gm.link().clone() }
-        };
-        let (la, lb) = (invite(&a, "Anna"), invite(&b, "Bob"));
-        // Bob: a session of his own.
-        let bob = {
-            let _g = rt.enter();
-            chummer_sync::PlayerSession::new(chummer_net::SecretKey::generate(), h.app.engine.clone(), chummer_sync::PlayerConfig::new("Bob", lb)).unwrap()
-        };
-        assert_eq!(rt.block_on(bob.sync()), chummer_sync::SyncMode::Online);
-        rt.spawn(bob.clone().keep_synced(std::time::Duration::from_secs(30)));
-        // Anna's app.
-        let mut hp = Harness::new(kind);
-        hp.size = WIDE;
-        let prt = hp.app.online.handle();
-        let key = hp.app.online.secret().unwrap();
-        let anna = {
-            let _g = prt.enter();
-            chummer_sync::PlayerSession::new(key, hp.app.engine.clone(), chummer_sync::PlayerConfig::new("Anna", la)).unwrap()
-        };
-        assert_eq!(prt.block_on(anna.sync()), chummer_sync::SyncMode::Online);
-        prt.spawn(anna.clone().keep_synced(std::time::Duration::from_secs(30)));
-        frames_until(&mut hp, "her character", |_| anna.try_replica().is_some_and(|r| r.character(&a).is_some()));
-        hp.app.online.joined.push(crate::online::JoinedCampaign { key: gm.link().campaign.to_string(), session: anna.clone(), gm: false });
-        hp.app.open_player(0, a.clone());
-        hp.app.home = None;
-        frames_until(&mut hp, "the commlink's devices", |_| anna.try_replica().is_some_and(|r| r.commlink().threads.contains_key(&PARTY)));
-        // Bob writes to Anna; she opens the drawer.
-        bob.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(a.clone())), from: Ident::Pc(b.clone()), body: Body::Text("Got the van?".into()) }));
-        bob.sync_soon();
-        frames_until(&mut hp, "Bob's message", |_| anna.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("Got the van?".into()))));
-        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(PARTY), to: None, from: Ident::Pc(a.clone()), body: Body::Text("Meet at the docks at ten.".into()) }));
-        anna.sync_soon();
-        hp.click_where("the commlink", |t| t == crate::workspace::icons::DEVICE_MOBILE);
-        frames_until(&mut hp, "the threads", |h| h.find_text("Messages").is_some() && h.find_text("Party").is_some());
-        assert!(hp.find_text("The GM can read every thread.").is_some(), "{:?}", hp.on_screen());
-        if shots {
-            hp.shot(&format!("{tag}-commlink-threads"));
-        }
-        // Bob's thread: a photo and a transfer.
-        let thread = anna.replica().commlink().messages.values().find(|m| m.body == Body::Text("Got the van?".into())).unwrap().thread;
-        let rgba: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 5) as u8, 160, 255]).collect();
-        let picture = crate::canvas::images::import_rgba(64, 48, &rgba).unwrap();
-        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Photo { picture, caption: "The van".into() } }));
-        anna.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Pc(a.clone()), body: Body::Transfer { amount: 2500, to: Ident::Pc(b.clone()), note: "Half the van".into() } }));
-        anna.sync_soon();
-        frames_until(&mut hp, "Bob's thread with the transfer", |h| h.find_text("¥2,500").is_some());
-        hp.click_where("Bob's thread", |t| t == "¥2,500");
-        frames_until(&mut hp, "the transfer card", |h| h.find_text("Half the van").is_some());
-        frames_until(&mut hp, "the photo", |h| h.find_text("Photo on its way…").is_none());
-        if shots {
-            hp.shot(&format!("{tag}-commlink-thread"));
-        }
-        // Switched off: no signal; a message waits, queued.
-        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).next_back().expect("the drawer's switch");
-        hp.click_at(switch.center());
-        frames_until(&mut hp, "no signal", |h| h.find_where(|t| t.starts_with("No signal")).is_some());
-        hp.click_text("Message (sent once there is signal)");
-        hp.type_text("On my way");
-        hp.key(Key::Enter, Modifiers::NONE);
-        frames_until(&mut hp, "queued", |h| h.find_text("queued").is_some());
-        if shots {
-            hp.shot(&format!("{tag}-commlink-no-signal"));
-        }
-        assert!(!bob.replica().commlink().messages.values().any(|m| m.body == Body::Text("On my way".into())), "held");
-        let switch = hp.texts.iter().filter(|(t, r)| t == crate::workspace::icons::POWER && r.left() > hp.size.x - 420.0).map(|(_, r)| *r).next_back().expect("the drawer's switch");
-        hp.click_at(switch.center());
-        frames_until(&mut hp, "sent once back", |_| bob.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("On my way".into()))));
-        // Her device is told at once: queued no more.
-        frames_until(&mut hp, "the queued mark gone", |h| h.find_text("queued").is_none());
-        // The GM's inbox: every thread; a new NPC; as it, a conversation
-        // with Anna; the network panel jams her.
-        h.size = WIDE;
-        h.app.home = Some(Home::Campaign);
-        h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Commlink;
-        frames_until(&mut h, "the inbox", |h| h.find_text("NETWORK").is_some());
-        h.click_text("A new NPC's name");
-        h.type_text("Mr. Johnson");
-        h.click_text("Add");
-        frames_until(&mut h, "the NPC", |h| h.find_text("Mr. Johnson").is_some());
-        let gs = gm_session(&h);
-        let johnson = gs.replica().commlink().npcs.values().find(|n| n.name == "Mr. Johnson").unwrap().id;
-        gs.edit_commlink(|c| c.queue(CommChange::Send { thread: None, to: Some(Ident::Pc(a.clone())), from: Ident::Npc(johnson), body: Body::Text("I have a job for you.".into()) }));
-        frames_until(&mut h, "his thread", |h| h.find_text("I have a job for you.").is_some());
-        h.click_text("I have a job for you.");
-        frames_until(&mut h, "speaking as him", |h| h.find_text("Mr. Johnson").is_some() && h.find_text("Message").is_some());
-        gs.edit_commlink(|c| c.queue(CommChange::SetNetwork { character: a.clone(), state: Some(chummer_sync::commlink::Network::Jammed) }));
-        frames_until(&mut h, "jammed", |h| h.find_where(|t| t.contains("jammed")).is_some());
-        if shots {
-            h.shot(&format!("{tag}-commlink-gm-inbox"));
-        }
-        // Anna's device: jammed (no signal, static); his next message waits.
-        frames_until(&mut hp, "jammed here", |h| h.find_where(|t| t.contains("No signal (jammed)")).is_some());
-        let thread = gs.replica().commlink().messages.values().find(|m| m.body == Body::Text("I have a job for you.".into())).unwrap().thread;
-        gs.edit_commlink(|c| c.queue(CommChange::Send { thread: Some(thread), to: None, from: Ident::Npc(johnson), body: Body::Text("Still there?".into()) }));
-        frames_until(&mut h, "sent", |_| gs.try_replica().is_some_and(|r| r.commlink().outbox().is_empty()));
-        hp.frames(10);
-        assert!(!anna.replica().commlink().messages.values().any(|m| m.body == Body::Text("Still there?".into())), "waits for her signal");
-        if shots {
-            hp.shot(&format!("{tag}-commlink-jammed"));
-        }
-        gs.edit_commlink(|c| c.queue(CommChange::SetNetwork { character: a.clone(), state: None }));
-        frames_until(&mut hp, "his message arrives", |_| anna.try_replica().is_some_and(|r| r.commlink().messages.values().any(|m| m.body == Body::Text("Still there?".into()))));
-        hp.app.online.joined.pop().unwrap().session.close();
-        bob.close();
-    }
 }

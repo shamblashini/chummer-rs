@@ -196,6 +196,8 @@ pub struct CharacterView {
     ws_build: workspace::build::State,
     /// The Workspace's item pages: the inline catalog and item inspector.
     ws_gear: ws_items::GearState,
+    /// The commlink page's (a player's campaign character).
+    comm: crate::workspace::commlink::Messenger,
     /// Career upgrade costs (each takes a whole sheet; see
     /// [`CharacterView::career_costs`]).
     career_costs: crate::memo::Memo<(), Arc<career::SkillCosts>>,
@@ -390,6 +392,7 @@ impl CharacterView {
             play: Default::default(),
             ws_build: Default::default(),
             ws_gear: Default::default(),
+            comm: Default::default(),
             career_costs: Default::default(),
             weapon_stats: Default::default(),
             spec_suggestions: Default::default(),

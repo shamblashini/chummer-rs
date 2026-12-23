@@ -26,19 +26,18 @@ fn day(date: &str) -> &str {
 }
 
 impl CharacterView {
-    /// Karma available, career karma, nuyen and street cred as tiles,
-    /// `per_row` to a row, with notoriety and public awareness under them.
-    pub(crate) fn ws_karma_tiles(&self, ui: &mut egui::Ui, engine: &Engine, lang: &Language, per_row: usize) {
-        let ws = theme::ws(ui);
+    /// What there is to spend, and the reputation, as tiles.
+    pub(crate) fn ws_karma_tiles(&self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) {
         let rep = career::reputation_for(engine, &self.doc);
         let tiles = [
             (lang.tr("Karma available"), self.doc.karma.to_string(), true),
-            (lang.tr("Career Karma"), career::career_karma(&self.doc).to_string(), false),
             (lang.tr("Nuyen"), format::nuyen(self.doc.nuyen), true),
+            (lang.tr("Career Karma"), career::career_karma(&self.doc).to_string(), false),
             (lang.tr("Street Cred"), rep.street_cred.to_string(), false),
+            (lang.tr("Notoriety"), rep.notoriety.to_string(), false),
+            (lang.tr("Public Awareness"), rep.public_awareness.to_string(), false),
         ];
-        widgets::tile_rows(ui, &tiles, 150.0, per_row, 6.0);
-        ui.label(RichText::new(format!("{} {}, {} {}", lang.tr("Notoriety"), rep.notoriety, lang.tr("Public Awareness"), rep.public_awareness)).size(11.5).color(ws.muted));
+        widgets::tile_rows(ui, &tiles, 130.0, 6, 6.0);
     }
 
     /// The manual karma or nuyen entry: kind, amount, reason, Gain or

@@ -57,10 +57,11 @@ pub struct RelationshipsPanel {
     /// The GM looks at it: contacts can be hidden from the player.
     pub(crate) gm: bool,
     linked: HashMap<String, Linked>,
-    /// Contacts with their stat block shown (`cmdExpand`).
+    /// The entries whose details are open under their row.
     expanded: HashSet<String>,
-    /// The notes dialog (`EditNotes`), while open.
-    notes_edit: Option<NotesEdit>,
+    /// An entry to scroll to on the next frame (one just added, or one
+    /// asked for from elsewhere), and whether its name takes the keyboard.
+    reveal: Option<(String, bool)>,
     confirm: Option<Confirm>,
     lists: Option<std::rc::Rc<Lists>>,
     /// Linked files loading on another thread: contact guid → the key
@@ -80,16 +81,6 @@ type Loaded = (Result<LinkedCharacter, String>, Option<egui::ColorImage>);
 const ATTACH: &str = "dialog:contact-attach";
 const IMPORT: &str = "dialog:contacts-import";
 
-/// The notes dialog: the text and colour being edited for one entry.
-struct NotesEdit {
-    guid: String,
-    kind: ContactType,
-    text: String,
-    color: [u8; 3],
-    /// The colour picker is open (`btnColorSelect` / `ColorDialog`).
-    picking: bool,
-}
-
 /// Drag-and-drop payload: the guid of the entry being dragged.
 struct DragContact(String);
 
@@ -108,10 +99,11 @@ struct Lists {
 }
 
 impl RelationshipsPanel {
-    /// Show a contact: the Contacts sub-tab, with its stat block open.
+    /// Show a contact: the Contacts sub-tab, with its details open.
     pub fn show_contact(&mut self, guid: &str) {
         self.tab = 0;
         self.expanded.insert(guid.to_owned());
+        self.reveal = Some((guid.to_owned(), false));
     }
 
     /// The tab's contents; true when the character changed.
@@ -146,38 +138,39 @@ impl RelationshipsPanel {
                     _ => (lang.tr("No contacts yet"), lang.tr("Add Contact adds one, Add from File imports a saved contact or character.")),
                 };
                 widgets::empty_state(ui, icons::USERS, &title, &hint);
-            } else if kind != ContactType::Pet {
-                contact_header(ui, lang);
+                return;
             }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let cols = Cols::of(ui, kind);
+            cols.header(ui, lang);
             let count = entries.len();
+            // Room for the pictures only when an entry has one.
+            let pictures = entries.iter().any(|c| self.linked.contains_key(&c.get("guid")));
             for (i, c) in entries.iter().enumerate() {
                 let guid = c.get("guid");
                 let row = ui.push_id(&guid, |ui| {
-                    // `ContactControl.BackColor` = `Contact.PreferredColor`.
-                    let fill = contacts::preferred_color(c).map_or(egui::Color32::TRANSPARENT, |[a, r, g, b]| {
-                        let shown = shown_color(ui, [r, g, b]);
-                        egui::Color32::from_rgba_unmultiplied(shown.r(), shown.g(), shown.b(), a.min(96))
-                    });
-                    let margin = egui::Margin::symmetric(2, 5);
-                    egui::Frame::new().fill(fill).corner_radius(5).inner_margin(margin).show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = GAP;
-                            changed |= self.order_handle(ui, ch, &guid, i, count, lang);
-                            ui.vertical(|ui| {
-                                changed |= match kind {
-                                    ContactType::Pet => self.pet_row(ui, ch, c, lang, status),
-                                    _ => self.contact_row(ui, ch, c, kind, lang, status),
-                                };
-                            });
-                        });
-                    })
-                    .response
+                    let open = self.expanded.contains(&guid);
+                    let r = self.row(ui, ch, c, &cols, (i, count), pictures, lang, &mut changed);
+                    if self.reveal.as_ref().is_some_and(|(g, _)| *g == guid) {
+                        r.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if r.clicked() {
+                        if open {
+                            self.expanded.remove(&guid);
+                        } else {
+                            self.expanded.insert(guid.clone());
+                        }
+                    }
+                    if open {
+                        changed |= self.details(ui, ch, c, kind, lang, status);
+                    }
                 });
                 changed |= drop_target(ui, ch, &row.response, &guid);
-                rule(ui);
+                widgets::rule(ui);
             }
         });
-        changed |= self.notes_dialog(ui.ctx(), ch, lang) | self.confirm_dialog(ui.ctx(), ch, lang);
+        self.reveal = None;
+        changed |= self.confirm_dialog(ui.ctx(), ch, lang);
         // A click or drop that changed the list shows on the next frame.
         if changed || ui.input(|i| i.pointer.any_released()) {
             ui.ctx().request_repaint();
@@ -225,7 +218,7 @@ impl RelationshipsPanel {
         changed
     }
 
-    /// The Workspace toolbar: add, add from file, expand all and reload.
+    /// The toolbar: add, add from file, sort.
     fn ws_toolbar(&mut self, ui: &mut egui::Ui, ch: &mut Doc, kind: ContactType, lang: &Language, _status: &mut Status) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
@@ -237,27 +230,19 @@ impl RelationshipsPanel {
             };
             if widgets::button(ui, Some(icons::USER_PLUS), &lang.tr(add), Look::Primary, 26.0).clicked() {
                 changed |= ch.set(Command::AddContact { kind });
+                // The new one opens, its name ready to type.
+                if let Some(c) = contacts::of_type(ch, kind).last() {
+                    let guid = c.get("guid");
+                    self.expanded.insert(guid.clone());
+                    self.reveal = Some((guid, true));
+                }
             }
-            if kind == ContactType::Contact {
-                if widgets::button(ui, Some(icons::FILE_ARROW_UP), &lang.tr("Add from File"), Look::Secondary, 26.0).clicked() && add_from_file(ui.ctx()) {
+            if kind == ContactType::Contact
+                && widgets::button(ui, Some(icons::FILE_ARROW_UP), &lang.tr("Add from File"), Look::Secondary, 26.0).clicked() && add_from_file(ui.ctx()) {
                     self.importing = true;
                 }
-                let all: Vec<String> = contacts::of_type(ch, kind).iter().map(|c| c.get("guid")).collect();
-                let open = !all.is_empty() && all.iter().all(|g| self.expanded.contains(g));
-                let glyph = if open { icons::ARROWS_IN_SIMPLE } else { icons::ARROWS_OUT_SIMPLE };
-                if widgets::button(ui, Some(glyph), &lang.tr("Expand/Collapse All"), Look::Ghost, 26.0).clicked() {
-                    if open {
-                        self.expanded.clear();
-                    } else {
-                        self.expanded.extend(all);
-                    }
-                }
-            }
             let sort = widgets::button(ui, Some(icons::SORT_ASCENDING), &lang.tr("Sort"), Look::Ghost, 26.0).on_hover_text(lang.tr("Sort the list once; the order is saved"));
             egui::Popup::menu(&sort).show(|ui| changed |= sort_menu(ui, ch, kind, lang));
-            if widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, 26.0).on_hover_text(lang.tr("Reload")).clicked() {
-                self.linked.clear();
-            }
         });
         ui.add_space(4.0);
         changed
@@ -312,128 +297,139 @@ impl RelationshipsPanel {
         self.linked.get(guid).and_then(|l| l.state.as_ref().ok())
     }
 
-    /// One `ContactControl`: name, location, role, connection, loyalty and
-    /// the flags; the stat block below when expanded.
-    fn contact_row(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status) -> bool {
+    /// One entry as a line to read: who they are, what they do, what
+    /// they are worth. A click opens its details.
+    #[allow(clippy::too_many_arguments)]
+    fn row(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, cols: &Cols, (index, count): (usize, usize), pictures: bool, lang: &Language, changed: &mut bool) -> egui::Response {
+        let ws = crate::theme::ws(ui);
         let guid = c.get("guid");
         let linked = self.linked_of(&guid).cloned();
-        let read_only = c.child("readonly").is_some_and(|r| !r.text().trim().eq_ignore_ascii_case("false"));
-        let lists = self.lists.clone().expect("lists loaded");
-        let mut changed = false;
-        let cols = Cols::of(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            let open = self.expanded.contains(&guid);
-            let toggle = {
-                widgets::icon_button(ui, if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, 22.0)
+        let open = self.expanded.contains(&guid);
+        let name = linked.as_ref().map_or_else(|| c.get("name"), |l| l.name.clone());
+        let metatype = linked.as_ref().map_or_else(|| c.get("metatype"), |l| l.display_metatype());
+        let r = widgets::table_row(ui, &guid, open, ROW_H, |ui| {
+            widgets::cell(ui, HANDLE_W, ROW_H, |ui| *changed |= self.order_handle(ui, ch, &guid, index, count, lang));
+            widgets::cell(ui, cols.name, ROW_H, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(icons::icon(if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, 12.0, ws.muted));
+                if pictures {
+                    widgets::cell(ui, 28.0, ROW_H, |ui| self.mugshot(ui, &guid, 28.0));
+                }
+                // What is true of this one only, after the name.
+                let mut marks: Vec<(&str, String)> = Vec::new();
+                if !c.get("notes").is_empty() {
+                    marks.push((icons::NOTE, c.get("notes")));
+                }
+                if contacts::is_linked(c) {
+                    marks.push((icons::LINK, lang.tr("Linked to a character file")));
+                }
+                let mut flags = Vec::new();
+                if cols.rating > 0.0 {
+                    for (key, label) in FLAGS {
+                        if flag(ch, c, key) {
+                            flags.push(lang.tr(label));
+                        }
+                    }
+                }
+                let font = egui::FontId::proportional(11.5);
+                let taken: f32 = marks.len() as f32 * 21.0 + flags.iter().map(|f| widgets::text_width(ui, f, &font) + 22.0).sum::<f32>();
+                let room = (ui.available_width() - taken).max(60.0);
+                let (text, ink) = if name.is_empty() { (lang.tr("No name"), ws.muted) } else { (name.clone(), ws.text) };
+                let bold = widgets::bold(13.0);
+                let fitted = widgets::fit_text(ui, &text, &bold, room);
+                let cut = fitted != text;
+                let r = ui.label(RichText::new(fitted).font(bold).color(ink));
+                if cut {
+                    r.on_hover_text(text);
+                }
+                for f in &flags {
+                    widgets::small_chip(ui, f, ws.muted);
+                }
+                for (glyph, tip) in marks {
+                    let ink = if glyph == icons::NOTE { shown_color(ui, contacts::notes_color(c)) } else { ws.muted };
+                    ui.label(icons::icon(glyph, 13.0, ink)).on_hover_text(tip);
+                }
+            });
+            let text = |ui: &mut egui::Ui, w: f32, t: String| {
+                if w > 0.0 {
+                    widgets::cell(ui, w, ROW_H, |ui| ui.add(egui::Label::new(RichText::new(t).size(12.5).color(ws.muted)).truncate()));
+                }
             };
-            if toggle.clicked() {
-                if open {
-                    self.expanded.remove(&guid);
-                } else {
-                    self.expanded.insert(guid.clone());
+            text(ui, cols.role, lang.data_name("contacts.xml", "", &c.get("role")));
+            text(ui, cols.location, c.get("location"));
+            text(ui, cols.metatype, metatype.clone());
+            if cols.rating > 0.0 {
+                for v in [c.get_i32("connection").unwrap_or(1), contacts::loyalty(ch, c)] {
+                    widgets::cell(ui, cols.rating, ROW_H, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(widgets::mono(v.to_string(), 13.5, ws.accent))));
                 }
             }
-            let max = chummer_core::chargen::connection_maximum(ch);
-            let forced = contacts::forced(ch, c);
-            let group = contacts::is_group(ch, c);
-            widgets::cell(ui, cols.name, 26.0, |ui| {
-                self.mugshot(ui, &guid, 24.0);
-                let w = ui.available_width();
-                changed |= name_field(ui, ch, c, linked.as_ref(), lang, w);
-            });
-            if cols.location > 0.0 {
-                widgets::cell(ui, cols.location, 26.0, |ui| changed |= text_field(ui, ch, &guid, c, "location", cols.location, true));
-            }
-            widgets::cell(ui, cols.role, 26.0, |ui| changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, cols.role, true));
-            widgets::cell(ui, cols.rating, 26.0, |ui| changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang));
-            widgets::cell(ui, cols.rating, 26.0, |ui| {
-                // Fixed by a group or a quality: what it counts as.
-                let fixed = read_only || group || forced.loyalty;
-                let r = int_field(ui, ch, &guid, c, "loyalty", 1..=6, !fixed, lang);
-                changed |= r;
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Link, notes, delete: left to right, Delete last, its
-                // glyph on the card's edge (the button's own margin past it).
-                let (r, _) = ui.allocate_exact_size(egui::vec2(ICONS_W, 26.0), egui::Sense::hover());
-                let mut icons = ui.new_child(egui::UiBuilder::new().max_rect(r.translate(egui::vec2(5.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                changed |= self.buttons(&mut icons, ch, c, kind, lang, status, read_only);
-            });
         });
-        ui.horizontal(|ui| {
-            // Under the name, the flags as small check boxes.
-            ui.add_space(ARROW_W + GAP);
-            ui.spacing_mut().item_spacing.x = 14.0;
-            let forced = contacts::forced(ch, c);
-            changed |= flag_field(ui, ch, &guid, c, "free", &lang.tr("Free"), !read_only && !forced.free);
-            let group_enabled = c.get_bool("groupenabled").unwrap_or(true);
-            changed |= flag_field(ui, ch, &guid, c, "group", &lang.tr("Group"), !read_only && group_enabled && !forced.group);
-            changed |= flag_field(ui, ch, &guid, c, "blackmail", &lang.tr("Blackmail"), !read_only);
-            changed |= flag_field(ui, ch, &guid, c, "family", &lang.tr("Family"), !read_only);
-        });
-        if self.expanded.contains(&guid) {
-            ui.add_space(4.0);
-            // Two label and field pairs, from the name's column to the
-            // buttons.
-            let fw = ((ui.available_width() - ARROW_W - GAP - 90.0 - 110.0 - 3.0 * 10.0) / 2.0).clamp(90.0, 220.0).floor();
-            ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(ARROW_W + GAP);
-            egui::Grid::new("stat_block").num_columns(4).spacing([10.0, 4.0]).min_col_width(90.0).show(ui, |ui| {
-                caption(ui, &lang.tr("Type"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "contacttype", &lists.fields["contacttype"], "contacts.xml", lang, fw, true));
-                caption(ui, &lang.tr("Metatype"));
-                ui.horizontal(|ui| match &linked {
-                    Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), fw),
-                    None => changed |= metatype_field(ui, ch, &guid, c, &lists.metatypes, lang, fw),
-                });
-                ui.end_row();
-                caption(ui, &lang.tr("Gender"));
-                ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "gender", linked.as_ref().map(|l| l.gender.clone()), &lists.fields["gender"], lang, fw));
-                caption(ui, &lang.tr("Age"));
-                ui.horizontal(|ui| changed |= linked_or_combo(ui, ch, &guid, c, "age", linked.as_ref().map(|l| l.age.clone()), &lists.fields["age"], lang, fw));
-                ui.end_row();
-                caption(ui, &lang.tr("Personal Life"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "personallife", &lists.fields["personallife"], "contacts.xml", lang, fw, true));
-                caption(ui, &lang.tr("Preferred Payment"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "preferredpayment", &lists.fields["preferredpayment"], "contacts.xml", lang, fw, true));
-                ui.end_row();
-                caption(ui, &lang.tr("Hobbies/Vice"));
-                ui.horizontal(|ui| changed |= combo_field(ui, ch, &guid, c, "hobbiesvice", &lists.fields["hobbiesvice"], "contacts.xml", lang, fw, true));
-                if cols.location == 0.0 {
-                    caption(ui, &lang.tr("Location"));
-                    ui.horizontal(|ui| changed |= text_field(ui, ch, &guid, c, "location", fw, true));
-                }
-                ui.end_row();
-            });
-            });
+        // The colour the entry was given in Chummer, on its edge.
+        if let Some([_, red, g, b]) = contacts::preferred_color(c) {
+            let edge = egui::Rect::from_min_size(r.rect.min, egui::vec2(3.0, r.rect.height()));
+            ui.painter().rect_filled(edge, 0.0, shown_color(ui, [red, g, b]));
         }
-        changed
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// One `PetControl`: name, metatype (from `critters.xml`), link,
-    /// notes and delete.
-    fn pet_row(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, lang: &Language, status: &mut Status) -> bool {
+    /// The open entry: its fields, notes, linked character and Delete.
+    fn details(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status) -> bool {
         let guid = c.get("guid");
         let linked = self.linked_of(&guid).cloned();
+        let linked = linked.as_ref();
+        let lists = self.lists.clone().expect("lists loaded");
+        let read_only = kind != ContactType::Pet && c.child("readonly").is_some_and(|r| !r.text().trim().eq_ignore_ascii_case("false"));
+        let focus = self.reveal.as_ref().is_some_and(|(g, f)| *g == guid && *f);
         let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            self.mugshot(ui, &guid, 48.0);
-            // (100: the two captions.)
-            let pw = ((ui.available_width() - 100.0 - ICONS_W - 5.0 * GAP) / 2.0).clamp(90.0, 220.0).floor();
-            caption(ui, &lang.tr("Name"));
-            changed |= name_field(ui, ch, c, linked.as_ref(), lang, pw);
-            caption(ui, &lang.tr("Metatype"));
-            match &linked {
-                Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), pw),
-                None => {
-                    let lists = self.lists.clone().expect("lists loaded");
-                    changed |= metatype_field(ui, ch, &guid, c, &lists.critters, lang, pw);
-                }
+        egui::Frame::new().inner_margin(egui::Margin { left: DETAILS_IN, right: 12, top: 8, bottom: 14 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
+            let total = ui.available_width();
+            let n = ((total + 12.0) / 232.0).floor().clamp(1.0, 4.0);
+            let w = ((total - 12.0 * (n - 1.0)) / n).floor().min(340.0);
+            if kind == ContactType::Pet {
+                in_rows(ui, |ui| {
+                    field(ui, &lang.tr("Name"), w, |ui| changed |= name_field(ui, ch, c, linked, lang, w, focus));
+                    field(ui, &lang.tr("Metatype"), w, |ui| match linked {
+                        Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), w),
+                        None => changed |= metatype_field(ui, ch, &guid, c, &lists.critters, lang, w),
+                    });
+                });
+                changed |= notes_field(ui, ch, c, lang);
+            } else {
+                let max = chummer_core::chargen::connection_maximum(ch);
+                let forced = contacts::forced(ch, c);
+                let group = contacts::is_group(ch, c);
+                in_rows(ui, |ui| {
+                    field(ui, &lang.tr("Name"), w, |ui| changed |= name_field(ui, ch, c, linked, lang, w, focus));
+                    field(ui, &lang.tr("Archetype"), w, |ui| changed |= combo_field(ui, ch, &guid, c, "role", &lists.fields["role"], "contacts.xml", lang, w, true));
+                    field(ui, &lang.tr("Location"), w, |ui| changed |= text_field(ui, ch, &guid, c, "location", w, true));
+                    field(ui, &lang.tr("Connection"), 96.0, |ui| changed |= int_field(ui, ch, &guid, c, "connection", 1..=max, !read_only, lang));
+                    // Fixed by a group or a quality: what it counts as.
+                    field(ui, &lang.tr("Loyalty"), 96.0, |ui| changed |= int_field(ui, ch, &guid, c, "loyalty", 1..=6, !(read_only || group || forced.loyalty), lang));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let group_free = c.get_bool("groupenabled").unwrap_or(true);
+                    for (key, label) in FLAGS {
+                        let enabled = !read_only && !(key == "free" && forced.free) && !(key == "group" && (forced.group || !group_free));
+                        changed |= flag_field(ui, ch, &guid, c, key, &lang.tr(label), enabled);
+                    }
+                });
+                changed |= notes_field(ui, ch, c, lang);
+                in_rows(ui, |ui| {
+                    field(ui, &lang.tr("Type"), w, |ui| changed |= combo_field(ui, ch, &guid, c, "contacttype", &lists.fields["contacttype"], "contacts.xml", lang, w, true));
+                    field(ui, &lang.tr("Metatype"), w, |ui| match linked {
+                        Some(l) => read_only_field(ui, "metatype", &l.display_metatype(), w),
+                        None => changed |= metatype_field(ui, ch, &guid, c, &lists.metatypes, lang, w),
+                    });
+                    field(ui, &lang.tr("Gender"), w, |ui| changed |= linked_or_combo(ui, ch, &guid, c, "gender", linked.map(|l| l.gender.clone()), &lists.fields["gender"], lang, w));
+                    field(ui, &lang.tr("Age"), w, |ui| changed |= linked_or_combo(ui, ch, &guid, c, "age", linked.map(|l| l.age.clone()), &lists.fields["age"], lang, w));
+                    for (key, label) in [("personallife", "Personal Life"), ("preferredpayment", "Preferred Payment"), ("hobbiesvice", "Hobbies/Vice")] {
+                        field(ui, &lang.tr(label), w, |ui| changed |= combo_field(ui, ch, &guid, c, key, &lists.fields[key], "contacts.xml", lang, w, true));
+                    }
+                });
             }
-            changed |= self.buttons(ui, ch, c, ContactType::Pet, lang, status, false);
+            changed |= self.link_and_delete(ui, ch, c, kind, lang, status, read_only);
         });
         changed
     }
@@ -448,7 +444,7 @@ impl RelationshipsPanel {
             let id = egui::Id::new(("contact_drag", guid));
             let handle = ui
                 .dnd_drag_source(id, DragContact(guid.to_owned()), |ui| {
-                    ui.add_sized([HANDLE_W, 26.0], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
+                    ui.add_sized([HANDLE_W, ROW_H], egui::Label::new(icons::icon(icons::DOTS_SIX_VERTICAL, 14.0, ws.muted)));
                 })
                 .response;
             // The drag source only senses drags: a click area on top of it
@@ -483,116 +479,43 @@ impl RelationshipsPanel {
         }
     }
 
-    /// Link, notes and delete buttons (`cmdLink`, `cmdNotes`, `cmdDelete`).
+    /// The linked character file, and Delete at the right edge.
     #[allow(clippy::too_many_arguments)]
-    fn buttons(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status, read_only: bool) -> bool {
-        self.ws_buttons(ui, ch, c, kind, lang, status, read_only)
-    }
-
-    /// [`Self::buttons`] in the Workspace style: icon buttons, the link
-    /// menu in a popup.
-    #[allow(clippy::too_many_arguments)]
-    fn ws_buttons(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status, read_only: bool) -> bool {
+    fn link_and_delete(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status, read_only: bool) -> bool {
         let guid = c.get("guid");
         let mut changed = false;
-        let linked = contacts::is_linked(c);
-        let tip = match (kind, linked) {
-            (ContactType::Enemy, true) => "Open the linked Enemy save file.",
-            (ContactType::Enemy, false) => "Link this Enemy to a Chummer save file.",
-            (_, true) => "Open the linked Contact save file.",
-            (_, false) => "Link this Contact to a Chummer save file.",
-        };
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let link = widgets::icon_button(ui, if linked { icons::LINK } else { icons::PAPERCLIP }, 24.0).on_hover_text(lang.tr(tip));
-        egui::Popup::menu(&link).show(|ui| {
-            if linked {
-                if ui.button(lang.tr("Open Character")).clicked() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if contacts::is_linked(c) {
+                if widgets::button(ui, Some(icons::LINK), &lang.tr("Open Character"), Look::Secondary, 24.0).on_hover_text(crate::app_io::shown_name(Path::new(&c.get("file")))).clicked() {
                     match contacts::resolve(c, &contacts::startup_dir(), ch.file.as_deref()) {
                         Some(LinkedPath::Found(p)) => request_open(ui.ctx(), p),
-                        _ => *status = Some((lang.tr_fmt("The save file {0} could not be found.", &[&crate::app_io::shown_name(std::path::Path::new(&c.get("file")))]), true)),
+                        _ => *status = Some((lang.tr_fmt("The save file {0} could not be found.", &[&crate::app_io::shown_name(Path::new(&c.get("file")))]), true)),
                     }
-                    ui.close();
                 }
-                if ui.button(lang.tr("Remove Character")).clicked() {
+                if widgets::button(ui, None, &lang.tr("Remove Character"), Look::Ghost, 24.0).clicked() {
                     self.confirm = Some(Confirm::Unlink(guid.clone()));
-                    ui.close();
                 }
-            } else if ui.button(lang.tr("Attach Character")).clicked() {
-                ui.close();
+                if widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, 24.0).on_hover_text(lang.tr("Read the linked file again")).clicked() {
+                    self.linked.remove(&guid);
+                }
+            } else if widgets::button(ui, Some(icons::PAPERCLIP), &lang.tr("Attach Character"), Look::Secondary, 24.0).on_hover_text(lang.tr("Their name, metatype and picture then come from their own character file.")).clicked() {
                 self.start_attach(ui.ctx(), ch, &guid);
             }
-        });
-        let notes = c.get("notes");
-        let note_tip = if kind == ContactType::Enemy { lang.tr("Edit Enemy Notes.") } else { lang.tr("Edit Contact Notes.") };
-        let note_tip = if notes.is_empty() { note_tip } else { format!("{note_tip}\n\n{notes}") };
-        let r = widgets::icon_button(ui, if notes.is_empty() { icons::NOTE_BLANK } else { icons::NOTE }, 24.0);
-        if !notes.is_empty() {
-            // A dot in the notes colour, as Chummer colours items with notes.
-            ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-5.0, 5.0), 2.5, shown_color(ui, contacts::notes_color(c)));
-        }
-        if r.on_hover_text(note_tip).clicked() {
-            self.notes_edit = Some(NotesEdit { guid: guid.clone(), kind, text: notes.replace("\r\n", "\n"), color: contacts::notes_color(c), picking: false });
-        }
-        if self.gm {
-            let hidden = chummer_core::hidden::hint(c).is_some();
-            let tip = if hidden { lang.tr("The player doesn't know of them: click to reveal") } else { lang.tr("Hide from the player") };
-            if widgets::icon_toggle(ui, if hidden { icons::EYE_SLASH } else { icons::EYE }, hidden, 24.0).on_hover_text(tip).clicked() {
-                changed |= ch.run(Command::SetHidden { container: "contacts".into(), guid: guid.clone(), hidden: (!hidden).then(String::new) }, status).is_some();
-            }
-        }
-        if ui.add_enabled_ui(!read_only, |ui| widgets::icon_button(ui, icons::TRASH, 24.0)).inner.on_hover_text(lang.tr("Delete")).clicked() {
-            self.confirm = Some(Confirm::Delete(guid, kind));
-        }
-        changed
-    }
-
-    /// `EditNotes`: the notes text, shown in the notes colour, and "Select
-    /// Colour" (only while there are notes). Save keeps both.
-    fn notes_dialog(&mut self, ctx: &egui::Context, ch: &mut Doc, lang: &Language) -> bool {
-        let Some(edit) = &mut self.notes_edit else { return false };
-        let mut choice = None;
-        let title = if edit.kind == ContactType::Enemy { lang.tr("Edit Enemy Notes.") } else { lang.tr("Edit Contact Notes.") };
-        dialog::modal(ctx, "contact_notes", 520.0, |ui| {
-            dialog::heading(ui, title.trim_end_matches('.'));
-            ui.add_space(4.0);
-            let color = shown_color(ui, edit.color);
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                dialog::text_area(ui, &mut edit.text, 10, color);
-            });
-            if edit.picking && !edit.text.is_empty() {
-                // The picker edits the stored (light-mode) colour.
-                let mut c = egui::Color32::from_rgb(edit.color[0], edit.color[1], edit.color[2]);
-                if egui::widgets::color_picker::color_picker_color32(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque) {
-                    edit.color = [c.r(), c.g(), c.b()];
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled_ui(!read_only, |ui| widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), Look::Ghost, 24.0)).inner.clicked() {
+                    self.confirm = Some(Confirm::Delete(guid.clone(), kind));
                 }
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(!edit.text.is_empty(), |ui| {
-                    let select = widgets::button(ui, Some(icons::PALETTE), &lang.tr("Colour"), Look::Secondary, 26.0);
-                    if dialog::swatch(ui, color).clicked() | select.clicked() {
-                        edit.picking = !edit.picking;
+                if self.gm {
+                    let hidden = chummer_core::hidden::hint(c).is_some();
+                    let (icon, text) = if hidden { (icons::EYE, "Reveal to the player") } else { (icons::EYE_SLASH, "Hide from the player") };
+                    if widgets::button(ui, Some(icon), &lang.tr(text), Look::Ghost, 24.0).clicked() {
+                        changed |= ch.run(Command::SetHidden { container: "contacts".into(), guid: guid.clone(), hidden: (!hidden).then(String::new) }, status).is_some();
                     }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
-                        choice = Some(false);
-                    }
-                    if dialog::button(ui, &lang.tr("Save notes"), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
-                        choice = Some(true);
-                    }
-                });
+                }
             });
         });
-        let Some(ok) = choice else { return false };
-        let edit = self.notes_edit.take().expect("open");
-        if !ok {
-            return false;
-        }
-        let stored = ch.items("contacts", "contact").into_iter().find(|c| c.get("guid") == edit.guid).map(|c| c.get("notes")).unwrap_or_default();
-        // Keep the file's line endings when the text did not change.
-        let notes = (stored.replace("\r\n", "\n") != edit.text).then_some(edit.text);
-        ch.set(Command::SetContactNotes { contact: edit.guid, notes, color: edit.color })
+        changed
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context, ch: &mut Doc, lang: &Language) -> bool {
@@ -695,7 +618,7 @@ fn import_contacts(ch: &mut Doc, f: &Path, xml: Result<String, String>, status: 
 }
 
 /// The name box; the linked character's name, read-only, when linked.
-fn name_field(ui: &mut egui::Ui, ch: &mut Doc, c: &Element, linked: Option<&LinkedCharacter>, lang: &Language, width: f32) -> bool {
+fn name_field(ui: &mut egui::Ui, ch: &mut Doc, c: &Element, linked: Option<&LinkedCharacter>, lang: &Language, width: f32, focus: bool) -> bool {
     match linked {
         Some(l) => {
             ui.add_enabled_ui(false, |ui| widgets::preset_input(ui, "name", &mut l.name.clone(), &[], "", width)).inner.on_disabled_hover_text(l.path.display().to_string());
@@ -706,6 +629,9 @@ fn name_field(ui: &mut egui::Ui, ch: &mut Doc, c: &Element, linked: Option<&Link
             let r = {
                 widgets::preset_input(ui, "name", &mut v, &[], &lang.tr("Name"), width)
             };
+            if focus {
+                r.request_focus();
+            }
             r.changed() && set_field(ch, &c.get("guid"), "name", v)
         }
     }
@@ -744,25 +670,71 @@ fn int_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str
     changed && set_field(ch, guid, key, v.to_string())
 }
 
-fn flag_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, label: &str, enabled: bool) -> bool {
-    let mut v = match key {
+/// The yes-or-no facts of a contact, as saved and as named.
+const FLAGS: [(&str, &str); 4] = [("free", "Free"), ("group", "Group"), ("blackmail", "Blackmail"), ("family", "Family")];
+
+/// Whether a flag counts: set on the entry, or by a quality.
+fn flag(ch: &Doc, c: &Element, key: &str) -> bool {
+    match key {
         "free" => contacts::is_free(ch, c),
         "group" => contacts::is_group(ch, c),
         _ => c.get_bool(key).unwrap_or(false),
-    };
-    if !enabled {
-        // Read-only: a mark and the word, nothing to click.
-        let ws = crate::theme::ws(ui);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (glyph, col) = if v { (icons::CHECK, ws.accent) } else { (icons::MINUS, ws.divider) };
-            ui.label(icons::icon(glyph, 13.0, col));
-            ui.label(RichText::new(label).size(12.5).color(if v { ws.text } else { ws.muted }));
-        });
-        return false;
     }
-    let changed = ui.add_enabled_ui(enabled, |ui| widgets::check(ui, &mut v, label)).inner.changed();
-    changed && set_field(ch, guid, key, if v { "True" } else { "False" }.to_owned())
+}
+
+fn flag_field(ui: &mut egui::Ui, ch: &mut Doc, guid: &str, c: &Element, key: &str, label: &str, enabled: bool) -> bool {
+    let on = flag(ch, c, key);
+    let clicked = ui.add_enabled_ui(enabled, |ui| widgets::toggle_pill(ui, on, label)).inner.clicked();
+    clicked && set_field(ch, guid, key, if on { "False" } else { "True" }.to_owned())
+}
+
+/// Fields side by side, wrapped, their tops in line.
+fn in_rows(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(ui.available_width(), 42.0);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), add);
+}
+
+/// A field with its caption over it.
+fn field(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(egui::vec2(width, 42.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        caption(ui, label);
+        ui.push_id(label, add);
+    });
+}
+
+/// The notes, in the colour they were given; the swatch beside the
+/// caption changes it.
+fn notes_field(ui: &mut egui::Ui, ch: &mut Doc, c: &Element, lang: &Language) -> bool {
+    let guid = c.get("guid");
+    let rgb = contacts::notes_color(c);
+    let mut changed = false;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let stored = c.get("notes").replace("\r\n", "\n");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            caption(ui, &lang.tr("Notes"));
+            if !stored.is_empty() {
+                let swatch = dialog::swatch(ui, shown_color(ui, rgb)).on_hover_text(lang.tr("The colour of these notes"));
+                egui::Popup::menu(&swatch).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    // The picker edits the stored (light-mode) colour.
+                    let mut col = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    if egui::widgets::color_picker::color_picker_color32(ui, &mut col, egui::widgets::color_picker::Alpha::Opaque) {
+                        changed |= ch.set(Command::SetContactNotes { contact: guid.clone(), notes: None, color: [col.r(), col.g(), col.b()] });
+                    }
+                });
+            }
+        });
+        let mut text = stored;
+        let ink = shown_color(ui, rgb);
+        let r = ui.push_id("notes", |ui| dialog::text_area(ui, &mut text, 2, ink)).inner;
+        if r.changed() {
+            changed |= set_field(ch, &guid, "notes", text);
+        }
+    });
+    changed
 }
 
 /// The Sort menu: sorts the entries of `kind` once (a command, so it is
@@ -780,57 +752,60 @@ fn sort_menu(ui: &mut egui::Ui, ch: &mut Doc, kind: ContactType, lang: &Language
     changed
 }
 
+/// How high an entry's line is.
+const ROW_H: f32 = 38.0;
+/// The drag handle before a row.
+const HANDLE_W: f32 = 14.0;
+/// The details start under the name.
+const DETAILS_IN: i8 = 54;
 
-/// The drag handle before a row, and the expand arrow in it.
-const HANDLE_W: f32 = 18.0;
-const ARROW_W: f32 = 22.0;
-/// The gap between a row's parts.
-const GAP: f32 = 6.0;
-/// The link, notes and delete buttons.
-const ICONS_W: f32 = 3.0 * 24.0 + 2.0 * 2.0;
-
-/// The columns of the contact rows: what is left of the width after the
-/// arrow, the ratings and the buttons goes to the texts.
-#[derive(Clone, Copy)]
+/// The columns of the lines; 0 wide: not shown (a narrow page leaves the
+/// location, then the archetype, to the details).
 struct Cols {
     name: f32,
-    /// 0 on a narrow page: the location is in the stat block then.
-    location: f32,
     role: f32,
+    location: f32,
+    metatype: f32,
     rating: f32,
 }
 
 impl Cols {
-    /// For a row `width` wide after its drag handle.
-    fn of(width: f32) -> Cols {
-        let rating = 78.0;
-        let room = |n: f32| width - ARROW_W - ICONS_W - 2.0 * rating - GAP * (4.0 + n);
-        let all = room(3.0);
-        if all < 360.0 {
-            let text = room(2.0).max(200.0);
-            let name = (text * 0.53).floor();
-            return Cols { name, location: 0.0, role: (text - name).floor(), rating };
+    fn of(ui: &egui::Ui, kind: ContactType) -> Cols {
+        let of = |spec: &[f32]| widgets::table_columns(ui, spec);
+        if kind == ContactType::Pet {
+            let w = of(&[HANDLE_W, 0.0, 260.0]);
+            return Cols { name: w[1], role: 0.0, location: 0.0, metatype: w[2], rating: 0.0 };
         }
-        let (name, location) = ((all * 0.37).floor(), (all * 0.3).floor());
-        Cols { name, location, role: (all - name - location).floor(), rating }
+        let width = ui.available_width();
+        let share = |f: f32| ((width - 260.0) * f).floor();
+        if width >= 780.0 {
+            let w = of(&[HANDLE_W, 0.0, share(0.26), share(0.26), RATING_W, RATING_W]);
+            Cols { name: w[1], role: w[2], location: w[3], metatype: 0.0, rating: RATING_W }
+        } else if width >= 540.0 {
+            let w = of(&[HANDLE_W, 0.0, share(0.42), RATING_W, RATING_W]);
+            Cols { name: w[1], role: w[2], location: 0.0, metatype: 0.0, rating: RATING_W }
+        } else {
+            let w = of(&[HANDLE_W, 0.0, RATING_W, RATING_W]);
+            Cols { name: w[1], role: 0.0, location: 0.0, metatype: 0.0, rating: RATING_W }
+        }
+    }
+
+    fn header(&self, ui: &mut egui::Ui, lang: &Language) {
+        let mut caps = vec![(String::new(), HANDLE_W, false)];
+        for (text, w, right) in [("Name", self.name, false), ("Archetype", self.role, false), ("Location", self.location, false), ("Metatype", self.metatype, false), ("Connection", self.rating, true), ("Loyalty", self.rating, true)] {
+            if w > 0.0 {
+                caps.push((lang.tr(text), w, right));
+            }
+        }
+        let text: Vec<&str> = caps.iter().map(|c| c.0.as_str()).collect();
+        let widths: Vec<f32> = caps.iter().map(|c| c.1).collect();
+        let right: Vec<bool> = caps.iter().map(|c| c.2).collect();
+        widgets::table_header_aligned(ui, &text, &widths, &right);
     }
 }
 
-/// The column captions over the contact rows (after the drag handle and
-/// the expand arrow), so the rows need no "Location:" labels.
-fn contact_header(ui: &mut egui::Ui, lang: &Language) {
-    let ws = crate::theme::ws(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        // (2: the row's own margin at each side.)
-        ui.add_space(2.0 + HANDLE_W + GAP);
-        let cols = Cols::of(ui.available_width() - 2.0);
-        ui.add_space(ARROW_W + GAP);
-        for (text, w) in [(lang.tr("Name"), cols.name), (lang.tr("Location"), cols.location), (lang.tr("Archetype"), cols.role), (lang.tr("Connection"), cols.rating), (lang.tr("Loyalty"), cols.rating)] {
-            widgets::cell(ui, w, 18.0, |ui| ui.label(widgets::overline(&text, &ws)));
-        }
-    });
-}
+/// Connection and Loyalty.
+const RATING_W: f32 = 84.0;
 
 /// A field caption ("Location"): muted small text.
 fn caption(ui: &mut egui::Ui, text: &str) {
