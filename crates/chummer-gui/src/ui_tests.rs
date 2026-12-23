@@ -1206,7 +1206,7 @@ fn workspace_gm_add_rename_and_roll() {
     let (npc, npc_name) = members[2].clone();
     // Drag the NPC onto the empty board.
     let from = leftmost(&h, &npc_name).center();
-    let to = h.find_where(|t| t.starts_with("Add combatants:")).unwrap_or_else(|| panic!("the empty board: {:?}", h.on_screen())).center();
+    let to = h.find_where(|t| t.starts_with("Nobody is in this encounter")).unwrap_or_else(|| panic!("the empty board: {:?}", h.on_screen())).center();
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     h.frame(vec![Event::PointerMoved(from)]);
     h.frame(vec![button(from, true)]);
