@@ -406,8 +406,11 @@ pub(super) fn group_karma_unbroken(ch: &Character, engine: &Engine, group_name: 
         let key = engine.catalog.get(&s.suid).map(|d| d.name.clone()).unwrap_or_default();
         imps.val_int(kind, Some(&key))
     };
-    let high = members.iter().map(|s| s.base + free(s, "SkillBase")).max().unwrap_or(0);
-    members.iter().all(|s| s.base + free(s, "SkillBase") + s.karma + free(s, "SkillLevel") >= high)
+    // (The group's points stand in place of the skills' own.)
+    let grouped = ch.skill_groups.iter().any(|g| g.name == group_name && g.base + imps.val_int("SkillGroupBase", Some(group_name)) > 0);
+    let own = |s: &crate::skills::Skill| if grouped { 0 } else { s.base };
+    let high = members.iter().map(|s| own(s) + free(s, "SkillBase")).max().unwrap_or(0);
+    members.iter().all(|s| own(s) + free(s, "SkillBase") + s.karma + free(s, "SkillLevel") >= high)
 }
 
 // ---------------------------------------------------------------------------

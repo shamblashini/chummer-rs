@@ -844,3 +844,30 @@ fn while_creating_spells_stop_at_twice_the_spellcasting_rating() {
     run(&mut ch, &e, Command::SetSkillBase { skill: sc, value: 0 }).unwrap();
     assert_eq!(spell_issue(&e, &ch).as_deref(), Some("2 spells, rituals or alchemical preparations, only 0 allowed"));
 }
+
+/// Points in a skill's group stand in place of the skill's own: those
+/// cannot be raised then, and the ones there cost nothing until the group
+/// is back at 0.
+#[test]
+fn group_points_stand_in_place_of_a_skills_own() {
+    let e = engine();
+    let mut ch = creating(&e, "Magician", ['D', 'A', 'B', 'C', 'E']);
+    let guid = |ch: &Character, name: &str| ch.skills.iter().find(|s| e.catalog.get(&s.suid).is_some_and(|d| d.name == name)).unwrap().guid.clone();
+    let mech = guid(&ch, "Automotive Mechanic");
+    let look = |ch: &Character| {
+        let sheet = e.sheet(ch);
+        let v = sheet.skills.iter().find(|s| s.guid == mech).unwrap();
+        let used: i32 = ch.skills.iter().map(|s| sheet.own_points(s)).sum();
+        (v.rating, used)
+    };
+    let before = look(&ch).1;
+    run(&mut ch, &e, Command::SetSkillBase { skill: mech.clone(), value: 3 }).unwrap();
+    assert_eq!(look(&ch), (3, before + 3));
+    run(&mut ch, &e, Command::SetGroupBase { group: "Engineering".into(), value: 1 }).unwrap();
+    assert_eq!(look(&ch), (1, before), "the group's, and its own cost nothing");
+    assert!(run(&mut ch, &e, Command::SetSkillBase { skill: mech.clone(), value: 4 }).is_err());
+    run(&mut ch, &e, Command::SetSkillKarma { skill: mech.clone(), value: 1 }).unwrap();
+    assert_eq!(look(&ch), (2, before), "karma raises it");
+    run(&mut ch, &e, Command::SetGroupBase { group: "Engineering".into(), value: 0 }).unwrap();
+    assert_eq!(look(&ch), (4, before + 3), "its own are back");
+}

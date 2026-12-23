@@ -627,6 +627,10 @@ pub struct SkillValues {
     /// mundane), or an improvement disables it.
     pub disabled: bool,
     pub karma_cost: i32,
+    /// The points in its group (free ones too). Above 0 they stand in
+    /// place of the skill's own, which then neither count nor cost
+    /// ([`Sheet::own_points`]).
+    pub group_points: i32,
     /// `TotalBaseRating`: base + karma + rating modifiers.
     pub total_base: i32,
     pub source: String,
@@ -686,6 +690,16 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// The skill points an active skill uses: its own, none while its
+    /// group has points (SR5 p. 88: they do not add up).
+    pub fn own_points(&self, sk: &Skill) -> i32 {
+        if self.skills.iter().any(|v| v.guid == sk.guid && v.group_points > 0) {
+            0
+        } else {
+            sk.base
+        }
+    }
+
     /// What every dice pool gets from the character's state: wounds
     /// (SR5 p. 169) and sustained spells (SR5 p. 281). Skill pools hold
     /// it already.
@@ -1145,6 +1159,7 @@ struct SkillLevels {
     rating_mods: i32,
     total_base: i32,
     /// The skill group's karma levels (`SkillGroup.Karma`).
+    group_base: i32,
     group_karma: i32,
 }
 
@@ -1170,7 +1185,7 @@ fn skill_levels(ch: &Character, sk: &Skill, def: &SkillDef, rules: &Rules) -> Sk
     let base = if group_base > 0 { (group_base + free_base).min(rating_max) } else { (sk.base + free_base).min(rating_max) };
     let karma = (sk.karma + free_karma + group_karma).min(rating_max);
     let rating_mods = rating_modifiers(ch, &key);
-    SkillLevels { total_base: base + karma + rating_mods, key, base, karma, free_karma, rating_mods, group_karma }
+    SkillLevels { total_base: base + karma + rating_mods, key, base, karma, free_karma, rating_mods, group_base, group_karma }
 }
 
 /// The group's karma levels `(lower, upper)` a grouped skill does not pay
@@ -1267,6 +1282,7 @@ fn skill_values(ch: &Character, sheet: &Sheet, sk: &Skill, cat: &SkillCatalog, r
         native: false,
         disabled,
         karma_cost,
+        group_points: lv.group_base,
         total_base: total_base_rating,
         source: def.source.clone(),
         page: def.page.clone(),
@@ -1322,6 +1338,7 @@ fn knowledge_values(ch: &Character, sheet: &Sheet, k: &KnowledgeSkill, rules: &R
         native: k.native_language,
         disabled: false,
         karma_cost,
+        group_points: 0,
         total_base: total,
         source: String::new(),
         page: String::new(),

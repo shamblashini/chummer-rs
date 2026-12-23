@@ -3949,6 +3949,21 @@ fn skills_page_for(kind: ThemeKind, fixture_name: &str, skill: &str) -> (Harness
     (h, i, guid)
 }
 
+/// A skill whose group has points shows the group's, locked: points of its
+/// own would not count.
+#[test]
+fn a_grouped_skills_points_are_locked() {
+    let (mut h, i, _) = skills_page_for(ThemeKind::Dark, "Munin.chum5", "Automotive Mechanic");
+    let locked = |n: i32| format!("{} {n}", crate::workspace::icons::LOCK_SIMPLE);
+    assert!(h.find_text(&locked(2)).is_none(), "its own points: a stepper");
+    assert!(h.app.views[i].doc_mut().set(chummer_core::command::Command::SetGroupBase { group: "Engineering".into(), value: 2 }));
+    h.frames(3);
+    let at = h.find_text(&locked(2)).unwrap_or_else(|| panic!("{:?}", h.on_screen())).center();
+    h.frame(vec![egui::Event::PointerMoved(at)]);
+    h.frames(40);
+    h.shot("skill-locked");
+}
+
 /// Type a specialization into the skill's box and press Enter.
 fn type_spec(h: &mut Harness, hint: &str, text: &str) {
     h.click_where(hint, |t| t.starts_with(hint));

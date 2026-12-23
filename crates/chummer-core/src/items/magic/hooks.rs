@@ -299,9 +299,11 @@ pub fn bonus_spirit(ctx: &mut Ctx<'_>, node: &Element) -> bool {
 fn skill_base_rating(ctx: &Ctx<'_>, skill: &str) -> i32 {
     let Ok(doc) = ctx.store.doc("skills.xml") else { return 0 };
     let Some(rec) = crate::data::find(&doc, "skills", "skill", skill) else { return 0 };
-    let own = ctx.ch.skills.iter().find(|s| s.suid.eq_ignore_ascii_case(&rec.id())).map_or(0, |s| s.base + s.karma);
     let group = rec.get("skillgroup");
-    let grp = ctx.ch.skill_groups.iter().find(|g| !group.is_empty() && g.name == group).map_or(0, |g| g.base + g.karma);
+    let (points, karma) = ctx.ch.skill_groups.iter().find(|g| !group.is_empty() && g.name == group).map_or((0, 0), |g| (g.base, g.karma));
+    let grp = points + karma;
+    // (The group's points stand in place of the skill's own.)
+    let own = ctx.ch.skills.iter().find(|s| s.suid.eq_ignore_ascii_case(&rec.id())).map_or(0, |s| if points > 0 { s.karma } else { s.base + s.karma });
     own + grp
 }
 

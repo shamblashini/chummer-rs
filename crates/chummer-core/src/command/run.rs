@@ -157,6 +157,14 @@ fn attribute_values(ch: &Character, engine: &Engine, store: &DataStore, name: &s
     Ok(crate::calc::attribute_values_with(ch, name, &engine.rules_for(ch), Some(store)))
 }
 
+/// The skill's group, when it has points (bought or free).
+fn group_with_points(ch: &Character, engine: &Engine, guid: &str) -> Option<String> {
+    let s = ch.skills.iter().find(|s| s.guid.eq_ignore_ascii_case(guid))?;
+    let def = engine.catalog.get(&s.suid)?;
+    let g = ch.skill_groups.iter().find(|g| !g.name.is_empty() && g.name == def.group)?;
+    (g.base + ch.improvements.val_int("SkillGroupBase", Some(&g.name)) > 0).then(|| g.name.clone())
+}
+
 /// The most points or karma levels an active skill takes while creating:
 /// the settings' maximum plus `Skill` improvements' maximum (Aptitude).
 fn skill_cap(ch: &Character, engine: &Engine, guid: &str) -> i32 {
@@ -325,8 +333,14 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         SetSkillBase { skill, value } => {
             creating(ch)?;
             let cap = skill_cap(ch, engine, skill);
+            let group = group_with_points(ch, engine, skill);
             let s = skill_mut(ch, skill)?;
             in_range("the skill", *value, s.base, cap)?;
+            // They would not count (points of its group stand in place of
+            // the skill's own).
+            if let Some(g) = group.filter(|_| *value > s.base) {
+                return Err(Rejected::new(format!("the {g} group has points, so skill points cannot raise this skill: raise it with karma, or take the points out of the group")));
+            }
             s.base = *value;
             changed()
         }

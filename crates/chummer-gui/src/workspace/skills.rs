@@ -212,6 +212,14 @@ impl CharacterView {
                                     ui.label(RichText::new(lang.tr("native")).size(11.5).color(ws.muted));
                                     return;
                                 }
+                                // Points in its group stand in place of its own.
+                                if !karma_col && s.group_points > 0 {
+                                    let group = lang.data_name("skills.xml", "", &s.group);
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(format!("{} {}", icons::LOCK_SIMPLE, s.group_points)).size(12.5).color(ws.muted))
+                                        .on_hover_text(lang.tr_fmt("{0} from the {1} group. Skill points cannot raise a skill whose group has points: use karma, or take the points out of the group.", &[&s.group_points, &group]));
+                                    return;
+                                }
                                 let mut v = value;
                                 let tips = (lang.tr_fmt("Lower {0}", &[&s.name]), lang.tr_fmt("Raise {0}", &[&s.name]));
                                 let r = ui.add_enabled_ui(!s.disabled, |ui| widgets::stepper(ui, (karma_col, &s.guid), &mut v, 0, cap, &tips.0, &tips.1)).inner;

@@ -764,7 +764,7 @@ pub fn budget_with(ch: &Character, sheet: &Sheet, rules: &Rules, settings: &Char
     let skill_max = ns.and_then(|n| n.get_i32("skillptsmax")).unwrap_or(0);
     let group_max = ns.and_then(|n| n.get_i32("skillgrpsmax")).unwrap_or(0);
     let spec_cost = |specs: &[crate::skills::Specialization], karma: bool| if karma { 0 } else { specs.iter().filter(|s| !s.free).count() as i32 };
-    let active_sp: i32 = ch.skills.iter().map(|s| s.base + spec_cost(&s.specs, s.buy_with_karma)).sum();
+    let active_sp: i32 = ch.skills.iter().map(|s| sheet.own_points(s) + spec_cost(&s.specs, s.buy_with_karma)).sum();
     let kno_sp: i32 = ch.knowledge_skills.iter().filter(|k| !k.native_language).map(|k| k.base + spec_cost(&k.specs, false)).sum();
     // Knowledge skills overflowing the free knowledge points use skill points.
     let kno_overflow = (kno_sp - sheet.knowledge_points).max(0);

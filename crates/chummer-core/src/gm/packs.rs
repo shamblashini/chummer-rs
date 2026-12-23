@@ -362,7 +362,7 @@ fn skills(ch: &mut Character, a: &mut Applier<'_>, rules: &crate::calc::Rules, n
         // (`Skill.Base`), so its extra levels are karma.
         let group = rec.get("skillgroup");
         let group_has_base = !group.is_empty() && ch.skill_groups.iter().any(|g| g.name == group && g.base > 0);
-        let left = if group_has_base { 0 } else { skill_points_left(ch, sheet.knowledge_points) };
+        let left = if group_has_base { 0 } else { skill_points_left(ch, &sheet) };
         let (base, karma) = split_points(ch, points, left);
         let spec = k.get("spec");
         if let Some(sk) = ch.skills.iter_mut().find(|x| x.guid == guid) {
@@ -378,12 +378,12 @@ fn skills(ch: &mut Character, a: &mut Applier<'_>, rules: &crate::calc::Rules, n
 }
 
 /// Skill points left (as `chargen::budget_with` counts them).
-fn skill_points_left(ch: &Character, knowledge_points: i32) -> i32 {
+fn skill_points_left(ch: &Character, sheet: &crate::calc::Sheet) -> i32 {
     let max = ch.doc.child("newskills").and_then(|n| n.get_i32("skillptsmax")).unwrap_or(0);
     let specs = |s: &[crate::skills::Specialization]| s.iter().filter(|x| !x.free).count() as i32;
-    let active: i32 = ch.skills.iter().map(|s| s.base + if s.buy_with_karma { 0 } else { specs(&s.specs) }).sum();
+    let active: i32 = ch.skills.iter().map(|s| sheet.own_points(s) + if s.buy_with_karma { 0 } else { specs(&s.specs) }).sum();
     let kno: i32 = ch.knowledge_skills.iter().filter(|k| !k.native_language).map(|k| k.base + specs(&k.specs)).sum();
-    max - active - (kno - knowledge_points).max(0)
+    max - active - (kno - sheet.knowledge_points).max(0)
 }
 
 /// `<knowledgeskills><skill>` (name, rating, spec, category): added when
