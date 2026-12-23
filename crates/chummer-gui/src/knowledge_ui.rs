@@ -580,15 +580,11 @@ fn source_card(ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, r: 
             crate::pdf_ui::choose_pdf(ui.ctx(), r);
             ui.close();
         }
-        match found {
-            Some(f) => entry_actions(ui, lang, f),
-            None if !find.name.is_empty() => {
-                if widgets::button(ui, Some(icons::NOTE_PENCIL), &lang.tr("Write the definition…"), Look::Ghost, 24.0).clicked() {
-                    request(ui.ctx(), Request::NewItem(find.clone(), Some(r.clone())));
-                    ui.close();
-                }
-            }
-            None => {}
+        if let Some(f) = found {
+            entry_actions(ui, lang, f);
+        } else if !find.name.is_empty() && widgets::button(ui, Some(icons::NOTE_PENCIL), &lang.tr("Write the definition…"), Look::Ghost, 24.0).clicked() {
+            request(ui.ctx(), Request::NewItem(find.clone(), Some(r.clone())));
+            ui.close();
         }
     });
     open
