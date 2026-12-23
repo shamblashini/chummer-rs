@@ -77,6 +77,12 @@ pub enum Misfit {
     FullCategory { used: f64, total: f64, need: f64, category: &'static str },
     /// The kind has no locations, or that location is gone.
     NoLocation,
+    /// The place has one, and takes no more.
+    Already,
+    /// The place lacks what it needs: any of these.
+    Needs(Vec<String>),
+    /// The place has this, which rules it out.
+    Excluded(String),
 }
 
 impl Misfit {
@@ -96,6 +102,9 @@ impl Misfit {
             Misfit::FullCategory { used, total, need, category } => ("{1} has no room in {5} ({2}/{3} mod slots used; {0} needs {4}).", vec![n(*used), n(*total), n(*need), (*category).to_owned()]),
             Misfit::Full { used, total, need, slots: false } => ("{1} is full ({2}/{3} capacity used; {0} needs {4}).", vec![n(*used), n(*total), n(*need)]),
             Misfit::NoLocation => ("{0} can't be put in a location.", vec![]),
+            Misfit::Already => ("{1} already has {0}.", vec![]),
+            Misfit::Needs(what) => ("{0} needs one of these: {2}.", vec![what.join(", ")]),
+            Misfit::Excluded(what) => ("{0} doesn't go with {2}.", vec![what.clone()]),
         }
     }
 
@@ -131,7 +140,7 @@ pub fn top_container(tag: &str) -> Option<&'static str> {
 }
 
 /// Containers whose items [`root_container`] looks through.
-const ROOTS: &[&str] = &["gears", "cyberwares", "armors", "weapons", "vehicles"];
+const ROOTS: &[&str] = &["gears", "cyberwares", "armors", "weapons", "vehicles", "lifestyles"];
 
 /// The top-level container (of [`ROOTS`]) the item is in, at any depth.
 pub fn root_container(ch: &Character, guid: &str) -> Option<&'static str> {
@@ -160,6 +169,7 @@ fn child_list(parent: &Element, tag: &str) -> Option<&'static str> {
         ("weaponmount" | "mod", "weapon") => "weapons",
         ("vehicle", "mod") => "mods",
         ("vehicle", "weaponmount") => "weaponmounts",
+        ("lifestyle", "lifestylequality") => "lifestylequalities",
         _ => return None,
     })
 }
@@ -319,7 +329,7 @@ pub fn check_in(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &D
     };
     // The record, else the saved item when it has none (`data_of`).
     let needs_parent = || {
-        matches!(tag.as_str(), "armormod" | "accessory" | "mod" | "weaponmount")
+        matches!(tag.as_str(), "armormod" | "accessory" | "mod" | "weaponmount" | "lifestylequality")
             || match (rec, item) {
                 (Some(r), _) => r.child("requireparent").is_some(),
                 (None, Some(e)) => edit::with_record(store, e, |r| r.el().child("requireparent").is_some()).unwrap_or_else(|| e.child("requireparent").is_some()),
@@ -625,6 +635,7 @@ impl Host {
                     return Err(Misfit::Category(cats));
                 }
             }
+            "lifestylequality" => super::lifestyle::quality_fits(&self.el, data, here)?,
             "weapon" if ptag == "weapon" => {
                 if !category.eq_ignore_ascii_case("Underbarrel Weapons") {
                     return Err(Misfit::Category(vec!["Underbarrel Weapons".into()]));

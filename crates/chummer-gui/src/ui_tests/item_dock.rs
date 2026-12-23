@@ -184,3 +184,35 @@ fn dock_in_other_states() {
         h.shot(&format!("{t}-dock-side"));
     }
 }
+
+/// A lifestyle's qualities are rows under it; selected, the catalog sells
+/// what goes into it.
+#[test]
+fn lifestyle_qualities_nest_and_come_from_the_catalog() {
+    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+        let mut h = Harness::new(kind);
+        crate::prefs::Catalog { always: true, ..Default::default() }.set(&h.ctx).unwrap();
+        let i = h.open(&fixture("Mittens Chargen.chum5"));
+        h.size = WIDE;
+        h.app.views[i].ws_go(Section::Gear(4));
+        h.frames(10);
+        let home = buy_item(&mut h, i, "lifestyle", "Bolt Hole", None, Some("Basement"));
+        buy_item(&mut h, i, "lifestylequality", "Workshop/Facility", Some(&home), Some("Demolitions"));
+        buy_item(&mut h, i, "lifestylequality", "Obscure/Difficult to Find", Some(&home), None);
+        h.frames(4);
+        assert!(h.find_text("Workshop/Facility").is_some(), "nested: {:?}", h.on_screen());
+        h.click_where("the lifestyle", |t| t == "Basement");
+        h.frames(20);
+        assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(home.as_str()));
+        assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["lifestylequality"], Some("lifestylequality")));
+        catalog_search(&mut h, i, "Dug a Hole");
+        h.frames(6);
+        h.frames(14);
+        h.shot(&format!("{}-lifestyle-qualities", if kind == ThemeKind::Dark { "dark" } else { "light" }));
+        h.click_text("Add");
+        h.frames(6);
+        let names: Vec<String> = chummer_core::items::edit::children(h.app.views[i].ch(), &home).into_iter().map(|c| c.2).collect();
+        assert!(names.iter().any(|n| n == "Dug a Hole"), "{names:?}: {:?}", h.on_screen());
+        h.shot(&format!("{}-lifestyle-qualities-added", if kind == ThemeKind::Dark { "dark" } else { "light" }));
+    }
+}

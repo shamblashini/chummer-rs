@@ -36,7 +36,7 @@ use super::{armor, cyberware, drug, gear, lifestyle, vehicle, weapon, Purchase};
 // ---------------------------------------------------------------------------
 
 /// Element names of saved items.
-const ITEM_TAGS: &[&str] = &["gear", "cyberware", "armor", "armormod", "weapon", "accessory", "vehicle", "mod", "weaponmount", "lifestyle", "drug"];
+const ITEM_TAGS: &[&str] = &["gear", "cyberware", "armor", "armormod", "weapon", "accessory", "vehicle", "mod", "weaponmount", "lifestyle", "lifestylequality", "drug"];
 
 /// The item kind of a saved element: its element name, except ware from
 /// bioware.xml, which is "bioware" (as in [`super::KINDS`]).
@@ -296,6 +296,7 @@ pub(crate) fn with_record<T>(store: &DataStore, e: &Element, f: impl FnOnce(Reco
         "vehicle" => ("vehicles.xml", "vehicles", "vehicle"),
         "mod" => ("vehicles.xml", "mods", "mod"),
         "lifestyle" => ("lifestyles.xml", "lifestyles", "lifestyle"),
+        "lifestylequality" => ("lifestyles.xml", "qualities", "quality"),
         _ => return None,
     };
     let ix = store.index(file, container, item).ok()?;
@@ -712,6 +713,9 @@ pub fn total_cost(ch: &Character, store: &DataStore, guid: &str) -> f64 {
         }
         "vehicle" => vehicle::cost(e),
         "lifestyle" => lifestyle::total_cost(ch, e),
+        // Part of the lifestyle's cost each month (and of its percentages):
+        // no price of its own (`lifestyle::quality_cost`).
+        "lifestylequality" => 0.0,
         "drug" => drug::cost_with(Some(store), e),
         "mod" | "weaponmount" => vehicle::part_cost(ch, guid).unwrap_or_else(|| crate::chargen::item_cost(e)),
         _ => crate::chargen::item_cost(e),
@@ -927,6 +931,7 @@ pub fn is_included(ch: &Character, guid: &str) -> bool {
         "gear" | "cyberware" => granted,
         // Weapons granted by an armor, gear or ware sit at the top level.
         "weapon" => granted && parent(ch, guid).is_none(),
+        "lifestylequality" => e.get("lifestylequalitysource") == "BuiltIn",
         _ => false,
     }
 }
@@ -982,6 +987,7 @@ pub fn child_kinds(ch: &Character, guid: &str) -> Vec<ChildKind> {
             v.push(k("mod", "Vehicle mod"));
             v.push(k("gear", "Gear"));
         }
+        "lifestyle" => v.push(k("lifestylequality", "Lifestyle quality")),
         "weaponmount" => {
             let n = e.child("weapons").map_or(0, |w| w.elements().count()) as i32;
             if n < e.get_i32("weaponcapacity").unwrap_or(1) {

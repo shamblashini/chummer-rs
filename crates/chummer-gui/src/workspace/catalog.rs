@@ -266,6 +266,9 @@ struct Preview {
     /// Why Add would be refused (career: not enough nuyen); the sheet is
     /// then the purchase's effect as if it were free.
     refused: Option<String>,
+    /// A lifestyle's quality: what the lifestyle costs each month (week,
+    /// day) before and after.
+    monthly: Option<(f64, f64)>,
     /// The dice pools, skills and weapons it changes.
     pools: Vec<pool_diff::Line>,
 }
@@ -677,6 +680,7 @@ pub(super) fn into_label(lang: &Language, parent: &str, tag: &str, label: &str) 
         (_, "mod") => "Mods",
         (_, "weaponmount") => "Weapon mounts",
         (_, "accessory") => "Accessories",
+        (_, "lifestylequality") => "Lifestyle qualities",
         (_, "armormod") => "Armor mods",
         ("weapon", "weapon") => "Underbarrel weapons",
         (_, "weapon") => "Weapons",
@@ -906,6 +910,11 @@ impl CharacterView {
                     _ => 1.0,
                 };
                 let cost = preview_cost(r, &Purchase { rating, qty: 1.0, cost_multiplier: 1.0, ..Default::default() }).map(|v| v * grade.as_ref().map_or(1.0, |g| g.cost) * legal_mult);
+                // A lifestyle's points pay for some: free there.
+                let cost = match host.as_ref().filter(|_| slot.kind.tag == "lifestylequality") {
+                    Some(h) if items::lifestyle::quality_free_in(&h.el, r) => Some(0.0),
+                    _ => cost,
+                };
                 // As the installed ware will count it: the grade and what
                 // the character's qualities do to ware's essence.
                 let ess = if slot.grades.is_empty() {
@@ -959,6 +968,11 @@ impl CharacterView {
                 // The kind and its category, the category only when it says
                 // more ("Armor", not "Armor · Armor").
                 let same = shown_category.trim().to_lowercase().trim_end_matches('s') == kind_label.trim().to_lowercase().trim_end_matches('s');
+                // One priced as a share of the lifestyle has no nuyen cost.
+                let shown_category = match r.el().get_f64("multiplier").filter(|m| *m != 0.0 && slot.kind.tag == "lifestylequality") {
+                    Some(m) => format!("{shown_category} ({})", lang.tr_fmt("{0}% cost", &[&percent(m)])),
+                    None => shown_category,
+                };
                 let sub = if several && same {
                     kind_label.clone()
                 } else if several {
@@ -1458,6 +1472,7 @@ fn add_command(tag: &str, rec: &Element, p: Purchase, spell: (bool, bool, bool),
 fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::settings::CharacterSettings>, engine: &Engine, tag: &str, rec: &Element, p: &Purchase, spell: (bool, bool, bool)) -> Result<Preview, String> {
     let mut copy = ch.clone();
     let store = engine.store_for_character(&copy);
+    let parent = p.parent.clone();
     let mut p = p.clone();
     if p.answer.is_none() {
         // Preview with the first choice a bonus selection offers.
@@ -1483,7 +1498,11 @@ fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::setti
     let nuyen = budget.as_ref().map_or(copy.nuyen, chargen::Budget::nuyen_left);
     let karma = budget.as_ref().map_or(copy.karma, chargen::Budget::karma_left);
     let pools = pool_diff::diff((ch, before), (&copy, &sheet));
-    Ok(Preview { sheet, karma, budget, nuyen, refused, pools })
+    let monthly = parent.as_deref().filter(|_| tag == "lifestylequality").and_then(|g| {
+        let cost = |ch: &Character| edit::find(ch, g).map(|l| items::lifestyle::monthly_cost(ch, l));
+        cost(ch).zip(cost(&copy))
+    });
+    Ok(Preview { monthly, sheet, karma, budget, nuyen, refused, pools })
 }
 
 /// Attributes the preview compares.
@@ -1993,7 +2012,9 @@ impl CharacterView {
             }
             // Karma and points are the kind's own columns.
             if goods(first) {
-                cols.push(Col::new("avail", lang.tr("Avail")).px(40.0).num().prio(60));
+                if has_avail(first) {
+                    cols.push(Col::new("avail", lang.tr("Avail")).px(40.0).num().prio(60));
+                }
                 cols.push(Col::new("cost", lang.tr("Cost")).px(72.0).num().prio(90));
             }
             cols.push(Col::new("source", lang.tr("Source")).px(60.0).prio(55));
@@ -2376,6 +2397,7 @@ impl CharacterView {
         let check = Check { ch: &self.doc, sheet: &self.sheet, ignore_quality: None };
         let check_failures = unavailable_reasons(slot.kind.tag, r, &check, 0);
         let target_name = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|e| e.get("name"));
+        let per = lang.tr(items::lifestyle::units_of(c.purchase.parent.as_ref().and_then(|g| edit::find(&self.doc, g))).1);
         let mount_opts = if slot.kind.tag == "weaponmount" {
             let cat = c.purchase.parent.as_ref().and_then(|g| items::edit::find(&self.doc, g)).map(|v| v.get("category")).unwrap_or_default();
             items::vehicle::mount_options(&engine.store_for_character(&self.doc), &r.id(), &cat)
@@ -2404,6 +2426,7 @@ impl CharacterView {
             legal_mult: self.settings.as_ref().map_or((1.0, 1.0), |st| (items::legality_cost_multiplier(st, Legality::Restricted), items::legality_cost_multiplier(st, Legality::Forbidden))),
             check_failures,
             target_name,
+            per,
             misfit,
             mount_opts,
             max_avail: self.ws_max_avail(),
@@ -2703,6 +2726,15 @@ fn kind_stats(tag: &str, r: Record<'_>, rating: i32, lang: &Language) -> Vec<Sta
                 out.push(Stat::new("lp", lang.tr("Lifestyle points"), lp.to_string(), Some(Higher)));
             }
         }
+        "lifestylequality" => {
+            field(&mut out, "lp", "lp", "Lifestyle points", Some(Lower), true);
+            field(&mut out, "comforts", "comforts", "Comforts", Some(Higher), true);
+            field(&mut out, "area", "area", "Neighborhood", Some(Higher), true);
+            field(&mut out, "security", "security", "Security", Some(Higher), true);
+            if let Some(m) = r.el().get_f64("multiplier").filter(|m| *m != 0.0) {
+                out.push(Stat { key: "percent", label: lang.tr("Lifestyle cost"), text: format!("{}%", percent(m)), num: Some(m), better: Some(Lower) });
+            }
+        }
         "drug" => field(&mut out, "vectors", "vectors", "Vectors", None, false),
         // What decides taking it (compared side by side).
         "power" => {
@@ -2887,7 +2919,18 @@ pub(crate) struct After {
 /// Kinds whose records have an availability and a price (gear and the
 /// like); the others (qualities, powers, spells…) cost karma or points.
 pub(crate) fn goods(tag: &str) -> bool {
-    matches!(tag, "gear" | "cyberware" | "bioware" | "armor" | "armormod" | "weapon" | "accessory" | "vehicle" | "mod" | "weaponmount" | "drug" | "lifestyle")
+    matches!(tag, "gear" | "cyberware" | "bioware" | "armor" | "armormod" | "weapon" | "accessory" | "vehicle" | "mod" | "weaponmount" | "drug" | "lifestyle" | "lifestylequality")
+}
+
+/// Kinds of [`goods`] with an availability.
+fn has_avail(tag: &str) -> bool {
+    goods(tag) && !matches!(tag, "lifestyle" | "lifestylequality")
+}
+
+/// "+10", "−10".
+fn percent(v: f64) -> String {
+    let n = chummer_core::improvement::fmt_num(v.abs());
+    if v < 0.0 { format!("−{n}") } else { format!("+{n}") }
 }
 
 /// The extra columns of a kind's results (header, data field), after the
@@ -2940,6 +2983,8 @@ struct CardCtx {
     check_failures: Vec<String>,
     /// The item it is bought into.
     target_name: Option<String>,
+    /// What a lifestyle bought into is paid by: "month", "week", "day".
+    per: String,
     /// Why the record does not go into it.
     misfit: Option<String>,
     mount_opts: Vec<(&'static str, Vec<items::vehicle::MountOption>)>,
@@ -3359,10 +3404,16 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 }
             }
         }
-        if goods(tag) {
+        // What the lifestyle it goes into costs from then on (in career
+        // mode nothing is paid now).
+        let monthly = after.and_then(|a| a.monthly);
+        if let Some((was, now)) = monthly {
+            price.push(Fact { label: lang.tr_fmt("Per {0}", &[&cx.per]), text: if (was - now).abs() < 0.5 { format::nuyen(now) } else { format!("{} → {}", format::nuyen(was), format::nuyen(now)) }, tip: cx.target_name.clone().unwrap_or_default(), ..Default::default() });
+        }
+        if goods(tag) && !(cx.career && monthly.is_some()) {
             price.push(Fact { label: lang.tr("Cost"), text: cost.map_or(String::new(), format::nuyen), note: mark.to_owned(), tip: note.unwrap_or_default(), ..Default::default() });
         }
-        if let Some(a) = avail.as_ref().filter(|_| goods(tag)) {
+        if let Some(a) = avail.as_ref().filter(|_| has_avail(tag)) {
             let over = cx.max_avail.is_some_and(|m| !a.add_to_parent && a.value > m);
             let (mark, tip) = match cx.max_avail {
                 Some(m) if over => (Some((icons::WARNING, ws.warning)), lang.tr_fmt("Over the limit of {0}", &[&m])),
@@ -3471,11 +3522,11 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
         let mut parts = vec![widgets::InbuiltSwitch {
             on: &mut c.purchase.free,
             glyph: icons::GIFT,
-            tip: if priced { lang.tr("Free: add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it.") } else { lang.tr("Free: add it without paying karma (a GM's gift, a story reward). The history says it was free.") },
+            tip: if tag == "lifestylequality" { lang.tr("Free: it adds nothing to the lifestyle's cost (a GM's gift, a story reward).") } else if priced { lang.tr("Free: add at no cost, whatever its price or availability (a GM's gift, a find). The history says it was free; in career mode the ledger records it.") } else { lang.tr("Free: add it without paying karma (a GM's gift, a story reward). The history says it was free.") },
             usable: true,
         }];
         // Availability: only what has one.
-        if priced {
+        if has_avail(tag) {
             parts.push(widgets::InbuiltSwitch {
                 on: &mut c.ignore_avail,
                 glyph: icons::PROHIBIT,
@@ -3873,6 +3924,7 @@ fn item_columns(tag: &str) -> &'static [(&'static str, &'static str)] {
         "weaponmount" => &[("Slots", "slots"), ("Avail", "avail"), ("Cost", "cost")],
         "vehicle" => &[("Handl", "handling"), ("Speed", "speed"), ("Accel", "accel"), ("Body", "body"), ("Armor", "armor"), ("Pilot", "pilot"), ("Sensor", "sensor"), ("Seats", "seats"), ("Avail", "avail"), ("Cost", "cost")],
         "lifestyle" => &[("Cost", "cost")],
+        "lifestylequality" => &[("LP", "lp"), ("Cost", "cost")],
         _ => &[],
     }
 }
@@ -3882,6 +3934,7 @@ pub fn parent_of(tag: &str) -> Option<(&'static str, &'static str)> {
     match tag {
         "armormod" => Some(("armors", "armor")),
         "accessory" => Some(("weapons", "weapon")),
+        "lifestylequality" => Some(("lifestyles", "lifestyle")),
         "mod" | "weaponmount" => Some(("vehicles", "vehicle")),
         _ => None,
     }

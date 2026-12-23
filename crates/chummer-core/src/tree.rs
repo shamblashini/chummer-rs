@@ -103,6 +103,7 @@ pub fn children_of(tag: &str) -> &'static [(&'static str, &'static str)] {
         "mod" => &[("cyberwares", "cyberware"), ("weapons", "weapon")],
         "weaponmount" => &[("mods", "mod"), ("weapons", "weapon")],
         "martialart" => &[("martialarttechniques", "martialarttechnique")],
+        "lifestyle" => &[("lifestylequalities", "lifestylequality")],
         _ => &[],
     }
 }

@@ -346,11 +346,80 @@ pub fn add_quality(ch: &mut Character, store: &DataStore, lifestyle: &str, rec: 
         q.set_child_text("free", "True");
     }
     let improvements = apply_quality_bonus(ch, store, &mut q, extra);
-    let parent = super::find_by_guid_mut(&mut ch.doc, lifestyle).ok_or_else(|| format!("no lifestyle with guid {lifestyle}"))?;
+    let parent = ch.items_mut("lifestyles").elements_mut().find(|l| !lifestyle.is_empty() && l.name == "lifestyle" && l.get_eq_ignore_case("guid", lifestyle)).ok_or("a lifestyle quality goes into a lifestyle")?;
     parent.child_or_insert("lifestylequalities").push(q);
     ch.improvements.list.extend(improvements);
     ch.dirty = true;
     Ok(guid)
+}
+
+/// Whether lifestyle `l` may take the quality of data record `rec`: the
+/// lifestyle or the qualities it needs or rules out (`<required>` and
+/// `<forbidden>`; the character's own are `requirements::unmet`), and one
+/// of it unless the data has `<allowmultiple>`. `here`: it is in it
+/// already.
+pub fn quality_fits(l: &Element, rec: &Element, here: bool) -> Result<(), super::place::Misfit> {
+    use super::place::Misfit;
+    let has = |name: &str| all_qualities(l).any(|q| q.get("name") == name);
+    let named = |list: &Element, tag: &str| -> Vec<String> { list.children_named(tag).map(|n| n.text().trim().to_owned()).collect() };
+    if let Some(req) = rec.child("required") {
+        let homes = named(req, "lifestyle");
+        if !homes.is_empty() && !homes.iter().any(|h| l.get("baselifestyle").eq_ignore_ascii_case(h)) {
+            return Err(Misfit::Needs(homes));
+        }
+        for one in req.children_named("oneof") {
+            let need = named(one, "lifestylequality");
+            if !need.is_empty() && !need.iter().any(|n| has(n)) {
+                return Err(Misfit::Needs(need));
+            }
+        }
+    }
+    if let Some(n) = rec.child("forbidden").into_iter().flat_map(|f| f.children_named("oneof")).flat_map(|o| named(o, "lifestylequality")).find(|n| has(n)) {
+        return Err(Misfit::Excluded(n));
+    }
+    if !here && rec.child("allowmultiple").is_none() && has(&rec.get("name")) {
+        return Err(Misfit::Already);
+    }
+    Ok(())
+}
+
+/// Whether lifestyle `l` pays for the data record `rec` with its points
+/// ([`QualityCost::Free`] once it is in it).
+pub fn quality_free_in(l: &Element, rec: Record<'_>) -> bool {
+    free_by_lifestyle(&quality_element(rec, "", "Selected", ""), &l.get("baselifestyle"))
+}
+
+/// What lifestyle `l` is paid by: "Months" and "month" (weeks, days).
+pub fn units_of(l: Option<&Element>) -> (&'static str, &'static str) {
+    match increment(&l.map(|l| l.get("increment")).unwrap_or_default()) {
+        "Day" => ("Days", "day"),
+        "Week" => ("Weeks", "week"),
+        _ => ("Months", "month"),
+    }
+}
+
+/// What a quality adds to its lifestyle's cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QualityCost {
+    /// Nothing: free, built in, or paid with the lifestyle's points.
+    Free,
+    /// Nuyen each month (or week, or day).
+    Nuyen(f64),
+    /// So many percent.
+    Percent(f64),
+}
+
+/// What the saved quality `q` adds to the cost of its lifestyle `l`.
+pub fn quality_cost(l: &Element, q: &Element) -> QualityCost {
+    let lq = Lq::of(q, &l.get("baselifestyle"), &expr::NoAttributes);
+    let percent = if lq.multiplier != 0.0 { lq.multiplier } else { lq.base_multiplier };
+    if lq.free {
+        QualityCost::Free
+    } else if percent != 0.0 {
+        QualityCost::Percent(percent)
+    } else {
+        QualityCost::Nuyen(lq.cost)
+    }
 }
 
 /// Oracle: rebuild a saved `<lifestyle>` from its base lifestyle record and
@@ -371,6 +440,7 @@ pub fn rebuild(_ch: &Character, store: &DataStore, saved: &Element) -> Option<El
 /// A saved lifestyle quality, as the cost calculation sees it.
 struct Lq {
     builtin: bool,
+    free: bool,
     kind: String,
     category: String,
     cost: f64,
@@ -414,6 +484,7 @@ impl Lq {
         };
         Lq {
             builtin,
+            free,
             kind: q.get("lifestylequalitytype"),
             category: q.get("category"),
             cost: if free { 0.0 } else { cost },
@@ -427,12 +498,11 @@ impl Lq {
 /// separate list).
 fn qualities(e: &Element, attrs: &dyn expr::AttributeSource) -> Vec<Lq> {
     let base = e.get("baselifestyle");
-    ["lifestylequalities", "freegrids"]
-        .iter()
-        .filter_map(|l| e.child(l))
-        .flat_map(|l| l.children_named("lifestylequality"))
-        .map(|q| Lq::of(q, &base, attrs))
-        .collect()
+    all_qualities(e).map(|q| Lq::of(q, &base, attrs)).collect()
+}
+
+fn all_qualities(e: &Element) -> impl Iterator<Item = &Element> {
+    ["lifestylequalities", "freegrids"].into_iter().filter_map(|l| e.child(l)).flat_map(|l| l.children_named("lifestylequality"))
 }
 
 /// Multiply up `1 + m/100` over a list of percentages.

@@ -902,7 +902,7 @@ fn add_item(ch: &mut Character, engine: &Engine, store: &DataStore, tag: &str, r
     // complex form...): added as usual, then nothing is paid: the karma
     // spent comes back and the ledger says "(free)"; at creation the new
     // element is marked so it does not count.
-    if purchase.free && !NUYEN_KINDS.contains(&tag) {
+    if purchase.free && !NUYEN_KINDS.contains(&tag) && tag != "lifestylequality" {
         let kind = items::kind(tag).ok_or_else(|| Rejected::new(format!("unknown item kind {tag}")))?;
         let before: std::collections::HashSet<String> = ch.items(kind.container, kind.tag).iter().map(|e| e.get("guid")).collect();
         let ledger = career::expense_guids(ch);

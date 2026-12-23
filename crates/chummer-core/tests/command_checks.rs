@@ -871,3 +871,44 @@ fn group_points_stand_in_place_of_a_skills_own() {
     run(&mut ch, &e, Command::SetGroupBase { group: "Engineering".into(), value: 0 }).unwrap();
     assert_eq!(look(&ch), (4, before + 3), "its own are back");
 }
+
+/// A lifestyle's qualities are bought into it like a weapon's accessories:
+/// what the lifestyle needs, rules out or has already is refused, career
+/// mode pays by the month (nothing now), and removing one takes back what
+/// it did to the cost.
+#[test]
+fn lifestyle_qualities_are_items_inside_their_lifestyle() {
+    use chummer_core::items::{edit, lifestyle, place};
+    let e = engine();
+    let mut ch = creating(&e, "Magician", ['D', 'A', 'B', 'C', 'E']);
+    let buy = |ch: &mut Character, tag: &str, name: &str, parent: Option<&str>, answer: Option<&str>, free: bool| {
+        let purchase = Purchase { qty: 1.0, cost_multiplier: 1.0, parent: parent.map(str::to_owned), answer: answer.map(str::to_owned), free, ..Default::default() };
+        run(ch, &e, Command::AddItem { tag: tag.into(), record: RecordRef { id: String::new(), name: name.into() }, purchase })
+    };
+    buy(&mut ch, "lifestyle", "Bolt Hole", None, Some("Basement"), false).unwrap();
+    let home = ch.items("lifestyles", "lifestyle")[0].get("guid");
+    let cost = |ch: &Character| lifestyle::monthly_cost(ch, edit::find(ch, &home).unwrap());
+    let base = cost(&ch);
+    assert_eq!(place::accepts(&ch, &e.store, &home).iter().map(|a| a.tag).collect::<Vec<_>>(), ["lifestylequality"]);
+    assert!(buy(&mut ch, "lifestylequality", "Dug a Hole", None, None, false).is_err(), "nowhere to put it");
+    buy(&mut ch, "lifestylequality", "Dug a Hole", Some(&home), None, false).unwrap();
+    assert_eq!(cost(&ch), base + 2000.0);
+    assert!(buy(&mut ch, "lifestylequality", "Dug a Hole", Some(&home), None, false).unwrap_err().contains("already has"));
+    assert!(buy(&mut ch, "lifestylequality", "Thrifty", Some(&home), None, false).unwrap_err().contains("Traveler"));
+    assert!(buy(&mut ch, "lifestylequality", "Safety Third", Some(&home), None, false).unwrap_err().contains("Garage"));
+    // Two garages, the second free.
+    let garage = "Garage (Car (Body 5 or More))";
+    buy(&mut ch, "lifestylequality", garage, Some(&home), None, false).unwrap();
+    buy(&mut ch, "lifestylequality", garage, Some(&home), None, true).unwrap();
+    assert_eq!(cost(&ch), base + 2100.0);
+    buy(&mut ch, "lifestylequality", "Safety Third", Some(&home), None, false).unwrap();
+    // Career: nothing is paid when it is added.
+    ch.created = true;
+    let (nuyen, before) = (ch.nuyen, cost(&ch));
+    buy(&mut ch, "lifestylequality", "Workshop/Facility", Some(&home), Some("Demolitions"), false).unwrap();
+    assert_eq!((ch.nuyen, cost(&ch)), (nuyen, before + 2500.0));
+    let shop = edit::children(&ch, &home).into_iter().find(|(_, _, n)| n == "Workshop/Facility").unwrap().0;
+    assert_eq!(edit::find(&ch, &shop).unwrap().get("extra"), "Demolitions");
+    run(&mut ch, &e, Command::DeleteItem { guid: shop }).unwrap();
+    assert_eq!(cost(&ch), before);
+}

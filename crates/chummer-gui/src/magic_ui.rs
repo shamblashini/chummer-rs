@@ -55,7 +55,7 @@ fn report<T, E: std::fmt::Display>(status: &mut Status, r: Result<T, E>, ok: imp
 }
 
 // ---------------------------------------------------------------------------
-// A small record picker (metamagics, mentors, lifestyle qualities)
+// A small record picker (metamagics, mentors)
 // ---------------------------------------------------------------------------
 
 /// What a [`Picker`] returned this frame.

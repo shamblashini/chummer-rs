@@ -103,6 +103,8 @@ pub const KINDS: &[Kind] = &[
     // are a mount's options.
     Kind { tag: "weaponmount", container: "vehicles", file: "vehicles.xml", data_container: "weaponmounts", data_item: "weaponmount", label: "Weapon mount" },
     Kind { tag: "lifestyle", container: "lifestyles", file: "lifestyles.xml", data_container: "lifestyles", data_item: "lifestyle", label: "Lifestyle" },
+    // Inside a lifestyle.
+    Kind { tag: "lifestylequality", container: "lifestyles", file: "lifestyles.xml", data_container: "qualities", data_item: "quality", label: "Lifestyle quality" },
     Kind { tag: "drug", container: "drugs", file: "drugcomponents.xml", data_container: "drugs", data_item: "drug", label: "Drug" },
     Kind { tag: "spell", container: "spells", file: "spells.xml", data_container: "spells", data_item: "spell", label: "Spell" },
     Kind { tag: "power", container: "powers", file: "powers.xml", data_container: "powers", data_item: "power", label: "Adept power" },
@@ -157,6 +159,7 @@ pub fn choices(tag: &str, ch: &Character, store: &DataStore, rec: Record<'_>, p:
         "quality" => quality_choices(ch, store, rec),
         "gear" => gear::choices(ch, store, rec, p),
         "lifestyle" => lifestyle::choices(ch, store, rec, p),
+        "lifestylequality" => lifestyle::quality_choices(ch, store, rec),
         "cyberware" | "bioware" => cyberware::choices(tag, ch, store, rec, p),
         "drug" => drug::choices(ch, store, rec, p),
         "armor" | "armormod" => armor::choices(tag, ch, store, rec, p),
@@ -174,6 +177,7 @@ pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p:
         "quality" => crate::chargen::add_quality_levels(ch, store, rec, p.answer.as_deref(), p.rating).into_iter().next().ok_or_else(|| format!("already at level {}", quality::taken(ch, rec))),
         "gear" => gear::add(ch, store, rec, p),
         "lifestyle" => lifestyle::add(ch, store, rec, p),
+        "lifestylequality" => lifestyle::add_quality(ch, store, p.parent.as_deref().unwrap_or_default(), rec, p.answer.as_deref(), p.free),
         "cyberware" | "bioware" => cyberware::add(tag, ch, store, rec, p),
         "drug" => drug::add(ch, store, rec, p),
         "armor" | "armormod" => armor::add(tag, ch, store, rec, p),

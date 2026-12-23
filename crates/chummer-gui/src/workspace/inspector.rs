@@ -28,7 +28,7 @@ use super::ws_inventory;
 use super::CharacterView;
 use crate::doc::Doc;
 use crate::item_editor::EditorResult;
-use crate::lifestyle_ui::{self, LifestyleEditor};
+use crate::lifestyle_ui;
 use crate::pdf_ui::{self, Status};
 use crate::play_ui::{self, AmmoPart};
 use crate::theme;
@@ -218,7 +218,7 @@ impl CharacterView {
         ui.add_space(4.0);
         self.ws_gear.editor = ed;
         let (tag, included) = (d.tag.clone(), d.included);
-        self.ws_details_blocks(ui, engine, lang, d, &mut res, status);
+        self.ws_details_blocks(ui, lang, d, &mut res, status);
         let mut ed = std::mem::take(&mut self.ws_gear.editor);
         ui.add_space(4.0);
         ed.contents(ui, &mut self.doc, &store, lang, &guid, &mut res);
@@ -261,32 +261,30 @@ impl CharacterView {
     /// caller draws the fold arrow and the icon). Returns true if the
     /// character changed.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn ws_details_title(&mut self, ui: &mut egui::Ui, rect: Rect, d: &Details, engine: &Arc<Engine>, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
+    pub(super) fn ws_details_title(&mut self, ui: &mut egui::Ui, rect: Rect, d: &Details, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let store = self.store.clone();
         let mut ed = std::mem::take(&mut self.ws_gear.editor);
         let mut res = EditorResult::default();
-        let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang };
-        ed.title(ui, rect, &mut self.doc, &store, lang, pdfs, status, d, &mut self.lifestyle_editor, &cx, &mut res);
+        ed.title(ui, rect, &mut self.doc, &store, lang, pdfs, status, d, &mut res);
         self.ws_gear.editor = ed;
         self.ws_details_done(res, lang, status)
     }
 
     /// The docked details' blocks. Returns true if the character changed.
-    pub(super) fn ws_details_body(&mut self, ui: &mut egui::Ui, d: Details, engine: &Arc<Engine>, lang: &Language, status: &mut Status) -> bool {
+    pub(super) fn ws_details_body(&mut self, ui: &mut egui::Ui, d: Details, lang: &Language, status: &mut Status) -> bool {
         let mut res = EditorResult::default();
-        self.ws_details_blocks(ui, engine, lang, d, &mut res, status);
+        self.ws_details_blocks(ui, lang, d, &mut res, status);
         self.ws_details_done(res, lang, status)
     }
 
-    fn ws_details_blocks(&mut self, ui: &mut egui::Ui, engine: &Arc<Engine>, lang: &Language, mut d: Details, res: &mut EditorResult, status: &mut Status) {
+    fn ws_details_blocks(&mut self, ui: &mut egui::Ui, lang: &Language, mut d: Details, res: &mut EditorResult, status: &mut Status) {
         let store = self.store.clone();
         let mut ed = std::mem::take(&mut self.ws_gear.editor);
         let mut life = d.life.take();
         ed.blocks(ui, &mut self.doc, &store, lang, &d, life.as_mut(), res);
         self.ws_gear.editor = ed;
         if let Some(life) = life {
-            let cx = crate::magic_ui::Ctx { store: &self.store, engine, sheet: &self.sheet, settings: self.settings.as_ref(), lang };
-            res.changed |= self.lifestyle_editor.finish(ui, &mut self.doc, &cx, life, status);
+            res.changed |= lifestyle_ui::finish(&mut self.doc, life, status);
         }
     }
 
@@ -551,7 +549,7 @@ impl WsItemEditor {
     /// narrow, in order: the category, the name (cut), the cost with
     /// contents, the choices' width, the buttons (into one "Add" menu).
     #[allow(clippy::too_many_arguments)]
-    fn title(&mut self, ui: &mut egui::Ui, rect: Rect, ch: &mut Doc, store: &DataStore, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, d: &Details, life: &mut LifestyleEditor, cx: &crate::magic_ui::Ctx<'_>, res: &mut EditorResult) {
+    fn title(&mut self, ui: &mut egui::Ui, rect: Rect, ch: &mut Doc, store: &DataStore, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status, d: &Details, res: &mut EditorResult) {
         let ws = theme::ws(ui);
         let small = widgets::font(widgets::Role::Caption);
         let name_font = widgets::bold(13.0);
@@ -570,10 +568,7 @@ impl WsItemEditor {
             c => pill_width(ui, lang, &d.e, c),
         };
         let cost_w = d.cost.as_ref().map(|c| widgets::text_width(ui, &c.0, &small).ceil());
-        let mut add_ws: Vec<f32> = d.adds.iter().map(|a| widgets::button_width(ui, Some(icons::PLUS), &a.1, CTL_H)).collect();
-        if d.tag == "lifestyle" {
-            add_ws.push(LifestyleEditor::add_quality_width(ui, lang).ceil());
-        }
+        let add_ws: Vec<f32> = d.adds.iter().map(|a| widgets::button_width(ui, Some(icons::PLUS), &a.1, CTL_H)).collect();
         let sum = |v: &[f32], gap: f32| v.iter().sum::<f32>() + gap * v.len().saturating_sub(1) as f32;
         // (A single button gives up its text instead, not its click.)
         let menu_w = if d.adds.len() == 1 { CTL_H } else { widgets::button_width(ui, Some(icons::PLUS), &lang.tr("Add…"), CTL_H) };
@@ -681,13 +676,9 @@ impl WsItemEditor {
             let mut ax = right;
             for (i, w) in add_ws.iter().enumerate() {
                 let mut c = child(ui, spot(ax, *w), &format!("add{i}"));
-                match d.adds.get(i) {
-                    Some((tag, label)) => {
-                        if widgets::button(&mut c, Some(icons::PLUS), label, Look::Secondary, CTL_H).on_hover_text(lang.tr_fmt("Buy into {0}", &[&d.name])).clicked() {
-                            res.add_child = Some(((*tag).to_owned(), d.guid.clone()));
-                        }
-                    }
-                    None => life.add_quality(&mut c, cx, &d.guid),
+                let (tag, label) = &d.adds[i];
+                if widgets::button(&mut c, Some(icons::PLUS), label, Look::Secondary, CTL_H).on_hover_text(lang.tr_fmt("Buy into {0}", &[&d.name])).clicked() {
+                    res.add_child = Some(((*tag).to_owned(), d.guid.clone()));
                 }
                 ax += w + 4.0;
             }
@@ -914,7 +905,7 @@ impl WsItemEditor {
             return;
         }
         let ws = theme::ws(ui);
-        if ch.created && tag != "lifestyle" {
+        if ch.created && ws_inventory::sells(tag) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 // The same choices as the inventory's Sell… menu.
@@ -939,7 +930,7 @@ impl WsItemEditor {
                 }
             });
         }
-        let what = if ch.created && tag != "lifestyle" { lang.tr("Remove without refund") } else { lang.tr("Remove") };
+        let what = if ch.created && ws_inventory::sells(tag) { lang.tr("Remove without refund") } else { lang.tr("Remove") };
         let text = if self.confirm_remove { lang.tr("Click again to remove") } else { what };
         let r = ui
             .scope(|ui| {

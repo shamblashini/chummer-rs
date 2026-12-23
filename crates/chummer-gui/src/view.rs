@@ -169,9 +169,8 @@ pub struct CharacterView {
     /// Manual ledger entry: (karma?, amount, reason).
     manual: (bool, f64, String),
     initiation: career::InitiationOptions,
-    // Magic, lifestyle and drug editors (magic_ui, lifestyle_ui, drug_ui).
+    // Magic, lifestyle and drug editors (magic_ui, drug_ui).
     magic_editor: crate::magic_ui::MagicEditor,
-    lifestyle_editor: crate::lifestyle_ui::LifestyleEditor,
     drug_builder: crate::drug_ui::DrugBuilder,
     custom_improvements: crate::improvement_ui::ImprovementsPanel,
     // GM tools (gm_ui): PACKS kits and the custom spell designer.
@@ -378,7 +377,6 @@ impl CharacterView {
             manual: (true, 0.0, String::new()),
             initiation: career::InitiationOptions::default(),
             magic_editor: Default::default(),
-            lifestyle_editor: Default::default(),
             drug_builder: Default::default(),
             custom_improvements: Default::default(),
             packs: Default::default(),

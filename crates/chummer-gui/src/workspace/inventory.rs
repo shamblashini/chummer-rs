@@ -129,10 +129,17 @@ pub fn kind_icon(tag: &str) -> &'static str {
         "weapon" => icons::CROSSHAIR,
         "vehicle" => icons::CAR,
         "lifestyle" => icons::HOUSE_LINE,
+        "lifestylequality" => icons::ARMCHAIR,
         "drug" => icons::PILL,
         "weaponmount" => icons::CROSSHAIR,
         _ => icons::PACKAGE,
     }
+}
+
+/// Whether career mode sells items of this kind (a lifestyle and its
+/// qualities are paid by the month, and only stop).
+pub fn sells(tag: &str) -> bool {
+    !matches!(tag, "lifestyle" | "lifestylequality")
 }
 
 /// "Alphaware" → "Alpha" (the table's grade column).
@@ -148,6 +155,12 @@ pub fn grade_short(g: &str) -> String {
 fn num_of(text: &str) -> Option<f64> {
     let t: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '−' | '+')).map(|c| if c == '−' { '-' } else { c }).collect();
     t.parse().ok()
+}
+
+/// "+10", "−10".
+fn num_signed(v: f64) -> String {
+    let n = chummer_core::improvement::fmt_num(v.abs());
+    if v < 0.0 { format!("−{n}") } else { format!("+{n}") }
 }
 
 /// "Move to …" menu entries: (location guid, label).
@@ -437,6 +450,21 @@ impl Ctx<'_> {
                         Cell::num(a, n).tone(if forbidden { Tone::Warn } else if top { Tone::Normal } else { Tone::Muted })
                     }
                 }
+                // Part of what its lifestyle costs, which the lifestyle's
+                // row has whole: said, not summed.
+                "cost" if tag == "lifestylequality" => {
+                    use chummer_core::items::lifestyle::{quality_cost, units_of, QualityCost};
+                    let per = lang.tr(units_of(edit::parent(ch, &guid)).1);
+                    let (text, tip) = match edit::parent(ch, &guid).map_or(QualityCost::Free, |l| quality_cost(l, el)) {
+                        _ if included => (lang.tr("incl."), lang.tr("Comes with the lifestyle")),
+                        QualityCost::Free => (lang.tr("free"), lang.tr("Adds nothing to the lifestyle's cost")),
+                        QualityCost::Nuyen(0.0) => ("—".into(), String::new()),
+                        QualityCost::Nuyen(v) => (format::nuyen(v), lang.tr_fmt("Per {0}, counted in the lifestyle's cost", &[&per])),
+                        QualityCost::Percent(p) => (format!("{}%", num_signed(p)), lang.tr("Counted in the lifestyle's cost")),
+                    };
+                    let cell = Cell::num(text, Some(0.0)).tone(Tone::Muted);
+                    if tip.is_empty() { cell } else { cell.tip(tip) }
+                }
                 "cost" => {
                     let mut tips = Vec::new();
                     let cell = if free && !included {
@@ -451,7 +479,7 @@ impl Ctx<'_> {
                     } else {
                         Cell::num(format::nuyen(own), Some(own)).tone(if top { Tone::Normal } else { Tone::Muted })
                     };
-                    if holds {
+                    if holds && tag != "lifestyle" {
                         tips.push(lang.tr_fmt("With what it holds: {0}", &[&format::nuyen(total)]));
                     }
                     if let Some(w) = worth.filter(|w| (w - total).abs() > 0.5) {
@@ -586,6 +614,12 @@ impl Ctx<'_> {
                 tags.push(Tag::text(lang.tr_fmt("Racked {0}/{1}", &[&n, &racks.len()]), Tone::Muted));
             }
         }
+        // A lifestyle quality: the lifestyle points it takes (or gives).
+        if tag == "lifestylequality" {
+            if let Some(lp) = el.get_i32("lp").filter(|lp| *lp != 0) {
+                tags.push(Tag::text(format!("{} {}", lp.to_string().replace('-', "−"), lang.tr("LP")), Tone::Muted));
+            }
+        }
         // An accessory: the mount it takes and what it adds.
         if el.name == "accessory" {
             let mount: Vec<String> = [el.get("mount"), el.get("extramount")].into_iter().filter(|m| !m.is_empty() && m != "None").collect();
@@ -627,6 +661,8 @@ impl Ctx<'_> {
             String::new()
         } else if el.name == "gear" {
             lang.tr_fmt("{0} items", &[&n_kids])
+        } else if el.name == "lifestyle" {
+            lang.tr_fmt("{0} qualities", &[&n_kids])
         } else {
             lang.tr_fmt("{0} mods", &[&n_kids])
         };
@@ -683,7 +719,7 @@ impl Ctx<'_> {
             actions.push(Action::new("more", icon, label).menu(moves.clone()).menu_only());
         }
         if !included && !guid.is_empty() {
-            if self.career && tag != "lifestyle" && el.name != "drug" {
+            if self.career && sells(&tag) && el.name != "drug" {
                 // Sell: in the ⋯ menu only; the dialog picks how much.
                 let _ = total;
                 actions.push(Action::new("sell", icons::COINS, lang.tr("Sell…")).menu_only());
@@ -698,7 +734,7 @@ impl Ctx<'_> {
             actions.push(Action::new("data", icons::LIST_MAGNIFYING_GLASS, lang.tr("All data…")).menu_only());
         }
         let hint = if top { chummer_core::hidden::hint(el) } else { None };
-        if !guid.is_empty() && tag != "lifestyle" && hint.is_none() {
+        if !guid.is_empty() && !matches!(tag.as_str(), "lifestyle" | "lifestylequality") && hint.is_none() {
             actions.push(Action::new("pin", icons::PUSH_PIN, lang.tr("Pin to board…")).menu_only());
         }
         // The GM's: hidden from the player or not, and back to the stash.

@@ -109,7 +109,7 @@ pub(crate) fn page_kinds(container: &str) -> &'static [&'static str] {
         "armors" => &["armor", "armormod"],
         "weapons" => &["weapon", "accessory"],
         "vehicles" => &["vehicle", "mod"],
-        "lifestyles" => &["lifestyle"],
+        "lifestyles" => &["lifestyle", "lifestylequality"],
         // Pages whose Add button opens the catalog (`ws_catalog_page`).
         "qualities" => &["quality"],
         "powers" => &["power"],
@@ -523,7 +523,7 @@ impl CharacterView {
                     if let Some(e) = selected.as_deref().and_then(|g| edit::find(&self.doc, g)) {
                         icons::paint(ui.painter(), Rect::from_center_size(egui::pos2(left + 27.0, mid), egui::vec2(14.0, 14.0)), ws_inventory::kind_icon(edit::tag_of(e)), 14.0, ws.accent);
                     }
-                    details_changed |= self.ws_details_title(ui, line, &d, engine, lang, pdfs, status);
+                    details_changed |= self.ws_details_title(ui, line, &d, lang, pdfs, status);
                     if body_h > 0.0 {
                         let mut du = ui.new_child(egui::UiBuilder::new().id_salt("ws_dock_body").max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
                         du.set_clip_rect(body.intersect(ui.clip_rect()));
@@ -534,7 +534,7 @@ impl CharacterView {
                             let mut iu = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::Min)));
                             // Labels at their length (the table's cells truncate).
                             iu.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            details_changed |= self.ws_details_body(&mut iu, d, engine, lang, status);
+                            details_changed |= self.ws_details_body(&mut iu, d, lang, status);
                             ui.allocate_space(egui::vec2(size.x, want));
                         });
                     }
