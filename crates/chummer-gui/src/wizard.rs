@@ -81,7 +81,7 @@ impl Wizard {
                 dialog::text_input(ui, &mut self.name, "", 260.0);
                 ui.end_row();
                 crate::workspace::widgets::form_label(ui, &lang.tr("Rules"));
-                crate::combo::Combo::from_id_salt("wiz_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
+                crate::combo::Combo::from_id_salt("wiz_preset").selected_text(settings.name()).width(340.0).show_ui(ui, |ui| {
                     for (i, p) in presets.iter().enumerate() {
                         crate::combo::selectable_value(ui, &mut self.preset, i, format!("{} ({})", crate::ruleset_ui::preset_label(p, lang), crate::settings_ui::build_method_label(&p.build_method(), lang)));
                     }

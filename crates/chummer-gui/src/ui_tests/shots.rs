@@ -1596,9 +1596,42 @@ fn chat_card_edge_after_the_roll() {
     }
 }
 
-/// What the other shots do not show: the calendar with weeks, the critter
-/// wizard, the PACKS kit window, Create Spell; and pages at a UI size of
-/// 125 and 150 % in a window of 1600 × 1000 px.
+/// Create Spell (a choice made, an option on), Create PACKS Kit and the
+/// critter wizard.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_make_dialogs() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1280.0, 900.0);
+        let i = h.open(&fixture("Munin_Career.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].ws_go(Section::Page(Tab::Magician));
+        h.frames(4);
+        h.click_text("Create Spell…");
+        h.frames(6);
+        h.click_text("Indirect");
+        h.click_text("Element effects (+2)");
+        h.click_text("Restricted (-1)");
+        h.frames(3);
+        h.app.status = None;
+        h.shot(&format!("{tag}-create-spell"));
+        h.click_text("Combat");
+        h.frames(2);
+        h.click_text("Detection");
+        h.frames(3);
+        h.shot(&format!("{tag}-create-spell-detection"));
+        h.key(Key::Escape, Modifiers::NONE);
+        h.reset_windows();
+        h.app.critter = Some(crate::gm_ui::CritterWizard::new());
+        h.frames(6);
+        h.shot(&format!("{tag}-critter-wizard"));
+        h.app.critter = None;
+    }
+}
+
+/// Pages at a UI size of 125 and 150 % in a window of 1600 × 1000 px.
 #[test]
 #[ignore = "writes screenshots; run by hand"]
 fn shots_dialogs_and_ui_sizes() {
@@ -1608,25 +1641,6 @@ fn shots_dialogs_and_ui_sizes() {
         let i = h.open(&fixture("Munin_Career.chum5"));
         h.app.active = i;
         h.app.home = None;
-        h.app.views[i].ws_go(Section::Page(Tab::Calendar));
-        h.frames(4);
-        for _ in 0..3 {
-            h.click_text("Add Week");
-            h.frames(2);
-        }
-        h.app.status = None;
-        h.shot(&format!("{tag}-calendar-weeks"));
-        h.app.views[i].ws_go(Section::Page(Tab::Magician));
-        h.frames(4);
-        h.click_text("Create Spell…");
-        h.frames(6);
-        h.shot(&format!("{tag}-create-spell"));
-        h.key(Key::Escape, Modifiers::NONE);
-        h.reset_windows();
-        h.app.critter = Some(crate::gm_ui::CritterWizard::new());
-        h.frames(6);
-        h.shot(&format!("{tag}-critter-wizard"));
-        h.app.critter = None;
         for zoom in [1.25, 1.5] {
             let pc = (zoom * 100.0) as i32;
             h.ctx.set_zoom_factor(zoom);

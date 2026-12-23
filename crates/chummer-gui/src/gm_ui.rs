@@ -23,6 +23,9 @@ use crate::workspace::{dialog, widgets};
 // New Critter
 // ---------------------------------------------------------------------------
 
+/// The file in the kits folder that holds the kits made here.
+const KIT_FILE: &str = "custom_mykits_packs.xml";
+
 pub struct CritterWizard {
     preset: usize,
     category: String,
@@ -249,7 +252,6 @@ pub struct PacksWindow {
     selected: Option<(String, String)>,
     confirm_delete: bool,
     kit_name: String,
-    file_name: String,
     parts: Option<KitParts>,
     message: Option<(String, bool)>,
 }
@@ -397,17 +399,14 @@ impl PacksWindow {
 
     fn create_ui(&mut self, ui: &mut egui::Ui, ch: &Character, sheet: &Sheet, settings: Option<&CharacterSettings>, dir: Option<&std::path::Path>, lang: &Language) {
         let parts = self.parts.get_or_insert_with(KitParts::default);
-        egui::Grid::new("packs_create").num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| {
+        ui.horizontal(|ui| {
             widgets::form_label(ui, &lang.tr("Kit Name"));
             dialog::text_input(ui, &mut self.kit_name, "", 260.0);
-            ui.end_row();
-            widgets::form_label(ui, &lang.tr("File Name"));
-            dialog::text_input(ui, &mut self.file_name, "custom_mykits_packs.xml", 260.0);
-            ui.end_row();
         });
-        ui.weak(dir.map_or_else(|| lang.tr("No PACKS folder."), |d| d.display().to_string()));
-        dialog::rule(ui);
-        egui::Grid::new("packs_parts").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(lang.tr("What of this character goes into it")).size(12.0).color(crate::theme::ws(ui).muted));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             let boxes: [(&mut bool, &str); 12] = [
                 (&mut parts.attributes, "Attributes"),
                 (&mut parts.qualities, "Qualities"),
@@ -422,22 +421,21 @@ impl PacksWindow {
                 (&mut parts.gear, "Gear"),
                 (&mut parts.vehicles, "Vehicles"),
             ];
-            for (i, (b, label)) in boxes.into_iter().enumerate() {
-                dialog::check(ui, b, &lang.tr(label));
-                if i % 3 == 2 {
-                    ui.end_row();
+            for (on, label) in boxes {
+                if widgets::toggle_pill(ui, *on, &lang.tr(label)).clicked() {
+                    *on ^= true;
                 }
             }
         });
         dialog::rule(ui);
-        if ui.add(crate::theme::primary_button(ui, lang.tr("Create PACKS Kit"))).clicked() {
+        if crate::theme::primary_button_enabled(ui, !self.kit_name.trim().is_empty(), lang.tr("Create PACKS Kit")).on_disabled_hover_text(lang.tr("Give the kit a name first")).clicked() {
             let Some(dir) = dir else {
                 self.message = Some((lang.tr("No PACKS folder."), true));
                 return;
             };
             let kit = packs::from_character(ch, sheet, settings, self.kit_name.trim(), *parts);
             let merged = self.doc.clone().unwrap_or_else(|| Element::new("chummer"));
-            self.message = Some(match packs::save(dir, &self.file_name, &kit, &merged) {
+            self.message = Some(match packs::save(dir, KIT_FILE, &kit, &merged) {
                 Ok(p) => {
                     self.doc = None;
                     (format!("{} {}", lang.tr_fmt("PACKS Kit \"{0}\" created.", &[&self.kit_name.trim()]), crate::app_io::shown_name(&p)), false)
@@ -471,85 +469,123 @@ impl SpellDesigner {
         let mut add = false;
         let mut open = true;
         crate::workspace::dialog::window(ctx, "create_spell", &lang.tr("Create Spell"), &mut open, egui::vec2(560.0, 0.0), false, |ui| {
-            egui::Grid::new("spell_design").num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| {
-                widgets::form_label(ui, &lang.tr("Name"));
+            let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.horizontal(|ui| {
+                    widgets::form_label(ui, &lang.tr(label));
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                            add(ui);
+                        });
+                    });
+                });
+            };
+            ui.spacing_mut().item_spacing.y = 8.0;
+            row(ui, "Name", &mut |ui| {
                 dialog::text_input(ui, &mut d.name, "", 260.0);
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Category"));
-                let mut cat = d.category.clone();
-                crate::combo::Combo::from_id_salt("spell_cat").selected_text(lang.tr(&cat)).show_ui(ui, |ui| {
-                    for c in &categories {
-                        crate::combo::selectable_value(ui, &mut cat, c.clone(), lang.tr(c));
+            });
+            row(ui, "Category", &mut |ui| {
+                let names: Vec<String> = categories.iter().map(|c| lang.tr(c)).collect();
+                let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+                let at = categories.iter().position(|c| *c == d.category).unwrap_or(usize::MAX);
+                // (As wide as the dialog at most: a picker for more, or longer names.)
+                if widgets::segmented_width(ui, &items, widgets::CONTROL_H) <= ui.available_width() {
+                    if let Some(i) = widgets::segmented(ui, &items, at, widgets::CONTROL_H).filter(|i| *i != at) {
+                        custom_spell::set_category(d, &categories[i]);
                     }
-                });
-                if cat != d.category {
-                    custom_spell::set_category(d, &cat);
+                } else {
+                    let mut cat = d.category.clone();
+                    crate::combo::Combo::from_id_salt("spell_cat").selected_text(lang.tr(&cat)).show_ui(ui, |ui| {
+                        for c in &categories {
+                            crate::combo::selectable_value(ui, &mut cat, c.clone(), lang.tr(c));
+                        }
+                    });
+                    if cat != d.category {
+                        custom_spell::set_category(d, &cat);
+                    }
                 }
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Type"));
-                ui.add_enabled_ui(!d.kind_locked, |ui| combo(ui, "spell_type", &mut d.kind, custom_spell::TYPES, lang));
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Range"));
-                ui.horizontal(|ui| {
-                    combo(ui, "spell_range", &mut d.range, custom_spell::RANGES, lang);
-                    let allowed = custom_spell::area_allowed(d);
-                    ui.add_enabled_ui(allowed, |ui| dialog::check(ui, &mut d.area, &lang.tr("Area")));
-                });
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Duration"));
-                combo(ui, "spell_duration", &mut d.duration, custom_spell::DURATIONS, lang);
-                ui.end_row();
             });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                dialog::check(ui, &mut d.restricted, &lang.tr("Restricted Target"));
-                dialog::check(ui, &mut d.very_restricted, &lang.tr("Very Restricted Target"));
-                dialog::check(ui, &mut d.limited, &lang.tr("Limited"));
+            row(ui, "Type", &mut |ui| {
+                let r = ui.add_enabled_ui(!d.kind_locked, |ui| choice(ui, &mut d.kind, custom_spell::TYPES, lang)).response;
+                if d.kind_locked {
+                    r.on_hover_text(lang.tr("Indirect combat spells are always physical"));
+                }
             });
-            if d.restricted || d.very_restricted {
-                ui.horizontal(|ui| {
-                    widgets::form_label(ui, &lang.tr("Restriction"));
-                    dialog::text_input(ui, &mut d.restriction, "", 260.0);
-                });
-            } else {
-                d.restriction.clear();
-            }
-            dialog::rule(ui);
+            row(ui, "Range", &mut |ui| {
+                choice(ui, &mut d.range, custom_spell::RANGES, lang);
+                if custom_spell::area_allowed(d) && widgets::toggle_pill(ui, d.area, &lang.tr("Area")).clicked() {
+                    d.area ^= true;
+                }
+            });
+            row(ui, "Duration", &mut |ui| choice(ui, &mut d.duration, custom_spell::DURATIONS, lang));
             let table = custom_spell::modifier_table(&d.category);
             let multiplied = custom_spell::effects_slot(&d.category);
-            for (i, (label, dv)) in table.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let mut on = d.mods[i];
-                    let text = format!("{} ({}{dv})", lang.tr(label), if *dv >= 0 { "+" } else { "" });
-                    if ui.add_enabled_ui(!d.disabled[i], |ui| dialog::check(ui, &mut on, &text)).inner.changed() {
-                        custom_spell::set_modifier(d, i, on);
+            let named = |i: usize| {
+                let (label, dv) = table[i];
+                if dv == 0 { lang.tr(label) } else { format!("{} ({dv:+})", lang.tr(label)) }
+            };
+            for (what, options, one) in custom_spell::questions(&d.category) {
+                row(ui, what, &mut |ui| {
+                    if *one {
+                        let names: Vec<String> = options.iter().map(|i| named(*i)).collect();
+                        let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+                        let at = options.iter().position(|i| d.mods[*i]).unwrap_or(usize::MAX);
+                        if let Some(k) = ui.push_id(what, |ui| widgets::segmented(ui, &items, at, widgets::CONTROL_H)).inner {
+                            custom_spell::choose(d, options[k]);
+                        }
+                        return;
                     }
-                    if Some(i) == multiplied {
-                        let enabled = custom_spell::effects_enabled(d);
-                        ui.add_enabled_ui(enabled, |ui| count(ui, "spell_effects", &mut d.effects, 1, 20, &lang.tr(label), lang));
+                    for &i in *options {
+                        let on = d.mods[i];
+                        if d.disabled[i] {
+                            // (In its own scope it does not wrap by itself.)
+                            widgets::wrap_for(ui, widgets::toggle_pill_width(ui, on, &named(i)));
+                            ui.add_enabled_ui(false, |ui| widgets::toggle_pill(ui, on, &named(i)));
+                        } else if widgets::toggle_pill(ui, on, &named(i)).clicked() {
+                            custom_spell::set_modifier(d, i, !on);
+                        }
+                        if Some(i) == multiplied && d.mods[i] {
+                            count(ui, "spell_effects", &mut d.effects, 1, 20, &lang.tr(table[i].0), lang);
+                        }
                     }
                 });
             }
-            dialog::rule(ui);
-            ui.horizontal(|ui| {
-                ui.label(lang.tr("DV"));
-                ui.strong(custom_spell::drain(d).replace('/', "÷"));
-                let desc = custom_spell::descriptors(d);
-                if !desc.is_empty() {
-                    ui.weak(desc);
+            row(ui, "Targets", &mut |ui| {
+                let names = [lang.tr("Any"), format!("{} (-1)", lang.tr("Restricted")), format!("{} (-2)", lang.tr("Very restricted"))];
+                let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+                let at = if d.very_restricted { 2 } else { usize::from(d.restricted) };
+                if let Some(i) = widgets::segmented(ui, &items, at, widgets::CONTROL_H) {
+                    (d.restricted, d.very_restricted) = (i == 1, i == 2);
+                }
+                if d.restricted || d.very_restricted {
+                    let w = ui.available_width().clamp(120.0, 200.0);
+                    dialog::text_input(ui, &mut d.restriction, &lang.tr("Which targets"), w);
+                } else {
+                    d.restriction.clear();
                 }
             });
-            for p in custom_spell::problems(d) {
-                ui.colored_label(crate::theme::warn(ui), lang.tr(p));
-            }
+            row(ui, "Learned as", &mut |ui| {
+                if widgets::toggle_pill(ui, d.limited, &lang.tr("Limited")).clicked() {
+                    d.limited ^= true;
+                }
+            });
+            dialog::rule(ui);
+            let ws = crate::theme::ws(ui);
+            ui.horizontal(|ui| {
+                widgets::form_label(ui, &lang.tr("Drain"));
+                ui.label(widgets::mono(custom_spell::drain(d).replace('/', "÷"), 15.0, ws.accent));
+                ui.label(egui::RichText::new(custom_spell::descriptors(d)).size(12.0).color(ws.muted));
+            });
             if let Some(m) = &self.message {
                 ui.colored_label(ui.visuals().error_fg_color, m);
             }
             ui.horizontal(|ui| {
                 let label = if ch.created { lang.tr_fmt("Create Spell ({0} karma)", &[&chummer_core::career::spell_karma_cost(engine, ch, "Spells")]) } else { lang.tr("Create Spell") };
-                if crate::theme::primary_button_enabled(ui, custom_spell::problems(d).is_empty(), label).clicked() {
-                    add = true;
-                }
+                let problems = custom_spell::problems(d);
+                let r = crate::theme::primary_button_enabled(ui, problems.is_empty(), label);
+                add = r.clicked();
+                // What is missing, first things first.
+                r.on_disabled_hover_text(problems.iter().map(|p| lang.tr(p)).collect::<Vec<_>>().join("\n"));
                 if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
                     self.open = false;
                 }
@@ -586,11 +622,12 @@ fn count(ui: &mut egui::Ui, id: &str, v: &mut i32, min: i32, max: i32, what: &st
     widgets::num_stepper(ui, ("gm_ui", id), v, min, max, &lang.tr_fmt("Lower {0}", &[&what]), &lang.tr_fmt("Raise {0}", &[&what]))
 }
 
-fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str)], lang: &Language) {
-    let shown = options.iter().find(|(v, _)| v == value).map_or_else(|| value.clone(), |(_, l)| lang.tr(l));
-    crate::combo::Combo::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
-        for (v, l) in options {
-            crate::combo::selectable_value(ui, value, (*v).to_owned(), lang.tr(l));
-        }
-    });
+/// One of a few values.
+fn choice(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)], lang: &Language) {
+    let names: Vec<String> = options.iter().map(|(_, l)| lang.tr(l)).collect();
+    let items: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+    let at = options.iter().position(|(v, _)| v == value).unwrap_or(usize::MAX);
+    if let Some(i) = widgets::segmented(ui, &items, at, widgets::CONTROL_H) {
+        *value = options[i].0.to_owned();
+    }
 }
