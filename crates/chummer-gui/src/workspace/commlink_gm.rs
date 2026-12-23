@@ -3,14 +3,15 @@
 //! conversations; names, portraits and members; and showing a
 //! conversation to its players when it is ready.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chummer_core::blob::BlobRef;
 use chummer_core::lang::Language;
-use chummer_sync::commlink::{split_date, Body, CommChange, Ident, Message, MessageChange, Pasted, PersonChange, Thread, ThreadChange, ThreadId, ThreadKind, Who, PARTY};
+use chummer_sync::commlink::{split_date, Body, CommChange, Ident, Message, MessageChange, Moved, Pasted, PersonChange, Thread, ThreadChange, ThreadId, ThreadKind, Who, PARTY};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use super::commlink::{choice_row, copy_entry, day_short, face, initials, preview, same_name, words, Draft, Messenger, Pay, View};
+use super::commlink_when::{self as when, When};
 use super::share::{self, Share, Words};
 use super::widgets::{Look, CONTROL_H};
 use super::{dialog, icons, widgets};
@@ -23,10 +24,21 @@ pub(super) struct Tools {
     pub place: Option<u64>,
     /// The message being changed.
     pub editing: Option<u64>,
-    /// The message looking for a new place.
-    moving: Option<u64>,
+    /// The messages picked (Ctrl or Shift and a click, a day's line).
+    picked: BTreeSet<u64>,
+    /// Where a Shift+click goes on from.
+    anchor: Option<u64>,
+    /// The picked ones look for a new place.
+    moving: bool,
+    /// The date typed for the picked ones; and open its list now.
+    when: When,
+    when_open: bool,
+    /// The last move: its conversation, how many, and the way back.
+    undo: Option<(ThreadId, usize, Vec<Moved>)>,
+    /// Scroll to this message once it is in its new place.
+    pub reveal: Option<u64>,
     /// The in-game day and time the next messages get.
-    dated: (String, String),
+    dated: When,
     /// Give the payment form the keys.
     pub pay_focus: bool,
     /// What was being written before an edit began.
@@ -47,7 +59,7 @@ pub(super) struct Tools {
 struct Kept {
     draft: Draft,
     speaking: Option<Who>,
-    dated: (String, String),
+    dated: When,
 }
 
 /// The Names and pictures dialog.
@@ -59,9 +71,9 @@ struct About {
     portrait: Option<Ident>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Delete {
-    Message(u64),
+    Messages(Vec<u64>),
     Thread,
 }
 
@@ -69,7 +81,7 @@ impl Tools {
     /// The in-game date the next message gets (none: the calendar's, or
     /// its neighbour's in the past).
     pub fn date(&self) -> Option<String> {
-        let (day, time) = (self.dated.0.trim(), self.dated.1.trim());
+        let (day, time) = (self.dated.day.trim(), self.dated.time.trim());
         match (day.is_empty(), time.is_empty() || !is_time(time)) {
             (true, _) => None,
             (_, true) => Some(day.to_owned()),
@@ -78,7 +90,46 @@ impl Tools {
     }
 
     fn set_date(&mut self, d: Option<&str>) {
-        self.dated = d.map(split_date).map(|(d, t)| (d.to_owned(), t.unwrap_or_default().to_owned())).unwrap_or_default();
+        self.dated = d.map(split_date).map(|(d, t)| When { day: d.to_owned(), time: t.unwrap_or_default().to_owned(), ..When::default() }).unwrap_or_default();
+    }
+
+    /// A click on a message picks it: some are picked, or a key says so.
+    pub fn picking(&self, ui: &Ui) -> bool {
+        !self.moving && (!self.picked.is_empty() || ui.input(|i| i.modifiers.command || i.modifiers.shift))
+    }
+
+    fn pick_only(&mut self, id: u64) {
+        self.picked = BTreeSet::from([id]);
+        self.anchor = Some(id);
+        self.moving = false;
+        self.place = None;
+        self.undo = None;
+    }
+
+    fn unpick(&mut self) {
+        self.picked.clear();
+        self.anchor = None;
+        self.moving = false;
+    }
+
+    /// All of `ids` picked too, or, when they all are, none of them.
+    pub fn pick_all(&mut self, ids: &[u64]) {
+        self.moving = false;
+        self.place = None;
+        self.undo = None;
+        if ids.iter().all(|i| self.picked.contains(i)) {
+            self.picked.retain(|i| !ids.contains(i));
+        } else {
+            self.picked.extend(ids);
+        }
+        self.anchor = ids.last().copied();
+    }
+
+    /// After a message was sent: the next is so many minutes later.
+    pub fn sent(&mut self, year: i32) {
+        if let Some(n) = self.dated.apart().filter(|_| !self.dated.time.trim().is_empty() && when::usable(&self.dated)) {
+            self.dated.step(n, "", year);
+        }
     }
 }
 
@@ -141,50 +192,69 @@ impl Messenger {
 
     /// The strip before message `m`: a click writes there (or moves a
     /// message there).
-    pub(super) fn gm_gap(&mut self, ui: &mut Ui, lang: &Language, m: &Message, first: bool, todo: &mut Vec<CommChange>) {
+    pub(super) fn gm_gap(&mut self, ui: &mut Ui, lang: &Language, v: &View, m: &Message, first: bool, todo: &mut Vec<CommChange>) {
         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 12.0, if first { 14.0 } else { 7.0 }), Sense::click());
-        if m.seq == 0 {
+        let moving = self.gm.moving;
+        if m.seq == 0 || !moving && !self.gm.picked.is_empty() || moving && self.gm.picked.contains(&m.id) {
             return;
         }
         let here = self.gm.place == Some(m.id);
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let moving = self.gm.moving.filter(|x| *x != m.id);
         if r.hovered() || here && self.gm.mark.is_none() {
             let text = match (moving, here) {
-                (Some(_), _) => lang.tr("Move here"),
-                (None, true) => lang.tr("Writing here"),
-                (None, false) => lang.tr("Write here"),
+                (true, _) => lang.tr("Move here"),
+                (false, true) => lang.tr("Writing here"),
+                (false, false) => lang.tr("Write here"),
             };
             self.gm.mark = Some((rect, text));
         }
         if r.clicked() {
-            match moving {
-                Some(id) => {
-                    todo.push(CommChange::EditMessage { id, change: MessageChange::Before(Some(m.id)) });
-                    self.gm.moving = None;
-                }
-                None => self.write_before(m.id),
+            if moving {
+                self.put_picked(v, m.thread, Some(m.id), todo);
+            } else {
+                self.write_before(m.id);
             }
         }
     }
 
+    /// The picked messages go before `before` (none: to the end).
+    fn put_picked(&mut self, v: &View, t: ThreadId, before: Option<u64>, todo: &mut Vec<CommChange>) {
+        let list: Vec<&Message> = v.messages(t).collect();
+        let moves = when::put(&list, &self.gm.picked, before, when::year(&self.days, &list));
+        self.moved(t, &list, moves, todo);
+    }
+
+    fn moved(&mut self, t: ThreadId, list: &[&Message], moves: Vec<Moved>, todo: &mut Vec<CommChange>) {
+        self.gm.unpick();
+        if let Some(first) = moves.first() {
+            self.gm.reveal = Some(first.id);
+            self.gm.undo = Some((t, moves.len(), when::back(list, &moves)));
+            todo.push(CommChange::MoveMessages { moves });
+        }
+    }
+
+    /// The year of dates that do not say theirs.
+    pub(super) fn year(&self, v: &View, t: ThreadId) -> i32 {
+        when::year(&self.days, &v.messages(t).collect::<Vec<_>>())
+    }
+
     fn write_before(&mut self, id: u64) {
-        self.gm.moving = None;
+        self.gm.unpick();
+        self.gm.undo = None;
         self.gm.place = Some(id);
         self.focus = true;
     }
 
     /// Under the last message: the end, for a message that moves; then
     /// the marked place, over all.
-    pub(super) fn gm_end(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, todo: &mut Vec<CommChange>) {
-        if let Some(id) = self.gm.moving {
+    pub(super) fn gm_end(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: ThreadId, todo: &mut Vec<CommChange>) {
+        if self.gm.moving {
             let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 12.0, 22.0), Sense::click());
             if r.hovered() {
                 self.gm.mark = Some((rect, lang.tr("Move to the end")));
             }
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                todo.push(CommChange::EditMessage { id, change: MessageChange::Before(None) });
-                self.gm.moving = None;
+                self.put_picked(v, t, None, todo);
             }
         }
         if let Some((rect, text)) = self.gm.mark.take() {
@@ -224,25 +294,55 @@ impl Messenger {
             egui::Popup::menu(&b).id(menu).show(|ui| self.message_menu(ui, lang, v, m));
         }
         r.context_menu(|ui| self.message_menu(ui, lang, v, m));
-        if self.gm.editing == Some(m.id) || self.gm.moving == Some(m.id) {
+        if r.clicked() && self.gm.picking(ui) {
+            let shift = ui.input(|i| i.modifiers.shift);
+            let ids: Vec<u64> = v.messages(m.thread).map(|m| m.id).collect();
+            let at = |id: Option<u64>| id.and_then(|id| ids.iter().position(|x| *x == id));
+            match (at(self.gm.anchor), at(Some(m.id))) {
+                (Some(a), Some(b)) if shift => {
+                    self.gm.picked.extend(&ids[a.min(b)..=a.max(b)]);
+                    self.gm.anchor = Some(m.id);
+                }
+                _ => self.gm.pick_all(&[m.id]),
+            }
+        }
+        if self.gm.picked.contains(&m.id) {
+            ui.painter().rect_filled(rect, CornerRadius::same(12), ws.primary.gamma_multiply(0.18));
+        }
+        if self.gm.editing == Some(m.id) || self.gm.picked.contains(&m.id) {
             ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(13), Stroke::new(1.5_f32, ws.primary), StrokeKind::Outside);
         }
     }
 
     fn message_menu(&mut self, ui: &mut Ui, lang: &Language, v: &View, m: &Message) {
-        copy_entry(ui, lang, &m.body);
-        if widgets::menu_entry(ui, false, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit"), "", true) {
-            self.edit(m);
+        // (One of several picked: for all of them.)
+        let many = self.gm.picked.len() > 1 && self.gm.picked.contains(&m.id);
+        if !many {
+            copy_entry(ui, lang, &m.body);
+            if widgets::menu_entry(ui, false, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit"), "", true) {
+                self.edit(m);
+            }
+            if widgets::menu_entry(ui, false, Some(icons::ARROW_LINE_UP), &lang.tr("Write before this"), "", true) {
+                self.write_before(m.id);
+            }
         }
-        if widgets::menu_entry(ui, false, Some(icons::ARROW_LINE_UP), &lang.tr("Write before this"), "", true) {
-            self.write_before(m.id);
+        if !self.gm.picked.contains(&m.id) && widgets::menu_entry(ui, false, Some(icons::CHECK), &lang.tr("Select"), &lang.tr("Ctrl+click"), true) {
+            self.gm.pick_all(&[m.id]);
+        }
+        if widgets::menu_entry(ui, false, Some(icons::CALENDAR_BLANK), &lang.tr("Change the date…"), "", true) {
+            if !many {
+                self.gm.pick_only(m.id);
+            }
+            self.gm.when_open = true;
         }
         if widgets::menu_entry(ui, false, Some(icons::ARROWS_DOWN_UP), &lang.tr("Move…"), "", v.messages(m.thread).nth(1).is_some()) {
-            self.gm.moving = Some(m.id);
-            self.gm.place = None;
+            if !many {
+                self.gm.pick_only(m.id);
+            }
+            self.gm.moving = true;
         }
         if widgets::menu_entry(ui, false, Some(icons::TRASH), &lang.tr("Delete…"), "", true) {
-            self.gm.delete = Some(Delete::Message(m.id));
+            self.gm.delete = Some(Delete::Messages(if many { self.gm.picked.iter().copied().collect() } else { vec![m.id] }));
         }
     }
 
@@ -254,7 +354,8 @@ impl Messenger {
         self.stop_editing(m.thread, &mut d);
         self.gm.kept = Some(Kept { draft: d, speaking: self.speaking.get(&m.thread).cloned(), dated: self.gm.dated.clone() });
         self.gm.editing = Some(m.id);
-        self.gm.moving = None;
+        self.gm.unpick();
+        self.gm.undo = None;
         self.gm.set_date(m.game_date.as_deref());
         self.speaking.insert(m.thread, m.from.clone().into());
         let mut d = Draft { text: words(&m.body), ..Draft::default() };
@@ -316,19 +417,29 @@ impl Messenger {
 
     /// Who writes (Alt+Up and Alt+Down switch); above the field, what it
     /// is doing when that is not simply writing.
-    pub(super) fn gm_speaker(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, me: Option<&Ident>) -> Option<Who> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gm_speaker(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, me: Option<&Ident>, todo: &mut Vec<CommChange>) -> Option<Who> {
         let there = |i: &Option<u64>| i.and_then(|i| v.c.messages.get(&i)).filter(|m| m.thread == t.id);
-        if self.gm.editing.is_some() && there(&self.gm.editing).is_none() {
+        self.gm.picked.retain(|i| v.c.messages.get(i).is_some_and(|m| m.thread == t.id));
+        self.gm.moving &= !self.gm.picked.is_empty();
+        // (Picking ends an edit.)
+        if self.gm.editing.is_some() && (there(&self.gm.editing).is_none() || !self.gm.picked.is_empty()) {
             let mut d = self.drafts.remove(&t.id).unwrap_or_default();
             self.stop_editing(t.id, &mut d);
             self.drafts.insert(t.id, d);
         }
         self.gm.place = there(&self.gm.place).map(|m| m.id);
-        self.gm.moving = there(&self.gm.moving).map(|m| m.id);
-        let doing = match (there(&self.gm.editing), there(&self.gm.moving), there(&self.gm.place)) {
-            (Some(m), ..) => Some((icons::PENCIL_SIMPLE, lang.tr_fmt("Changing “{0}”", &[&start_of(lang, m)]))),
-            (_, Some(m), _) => Some((icons::ARROWS_DOWN_UP, lang.tr_fmt("Moving “{0}”: click between two messages", &[&start_of(lang, m)]))),
-            (.., Some(m)) => Some((icons::ARROW_LINE_UP, lang.tr_fmt("Writing before “{0}”", &[&start_of(lang, m)]))),
+        let picked = self.gm.picked.first().filter(|_| self.gm.picked.len() == 1).and_then(|i| v.c.messages.get(i));
+        let doing = match (there(&self.gm.editing), there(&self.gm.place)) {
+            _ if self.gm.moving => Some((
+                icons::ARROWS_DOWN_UP,
+                match picked {
+                    Some(m) => lang.tr_fmt("Moving “{0}”: click between two messages", &[&start_of(lang, m)]),
+                    None => lang.tr_fmt("Moving {0} messages: click between two others", &[&self.gm.picked.len()]),
+                },
+            )),
+            (Some(m), _) => Some((icons::PENCIL_SIMPLE, lang.tr_fmt("Changing “{0}”", &[&start_of(lang, m)]))),
+            (_, Some(m)) => Some((icons::ARROW_LINE_UP, lang.tr_fmt("Writing before “{0}”", &[&start_of(lang, m)]))),
             _ => None,
         };
         if let Some((glyph, text)) = doing {
@@ -344,11 +455,15 @@ impl Messenger {
                     let mut d = self.drafts.remove(&t.id).unwrap_or_default();
                     self.stop_editing(t.id, &mut d);
                     self.drafts.insert(t.id, d);
-                } else if self.gm.moving.take().is_none() {
+                } else if !std::mem::take(&mut self.gm.moving) {
                     self.gm.place = None;
                 }
                 self.focus = true;
             }
+        } else if !self.gm.picked.is_empty() {
+            self.picked_bar(ui, ws, lang, v, t, todo);
+        } else if self.gm.undo.as_ref().is_some_and(|u| u.0 == t.id) {
+            self.undo_bar(ui, ws, lang, todo);
         }
         let party = v.party();
         let mut all: Vec<Who> = v.shown_members(t, None).into_iter().map(Who::Is).collect();
@@ -373,6 +488,107 @@ impl Messenger {
             self.speaking.insert(t.id, all[at as usize].clone());
         }
         on
+    }
+
+    /// A line above the field with buttons on its right: `says` on its
+    /// left. Returns what `right` does, laid out from the right.
+    fn bar(ui: &mut Ui, ws: &WsPalette, glyph: &str, says: &str, hint: &str, right: impl FnOnce(&mut Ui)) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(6), super::commlink::mix(ws.ground, ws.primary, 0.14));
+        icons::paint(ui.painter(), Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 7.0), Vec2::splat(14.0)), glyph, 13.0, ws.accent);
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(4.0, 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        r.spacing_mut().item_spacing.x = 4.0;
+        right(&mut r);
+        let end = r.min_rect().left() - 8.0;
+        let font = FontId::proportional(12.0);
+        let x = rect.left() + 28.0;
+        let g = ui.painter().layout_no_wrap(widgets::fit_text(ui, says, &font, end - x), font, ws.text);
+        let after = x + g.size().x + 10.0;
+        ui.painter().galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, ws.text);
+        let small = FontId::proportional(11.5);
+        if widgets::text_width(ui, hint, &small) <= end - after {
+            ui.painter().text(egui::pos2(after, rect.center().y), Align2::LEFT_CENTER, hint, small, ws.muted);
+        }
+    }
+
+    /// What can be done with the picked messages.
+    fn picked_bar(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, t: &Thread, todo: &mut Vec<CommChange>) {
+        let list: Vec<&Message> = v.messages(t.id).collect();
+        let n = self.gm.picked.len();
+        let says = widgets::count(lang, n as i64, "{0} message selected", "{0} messages selected");
+        let esc = !egui::Popup::is_any_open(ui.ctx()) && self.quiet() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut done: Option<Vec<Moved>> = None;
+        Self::bar(ui, ws, icons::CHECK, &says, &lang.tr("Shift+click: all up to there"), |ui| {
+            if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Select none (Esc)")).clicked() || esc {
+                self.gm.unpick();
+                self.focus = true;
+            }
+            if widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Delete…")).clicked() {
+                self.gm.delete = Some(Delete::Messages(self.gm.picked.iter().copied().collect()));
+            }
+            let others = list.len() > n;
+            if ui.add_enabled_ui(others, |ui| widgets::button(ui, Some(icons::ARROWS_DOWN_UP), &lang.tr("Move…"), Look::Secondary, 24.0)).inner.on_hover_text(lang.tr("To another place in the conversation: they take the dates there")).clicked() {
+                self.gm.moving = true;
+            }
+            let r = widgets::button(ui, Some(icons::CALENDAR_BLANK), &lang.tr("Date…"), Look::Secondary, 24.0);
+            let ask = std::mem::take(&mut self.gm.when_open);
+            let first = list.iter().find(|m| self.gm.picked.contains(&m.id));
+            if let Some(m) = first.filter(|_| r.clicked() || ask) {
+                self.gm.when = When::of(m);
+            }
+            if ask {
+                egui::Popup::open_id(ui.ctx(), r.id.with("menu"));
+            }
+            let days = self.days_offered(v, t);
+            let year = when::year(&self.days, &list);
+            popup(&r).show(|ui| {
+                ui.set_width(300.0);
+                if n > 1 {
+                    ui.add(egui::Label::new(widgets::text(lang.tr("When the first was. The others follow it."), widgets::Role::Caption, ws.muted)).wrap().halign(egui::Align::Min));
+                }
+                when::fields(ui, lang, &mut self.gm.when, &days, "", year, n > 1);
+                let ok = when::usable(&self.gm.when);
+                let moves = if ok { when::redate(&list, &self.gm.picked, &self.gm.when, year) } else { Vec::new() };
+                ui.add_space(6.0);
+                if let (Some(a), Some(b)) = (moves.first(), moves.last()) {
+                    let text = match (&a.game_date, &b.game_date) {
+                        (Some(a), Some(b)) if a != b => {
+                            let same = split_date(a).0 == split_date(b).0;
+                            lang.tr_fmt("{0} to {1}", &[a, &split_date(b).1.filter(|_| same).unwrap_or(b)])
+                        }
+                        (Some(a), _) => a.clone(),
+                        _ => lang.tr("No date of its own"),
+                    };
+                    ui.add(egui::Label::new(widgets::text(text, widgets::Role::Caption, ws.text)).wrap().halign(egui::Align::Min));
+                }
+                ui.add_space(6.0);
+                if ui.add_enabled_ui(!moves.is_empty(), |ui| widgets::button(ui, Some(icons::CHECK), &lang.tr("Change the date"), Look::Primary, CONTROL_H)).inner.clicked() {
+                    done = Some(moves);
+                    ui.close();
+                }
+            });
+        });
+        if let Some(moves) = done {
+            self.moved(t.id, &list, moves, todo);
+        }
+    }
+
+    /// The last move, to take back.
+    fn undo_bar(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, todo: &mut Vec<CommChange>) {
+        let Some((_, n, back)) = self.gm.undo.clone() else { return };
+        let says = widgets::count(lang, n as i64, "Moved {0} message", "Moved {0} messages");
+        let mut over = false;
+        Self::bar(ui, ws, icons::ARROWS_DOWN_UP, &says, "", |ui| {
+            over = widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Close")).clicked();
+            if widgets::button(ui, None, &lang.tr("Undo"), Look::Secondary, 24.0).clicked() {
+                self.gm.reveal = back.first().map(|m| m.id);
+                todo.push(CommChange::MoveMessages { moves: back });
+                over = true;
+            }
+        });
+        if over {
+            self.gm.undo = None;
+        }
     }
 
     /// Between the field and Send: who writes, the date, the members, in
@@ -508,28 +724,14 @@ impl Messenger {
             ui.painter().text(egui::pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, text, font, if now.is_some() { ws.text } else { ws.muted });
         }
         let days = self.days_offered(v, t);
+        let year = self.year(v, t.id);
+        // (Steps begin at the message it is written before, or the last.)
+        let near = self.gm.place.and_then(|p| v.c.messages.get(&p)).or_else(|| v.messages(t.id).next_back());
+        let near = near.map(|m| When::of(m).day).or_else(|| days.first().cloned()).unwrap_or_default();
         popup(&r).show(|ui| {
-            ui.set_width(270.0);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::text_field(ui, &mut self.gm.dated.0, &lang.tr("Day"), 270.0 - 76.0);
-                widgets::text_field(ui, &mut self.gm.dated.1, &lang.tr("22:10"), 70.0);
-            });
-            let time = self.gm.dated.1.trim();
-            if !time.is_empty() && !is_time(time) {
-                dialog::warning(ui, lang.tr("Write the time as 22:10"));
-            } else if !time.is_empty() && self.gm.dated.0.trim().is_empty() {
-                dialog::warning(ui, lang.tr("A time needs its day"));
-            }
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for d in &days {
-                if widgets::menu_entry(ui, self.gm.dated.0.trim() == d, Some(icons::CALENDAR_BLANK), d, "", true) {
-                    self.gm.dated.0 = d.clone();
-                }
-            }
-            if self.gm.dated != Default::default() && widgets::menu_entry(ui, false, Some(icons::X), &lang.tr("No date of its own"), "", true) {
-                self.gm.dated = Default::default();
+            when::fields(ui, lang, &mut self.gm.dated, &days, &near, year, false);
+            if self.gm.dated != When::default() && widgets::menu_entry(ui, false, Some(icons::X), &lang.tr("No date of its own"), "", true) {
+                self.gm.dated = When::default();
             }
         });
     }
@@ -598,22 +800,27 @@ impl Messenger {
     }
 
     fn delete_dialog(&mut self, ctx: &egui::Context, lang: &Language, v: &View, t: &Thread, todo: &mut Vec<CommChange>) {
-        let Some(what) = self.gm.delete else { return };
-        let (head, text, change) = match what {
-            Delete::Message(id) => {
-                let Some(m) = v.c.messages.get(&id) else {
+        let Some(what) = self.gm.delete.clone() else { return };
+        let (head, text, changes) = match what {
+            Delete::Messages(ids) => {
+                let list: Vec<&Message> = v.messages(t.id).filter(|m| ids.contains(&m.id)).collect();
+                let Some(m) = list.first() else {
                     self.gm.delete = None;
                     return;
                 };
                 let mut text = format!("{}: {}", v.c.name(&m.from), start_of(lang, m));
-                if matches!(m.body, Body::Transfer { .. }) {
+                if list.len() > 1 {
+                    text = format!("{text}\n{}", widgets::count(lang, list.len() as i64 - 1, "and {0} more", "and {0} more"));
+                }
+                if list.iter().any(|m| matches!(m.body, Body::Transfer { .. })) {
                     text = format!("{text}\n{}", lang.tr("The sheets keep what was booked."));
                 }
-                (lang.tr("Delete this message?"), text, CommChange::RemoveMessage { id })
+                let head = if list.len() > 1 { lang.tr_fmt("Delete {0} messages?", &[&list.len()]) } else { lang.tr("Delete this message?") };
+                (head, text, list.iter().map(|m| CommChange::RemoveMessage { id: m.id }).collect())
             }
             Delete::Thread => {
                 let n = widgets::count(lang, v.messages(t.id).count() as i64, "{0} message", "{0} messages");
-                (lang.tr("Delete the conversation?"), lang.tr_fmt("“{0}” and its {1} go for everyone. This cannot be undone.", &[&v.title(t, None, lang), &n]), CommChange::RemoveThread { id: t.id })
+                (lang.tr("Delete the conversation?"), lang.tr_fmt("“{0}” and its {1} go for everyone. This cannot be undone.", &[&v.title(t, None, lang), &n]), vec![CommChange::RemoveThread { id: t.id }])
             }
         };
         let mut done = None;
@@ -636,7 +843,7 @@ impl Messenger {
         if let Some(yes) = done {
             self.gm.delete = None;
             if yes {
-                todo.push(change);
+                todo.extend(changes);
             }
         }
     }

@@ -16,7 +16,7 @@ use chummer_net::client::Connection;
 use chummer_net::invite::{CampaignId, InviteLink, ServerUrl};
 use chummer_net::wire::ServerRequest;
 use chummer_net::{EndpointId, SecretKey};
-use chummer_sync::commlink::{split_date, Body, Campaign, CommChange, CommCopies, CommOp, CommReply, CommStore, Ident, Message, MessageChange, Pasted, PersonChange, ThreadChange, ThreadId, ThreadKind, Viewer, Who, PARTY};
+use chummer_sync::commlink::{Moved, Place, split_date, Body, Campaign, CommChange, CommCopies, CommOp, CommReply, CommStore, Ident, Message, MessageChange, Pasted, PersonChange, ThreadChange, ThreadId, ThreadKind, Viewer, Who, PARTY};
 use chummer_sync::msg::{AdminReply, AdminRequest};
 use chummer_sync::server::Server;
 use chummer_sync::{CharacterId, PlayerConfig, PlayerSession, SyncMode};
@@ -380,6 +380,22 @@ fn the_gm_writes_into_the_past_and_edits() {
     assert_eq!(t.apps[ANNA].name(&m.from), "Passer-by", "a new person, in the thread");
     assert!(t.apps[ANNA].threads[&PARTY].members.contains(&m.from));
     assert_eq!(t.apps[ANNA].unread(PARTY), 0);
+    // Several at once, both sides' messages, to one place and new dates;
+    // they keep their order, and it is all or nothing.
+    let ids: Vec<u64> = t.apps[GM].thread_messages(PARTY).iter().map(|m| m.id).collect();
+    let tail: Vec<u64> = ids[ids.len() - 3..].to_vec();
+    let moved = |id: u64, place, d: &str| Moved { id, place, game_date: Some(d.into()), at: None };
+    let moves: Vec<Moved> = tail.iter().map(|i| moved(*i, Place::Before(ids[1]), "Mar 1, 2080")).collect();
+    let mut bad = moves.clone();
+    bad.push(moved(9_999_999, Place::End, "Mar 1, 2080"));
+    assert!(t.ask(GM, CommChange::MoveMessages { moves: bad }).is_err());
+    assert!(t.ask(ANNA, CommChange::MoveMessages { moves: moves.clone() }).is_err(), "the GM's");
+    assert_eq!(t.apps[ANNA].thread_messages(PARTY).iter().map(|m| m.id).collect::<Vec<_>>(), ids);
+    t.ask(GM, CommChange::MoveMessages { moves }).unwrap();
+    let now: Vec<u64> = t.apps[ANNA].thread_messages(PARTY).iter().map(|m| m.id).collect();
+    assert_eq!((now[0], &now[1..4], now[4]), (ids[0], &tail[..], ids[1]));
+    assert!(tail.iter().all(|i| t.apps[ANNA].messages[i].game_date.as_deref() == Some("Mar 1, 2080")));
+    assert_eq!(t.apps[ANNA].unread(PARTY), 0, "nothing new to read");
     // Removed: gone from every app, also from one that joins later.
     t.ask(GM, CommChange::RemoveMessage { id: two }).unwrap();
     assert!((0..4).all(|w| !t.apps[w].messages.contains_key(&two)));

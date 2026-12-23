@@ -37,7 +37,15 @@ list becomes the first screen and the conversation has a Back button.
   below the field.
 - **Write at any point.** Between two messages, "Write here" sets the
   place; the field says so until it is closed. A message can get its
-  in-game date and time.
+  in-game date and time: typed, picked from the days of the conversation
+  and the calendars, or stepped a week, a day, an hour or ten minutes.
+  "Minutes later after each message sent" moves the time along by itself.
+- **Move messages in time.** Ctrl+click picks a message, Shift+click all up
+  to there, a click on a day's line that whole day, whoever wrote them.
+  "Date…" sets when the first was: the others keep their distance (or a
+  fixed number of minutes), and all go where those dates belong. "Move…"
+  puts them between two others: dates that fit there stay, else they take
+  the place's. The last move can be undone from the bar over the field.
 - **Paste a conversation.** Lines as `Name: text` become messages, with a
   preview before they go in.
 - **Change what is there.** Edit, move, change the sender or the date,
@@ -61,7 +69,8 @@ only a record: it moves no money unless "Move the money" is ticked.
 - `Thread` gets `shared` (default true for old ones), so the server sends
   an unshared one to GMs only.
 - `CommChange` gets EditMessage, RemoveMessage, SendMany (pasted; all or
-  nothing), EditThread, RemoveThread, EditPerson. The server refuses all
+  nothing), MoveMessages (places and dates of several, all or nothing;
+  protocol 19), EditThread, RemoveThread, EditPerson. The server refuses all
   of them, and speaking as another's character, from anyone but a GM.
 - The author device of a message is sent to GMs only (today it would tell
   a player's app who really wrote it).

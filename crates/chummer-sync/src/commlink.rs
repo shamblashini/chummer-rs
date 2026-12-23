@@ -216,6 +216,26 @@ pub enum MessageChange {
     Before(Option<u64>),
 }
 
+/// Where a message goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Place {
+    /// It stays where it is.
+    Same,
+    Before(u64),
+    End,
+}
+
+/// One message of several that move together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub id: u64,
+    pub place: Place,
+    /// Its in-game date from now on.
+    pub game_date: Option<String>,
+    /// Its real time (none: as it is).
+    pub at: Option<i64>,
+}
+
 /// A change to a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadChange {
@@ -253,6 +273,9 @@ pub enum CommChange {
     EditThread { id: ThreadId, change: ThreadChange },
     RemoveThread { id: ThreadId },
     EditPerson { id: Ident, change: PersonChange },
+    /// Messages of one thread to other places and dates, in this order,
+    /// all or nothing.
+    MoveMessages { moves: Vec<Moved> },
 }
 
 impl CommChange {
@@ -828,6 +851,45 @@ impl CommStore {
                 m.seq = self.seq();
                 self.messages.get_mut(&id).expect("there").m = m;
                 Ok(true)
+            }
+            CommChange::MoveMessages { moves } => {
+                if moves.is_empty() || moves.len() > MAX_PASTED {
+                    return Err("nothing to move, or too much at once".into());
+                }
+                let there = |id: &u64| self.messages.get(id).filter(|s| s.m.body != Body::Removed).map(|s| s.m.thread);
+                let t = there(&moves[0].id).ok_or("a message is gone")?;
+                let mut dates = Vec::with_capacity(moves.len());
+                for x in &moves {
+                    if there(&x.id) != Some(t) {
+                        return Err("a message is gone, or of another conversation".into());
+                    }
+                    if let Place::Before(b) = x.place {
+                        self.check_place(t, Some(b))?;
+                    }
+                    if x.at.is_some_and(|a| !(0..=now).contains(&a)) {
+                        return Err("a message cannot be of the future".into());
+                    }
+                    dates.push(check_date(x.game_date.clone())?);
+                }
+                let mut any = false;
+                for (x, date) in moves.into_iter().zip(dates) {
+                    let pos = match x.place {
+                        Place::Same => None,
+                        Place::Before(b) if b == x.id => None,
+                        Place::Before(b) => Some(self.places(t, Some(b), 1).0[0]),
+                        Place::End => Some(self.places(t, None, 1).0[0]),
+                    };
+                    let old = &self.messages[&x.id].m;
+                    let (pos, at) = (pos.unwrap_or(old.pos), x.at.unwrap_or(old.at));
+                    if (pos, at, &date) == (old.pos, old.at, &old.game_date) {
+                        continue;
+                    }
+                    let seq = self.seq();
+                    let m = &mut self.messages.get_mut(&x.id).expect("there").m;
+                    (m.pos, m.at, m.game_date, m.written_by_gm, m.seq) = (pos, at, date, true, seq);
+                    any = true;
+                }
+                Ok(any)
             }
             CommChange::RemoveMessage { id } => {
                 if self.messages.get(&id).is_none_or(|s| s.m.body == Body::Removed) {

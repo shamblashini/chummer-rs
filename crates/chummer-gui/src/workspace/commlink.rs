@@ -644,10 +644,17 @@ impl Messenger {
             let last = k + 1 == list.len() || !run(m, list[k + 1]) || time_of(m) != time_of(list[k + 1]);
             if new_day {
                 day = key;
-                self.day_line(ui, ws, &label);
+                let r = self.day_line(ui, ws, &label);
+                if me.gm {
+                    let r = ui.interact(r, ui.id().with(("comm_day", m.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.on_hover_text(lang.tr("Select all of this day")).clicked() {
+                        let ids: Vec<u64> = list[k..].iter().take_while(|m| day_of(lang, m).0 == day).filter(|m| m.seq != 0).map(|m| m.id).collect();
+                        self.gm.pick_all(&ids);
+                    }
+                }
             }
             if me.gm {
-                self.gm_gap(ui, lang, m, first && !new_day, todo);
+                self.gm_gap(ui, lang, v, m, first && !new_day, todo);
             } else if !new_day {
                 ui.add_space(if first { 10.0 } else { 3.0 });
             }
@@ -655,6 +662,10 @@ impl Messenger {
             let mut key = m.seq.wrapping_mul(0x9E37_79B9).wrapping_add(u64::from(ui.available_width().to_bits()));
             key = (key << 2) | u64::from(first) << 1 | u64::from(last);
             let top = ui.cursor().top();
+            if self.gm.reveal == Some(m.id) && !v.c.outbox().iter().any(|o| matches!(o.change, CommChange::MoveMessages { .. })) {
+                self.gm.reveal = None;
+                ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top), egui::vec2(10.0, 40.0)), Some(egui::Align::Center));
+            }
             if let Some((k, h)) = self.heights.get(&m.id) {
                 if *k == key && (top + h < clip.top() || top > clip.bottom()) {
                     ui.allocate_space(egui::vec2(ui.available_width(), *h));
@@ -666,15 +677,16 @@ impl Messenger {
             self.heights.insert(m.id, (key, ui.cursor().top() - top));
         }
         if me.gm {
-            self.gm_end(ui, ws, lang, todo);
+            self.gm_end(ui, ws, lang, v, id, todo);
         }
         ui.add_space(8.0);
     }
 
-    fn day_line(&self, ui: &mut Ui, ws: &WsPalette, label: &str) {
+    /// Returns where its words are.
+    fn day_line(&self, ui: &mut Ui, ws: &WsPalette, label: &str) -> Rect {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
         if !ui.is_rect_visible(rect) {
-            return;
+            return Rect::NOTHING;
         }
         let font = FontId::proportional(11.5);
         let g = ui.painter().layout_no_wrap(widgets::fit_text(ui, label, &font, rect.width() - 40.0), font, ws.muted);
@@ -683,7 +695,9 @@ impl Messenger {
         let line = Stroke::new(1.0_f32, ws.divider);
         ui.painter().hline(rect.left()..=rect.center().x - half, y, line);
         ui.painter().hline(rect.center().x + half..=rect.right() - 12.0, y, line);
+        let words = Rect::from_center_size(rect.center(), g.size() + egui::vec2(12.0, 8.0));
         ui.painter().galley(rect.center() - g.size() / 2.0, g, ws.muted);
+        words
     }
 
     /// One message: the sender's face and name at the start of a run, the
@@ -714,7 +728,9 @@ impl Messenger {
         ui.painter().rect(rect, radius, fill, Stroke::new(1.0_f32, if at.right { fill } else { ws.divider }), StrokeKind::Inside);
         laid.paint(ui, ws, rect, radius);
         let r = ui.interact(rect, ui.id().with(("comm_message", m.id)), Sense::click());
+        let picking = me.gm && self.gm.picking(ui);
         let r = match &m.body {
+            _ if picking => r.on_hover_cursor(egui::CursorIcon::PointingHand),
             Body::Photo { picture, .. } => {
                 let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if r.clicked() {
@@ -766,7 +782,7 @@ impl Messenger {
     #[allow(clippy::too_many_arguments)]
     fn write(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, id: ThreadId, thread: Option<&Thread>, todo: &mut Vec<CommChange>) {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        let from: Option<Who> = if me.gm { thread.and_then(|t| self.gm_speaker(ui, ws, lang, v, t, me.me)) } else { me.me.cloned().map(Who::Is) };
+        let from: Option<Who> = if me.gm { thread.and_then(|t| self.gm_speaker(ui, ws, lang, v, t, me.me, todo)) } else { me.me.cloned().map(Who::Is) };
         let editing = self.gm.editing.is_some();
         let mut d = self.drafts.remove(&id).unwrap_or_default();
         // What goes with it.
@@ -903,6 +919,10 @@ impl Messenger {
         }
         if !text.is_empty() {
             say(Body::Text(text), false);
+        }
+        if me.gm {
+            let year = self.year(v, id);
+            self.gm.sent(year);
         }
     }
 

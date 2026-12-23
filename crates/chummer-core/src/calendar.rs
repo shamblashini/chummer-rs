@@ -160,9 +160,120 @@ pub fn remove_week(ch: &mut Character, guid: &str) -> bool {
     ch.remove_item("calendar", guid)
 }
 
+/// How a day is written, so that one worked out from it looks the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayStyle {
+    /// "Week 12, 2072 (24 Mar)": the calendar's own, the day in brackets.
+    Week,
+    /// "24 Mar 2072", or without its year.
+    DayMonth { year: bool },
+    /// "Mar 24, 2072", or without its year.
+    MonthDay { year: bool },
+    /// "2072-03-24".
+    Iso,
+}
+
+/// Reads a day as people write it: its number (days since 1970) and how
+/// it was written. One without a year is in `year`. None: words ("the
+/// night before").
+pub fn read_day(text: &str, year: i32) -> Option<(i64, DayStyle)> {
+    let text = text.trim();
+    let iso: Vec<&str> = text.split('-').collect();
+    if let [y, m, d] = iso[..] {
+        if y.len() == 4 {
+            return Some((real_day(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?)?, DayStyle::Iso));
+        }
+    }
+    let (head, bracket) = match text.split_once('(') {
+        Some((h, b)) => (h.trim(), Some(b.trim().trim_end_matches(')'))),
+        None => (text, None),
+    };
+    let words: Vec<&str> = head.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    if words.first().is_some_and(|w| w.eq_ignore_ascii_case("week")) {
+        let (n, y) = match words[1..] {
+            [n] => (n.parse().ok()?, year),
+            [n, y] => (n.parse().ok()?, y.parse().ok()?),
+            _ => return None,
+        };
+        if !(1..=9999).contains(&y) || !(1..=weeks_in_year(y)).contains(&n) {
+            return None;
+        }
+        let (my, mm, md) = iso_week_start(y, n);
+        let monday = days_from_civil(my, mm, md);
+        // The day in brackets, when it is one of that week's.
+        let day = bracket.and_then(|b| (my..=my + 1).filter_map(|y| read_day(b, y)).map(|d| d.0).find(|d| (monday..monday + 7).contains(d)));
+        return Some((day.unwrap_or(monday), DayStyle::Week));
+    }
+    if bracket.is_some() {
+        return None;
+    }
+    let (a, b, y) = match words[..] {
+        [a, b] => (a, b, None),
+        [a, b, y] => (a, b, Some(y.parse::<i32>().ok()?)),
+        _ => return None,
+    };
+    let of_month = |w: &str| {
+        const LONG: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+        let w = w.trim_end_matches('.').to_lowercase();
+        (w.len() >= 3).then(|| LONG.iter().position(|m| m.starts_with(&w))).flatten().map(|i| i as u32 + 1)
+    };
+    let of_day = |w: &str| w.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.').parse::<u32>().ok();
+    let (m, d, style) = match (of_month(a), of_month(b)) {
+        (None, Some(m)) => (m, of_day(a)?, DayStyle::DayMonth { year: y.is_some() }),
+        (Some(m), None) => (m, of_day(b)?, DayStyle::MonthDay { year: y.is_some() }),
+        _ => return None,
+    };
+    Some((real_day(y.unwrap_or(year), m, d)?, style))
+}
+
+/// The number of a day that exists.
+fn real_day(y: i32, m: u32, d: u32) -> Option<i64> {
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let n = days_from_civil(y, m, d);
+    (civil_from_days(n) == (y, m, d)).then_some(n)
+}
+
+/// Day number `day` in words, as [`read_day`] reads them.
+pub fn write_day(day: i64, style: DayStyle) -> String {
+    let (y, m, d) = civil_from_days(day);
+    match style {
+        DayStyle::Week => {
+            // (The year of a week is its Thursday's.)
+            let monday = day - weekday(day);
+            let (year, ..) = civil_from_days(monday + 3);
+            let (fy, fm, fd) = iso_week_start(year, 1);
+            let week = (monday - days_from_civil(fy, fm, fd)) / 7 + 1;
+            format!("Week {week}, {year} ({d} {})", month(m))
+        }
+        DayStyle::DayMonth { year: true } => format!("{d} {} {y}", month(m)),
+        DayStyle::DayMonth { year: false } => format!("{d} {}", month(m)),
+        DayStyle::MonthDay { year: true } => format!("{} {d}, {y}", month(m)),
+        DayStyle::MonthDay { year: false } => format!("{} {d}", month(m)),
+        DayStyle::Iso => format!("{y:04}-{m:02}-{d:02}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_are_read_and_written_the_same() {
+        for t in ["Week 12, 2072 (21 Mar)", "Week 12, 2072 (24 Mar)", "Week 1, 2026 (31 Dec)", "Week 1, 2026 (2 Jan)", "Week 53, 2020 (3 Jan)", "24 Mar 2072", "Mar 24, 2072", "24 Mar", "Mar 24", "2072-03-24"] {
+            let (d, s) = read_day(t, 2072).unwrap_or_else(|| panic!("{t}"));
+            assert_eq!(write_day(d, s), t);
+        }
+        let day = |t| read_day(t, 2072).map(|d| d.0);
+        assert_eq!(day("Week 12, 2072 (21 Mar)"), day("21st March, 2072"));
+        assert_eq!(day("week 12"), day("Week 12, 2072 (Mar 21)"));
+        // A day earlier than a week's Monday is in the week before.
+        assert_eq!(write_day(day("Week 12, 2072").unwrap() - 1, DayStyle::Week), "Week 11, 2072 (20 Mar)");
+        for t in ["", "the night before", "31 Feb 2072", "Week 60, 2072", "12", "Friday 12"] {
+            assert_eq!(read_day(t, 2072), None, "{t}");
+        }
+    }
 
     #[test]
     fn iso_weeks() {

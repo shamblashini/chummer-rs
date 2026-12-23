@@ -211,6 +211,127 @@ fn the_gm_makes_up_a_conversation() {
     assert!(r.commlink().unread(t) == 0 && r.commlink().messages.values().all(|m| !m.written_by_gm && m.author.is_none()));
 }
 
+/// Several messages of both sides, picked with Shift, go back in time and
+/// to where they belong, and back again; then to another place by hand.
+#[test]
+fn the_gm_moves_messages_in_time() {
+    moves_in_time(ThemeKind::Dark, "dark");
+}
+
+/// (For its pictures.)
+#[test]
+fn shots_moves_in_time_light() {
+    if std::env::var_os("CHUMMER_SHOTS").is_some() {
+        moves_in_time(ThemeKind::Light, "light");
+    }
+}
+
+fn moves_in_time(kind: ThemeKind, tag: &str) {
+    use crate::workspace::icons;
+    let shots = std::env::var_os("CHUMMER_SHOTS").is_some();
+    let mut s = Scene::new(kind);
+    let a = s.anna_pc.clone();
+    s.gm(CommChange::NewThread { title: String::new(), members: vec![a.clone().into(), Who::Named("Fixer".into())], shared: true });
+    let t = s.thread(ThreadKind::Direct, "Fixer");
+    let line = |her: bool, d: &str, b: &str| Pasted { from: if her { a.clone().into() } else { Who::Named("Fixer".into()) }, game_date: Some(d.into()), body: text(b) };
+    s.gm(CommChange::SendMany { thread: t, before: None, lines: vec![
+        line(false, "Week 11, 2080 (14 Mar), 10:00", "alpha"),
+        line(true, "Week 12, 2080 (18 Mar), 22:10", "bravo"),
+        line(false, "Week 12, 2080 (18 Mar), 22:15", "charlie"),
+        line(true, "Week 12, 2080 (18 Mar), 22:30", "delta"),
+        line(false, "Week 12, 2080 (20 Mar), 08:00", "echo"),
+    ] });
+    let gs = s.gs.clone();
+    let list = move || gs.replica().commlink().thread_messages(t).iter().map(|m| (if let Body::Text(b) = &m.body { b.clone() } else { String::new() }, m.game_date.clone().unwrap_or_default())).collect::<Vec<_>>();
+    let was = list();
+    let h = &mut s.gm;
+    h.frames(4);
+    h.click_where("the conversation", |t| t.starts_with("Fixer, "));
+    h.frames(5);
+    let click = |h: &mut Harness, what: &str, m: Modifiers| {
+        let at = h.settled(|h| h.find_text(what)).unwrap_or_else(|| panic!("{what}: {:?}", h.on_screen()));
+        h.mods = m;
+        h.click_at(at.center());
+        h.mods = Modifiers::NONE;
+        h.frames(3);
+    };
+    click(h, "charlie", Modifiers::COMMAND);
+    assert!(h.find_text("1 message selected").is_some(), "{:?}", h.on_screen());
+    click(h, "echo", Modifiers::SHIFT);
+    assert!(h.find_text("3 messages selected").is_some(), "{:?}", h.on_screen());
+    // (A plain click takes one out while some are picked.)
+    click(h, "echo", Modifiers::NONE);
+    if shots {
+        h.shot(&format!("{tag}-move-picked"));
+    }
+    h.click_text("Date…");
+    h.frames(3);
+    // The steps are in two rows, earlier first.
+    let step = |h: &mut Harness, what: &str| {
+        let at = h.settled(|h| h.texts.iter().filter(|x| x.0 == what).map(|x| x.1).min_by(|a, b| a.top().total_cmp(&b.top()))).unwrap_or_else(|| panic!("{what}: {:?}", h.on_screen()));
+        h.click_at(at.center());
+        h.frames(2);
+    };
+    step(h, "1 day");
+    step(h, "1 day");
+    step(h, "1 hour");
+    assert!(h.find_where(|t| t.starts_with("Week 12, 2080 (16 Mar), 21:15") || t.starts_with("Week 11, 2080 (16 Mar), 21:15")).is_some(), "what comes of it: {:?}", h.on_screen());
+    if shots {
+        h.shot(&format!("{tag}-move-date"));
+    }
+    h.click_text("Change the date");
+    let l = list.clone();
+    frames_until(h, "moved", |_| l()[1].0 == "charlie");
+    let now = list();
+    assert_eq!(now.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["alpha", "charlie", "delta", "bravo", "echo"]);
+    assert!(now[1].1.ends_with("(16 Mar), 21:15") && now[2].1.ends_with("(16 Mar), 21:30"), "{now:?}");
+    h.frames(4);
+    if shots {
+        h.shot(&format!("{tag}-move-done"));
+    }
+    h.click_text("Undo");
+    let (l, w) = (list.clone(), was.clone());
+    frames_until(h, "as it was", |_| l() == w);
+    // By its day's line, to another place.
+    h.frames(4);
+    h.click_text("Week 12, 2080 (18 Mar)");
+    h.frames(3);
+    assert!(h.find_text("3 messages selected").is_some(), "{:?}", h.on_screen());
+    h.click_text("Move…");
+    h.frames(3);
+    let at = h.find_text("alpha").unwrap();
+    h.frame(vec![Event::PointerMoved(Pos2::new(at.center().x, at.top() - 14.0))]);
+    h.frames(2);
+    if shots {
+        h.shot(&format!("{tag}-move-place"));
+    }
+    // (The day's line is over the first: its gap is the strip between.)
+    let gap = (0..24).map(|k| Pos2::new(at.center().x, at.top() - 6.0 - k as f32 * 2.0)).find(|p| {
+        h.frame(vec![Event::PointerMoved(*p)]);
+        h.frames(2);
+        h.find_text("Move here").is_some()
+    });
+    h.click_at(gap.expect("a place before the first"));
+    let l = list.clone();
+    frames_until(h, "at the front", |_| l()[0].0 == "bravo");
+    let now = list();
+    assert_eq!(now.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["bravo", "charlie", "delta", "alpha", "echo"]);
+    assert_eq!([&now[0].1, &now[1].1, &now[2].1].map(|d| d.rsplit_once(", ").unwrap()), ["09:40", "09:45", "10:00"].map(|t| ("Week 11, 2080 (14 Mar)", t)));
+    // Deleted together, asked first.
+    h.frames(4);
+    click(h, "charlie", Modifiers::COMMAND);
+    click(h, "delta", Modifiers::COMMAND);
+    h.click_text(icons::TRASH);
+    h.frames(3);
+    assert!(h.find_text("Delete 2 messages?").is_some(), "{:?}", h.on_screen());
+    if shots {
+        h.shot(&format!("{tag}-move-delete"));
+    }
+    h.click_text("Delete");
+    let l = list.clone();
+    frames_until(h, "gone", |_| l().len() == 3);
+}
+
 /// The GM at a player's character: the same page as the player's, with
 /// that character's conversations and the GM's tools; members ticked in
 /// and out in the row of the field.
