@@ -137,9 +137,10 @@ fn the_gm_makes_up_a_conversation() {
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
     // (Her row, not one of her contacts': those name her too.)
-    let row = h.texts.iter().find(|(t, r)| *t == anna && r.left() > 400.0).expect("Anna's row").1;
+    let row = h.settled(|h| h.texts.iter().find(|(t, r)| *t == anna && r.left() > 400.0).map(|t| t.1)).expect("Anna's row");
     h.click_at(row.center());
     h.frames(2);
+    assert!(h.find_text("Start").is_some(), "{:?}", h.on_screen());
     h.click_text("Start");
     frames_until(h, "the conversation", |h| h.find_text("GM only").is_some());
     let count = |n: usize| {
