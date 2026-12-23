@@ -189,9 +189,14 @@ fn who_sees_and_writes_what() {
     t.ask(CAROL, CommChange::say_to(named(" fixer "), pc(CAROL), text("Me too"))).unwrap();
     assert_eq!(t.apps[GM].people.values().filter(|p| p.name.eq_ignore_ascii_case("fixer")).count(), 1);
     assert!(!t.apps[BOB].people.values().any(|p| p.name == "Fixer"), "Bob never met them");
-    // A character the GM holds: written to by anyone, read by the GM.
+    // A character the GM holds: written to by those it has met, read by
+    // the GM.
+    let held = Ident::Pc(CharacterId::new("held"));
     t.camp.held.insert(CharacterId::new("held"));
-    t.ask(ANNA, CommChange::say_to(Ident::Pc(CharacterId::new("held")), pc(ANNA), text("Hello runner"))).unwrap();
+    assert!(t.ask(ANNA, CommChange::say_to(held.clone(), pc(ANNA), text("Hello runner"))).is_err());
+    t.ask(GM, CommChange::say_to(pc(ANNA), held.clone(), text("We should meet"))).unwrap();
+    t.ask(ANNA, CommChange::say_to(held, pc(ANNA), text("Hello runner"))).unwrap();
+    assert!(!t.texts(GM, t.find("Hello runner").thread).is_empty());
     // A thread of one's own characters or with one of them; no other's.
     t.ask(ANNA, CommChange::NewThread { title: "Split".into(), members: vec![pc(ANNA).into(), pc(CAROL).into(), named("Fixer")], shared: true }).unwrap();
     assert!(t.apps[CAROL].threads.values().any(|x| x.title == "Split" && x.kind == ThreadKind::Group));
@@ -284,6 +289,13 @@ fn an_unshared_thread_and_the_gms_hand_never_reach_a_player() {
     // Joining again (all is sent anew) neither.
     t.st.forget(&t.ids[ANNA]);
     assert!(t.sync(ANNA).whole && nothing(&t));
+    // Nor of a character the GM keeps, though she sends its id: no thread
+    // with it, no name.
+    let boss = Ident::Pc(CharacterId("the-boss".into()));
+    t.camp.held.insert(CharacterId("the-boss".into()));
+    assert!(t.ask(ANNA, CommChange::say_to(boss.clone(), pc(ANNA), text("?"))).is_err());
+    assert!(t.ask(ANNA, CommChange::NewThread { title: String::new(), members: vec![pc(ANNA).into(), boss.clone().into()], shared: true }).is_err());
+    assert!(!t.apps[ANNA].people.contains_key(&boss) && !t.apps[GM].threads.values().any(|x| x.members.contains(&boss)));
     // She may not write in it; writing to him starts a talk of its own.
     assert!(t.ask(ANNA, CommChange::say(th, pc(ANNA), text("?"))).is_err());
     t.ask(ANNA, CommChange::say_to(named("Old Friend"), pc(ANNA), text("New here"))).unwrap();

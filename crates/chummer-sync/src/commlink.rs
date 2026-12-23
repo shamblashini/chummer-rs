@@ -535,9 +535,13 @@ impl CommStore {
     fn resolve(&mut self, w: &Who, v: &Viewer, camp: &dyn Campaign) -> Result<Ident, String> {
         match w {
             Who::Is(i) => {
+                // (A player's own app knows only those they have met: any
+                // other id is not theirs to use, or to learn a name by.)
                 let known = match i {
-                    Ident::Pc(c) => camp.characters().contains(c),
-                    Ident::Npc(n) => self.npcs.contains_key(n) && (v.gm || self.people(v, camp).iter().any(|p| p.id == *i)),
+                    Ident::Pc(c) if v.gm => camp.characters().contains(c),
+                    Ident::Npc(n) if v.gm => self.npcs.contains_key(n),
+                    Ident::Pc(c) if camp.pcs().contains(c) => true,
+                    _ => self.people(v, camp).iter().any(|p| p.id == *i),
                 };
                 known.then(|| i.clone()).ok_or_else(|| "nobody of that name".into())
             }
