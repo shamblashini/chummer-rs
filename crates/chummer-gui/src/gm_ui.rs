@@ -205,7 +205,7 @@ impl CritterWizard {
                     egui::ScrollArea::vertical().id_salt("critter_list").auto_shrink([false; 2]).max_height(height - 46.0).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         if rows.is_empty() {
-                            dialog::note(ui, &lang.tr("Nothing found."));
+                            dialog::note(ui, lang.tr("Nothing found."));
                         }
                         for o in &rows {
                             let extra = if all { o.category.as_str() } else { "" };
