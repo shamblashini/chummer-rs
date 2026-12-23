@@ -1700,3 +1700,40 @@ for (entry, name) in [("Add a kit…", "add"), ("Make a kit of this character…
         }
     }
 }
+
+/// The first-start setup, step by step, and a new character's guide.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_setup_and_guide() {
+    for (kind, tag) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1280.0, 900.0);
+        h.app.open_setup();
+        for n in 0..8 {
+            h.frames(4);
+            h.shot(&format!("{tag}-setup-{n}"));
+            if h.find_text("Next").is_none() {
+                break;
+            }
+            h.click_text("Next");
+        }
+        // Japanese: with the computer's own font, not boxes.
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1280.0, 900.0);
+        h.app.open_setup();
+        h.app.set_language("ja-jp");
+        h.frames(4);
+        h.shot(&format!("{tag}-setup-ja"));
+        let mut h = Harness::new(kind);
+        h.size = Vec2::new(1280.0, 900.0);
+        let i = h.open(&fixture("Munin.chum5"));
+        h.app.active = i;
+        h.app.home = None;
+        h.app.views[i].set_guided(true);
+        h.frames(6);
+        h.shot(&format!("{tag}-guided"));
+        h.size = Vec2::new(853.0, 900.0);
+        h.frames(6);
+        h.shot(&format!("{tag}-guided-853"));
+    }
+}

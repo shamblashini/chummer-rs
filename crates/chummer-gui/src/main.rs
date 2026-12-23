@@ -13,6 +13,7 @@ mod browser;
 mod canvas;
 mod combat;
 mod citymap;
+mod cjk;
 mod clipboard_keys;
 mod campaign_ui;
 mod career_ui;
@@ -190,6 +191,9 @@ impl App {
         let lang_dir = data::resource_dir("lang").unwrap_or_default();
         let storage = cc.storage;
         let code = storage.and_then(|s| s.get_string(LANG_KEY)).unwrap_or_else(|| "en-us".into());
+        if cjk::needs(&code) {
+            cjk::want(&cc.egui_ctx, &code);
+        }
         let recent = storage
             .and_then(|s| s.get_string(RECENT_KEY))
             .map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())

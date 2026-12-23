@@ -397,6 +397,13 @@ impl Theme {
             let i = 1.min(list.len());
             list.insert(i, PHOSPHOR.to_owned());
         }
+        // Japanese and Chinese, once needed: after all of the app's own.
+        if let Some(d) = crate::cjk::font() {
+            f.font_data.insert(CJK.to_owned(), d);
+            for list in f.families.values_mut() {
+                list.push(CJK.to_owned());
+            }
+        }
         f
     }
 }
@@ -406,6 +413,9 @@ pub const BOLD: &str = "bold";
 
 /// Font data name of the Phosphor icon font.
 pub const PHOSPHOR: &str = "phosphor";
+
+/// Font data name of the computer's Japanese and Chinese font ([`crate::cjk`]).
+const CJK: &str = "cjk";
 
 fn theme_id() -> egui::Id {
     egui::Id::new("chummer-rs-theme")

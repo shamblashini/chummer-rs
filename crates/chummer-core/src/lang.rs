@@ -195,7 +195,19 @@ const IGNORED_KEYS: &[&str] = &["String_None", "Label_DV"];
 const PREFERRED_KEYS: &[&str] = &["Checkbox_Contact_Free", "Label_KnowledgeSkills", "Menu_Main_Exit"];
 
 /// WinForms accelerators: `&&` is a literal `&`, `&X` marks X as hotkey.
+/// Languages without Latin letters name it in brackets, which go with it.
 fn strip_accelerators(text: &str) -> String {
+    let mut text = text.to_owned();
+    for (open, close) in [('(', ')'), ('（', '）')] {
+        if let Some(at) = text.find(&format!("{open}&")) {
+            let inside = at + open.len_utf8() + 1;
+            let mut rest = text[inside..].chars();
+            if rest.next().is_some_and(|c| c.is_ascii_alphanumeric()) && rest.next() == Some(close) {
+                text.replace_range(at..inside + 1 + close.len_utf8(), "");
+                text.truncate(text.trim_end().len());
+            }
+        }
+    }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -264,6 +276,7 @@ mod tests {
         assert_eq!(strip_accelerators("&File"), "File");
         assert_eq!(strip_accelerators("Clothing && Armor"), "Clothing & Armor");
         assert_eq!(strip_accelerators("Rock & Roll"), "Rock & Roll");
+        assert_eq!((strip_accelerators("骰子(&D)").as_str(), strip_accelerators("開く（&O）...").as_str()), ("骰子", "開く..."));
         assert_eq!(normalize(" &Search: "), "search");
         assert_eq!(split_suffix("Open..."), ("Open", "..."));
         assert_eq!(split_suffix("Mutterspr."), ("Mutterspr.", ""));

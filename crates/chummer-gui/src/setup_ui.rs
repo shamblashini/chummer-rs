@@ -1,28 +1,27 @@
 //! The first-start setup: a short dialog on the very first start
 //! (no gui.ini yet), skippable at every step and re-opened from Settings →
-//! About & help. Steps: language, theme,
-//! sourcebooks, online name, updates, and a finish page with shortcuts.
+//! About & help. Steps: the basics
+//! (language, colours, name, updates), sourcebooks, and a finish page with
+//! shortcuts.
 //! Choices apply at once, so the dialog itself turns into the picked
 //! theme.
 
 use eframe::egui::{self, RichText};
 
 use crate::theme::{self, ThemeKind};
+use crate::workspace::dialog;
 use crate::workspace::widgets::{self, Look};
 use crate::App;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    Language,
-    Theme,
+    Basics,
     Sourcebooks,
-    Online,
-    Updates,
     Finish,
 }
 
 impl Step {
-    pub const ALL: [Step; 6] = [Step::Language, Step::Theme, Step::Sourcebooks, Step::Online, Step::Updates, Step::Finish];
+    pub const ALL: [Step; 3] = [Step::Basics, Step::Sourcebooks, Step::Finish];
 
     pub fn index(self) -> usize {
         Step::ALL.iter().position(|s| *s == self).unwrap_or(0)
@@ -31,11 +30,8 @@ impl Step {
     /// The step's title (English; goes through `lang.tr`).
     pub fn title(self) -> &'static str {
         match self {
-            Step::Language => "Language",
-            Step::Theme => "Theme",
+            Step::Basics => "Welcome to chummer-rs",
             Step::Sourcebooks => "Sourcebooks",
-            Step::Online => "Online campaigns",
-            Step::Updates => "Updates",
             Step::Finish => "All set",
         }
     }
@@ -71,7 +67,7 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(name: String, check_updates: bool) -> Setup {
-        Setup { step: Step::Language, name, check_updates }
+        Setup { step: Step::Basics, name, check_updates }
     }
 
     /// The next step; false on the last one.
@@ -157,7 +153,7 @@ impl App {
             errors.push(e.to_string());
         }
         self.ux.prefs.check_updates = s.check_updates;
-        // The notice was on the language step.
+        // The notice was on the first step.
         if crate::lang_notice::needs_notice(&self.lang.code, &self.ux.prefs.notice_seen) {
             self.ux.prefs.notice_seen.push(self.lang.code.clone());
         }
@@ -188,10 +184,9 @@ impl App {
         let mut new_look = None;
         // The steps scroll in what the app window leaves after the header
         // and the buttons, so the buttons stay on screen in a short window.
-        let body = (ctx.content_rect().height() - SETUP_CHROME).clamp(120.0, 380.0);
+        let body = (ctx.content_rect().height() - SETUP_CHROME).clamp(120.0, 400.0);
         let width = (ctx.content_rect().width() - 80.0).clamp(280.0, 640.0);
-        egui::Modal::new(egui::Id::new("first_start_setup")).show(ctx, |ui| {
-            ui.set_width(width);
+        dialog::modal(ctx, "first_start_setup", width, |ui| {
             // Header: the steps as dots and the step's title.
             ui.horizontal(|ui| {
                 for (i, step) in Step::ALL.iter().enumerate() {
@@ -204,67 +199,72 @@ impl App {
                 ui.weak(self.lang.tr_fmt("Step {0} of {1}", &[&(s.step.index() + 1), &Step::ALL.len()]));
             });
             ui.add_space(6.0);
-            let title = if s.step == Step::Language { self.lang.tr("Welcome to chummer-rs") } else { self.lang.tr(s.step.title()) };
+            let title = self.lang.tr(s.step.title());
             ui.label(RichText::new(title).font(widgets::bold(19.0)).color(t.ws.text));
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(body).auto_shrink([false, true]).show(ui, |ui| {
-                ui.set_min_height(body.min(300.0));
+                ui.set_min_height(body.min(340.0));
                 match s.step {
-                    Step::Language => {
-                        ui.label(self.lang.tr("A few questions to set chummer-rs up. Skip any of them; everything can be changed later."));
-                        ui.add_space(8.0);
-                        ui.label(theme::strong(ui, self.lang.tr("Language")));
-                        egui::Grid::new("setup_languages").num_columns(2).spacing([24.0, 2.0]).show(ui, |ui| {
-                            for (i, (code, name)) in self.languages.iter().enumerate() {
-                                if crate::combo::selectable_label(ui, self.lang.code == *code, name).clicked() && self.lang.code != *code {
-                                    new_language = Some(code.clone());
+                    Step::Basics => {
+                        dialog::note(ui, self.lang.tr("Everything here can be changed later in Settings."));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            widgets::form_label(ui, &self.lang.tr("Language"));
+                            let current = self.languages.iter().find(|(c, _)| *c == self.lang.code).map_or_else(|| self.lang.code.clone(), |(_, n)| n.clone());
+                            crate::combo::Combo::from_id_salt("setup_language").selected_text(current).width(240.0).show_ui(ui, |ui| {
+                                crate::cjk::want(ui.ctx(), &self.lang.code);
+                                for (code, name) in &self.languages {
+                                    if crate::combo::selectable_label(ui, self.lang.code == *code, name).clicked() && self.lang.code != *code {
+                                        new_language = Some(code.clone());
+                                    }
                                 }
-                                if i % 2 == 1 {
-                                    ui.end_row();
-                                }
-                            }
+                            });
                         });
                         if !self.lang.code.starts_with("en") {
-                            ui.add_space(10.0);
-                            let frame = widgets::card_frame(&t.ws);
-                            frame.show(ui, |ui| {
-                                ui.label(theme::strong(ui, self.lang.tr("Translation incomplete")).color(t.ws.warning));
-                                ui.label(crate::lang_notice::notice_text(&self.lang));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                widgets::form_label(ui, "");
+                                ui.vertical(|ui| dialog::note(ui, crate::lang_notice::notice_text(&self.lang)));
                             });
                         }
-                    }
-                    Step::Theme => {
-                        ui.label(self.lang.tr("Pick the colours."));
-                        ui.add_space(8.0);
+                        ui.add_space(12.0);
                         ui.horizontal_top(|ui| {
+                            widgets::form_label(ui, &self.lang.tr("Theme"));
                             for k in ThemeKind::ALL {
                                 let p = theme::Theme::of(k);
-                                let note = match k {
-                                    ThemeKind::Dark => self.lang.tr("Dark background, easy on the eyes at the table"),
-                                    ThemeKind::Light => self.lang.tr("Light background, for bright rooms"),
-                                };
-                                let r = choice(ui, k.as_str(), self.appearance.kind() == k, 220.0, |ui| {
+                                let r = choice(ui, k.as_str(), self.appearance.kind() == k, 180.0, |ui| {
                                     // A swatch of the theme's colours.
-                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(196.0, 70.0), egui::Sense::hover());
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(154.0, 62.0), egui::Sense::hover());
                                     let (ground, card, ink, accent) = (p.ws.ground, p.ws.raised, p.ws.text, p.ws.primary);
                                     ui.painter().rect_filled(rect, egui::CornerRadius::same(5), ground);
-                                    let c = egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 12.0), egui::vec2(120.0, 46.0));
+                                    let c = egui::Rect::from_min_size(rect.min + egui::vec2(10.0, 9.0), egui::vec2(100.0, 44.0));
                                     ui.painter().rect_filled(c, egui::CornerRadius::same(4), card);
-                                    ui.painter().rect_filled(egui::Rect::from_min_size(c.min + egui::vec2(10.0, 10.0), egui::vec2(80.0, 6.0)), egui::CornerRadius::same(2), ink);
-                                    ui.painter().rect_filled(egui::Rect::from_min_size(c.min + egui::vec2(10.0, 26.0), egui::vec2(50.0, 10.0)), egui::CornerRadius::same(2), accent);
+                                    ui.painter().rect_filled(egui::Rect::from_min_size(c.min + egui::vec2(10.0, 10.0), egui::vec2(70.0, 6.0)), egui::CornerRadius::same(2), ink);
+                                    ui.painter().rect_filled(egui::Rect::from_min_size(c.min + egui::vec2(10.0, 25.0), egui::vec2(44.0, 9.0)), egui::CornerRadius::same(2), accent);
                                     ui.add_space(4.0);
                                     ui.label(theme::strong(ui, self.lang.tr(k.label())));
-                                    ui.weak(note);
                                 });
                                 if r.clicked() {
                                     new_look = Some(self.appearance.with_kind(k));
                                 }
                             }
                         });
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            widgets::form_label(ui, &self.lang.tr("Your name"));
+                            let hint = self.online.display_name();
+                            widgets::text_field(ui, &mut s.name, &hint, 240.0).on_hover_text(self.lang.tr("What the GM and the other players see in an online campaign"));
+                        });
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            widgets::form_label(ui, &self.lang.tr("Updates"));
+                            if widgets::toggle_pill(ui, s.check_updates, &self.lang.tr("Check for updates when the app starts")).clicked() {
+                                s.check_updates = !s.check_updates;
+                            }
+                        });
                     }
                     Step::Sourcebooks => {
-                        ui.label(self.lang.tr("Link your sourcebook PDFs to open a rule's page from its reference (\"SR5 p. 143\"). chummer-rs can take the links from Chummer5a or find the books in a folder."));
-                        ui.weak(self.lang.tr("Later: Settings → Sourcebooks."));
+                        ui.label(self.lang.tr("Link your sourcebook PDFs, and a reference like \"SR5 p. 143\" opens that page. Take the links from Chummer5a, or find the books in a folder."));
                         ui.add_space(8.0);
                         if self.sources_window.quick_ui(ui, &mut self.pdfs, &self.lang) {
                             if let Err(e) = self.pdfs.save() {
@@ -272,29 +272,15 @@ impl App {
                             }
                         }
                     }
-                    Step::Online => {
-                        ui.label(self.lang.tr("Play in a GM's online campaign, or run one. Your name is shown to the GM and the other players."));
-                        ui.add_space(8.0);
-                        ui.label(theme::strong(ui, self.lang.tr("Your name (optional)")));
-                        let hint = self.online.display_name();
-                        widgets::text_field(ui, &mut s.name, &hint, 320.0);
-                        ui.weak(self.lang.tr("Later: Settings → Online."));
-                    }
-                    Step::Updates => {
-                        ui.label(self.lang.tr("chummer-rs can look for a newer version and tell you when there is one."));
-                        ui.add_space(8.0);
-                        widgets::check(ui, &mut s.check_updates, &self.lang.tr("Check for updates"));
-                        ui.weak(self.lang.tr("Later: Settings → Files & backups."));
-                    }
                     Step::Finish => {
-                        ui.label(self.lang.tr("chummer-rs is ready. What would you like to do first?"));
+                        ui.label(self.lang.tr("What would you like to do first?"));
                         ui.add_space(10.0);
                         for (shortcut, glyph, text, note) in [
                             (Shortcut::NewCharacter, "✨", self.lang.tr("New Character…"), self.lang.tr("Build a runner step by step")),
                             (Shortcut::OpenFile, "📂", self.lang.tr("Open…"), self.lang.tr("A .chum5 or .chum5lz file from Chummer5a or chummer-rs")),
                             (Shortcut::JoinCampaign, "🎭", self.lang.tr("Join Campaign…"), self.lang.tr("Play in a GM's online campaign with an invite link")),
                         ] {
-                            let r = choice(ui, text.as_str(), false, 600.0, |ui| {
+                            let r = choice(ui, text.as_str(), false, ui.available_width() - 12.0, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(theme::glyph(glyph)).size(20.0));
                                     ui.vertical(|ui| {
@@ -329,7 +315,7 @@ impl App {
                     if button(ui, &next, Look::Primary).clicked() && !s.next() {
                         outcome = Outcome::Done(None);
                     }
-                    if s.step != Step::Language && button(ui, &self.lang.tr("Back"), Look::Secondary).clicked() {
+                    if s.step != Step::Basics && button(ui, &self.lang.tr("Back"), Look::Secondary).clicked() {
                         s.back();
                     }
                 });
@@ -359,9 +345,9 @@ mod tests {
     #[test]
     fn steps_in_order() {
         let mut s = Setup::new(String::new(), true);
-        assert_eq!(s.step, Step::Language);
+        assert_eq!(s.step, Step::Basics);
         s.back();
-        assert_eq!(s.step, Step::Language, "nothing before the first step");
+        assert_eq!(s.step, Step::Basics, "nothing before the first step");
         let mut seen = vec![s.step];
         while s.next() {
             seen.push(s.step);
@@ -370,7 +356,7 @@ mod tests {
         assert!(s.is_last());
         assert!(!s.next(), "the finish page is the last");
         s.back();
-        assert_eq!(s.step, Step::Updates);
+        assert_eq!(s.step, Step::Sourcebooks);
         for st in Step::ALL {
             assert_eq!(Step::ALL[st.index()], st);
             assert!(!st.title().is_empty());

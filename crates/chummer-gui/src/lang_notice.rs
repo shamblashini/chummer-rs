@@ -24,6 +24,10 @@ impl App {
     pub(crate) fn set_language(&mut self, code: &str) {
         self.lang = chummer_core::lang::Language::load(&self.lang_dir, code);
         self.ux.notice = needs_notice(code, &self.ux.prefs.notice_seen).then(|| code.to_owned());
+        if crate::cjk::needs(code) && !crate::cjk::want(&self.ctx, code) {
+            // In English: the translation would be the unreadable part.
+            self.status = Some(("This computer has no font with these letters, so they show as boxes. Install Noto Sans CJK, then start the app again.".to_owned(), true));
+        }
     }
 
     /// Remember that the notice for `code` was read.

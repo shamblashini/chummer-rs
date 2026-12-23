@@ -273,6 +273,7 @@ impl App {
                 let current = self.languages.iter().find(|(c, _)| *c == self.lang.code).map(|(_, n)| n.clone()).unwrap_or_else(|| self.lang.code.clone());
                 let mut pick = None;
                 crate::combo::Combo::from_id_salt("settings_language").selected_text(current).width(240.0).show_ui(ui, |ui| {
+                    crate::cjk::want(ui.ctx(), &self.lang.code);
                     for (code, name) in &self.languages {
                         if crate::combo::selectable_label(ui, self.lang.code == *code, name).clicked() {
                             pick = Some(code.clone());
