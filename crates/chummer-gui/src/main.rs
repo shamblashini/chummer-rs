@@ -664,17 +664,23 @@ impl App {
             ui.label(self.lang.tr("Open a character first."));
             return;
         };
-        let formats: Vec<String> = chummer_core::export::BUILT_IN.iter().map(|s| s.to_string()).chain(chummer_core::export::stylesheets().into_iter().map(|(n, _)| n)).collect();
+        // What each format is good for, where its name does not say it.
+        let formats: Vec<(String, String)> = [("JSON", self.lang.tr("For scripts and other tools")), ("XML", self.lang.tr("Chummer5a's print data"))]
+            .into_iter()
+            .map(|(f, about)| (f.to_owned(), about))
+            .chain(chummer_core::export::stylesheets().into_iter().map(|(n, _)| (n, self.lang.tr("A text made by a stylesheet"))))
+            .collect();
         let mut go = false;
-        // The button stays visible below the scrolling options.
-        workspace::dialog::with_footer(ui, "export_character", |ui| go = workspace::dialog::button(ui, &self.lang.tr("Export…"), true).clicked(), |ui| {
-            crate::combo::Combo::from_id_salt("export_fmt").selected_text(self.export_format.clone()).show_ui(ui, |ui| {
-                for f in &formats {
-                    crate::combo::selectable_value(ui, &mut self.export_format, f.clone(), f);
+        workspace::dialog::list_frame(ui).show(ui, |ui| {
+            for (f, about) in &formats {
+                let r = workspace::dialog::list_row(ui, self.export_format == *f, f, about, false);
+                if r.clicked() {
+                    self.export_format = f.clone();
                 }
-            });
-            ui.weak(self.lang.tr("XML and JSON contain the full print data; stylesheets produce their own format."));
+                go |= r.double_clicked();
+            }
         });
+        workspace::dialog::buttons(ui, |ui| go |= workspace::dialog::button(ui, &self.lang.tr("Export…"), true).clicked());
         if go {
             let ext = match self.export_format.as_str() {
                 "JSON" => "json",
@@ -701,24 +707,47 @@ impl App {
             return;
         };
         let sheets = chummer_core::print::available_sheets(&self.lang.code);
+        // The default is named by its file; the list has the sheets' names
+        // (and another language's are others).
+        if !sheets.iter().any(|(n, _)| *n == self.print_sheet) {
+            let by_file = sheets.iter().find(|(_, p)| p.file_stem().is_some_and(|s| s.to_string_lossy() == self.print_sheet));
+            if let Some((n, _)) = by_file.or_else(|| sheets.iter().find(|(n, _)| n.starts_with("Shadowrun 5"))).or(sheets.first()) {
+                self.print_sheet = n.clone();
+            }
+        }
         let mut open_sheets = false;
         let mut go = false;
-        // The button stays visible below the scrolling options.
-        workspace::dialog::with_footer(ui, "character_sheet", |ui| go = workspace::dialog::button(ui, &self.lang.tr("Open sheet"), true).clicked(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(self.lang.tr("Sheet"));
-                crate::combo::Combo::from_id_salt("sheet").selected_text(self.print_sheet.clone()).width(320.0).show_ui(ui, |ui| {
-                    for (name, _) in &sheets {
-                        crate::combo::selectable_value(ui, &mut self.print_sheet, name.clone(), name);
+        // It opens at the sheet chosen (over a few frames: the first ones
+        // only measure the window), then stays where it is scrolled.
+        let first = ui.data_mut(|d| {
+            let n: &mut u8 = d.get_temp_mut_or(egui::Id::new("sheets_seen"), 0);
+            *n = n.saturating_add(1);
+            *n <= 4
+        });
+        workspace::dialog::list_frame(ui).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("sheets").max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (name, _) in &sheets {
+                    let r = workspace::dialog::list_row(ui, self.print_sheet == *name, name, "", false);
+                    if first && self.print_sheet == *name {
+                        r.scroll_to_me_animation(Some(egui::Align::Center), egui::style::ScrollAnimation::none());
                     }
-                });
-                if crate::prefs::open_button(ui, &self.lang, "Open folder").on_hover_text(self.lang.tr("Your own character sheets (*.xsl) go here; one with a bundled sheet's file name replaces it")).clicked() {
-                    open_sheets = true;
+                    if r.clicked() {
+                        self.print_sheet = name.clone();
+                    }
+                    go |= r.double_clicked();
                 }
             });
-            workspace::dialog::check(ui, &mut self.print_notes, &self.lang.tr("Include notes"));
-            ui.weak(self.lang.tr("The sheet opens in your browser; use its Print command for paper or PDF."));
         });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if workspace::widgets::toggle_pill(ui, self.print_notes, &self.lang.tr("Include notes")).clicked() {
+                self.print_notes ^= true;
+            }
+            open_sheets = crate::prefs::open_button(ui, &self.lang, "Your sheets folder").on_hover_text(self.lang.tr("Your own character sheets (*.xsl) go here; one with a bundled sheet's file name replaces it")).clicked();
+        });
+        workspace::dialog::note(ui, self.lang.tr("The sheet opens in your browser; use its Print command for paper or PDF."));
+        workspace::dialog::buttons(ui, |ui| go |= workspace::dialog::button(ui, &self.lang.tr("Open sheet"), true).clicked());
         if go {
             let Some((_, path)) = sheets.iter().find(|(n, _)| *n == self.print_sheet).or(sheets.first()) else {
                 self.status = Some(("No character sheets found".into(), true));
@@ -977,7 +1006,7 @@ impl App {
         }
         let mut open = self.show_export;
         if open {
-            workspace::dialog::window(ctx, "export_character", &self.lang.tr("Export Character"), &mut open, egui::vec2(460.0, 220.0), true, |ui| self.export_ui(ui));
+            workspace::dialog::window(ctx, "export_character", &self.lang.tr("Export Character"), &mut open, egui::vec2(420.0, 0.0), false, |ui| self.export_ui(ui));
         }
         self.show_export = open;
         self.export_question(ctx);
@@ -997,7 +1026,7 @@ impl App {
         }
         let mut open = self.show_print;
         if open {
-            workspace::dialog::window(ctx, "character_sheet", &self.lang.tr("Character Sheet"), &mut open, egui::vec2(560.0, 240.0), true, |ui| self.print_ui(ui));
+            workspace::dialog::window(ctx, "character_sheet", &self.lang.tr("Character Sheet"), &mut open, egui::vec2(480.0, 0.0), false, |ui| self.print_ui(ui));
         }
         self.show_print = open;
         let initiative = workspace::PanelId::Initiative;

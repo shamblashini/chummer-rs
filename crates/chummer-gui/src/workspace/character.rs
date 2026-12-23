@@ -236,7 +236,7 @@ impl CharacterView {
     pub fn ws_header(&self, lang: &Language) -> Header {
         let name = self.doc.display_name();
         let metatype = self.doc.field("metatype");
-        let about = [metatype, self.doc.field("concept")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let about = [metatype, self.doc.field("concept")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
         let mode = if self.doc.created {
             format!("{} ({})", lang.tr("Career"), lang.tr_fmt("{0} karma", &[&career::career_karma(&self.doc)]))
         } else {

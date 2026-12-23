@@ -919,7 +919,7 @@ impl GmScreen {
             ui.label(widgets::text(lang.tr("The settings (sourcebooks, house rules) the campaign's characters are made with. Online, they reach the players with the campaign."), widgets::Role::Caption, ws.muted));
             let scope = self.rules_scope();
             let current = if self.campaign.default_settings.is_empty() {
-                lang.tr("None (the wizard's first)")
+                lang.tr("None chosen")
             } else {
                 let lib = env.engine.settings();
                 let found = match &scope {
@@ -941,7 +941,7 @@ impl GmScreen {
                 }
             });
             if scope.is_some() {
-                ui.label(widgets::text(lang.tr("The campaign keeps its own copy of its settings. Edit them in Character Settings, under this campaign: every player gets your changes at once."), widgets::Role::Caption, ws.muted));
+                ui.label(widgets::text(lang.tr("The campaign keeps its own copy of its settings. Edit them in Settings under House rules, at this campaign: every player gets your changes at once."), widgets::Role::Caption, ws.muted));
             }
         });
     }
@@ -962,7 +962,7 @@ impl GmScreen {
             }
         };
         let current = self.campaign.default_settings.clone();
-        pick(ui, String::new(), lang.tr("None (the wizard's first)"), current.is_empty());
+        pick(ui, String::new(), lang.tr("None chosen"), current.is_empty());
         let lib = engine.settings();
         let creation = |p: &&CharacterSettings| matches!(p.build_method().as_str(), "Priority" | "SumtoTen" | "Karma" | "LifeModule");
         let campaign: Vec<&CharacterSettings> = scope.map(|s| lib.campaign_presets(s).filter(creation).collect()).unwrap_or_default();
@@ -1621,12 +1621,24 @@ impl GmScreen {
         let vehicles: Vec<_> = doc.items("vehicles", "vehicle").into_iter().take(4).cloned().collect();
         // Name, stats, guid, whether it has a choke and the choke set.
         type Choke = Option<chummer_core::play::choke::Choke>;
-        let weapons: Vec<(String, chummer_core::items::weapon::WeaponStats, String, bool, Choke)> = doc
+        let mut weapons: Vec<(String, chummer_core::items::weapon::WeaponStats, String, bool, Choke)> = doc
             .items("weapons", "weapon")
             .into_iter()
-            .take(5)
             .map(|w| ({ let n = w.get("weaponname"); if n.is_empty() { w.get("name") } else { n } }, chummer_core::items::weapon::stats(doc, &sheet, w), w.get("guid"), chummer_core::play::choke::has_choke(w), chummer_core::play::choke::choke(w)))
             .collect();
+        // The same weapon again (a critter's four spurs) is one row.
+        let mut n = 0;
+        while n < weapons.len() {
+            let (name, st, _, _, set) = weapons[n].clone();
+            let mut at = 0;
+            weapons.retain(|w| {
+                at += 1;
+                at <= n + 1 || !(w.0 == name && w.1 == st && w.4 == set)
+            });
+            n += 1;
+        }
+        let more_weapons = weapons.len().saturating_sub(5);
+        weapons.truncate(5);
         let mut rated: Vec<_> = sheet.skills.iter().filter(|s| s.rating > 0 && !s.disabled).collect();
         rated.sort_by(|a, b| b.rating.cmp(&a.rating).then(a.name.cmp(&b.name)));
         // A list cut short says how many more there are.
@@ -1849,6 +1861,10 @@ impl GmScreen {
                     ui.label(RichText::new(n).size(11.0).color(ws.muted));
                 }
             }
+        }
+        if more_weapons > 0 {
+            ui.add_space(4.0);
+            ui.label(RichText::new(lang.tr_fmt("+{0} more", &[&more_weapons])).size(11.5).color(ws.muted));
         }
         // Skills, gear and qualities.
         ui.add_space(12.0);

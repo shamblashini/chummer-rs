@@ -3549,40 +3549,27 @@ fn setup_buttons_reachable_in_a_short_window() {
     }
 }
 
-/// The print window can be made larger, keeps its button on screen when
-/// small, and its sheet list is not squeezed into the window's height.
+/// The print window lists the sheets at once, with its button on screen.
 #[test]
-fn print_window_resizes_and_its_list_is_tall() {
-    let kind = ThemeKind::Dark;
-    let mut h = Harness::new(kind);
+fn print_window_lists_every_sheet() {
+    let mut h = Harness::new(ThemeKind::Dark);
     h.size = Vec2::new(1000.0, 650.0);
     let screen = Rect::from_min_size(Pos2::ZERO, h.size);
     h.open(&fixture("Munin_Career.chum5"));
     h.app.show_print = true;
     h.frames(4);
-    let before = window_rect(&h, "character_sheet");
-    assert!(inside(before, screen), "{kind:?}: {before:?}");
-    let open = h.find_text("Open sheet").expect("Open sheet");
-    assert!(inside(open, before), "{kind:?}: the button is in the window");
-    // Drag the bottom right corner.
-    drag(&mut h, before.max - Vec2::splat(3.0), before.max + Vec2::new(160.0, 140.0));
-    let after = window_rect(&h, "character_sheet");
-    assert!(after.width() > before.width() + 100.0 && after.height() > before.height() + 100.0, "{kind:?}: resized from {before:?} to {after:?}");
-    assert!(inside(h.find_text("Open sheet").unwrap(), after));
-
-    // The sheet list, opened: taller than the window.
-    let sheet = h.app.print_sheet.clone();
-    h.click_text(&sheet);
-    h.frames(4);
+    let win = window_rect(&h, "character_sheet");
+    assert!(inside(win, screen), "{win:?}");
+    assert!(inside(h.find_text("Open sheet").expect("Open sheet"), win), "the button is in the window");
     let names: Vec<String> = chummer_core::print::available_sheets(&h.app.lang.code).into_iter().map(|(n, _)| n).collect();
-    let rows: Vec<Rect> = names.iter().filter_map(|n| h.find_text(n)).collect();
-    let top = rows.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
-    let bottom = rows.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
-    assert!(rows.len() >= 8, "{kind:?}: the list is open: {:?}", h.on_screen());
-    // Taller than the window as it opened and than egui's 200 points.
-    assert!(bottom - top > before.height().max(250.0), "{kind:?}: the list ({} rows, {top}..{bottom}) is taller than the window {before:?}", rows.len());
-    assert!(bottom <= screen.bottom() + 1.0 && top >= screen.top() - 1.0, "{kind:?}: and stays on screen");
-    h.key(Key::Escape, Modifiers::NONE);
+    // (It was named by its file, was not in the list, and "Calendar" opened.)
+    assert!(h.app.print_sheet.starts_with("Shadowrun 5") && names.contains(&h.app.print_sheet), "the default is a listed sheet: {}", h.app.print_sheet);
+    assert!(h.find_text(&h.app.print_sheet.clone()).is_some(), "and it is in view");
+    let rows = names.iter().filter(|n| h.find_text(n).is_some()).count();
+    assert!(rows >= 10.min(names.len()), "the sheets are listed: {:?}", h.on_screen());
+    let other = names.iter().find(|n| **n != h.app.print_sheet && h.find_text(n).is_some()).unwrap().clone();
+    h.click_text(&other);
+    assert_eq!(h.app.print_sheet, other);
     h.reset();
 }
 

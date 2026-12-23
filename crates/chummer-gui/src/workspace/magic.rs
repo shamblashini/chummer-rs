@@ -188,9 +188,20 @@ impl CharacterView {
                 let karma = if self.doc.created { self.doc.karma } else { self.budget.as_ref().map_or(0, |b| b.karma_left()) };
                 if allowed && (self.doc.mag_enabled() || self.doc.res_enabled()) {
                     ui.add_space(8.0);
-                    widgets::check(ui, &mut self.initiation.group, &lang.tr("Group"));
-                    widgets::check(ui, &mut self.initiation.ordeal, &lang.tr("Ordeal"));
-                    widgets::check(ui, &mut self.initiation.schooling, &lang.tr("Schooling"));
+                    let opts = &mut self.initiation;
+                    let less = lang.tr("Lowers the karma cost of the next grade");
+                    // Schooling is paid for (initiates, in career).
+                    let (school, school_tip) = if techno || !self.doc.created {
+                        (lang.tr("Schooling"), less.clone())
+                    } else {
+                        let price = chummer_core::format::nuyen(career::SCHOOLING_NUYEN);
+                        (format!("{} ({price})", lang.tr("Schooling")), format!("{less}. {}", lang.tr_fmt("Costs {0}", &[&price])))
+                    };
+                    for (on, label, tip) in [(&mut opts.group, lang.tr("Group"), &less), (&mut opts.ordeal, lang.tr("Ordeal"), &less), (&mut opts.schooling, school, &school_tip)] {
+                        if widgets::toggle_pill(ui, *on, &label).on_hover_text(tip).clicked() {
+                            *on ^= true;
+                        }
+                    }
                     let cost = career::initiation_karma_cost(engine, &self.doc, self.initiation);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = format!("{} ({})", if techno { lang.tr("Submerge") } else { lang.tr("Initiate") }, k(cost));

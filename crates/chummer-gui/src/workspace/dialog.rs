@@ -25,27 +25,12 @@ pub fn max_window_size(ctx: &egui::Context) -> Vec2 {
 /// `default` (smaller when the app window is small), cannot be made
 /// smaller than `min` nor larger than the app window. With `scroll` its
 /// contents scroll when they do not fit; without, the contents arrange
-/// their own scrolling (see [`with_footer`]).
+/// their own scrolling.
 pub fn fit<'a>(ctx: &egui::Context, w: egui::Window<'a>, default: Vec2, min: Vec2, scroll: bool) -> egui::Window<'a> {
     let max = max_window_size(ctx);
     let min = min.min(max);
     let default = default.max(min).min(max);
     w.collapsible(false).resizable(true).default_size(default).min_size(min).max_size(max).constrain(true).vscroll(scroll)
-}
-
-/// A window's body that scrolls above a `footer` that stays put (its
-/// action buttons are always visible). Fills the window; use it in a
-/// window [`fit`] without `scroll`.
-pub fn with_footer<R>(ui: &mut Ui, id: impl std::hash::Hash, footer: impl FnOnce(&mut Ui), body: impl FnOnce(&mut Ui) -> R) -> R {
-    let id = egui::Id::new(id);
-    egui::TopBottomPanel::bottom(id.with("footer")).frame(egui::Frame::NONE).show_separator_line(false).show_inside(ui, |ui| {
-        rule(ui);
-        footer(ui);
-    });
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE)
-        .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt(id.with("body")).auto_shrink([false, false]).show(ui, body).inner)
-        .inner
 }
 
 /// A dialog window `title`. `open` becomes false when it is closed with

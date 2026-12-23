@@ -454,10 +454,11 @@ impl CharacterView {
         let mut tu = ui.new_child(egui::UiBuilder::new().max_rect(table_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         // (Essence left is the budget bar's.)
         let footer = Footer {
-            left: ws_inventory::count_line(lang, &rows),
+            // (Nothing to count or sum in an empty list.)
+            left: if rows.is_empty() { String::new() } else { ws_inventory::count_line(lang, &rows) },
             accent: String::new(),
             cells: Vec::new(),
-            tail: lang.tr("purchase value"),
+            tail: if rows.is_empty() { String::new() } else { lang.tr("purchase value") },
         };
         let kinds = page_kinds(sec.container);
         let empty = EmptyCard {
