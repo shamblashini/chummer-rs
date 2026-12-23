@@ -1,132 +1,181 @@
 //! Data browser: search and read every record in the game data.
 
-use std::sync::Arc;
-
 use chummer_core::data::{self, DataStore};
 use chummer_core::lang::Language;
 use chummer_core::xml::Element;
 use chummer_core::sources::{SourceRef, SourcebookLibrary};
-use eframe::egui;
+use eframe::egui::{self, RichText};
 
 use crate::pdf_ui::{self, Status};
+use crate::workspace::widgets::{self, Look};
+use crate::workspace::{dialog, icons};
 
-pub struct DataBrowser {
-    kind: usize,
-    search: String,
-    selected: Option<usize>,
-    doc: Option<Arc<Element>>,
-    loaded_kind: Option<usize>,
-    error: Option<String>,
+/// One record of the game data in the list.
+struct Entry {
+    /// Its kind (an index into `data::BROWSABLE`) and its place there.
+    at: (usize, usize),
+    name: String,
+    category: String,
+    /// What a search looks in: the name as shown, lower case, then the
+    /// English name, the category and the book.
+    shown: String,
+    rest: String,
 }
 
-impl Default for DataBrowser {
-    fn default() -> Self {
-        Self { kind: 18, search: String::new(), selected: None, doc: None, loaded_kind: None, error: None }
+#[derive(Default)]
+pub struct DataBrowser {
+    /// The kind listed; none: all of them.
+    kind: Option<usize>,
+    search: String,
+    selected: Option<(usize, usize)>,
+    entries: Option<Vec<Entry>>,
+    /// The game data and the language `entries` are of.
+    loaded: (usize, String),
+    /// The listed entries for (kind, search), kept between frames.
+    listed: Option<(Filter, Vec<usize>)>,
+    /// Scroll to the selected record on the next frame.
+    reveal: bool,
+}
+
+/// What the list shows: the kind and the search.
+type Filter = (Option<usize>, String);
+
+/// The entries that match, those whose name begins with the search
+/// first, then those with it in the name.
+fn matching(all: &[Entry], kind: Option<usize>, search: &str) -> Vec<usize> {
+    let needle = search.trim().to_lowercase();
+    let mut out: Vec<(u8, usize)> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| kind.is_none_or(|k| e.at.0 == k))
+        .filter_map(|(n, e)| {
+            let rank = match e.shown.find(&needle) {
+                Some(0) => 0,
+                Some(_) => 1,
+                None if e.rest.contains(&needle) => 2,
+                None => return None,
+            };
+            Some((rank, n))
+        })
+        .collect();
+    if !needle.is_empty() {
+        out.sort();
     }
+    out.into_iter().map(|x| x.1).collect()
 }
 
 impl DataBrowser {
     /// Show record `index` of kind `kind` (an index into
     /// `data::BROWSABLE`), as the Workspace's palette does.
-    pub fn show_record(&mut self, store: &DataStore, kind: usize, index: usize) {
-        self.kind = kind.min(data::BROWSABLE.len() - 1);
+    pub fn show_record(&mut self, _store: &DataStore, kind: usize, index: usize) {
+        self.kind = Some(kind.min(data::BROWSABLE.len() - 1));
         self.search.clear();
-        self.load(store);
-        self.selected = Some(index);
+        self.selected = Some((kind, index));
+        self.reveal = true;
     }
 
-    fn load(&mut self, store: &DataStore) {
-        let (_, file, _, _) = data::BROWSABLE[self.kind];
-        if self.loaded_kind != Some(self.kind) {
-            match store.doc(file) {
-                Ok(d) => {
-                    self.doc = Some(d);
-                    self.error = None;
-                }
-                Err(e) => {
-                    self.doc = None;
-                    self.error = Some(e.to_string());
-                }
-            }
-            self.loaded_kind = Some(self.kind);
-            self.selected = None;
+    fn load(&mut self, store: &DataStore, lang: &Language) {
+        let of = (std::ptr::from_ref(store) as usize, lang.code.clone());
+        if self.entries.is_some() && self.loaded == of {
+            return;
         }
+        (self.loaded, self.listed) = (of, None);
+        let _s = crate::trace::span("master index load");
+        let mut out = Vec::new();
+        for (kind, (_, file, container, item)) in data::BROWSABLE.iter().enumerate() {
+            let Ok(doc) = store.doc(file) else { continue };
+            for (n, r) in data::records(&doc, container, item).iter().enumerate() {
+                let name = lang.data_name(file, &r.id(), &r.name());
+                let cat = r.category();
+                let category = if cat.is_empty() { String::new() } else { lang.data_name(file, "", &cat) };
+                let rest = format!("{}\n{cat}\n{category}\n{}", r.name(), r.source()).to_lowercase();
+                out.push(Entry { at: (kind, n), shown: name.to_lowercase(), name, category, rest });
+            }
+        }
+        self.entries = Some(out);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, store: &DataStore, lang: &Language, pdfs: &SourcebookLibrary, status: &mut Status) {
-        let (label, file, container, item) = data::BROWSABLE[self.kind];
-        self.load(store);
-
+        self.load(store, lang);
         let ws = crate::theme::ws(ui);
+        let kind_name = |k: Option<usize>| k.map_or_else(|| lang.tr("Everything"), |k| lang.tr(data::BROWSABLE[k].0));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            crate::combo::Combo::from_id_salt("browser_kind").selected_text(lang.tr(label)).width(200.0).show_ui(ui, |ui| {
-                for (i, (l, ..)) in data::BROWSABLE.iter().enumerate() {
-                    crate::combo::selectable_value(ui, &mut self.kind, i, lang.tr(l));
+            crate::combo::Combo::from_id_salt("browser_kind").selected_text(kind_name(self.kind)).width(200.0).show_ui(ui, |ui| {
+                crate::combo::selectable_value(ui, &mut self.kind, None, kind_name(None));
+                for i in 0..data::BROWSABLE.len() {
+                    crate::combo::selectable_value(ui, &mut self.kind, Some(i), kind_name(Some(i)));
                 }
             });
-            crate::workspace::dialog::search(ui, &mut self.search, &lang.tr("Search name, category or source"), 320.0);
-            if !self.search.is_empty() && crate::workspace::widgets::button(ui, Some(crate::workspace::icons::X), &lang.tr("Clear"), crate::workspace::widgets::Look::Ghost, 24.0).clicked() {
+            dialog::search(ui, &mut self.search, &lang.tr("Search name, category or source"), 320.0);
+            if !self.search.is_empty() && widgets::button(ui, Some(icons::X), &lang.tr("Clear"), Look::Ghost, 24.0).clicked() {
                 self.search.clear();
             }
         });
-        if let Some(e) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-            return;
+        let entries = self.entries.as_deref().unwrap_or_default();
+        let key = (self.kind, self.search.clone());
+        if self.listed.as_ref().is_none_or(|l| l.0 != key) {
+            let _s = crate::trace::span("master index search");
+            self.listed = Some((key, matching(entries, self.kind, &self.search)));
         }
-        let Some(doc) = self.doc.clone() else { return };
-        let _s = crate::trace::span("master index search");
-        let recs = data::records(&doc, container, item);
-        let needle = self.search.to_lowercase();
-        let shown: Vec<(usize, String, String)> = recs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| {
-                let name = lang.data_name(file, &r.id(), &r.name());
-                let cat = r.category();
-                let hay = format!("{} {} {} {}", name, r.name(), cat, r.source()).to_lowercase();
-                (needle.is_empty() || hay.contains(&needle)).then_some((i, name, cat))
-            })
-            .collect();
-        drop(_s);
-        ui.label(egui::RichText::new(lang.tr_fmt("{0} of {1} records", &[&shown.len(), &recs.len()])).size(11.5).color(ws.muted));
+        let listed = self.listed.as_ref().map(|l| l.1.as_slice()).unwrap_or_default();
+        ui.label(RichText::new(widgets::count(lang, listed.len() as i64, "{0} record", "{0} records")).size(11.5).color(ws.muted));
         ui.add_space(2.0);
 
         // The list and the record side by side, each in a card.
-        let gap = 12.0;
         let h = ui.available_height();
         let list_w = (ui.available_width() * 0.4).clamp(280.0, 520.0);
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            crate::workspace::widgets::card_frame(&ws).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            widgets::card_frame(&ws).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                 ui.set_width(list_w - 10.0);
                 ui.set_height(h - 10.0);
-                egui::ScrollArea::vertical().id_salt("browser_list").auto_shrink([false; 2]).show_rows(ui, 24.0, shown.len(), |ui, range| {
-                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (i, name, cat) in &shown[range] {
-                        let extra = if cat.is_empty() { String::new() } else { lang.data_name(file, "", cat) };
-                        if crate::workspace::dialog::list_row(ui, self.selected == Some(*i), name, &extra, false).clicked() {
-                            self.selected = Some(*i);
-                        }
+                if listed.is_empty() {
+                    widgets::empty_state(ui, icons::MAGNIFYING_GLASS, &lang.tr("Nothing found"), "");
+                    return;
+                }
+                let mut area = egui::ScrollArea::vertical().id_salt(("browser_list", self.kind)).auto_shrink([false; 2]);
+                if std::mem::take(&mut self.reveal) {
+                    if let Some(n) = listed.iter().position(|&n| Some(entries[n].at) == self.selected) {
+                        area = area.vertical_scroll_offset((n as f32 * 24.0 - h / 3.0).max(0.0));
                     }
+                }
+                area.show_rows(ui, 24.0, listed.len(), |ui, range| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for &n in &listed[range] {
+                            let e = &entries[n];
+                            // Among everything: what it is; in its kind: which sort.
+                            let extra = if self.kind.is_none() { kind_name(Some(e.at.0)) } else { e.category.clone() };
+                            if dialog::list_row(ui, self.selected == Some(e.at), &e.name, &extra, false).clicked() {
+                                self.selected = Some(e.at);
+                            }
+                        }
                     });
                 });
             });
-            crate::workspace::widgets::card_frame(&ws).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+            widgets::card_frame(&ws).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_height(h - 30.0);
-                egui::ScrollArea::vertical().id_salt("browser_detail").auto_shrink([false; 2]).show(ui, |ui| ui.vertical(|ui| match self.selected.and_then(|i| recs.get(i)) {
-                    Some(r) => {
-                        ui.label(egui::RichText::new(lang.data_name(file, &r.id(), &r.name())).font(crate::workspace::widgets::bold(16.0)).color(ws.text));
-                        pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), &crate::knowledge_ui::Find::record(file, &r.id(), &r.name()), status);
-                        ui.add_space(6.0);
-                        record_fields(ui, r.el(), 0);
-                    }
-                    None => {
-                        crate::workspace::widgets::empty_state(ui, crate::workspace::icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Select a record on the left to see its details."));
-                    }
-                }));
+                let doc = self.selected.and_then(|(k, _)| store.doc(data::BROWSABLE.get(k)?.1).ok());
+                let record = self.selected.zip(doc.as_ref()).and_then(|((k, n), doc)| {
+                    let (_, file, container, item) = data::BROWSABLE[k];
+                    data::records(doc, container, item).get(n).map(|r| (k, file, *r))
+                });
+                egui::ScrollArea::vertical().id_salt(("browser_detail", self.selected)).auto_shrink([false; 2]).show(ui, |ui| {
+                    ui.vertical(|ui| match record {
+                        Some((k, file, r)) => {
+                            ui.label(RichText::new(lang.data_name(file, &r.id(), &r.name())).font(widgets::bold(16.0)).color(ws.text));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(kind_name(Some(k))).size(12.0).color(ws.muted));
+                                pdf_ui::source_link(ui, pdfs, lang, SourceRef::of(r.el()), &crate::knowledge_ui::Find::record(file, &r.id(), &r.name()), status);
+                            });
+                            ui.add_space(6.0);
+                            record_fields(ui, r.el(), 0);
+                        }
+                        None => widgets::empty_state(ui, icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Select a record on the left to see its details.")),
+                    })
+                });
             });
         });
     }

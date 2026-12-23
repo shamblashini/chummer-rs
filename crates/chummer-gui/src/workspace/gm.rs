@@ -2122,9 +2122,6 @@ impl GmScreen {
         }
         if !v.online {
             ui.label(small(lang.tr("This campaign is on this computer only. Put it online to invite players: their characters then live on the campaign's server, save themselves there, and every change shows here."), ws.muted));
-            if v.local {
-                ui.add_enabled_ui(false, |ui| widgets::button(ui, Some(icons::USER_PLUS), &lang.tr("New invite…"), Look::Ghost, 22.0)).inner.on_disabled_hover_text(lang.tr("Invites need the campaign online: Put online… first"));
-            }
             let busy = crate::bg::busy(&super::online::put_online_job(&self.campaign.id));
             if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, Some(icons::CLOUD_ARROW_UP), &lang.tr("Put online…"), Look::Primary, 26.0)).inner.clicked() {
                 self.put_form = Some(env.net.settings.servers.first().map(|s| s.url.clone()));

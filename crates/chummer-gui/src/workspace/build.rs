@@ -121,7 +121,7 @@ impl CharacterView {
             Tab::Skills => page(ui, tab, |ui| self.ws_skills(ui, engine, lang, pdfs, status, roll)),
             Tab::Limits => page(ui, tab, |ui| self.ws_limits(ui, lang)),
             Tab::MartialArts | Tab::Magician | Tab::Adept | Tab::Technomancer | Tab::AdvancedPrograms | Tab::Critter | Tab::Initiation => page(ui, tab, |ui| self.ws_magic(ui, tab, engine, lang, pdfs, status)),
-            Tab::CharacterInfo => page(ui, tab, |ui| self.ws_info(ui, lang)),
+            Tab::CharacterInfo => page(ui, tab, |ui| self.ws_info(ui, engine, lang)),
             Tab::Notes => page(ui, tab, |ui| self.ws_notes(ui, lang)),
             Tab::Calendar => page(ui, tab, |ui| self.ws_calendar(ui, lang)),
             Tab::Improvements => page(ui, tab, |ui| self.ws_improvements(ui, lang)),

@@ -14,16 +14,6 @@ use crate::view::CharacterView;
 use crate::workspace::icons;
 use crate::workspace::widgets::{self, Look};
 
-/// A multi-line text field filling the card.
-fn text_area(ui: &mut egui::Ui, id: &str, text: &mut String, rows: usize) -> egui::Response {
-    let ws = theme::ws(ui);
-    let mut r = None;
-    egui::Frame::new().fill(ws.well).stroke(egui::Stroke::new(1.0_f32, ws.control)).corner_radius(5).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-        r = Some(ui.add(egui::TextEdit::multiline(text).id_salt(id).frame(false).desired_width(f32::INFINITY).desired_rows(rows)));
-    });
-    r.expect("drawn")
-}
-
 /// Year and week, the days that is, and the button that adds it.
 fn week_form(ui: &mut egui::Ui, doc: &mut crate::doc::Doc, from: (i32, i32), action: &str, lang: &Language) -> bool {
     use chummer_core::calendar;
@@ -239,7 +229,7 @@ impl CharacterView {
 
     /// Character Info: personal details and reputation, then the long
     /// texts.
-    pub(super) fn ws_info(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
+    pub(super) fn ws_info(&mut self, ui: &mut egui::Ui, engine: &Engine, lang: &Language) -> bool {
         let ws = theme::ws(ui);
         let mut changed = false;
         widgets::card_frame(&ws).show(ui, |ui| {
@@ -276,14 +266,19 @@ impl CharacterView {
             let gap = 16.0;
             let per_row = ((ui.available_width() + gap) / (280.0 + gap)).floor().clamp(1.0, 4.0) as usize;
             let cols = widgets::even_widths(ui.available_width(), per_row, gap);
-            let values = [("streetcred", lang.tr("Street Cred")), ("notoriety", lang.tr("Notoriety")), ("publicawareness", lang.tr("Public Awareness"))];
+            // What counts, and what of it is given by hand.
+            let rep = chummer_core::career::reputation_for(engine, &self.doc);
+            let values = [("streetcred", lang.tr("Street Cred"), rep.street_cred), ("notoriety", lang.tr("Notoriety"), rep.notoriety), ("publicawareness", lang.tr("Public Awareness"), rep.public_awareness)];
             for chunk in values.chunks(per_row) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
-                    for ((key, label), &col) in chunk.iter().zip(&cols) {
+                    for ((key, label, total), &col) in chunk.iter().zip(&cols) {
                         widgets::cell(ui, col, 30.0, |ui| {
                             widgets::cell(ui, DETAIL_LABEL, 30.0, |ui| ui.label(RichText::new(label).size(12.0).color(ws.muted)));
                             let mut v = self.doc.doc.get_i32(key).unwrap_or(0);
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            widgets::cell(ui, 24.0, 30.0, |ui| ui.label(widgets::mono(total.to_string(), 14.0, ws.accent)));
+                            ui.label(RichText::new(lang.tr("Given")).size(12.0).color(ws.muted)).on_hover_text(lang.tr("Added by hand to what career karma and qualities give"));
                             if widgets::stepper(ui, key, &mut v, 0, 100, &lang.tr_fmt("Lower {0}", &[label]), &lang.tr_fmt("Raise {0}", &[label])) {
                                 changed |= self.doc.set(Command::SetField { key: (*key).to_owned(), value: v.to_string() });
                             }
@@ -310,7 +305,8 @@ impl CharacterView {
             ui.add_space(6.0);
             let key = self.info_text;
             let mut v = self.doc.field(key);
-            if text_area(ui, key, &mut v, 16).changed() {
+            let height = (ui.available_height() - 24.0).max(260.0);
+            if crate::notes_ui::markdown_area(ui, ("info", key), &mut v, "", height).changed() {
                 changed |= self.doc.set(Command::SetField { key: key.to_owned(), value: v });
             }
         });

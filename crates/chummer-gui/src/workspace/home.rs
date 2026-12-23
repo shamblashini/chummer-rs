@@ -104,10 +104,10 @@ fn initials(name: &str) -> String {
     out.to_uppercase()
 }
 
-/// "Elf · Street samurai".
+/// "Elf, Street samurai".
 fn about(e: &Entry) -> String {
     let concept = e.concept.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    [e.metatype.as_str(), concept].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ")
+    [e.metatype.as_str(), concept].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// "Career · 14 karma" or "Creation · Priority".
@@ -834,14 +834,17 @@ impl App {
                 }
             }
             let end_of = |i: usize, right: f32, left: f32| xs[i + 1..].iter().flatten().next().map_or(right - 10.0, |n| left + n - 8.0);
-            let (head, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
-            for (i, ((t, _), x)) in cols.iter().zip(&xs).enumerate() {
+            let (head, _) = ui.allocate_exact_size(egui::vec2(width, if rows.is_empty() { 1.0 } else { 24.0 }), Sense::hover());
+            // (No captions over nothing.)
+            for (i, ((t, _), x)) in cols.iter().zip(&xs).enumerate().filter(|_| !rows.is_empty()) {
                 let Some(x) = x else { continue };
                 let font = egui::FontId::proportional(10.5);
                 let t = widgets::fit_text(ui, t, &font, end_of(i, head.right(), head.left()) - head.left() - x);
                 ui.painter().text(egui::pos2(head.left() + x, head.center().y), egui::Align2::LEFT_CENTER, t, font, ws.muted);
             }
-            ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
+            if !rows.is_empty() {
+                ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, ws.divider));
+            }
             if rows.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1178,7 +1181,7 @@ mod tests {
     fn initials_and_lines() {
         assert_eq!(initials("Davis Jones"), "DJ");
         let e = Entry { metatype: "Elf".into(), concept: "Street samurai".into(), career: true, karma: "14".into(), ..Default::default() };
-        assert_eq!(about(&e), "Elf · Street samurai");
+        assert_eq!(about(&e), "Elf, Street samurai");
         assert_eq!(mode(&Language::default(), &e), "Career (14 karma)");
     }
 }

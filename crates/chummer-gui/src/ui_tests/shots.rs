@@ -1278,6 +1278,12 @@ fn shots_audit_rest() {
         h.app.home = Some(Home::MasterIndex);
         h.frames(10);
         h.shot(&format!("{tag}-audit-master-index"));
+        h.click_where("the search", |t| t.starts_with("Search name"));
+        h.type_text("smart");
+        h.frames(4);
+        h.click_text("Smartlink");
+        h.frames(4);
+        h.shot(&format!("{tag}-audit-master-index-found"));
         h.app.home = Some(Home::Roster);
         h.frames(2);
         crate::knowledge_ui::request(&h.ctx, crate::knowledge_ui::Request::Open);
