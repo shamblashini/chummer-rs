@@ -1608,6 +1608,16 @@ impl App {
         if let Some(p) = crate::relationships_ui::take_open_request(ctx) {
             self.open(&p);
         }
+        if let Some(id) = crate::relationships_ui::take_open_member(ctx) {
+            let key = self.views[i].doc().player_key().map(|k| k.0);
+            if self.views[i].campaign_member.is_some() {
+                if let Some(m) = crate::gm_screen::online::member_id(&id) {
+                    self.open_member(m);
+                }
+            } else if let Some(n) = self.online.joined.iter().position(|c| Some(&c.key) == key.as_ref()) {
+                self.open_player(n, id);
+            }
+        }
         if self.views.get_mut(i).is_some_and(CharacterView::take_guide_hidden) {
             self.set_guided(false);
         }

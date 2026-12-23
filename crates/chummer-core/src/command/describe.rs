@@ -289,6 +289,7 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
         }
         RemoveContact { contact } => format!("Removed {}", contact_name(b, contact)),
         LinkContact { contact, file, .. } => format!("Linked {} to {file}", contact_name(b, contact)),
+        LinkContactMember { contact, .. } => format!("Linked {} to a character of the campaign", contact_name(b, contact)),
         UnlinkContact { contact } => format!("Unlinked {}", contact_name(b, contact)),
         AddWeek => "Added a calendar week".into(),
         AddWeekAt { year, week } => format!("Added week {week} of {year} to the calendar"),

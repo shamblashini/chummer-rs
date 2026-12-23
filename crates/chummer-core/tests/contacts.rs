@@ -326,3 +326,20 @@ fn sorting_contacts_reorders_one_type() {
     assert_eq!(s.state_hash(), before);
     let _ = Envelope::new(Command::SortContacts { kind: ContactType::Enemy, by: ContactSort::Role }, 1, 0, "").to_json();
 }
+
+/// Linked to a character of the campaign: blank fields take its name and
+/// metatype, a file link gives way, and unlinking leaves the entry's own.
+#[test]
+fn links_to_a_campaign_character() {
+    let mut ch = Character::load(&fixture("Barrett.chum5")).unwrap();
+    let guid = contacts::add(&mut ch, ContactType::Pet);
+    contacts::link(&mut ch, &guid, Path::new("/x/Rex.chum5"), Path::new("/opt/chummer-rs"));
+    contacts::set_field(&mut ch, &guid, "name", "Mrlou");
+    assert!(contacts::link_member(&mut ch, &guid, "07", "Dog 1", "Dog"));
+    let pet = contacts::of_type(&ch, ContactType::Pet)[0].clone();
+    assert_eq!((contacts::member_of(&pet).as_deref(), contacts::is_linked(&pet)), (Some("07"), false));
+    assert_eq!((pet.get("name"), pet.get("metatype")), ("Mrlou".into(), "Dog".into()));
+    assert!(contacts::unlink(&mut ch, &guid));
+    let pet = contacts::of_type(&ch, ContactType::Pet)[0];
+    assert_eq!((contacts::member_of(pet), pet.get("name")), (None, "Mrlou".into()));
+}

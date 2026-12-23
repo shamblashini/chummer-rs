@@ -458,3 +458,79 @@ fn shots_commlink() {
         }
     }
 }
+
+/// The GM makes a critter of the campaign a player's pet, no file needed:
+/// the player gets the critter, sees it under Pets and opens it there.
+#[test]
+fn a_campaign_critter_becomes_a_players_pet() {
+    campaign_pet(ThemeKind::Dark);
+}
+
+#[test]
+#[ignore = "pictures"]
+fn shots_campaign_pet_light() {
+    campaign_pet(ThemeKind::Light);
+}
+
+fn campaign_pet(kind: ThemeKind) {
+    use chummer_core::command::Command;
+    use chummer_core::contacts::{self, ContactType};
+    let mut s = Scene::new(kind);
+    let tag = if kind == ThemeKind::Dark { "dark" } else { "light" };
+    let Ident::Pc(pc) = s.anna_pc.clone() else { unreachable!() };
+    let h = &mut s.gm;
+    // (The server's copy of the campaign comes in first.)
+    frames_until(h, "the players in the roster", |h| h.app.gm.as_ref().unwrap().campaign.members.iter().filter(|m| m.owner.is_some()).count() == 2);
+    for _ in 0..40 {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let engine = h.app.engine.clone();
+    let mut dog = chummer_core::character::Character::load(&fixture("Munin_Career.chum5")).unwrap();
+    for (k, v) in [("iscritter", "True"), ("alias", "Biscuit"), ("metatype", "Dog"), ("metavariant", "")] {
+        dog.doc.set_child_text(k, v);
+    }
+    let dog = chummer_core::command::restore(&chummer_core::command::snapshot(&dog)).unwrap();
+    let m = chummer_core::campaign::Member::embedded(chummer_core::campaign::MemberKind::Critter, &dog);
+    let mid = h.app.gm.as_mut().unwrap().add_member(m, dog, &engine);
+    let id = crate::gm_screen::online::character_id(mid);
+    let gs = s.gs.clone();
+    frames_until(h, "the critter on the server", |_| gs.try_replica().is_some_and(|r| r.character(&id).is_some() && r.membership().is_some_and(|m| m.characters.iter().any(|c| c.id == id))));
+    let owner = crate::gm_screen::online::member_id(&pc).unwrap();
+    h.app.open_member(owner);
+    h.app.home = None;
+    h.size = WIDE;
+    let vi = h.app.views.iter().position(|v| v.campaign_member == Some(owner)).unwrap();
+    h.app.views[vi].doc_mut().apply(Command::AddContact { kind: ContactType::Pet }).unwrap();
+    h.app.views[vi].ws_go(Section::Page(crate::view::Tab::Relationships));
+    h.frames(6);
+    h.click_where("the pets", |t| t.starts_with("Pets & Cohorts"));
+    h.frames(4);
+    h.click_text("No name");
+    h.frames(4);
+    h.click_text("Attach Character");
+    h.frames(4);
+    h.shot(&format!("{tag}-pet-menu"));
+    assert!(h.find_where(|t| t.starts_with("One that nobody plays becomes")).is_some(), "{:?}", h.on_screen());
+    h.click_text("Biscuit");
+    frames_until(h, "linked", |h| h.find_text("Open Character").is_some());
+    h.frames(6);
+    h.shot(&format!("{tag}-pet-linked"));
+    // Hers now, in her app too.
+    let a = s.a.clone();
+    let hp = &mut s.anna;
+    let pet = |r: &chummer_sync::replica::Replica| r.character(&pc).and_then(|c| contacts::of_type(c, ContactType::Pet).first().and_then(|p| contacts::member_of(p)));
+    frames_until(hp, "the pet and its critter", |_| a.try_replica().is_some_and(|r| r.character(&id).is_some() && pet(&r).as_deref() == Some(id.0.as_str())));
+    hp.size = WIDE;
+    hp.app.views[0].ws_go(Section::Page(crate::view::Tab::Relationships));
+    hp.frames(6);
+    hp.click_where("the pets", |t| t.starts_with("Pets & Cohorts"));
+    hp.frames(4);
+    hp.click_text("Biscuit");
+    frames_until(hp, "its details", |h| h.find_text("Open Character").is_some());
+    hp.shot(&format!("{tag}-pet-player"));
+    hp.click_text("Open Character");
+    hp.frames(6);
+    assert!(hp.app.views.iter().any(|v| v.doc().player_key().is_some_and(|k| k.1 == id)), "it opens");
+    frames_until(&mut s.gm, "the roster says whose", |h| h.app.gm.as_ref().unwrap().campaign.member(mid).is_some_and(|m| m.is_player()));
+}

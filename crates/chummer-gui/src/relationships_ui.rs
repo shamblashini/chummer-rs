@@ -5,7 +5,9 @@
 //! or `.chum5lz`, "Attach Character"); the
 //! linked character's name, metatype, gender, age and mugshot are shown in
 //! place of the entry's own, and "Open Character" asks the main window to
-//! open it in a tab (see [`take_open_request`]).
+//! open it in a tab (see [`take_open_request`]). In a campaign the link can
+//! name one of its characters instead of a file; a critter nobody has that
+//! the GM makes someone's pet becomes that player's.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -15,6 +17,8 @@ use chummer_core::contacts::{self, ContactType, LinkedCharacter, LinkedPath};
 use chummer_core::data::DataStore;
 use chummer_core::lang::Language;
 use chummer_core::xml::Element;
+use chummer_sync::msg::AdminRequest;
+use chummer_sync::CharacterId;
 use eframe::egui::{self, RichText};
 
 use crate::doc::Doc;
@@ -28,6 +32,14 @@ const OPEN_REQUEST: &str = "relationships_open_request";
 /// to it when it is open already).
 pub fn request_open(ctx: &egui::Context, path: PathBuf) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(OPEN_REQUEST), path));
+}
+
+const OPEN_MEMBER: &str = "relationships_open_member";
+
+/// A character of the campaign asked for since the last call (its page's
+/// "Open Character").
+pub fn take_open_member(ctx: &egui::Context) -> Option<CharacterId> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(OPEN_MEMBER))).map(CharacterId::new)
 }
 
 /// A file asked for by [`request_open`] since the last call.
@@ -51,6 +63,47 @@ enum Confirm {
     Unlink(String),
 }
 
+/// A character of the campaign an entry can be linked to.
+struct Candidate {
+    id: CharacterId,
+    name: String,
+    metatype: String,
+    critter: bool,
+    /// Whose it is, when it is another player's (the GM sees all).
+    owner: String,
+    /// Linking it gives it to this character's player, by name.
+    gives: Option<String>,
+}
+
+/// The characters of `ch`'s campaign that this app has (a player: their
+/// own), but not itself; those an entry of `kind` most likely means first.
+fn candidates(ch: &Doc, kind: ContactType) -> Vec<Candidate> {
+    let Some(b) = ch.backend() else { return Vec::new() };
+    let r = b.session().replica();
+    let Some(ms) = r.membership() else { return Vec::new() };
+    let owner = |id: &CharacterId| ms.characters.iter().find(|c| c.id == *id).and_then(|c| c.owner);
+    let called = |p| ms.members.iter().find(|m| m.id == p).map(|m| m.name.clone()).unwrap_or_default();
+    let mine = owner(b.id());
+    let mut out: Vec<Candidate> = r
+        .characters()
+        .filter(|id| *id != b.id() && id.0 != chummer_sync::msg::STASH)
+        .filter_map(|id| {
+            let c = r.character(id)?;
+            let has = owner(id);
+            Some(Candidate {
+                id: id.clone(),
+                name: c.display_name(),
+                metatype: LinkedCharacter::of(c, Path::new("")).display_metatype(),
+                critter: c.flag("iscritter"),
+                owner: has.filter(|_| has != mine).map(called).unwrap_or_default(),
+                gives: mine.filter(|_| kind == ContactType::Pet && b.is_gm() && has.is_none()).map(called),
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| (c.critter != (kind == ContactType::Pet), c.name.to_lowercase()));
+    out
+}
+
 #[derive(Default)]
 pub struct RelationshipsPanel {
     tab: usize,
@@ -69,6 +122,8 @@ pub struct RelationshipsPanel {
     loading: HashMap<String, (String, String)>,
     /// The guid of the contact an Attach Character dialog is for.
     attaching: Option<String>,
+    /// What the Attach Character menu is narrowed to.
+    attach_search: String,
     /// An Add from File dialog is open for this panel.
     importing: bool,
 }
@@ -129,7 +184,7 @@ impl RelationshipsPanel {
         changed |= self.ws_toolbar(ui, ch, kind, lang, status);
         rule(ui);
         let entries: Vec<Element> = contacts::of_type(ch, kind).into_iter().cloned().collect();
-        crate::trace::time("linked contacts", || self.refresh_linked(ui.ctx(), ch.file.as_deref(), &entries));
+        crate::trace::time("linked contacts", || self.refresh_linked(ui.ctx(), ch, &entries));
         egui::ScrollArea::vertical().id_salt(("relationships", self.tab)).auto_shrink(false).show(ui, |ui| {
             if entries.is_empty() {
                 let (title, hint) = match kind {
@@ -250,7 +305,8 @@ impl RelationshipsPanel {
 
     /// Load the linked files of `entries` whose link is new or changed
     /// (on another thread: a linked save is a whole character file).
-    fn refresh_linked(&mut self, ctx: &egui::Context, owner: Option<&Path>, entries: &[Element]) {
+    fn refresh_linked(&mut self, ctx: &egui::Context, ch: &Doc, entries: &[Element]) {
+        let owner = ch.file.as_deref();
         for (guid, key) in std::mem::take(&mut self.loading) {
             match crate::bg::take::<Loaded>(&format!("linked:{guid}")) {
                 Some((state, img)) => {
@@ -265,6 +321,10 @@ impl RelationshipsPanel {
         let mut startup = None;
         for c in entries {
             let guid = c.get("guid");
+            if let Some(m) = contacts::member_of(c) {
+                self.refresh_member(ctx, ch, guid, m);
+                continue;
+            }
             let key = (c.get("file"), c.get("relative"));
             if !contacts::is_linked(c) {
                 self.linked.remove(&guid);
@@ -291,6 +351,110 @@ impl RelationshipsPanel {
                 self.loading.insert(guid, key);
             }
         }
+    }
+
+    /// An entry linked to a character of the campaign: read again when
+    /// that character changed; nothing when this app doesn't have it.
+    fn refresh_member(&mut self, ctx: &egui::Context, ch: &Doc, guid: String, member: String) {
+        let Some(session) = ch.backend().map(|b| b.session()) else {
+            self.linked.remove(&guid);
+            return;
+        };
+        // Busy: what was read last stays for now.
+        let Some(r) = session.try_replica() else { return };
+        let id = CharacterId::new(member.as_str());
+        let Some(c) = r.character(&id) else {
+            self.linked.remove(&guid);
+            return;
+        };
+        let key = (member, format!("{:?}/{}", r.version(&id), r.outbox(&id).len()));
+        if self.linked.get(&guid).is_some_and(|l| l.key == key) || self.loading.contains_key(&guid) {
+            return;
+        }
+        let l = LinkedCharacter::of(c, Path::new(""));
+        // Only a new picture takes time.
+        let before = self.linked.get(&guid).and_then(|x| x.state.as_ref().ok()).and_then(|x| x.mugshot.as_ref());
+        if l.mugshot.is_none() || l.mugshot.as_ref() == before {
+            let mugshot = self.linked.remove(&guid).and_then(|x| x.mugshot).filter(|_| l.mugshot.is_some());
+            self.linked.insert(guid, Linked { key, state: Ok(l), mugshot });
+            return;
+        }
+        let job = move || -> Loaded {
+            let img = l.mugshot.as_deref().and_then(decode_mugshot);
+            (Ok(l), img)
+        };
+        if crate::bg::spawn(ctx, format!("linked:{guid}"), "Loading linked characters…", job) {
+            self.loading.insert(guid, key);
+        }
+    }
+
+    /// The Attach Character menu in a campaign: its characters, and the
+    /// file dialog last.
+    fn attach_menu(&mut self, ui: &mut egui::Ui, ch: &mut Doc, guid: &str, kind: ContactType, lang: &Language) -> bool {
+        let ws = crate::theme::ws(ui);
+        let all = candidates(ch, kind);
+        let mut picked = None;
+        ui.set_width(280.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if all.len() > 10 {
+            widgets::text_field(ui, &mut self.attach_search, &lang.tr("Search"), 280.0);
+            ui.add_space(4.0);
+        } else {
+            self.attach_search.clear();
+        }
+        let q = self.attach_search.trim().to_lowercase();
+        let shown: Vec<&Candidate> = all.iter().filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.metatype.to_lowercase().contains(&q)).collect();
+        if shown.is_empty() {
+            let gm = ch.backend().is_some_and(|b| b.is_gm());
+            let text = if !all.is_empty() {
+                "Nothing found"
+            } else if gm {
+                "No other characters in this campaign yet. Add a critter on the campaign's page."
+            } else {
+                "You have no other characters in this campaign. Your GM can attach one of theirs."
+            };
+            ui.add(egui::Label::new(RichText::new(lang.tr(text)).size(12.0).color(ws.muted)).wrap());
+            ui.add_space(4.0);
+        }
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            for critters in [kind == ContactType::Pet, kind != ContactType::Pet] {
+                let mut some = shown.iter().filter(|c| c.critter == critters).peekable();
+                if some.peek().is_none() {
+                    continue;
+                }
+                ui.add_space(4.0);
+                caption(ui, &lang.tr(if critters { "Critters" } else { "Characters" }));
+                for c in some {
+                    let note = if c.owner.is_empty() { c.metatype.clone() } else { format!("{}, {}", c.metatype, c.owner) };
+                    if widgets::menu_entry(ui, false, Some(if critters { icons::PAW_PRINT } else { icons::USER }), &c.name, &note, true) {
+                        picked = Some(*c);
+                    }
+                }
+            }
+        });
+        // What else a click does, said before it.
+        if let Some(player) = shown.iter().find_map(|c| c.gives.as_ref()) {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(lang.tr_fmt("One that nobody plays becomes {0}'s: they can open it and play it.", &[player])).size(12.0).color(ws.muted)).wrap());
+        }
+        ui.add_space(4.0);
+        widgets::rule(ui);
+        ui.add_space(4.0);
+        if widgets::menu_entry(ui, false, Some(icons::FILE_ARROW_UP), &lang.tr("From a file…"), "", true) {
+            self.start_attach(ui.ctx(), ch, guid);
+        }
+        let Some(c) = picked else { return false };
+        // A pet keeps its name and metatype when it leaves the campaign; a
+        // contact's true name is not for its player to read here.
+        let (name, metatype) = if kind == ContactType::Pet { (c.name.clone(), c.metatype.clone()) } else { Default::default() };
+        let changed = ch.set(Command::LinkContactMember { contact: guid.to_owned(), character: c.id.0.clone(), name, metatype });
+        if changed && c.gives.is_some() {
+            if let Some(b) = ch.backend() {
+                let to = b.session().replica().membership().and_then(|m| m.characters.iter().find(|x| x.id == *b.id()).and_then(|x| x.owner));
+                b.session().admin_now(AdminRequest::SetOwner { id: c.id.clone(), owner: to });
+            }
+        }
+        changed
     }
 
     fn linked_of(&self, guid: &str) -> Option<&LinkedCharacter> {
@@ -325,6 +489,8 @@ impl RelationshipsPanel {
                 }
                 if contacts::is_linked(c) {
                     marks.push((icons::LINK, lang.tr("Linked to a character file")));
+                } else if contacts::member_of(c).is_some() && linked.is_some() {
+                    marks.push((icons::LINK, lang.tr("Linked to a character of the campaign")));
                 }
                 let mut flags = Vec::new();
                 if cols.rating > 0.0 {
@@ -493,7 +659,21 @@ impl RelationshipsPanel {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if contacts::is_linked(c) {
+            let member = contacts::member_of(c);
+            let here = self.linked.contains_key(&guid) || self.loading.contains_key(&guid);
+            if let Some(m) = member.filter(|_| here || self.gm) {
+                if here {
+                    if widgets::button(ui, Some(icons::LINK), &lang.tr("Open Character"), Look::Secondary, 24.0).clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OPEN_MEMBER), m));
+                    }
+                } else {
+                    ui.label(icons::icon(icons::WARNING, 14.0, crate::theme::ws(ui).warning));
+                    ui.label(lang.tr("Its character is no longer in the campaign"));
+                }
+                if widgets::button(ui, None, &lang.tr("Remove Character"), Look::Ghost, 24.0).clicked() {
+                    self.confirm = Some(Confirm::Unlink(guid.clone()));
+                }
+            } else if contacts::is_linked(c) {
                 if widgets::button(ui, Some(icons::LINK), &lang.tr("Open Character"), Look::Secondary, 24.0).on_hover_text(crate::app_io::shown_name(Path::new(&c.get("file")))).clicked() {
                     match contacts::resolve(c, &contacts::startup_dir(), ch.file.as_deref()) {
                         Some(LinkedPath::Found(p)) => request_open(ui.ctx(), p),
@@ -506,8 +686,14 @@ impl RelationshipsPanel {
                 if widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, 24.0).on_hover_text(lang.tr("Read the linked file again")).clicked() {
                     self.linked.remove(&guid);
                 }
-            } else if widgets::button(ui, Some(icons::PAPERCLIP), &lang.tr("Attach Character"), Look::Secondary, 24.0).on_hover_text(lang.tr("Their name, metatype and picture then come from their own character file.")).clicked() {
-                self.start_attach(ui.ctx(), ch, &guid);
+            } else {
+                let r = widgets::button(ui, Some(icons::PAPERCLIP), &lang.tr("Attach Character"), Look::Secondary, 24.0);
+                if ch.is_online() {
+                    let r = r.on_hover_text(lang.tr("Their name, metatype and picture then come from a character of the campaign, or a character file."));
+                    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| changed |= self.attach_menu(ui, ch, &guid, kind, lang));
+                } else if r.on_hover_text(lang.tr("Their name, metatype and picture then come from their own character file.")).clicked() {
+                    self.start_attach(ui.ctx(), ch, &guid);
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled_ui(!read_only, |ui| widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), Look::Ghost, 24.0)).inner.clicked() {
@@ -530,6 +716,11 @@ impl RelationshipsPanel {
         let (title, text, ok) = match confirm {
             Confirm::Delete(_, ContactType::Enemy) => (lang.tr("Delete"), lang.tr("Are you sure you want to delete this Enemy?"), lang.tr("Delete")),
             Confirm::Delete(..) => (lang.tr("Delete"), lang.tr("Are you sure you want to delete this Contact?"), lang.tr("Delete")),
+            Confirm::Unlink(g) if ch.items("contacts", "contact").into_iter().any(|c| c.get("guid") == *g && contacts::member_of(c).is_some()) => (
+                lang.tr("Remove Character Association"),
+                lang.tr("The character stays in the campaign, with whoever plays it."),
+                lang.tr("Remove Character"),
+            ),
             Confirm::Unlink(_) => (
                 lang.tr("Remove Character Association"),
                 lang.tr("Are you sure you want to remove this Character association?\\nThe save file will NOT be deleted."),
@@ -628,7 +819,7 @@ fn import_contacts(ch: &mut Doc, f: &Path, xml: Result<String, String>, status: 
 fn name_field(ui: &mut egui::Ui, ch: &mut Doc, c: &Element, linked: Option<&LinkedCharacter>, lang: &Language, width: f32, focus: bool) -> bool {
     match linked {
         Some(l) => {
-            ui.add_enabled_ui(false, |ui| widgets::preset_input(ui, "name", &mut l.name.clone(), &[], "", width)).inner.on_disabled_hover_text(l.path.display().to_string());
+            ui.add_enabled_ui(false, |ui| widgets::preset_input(ui, "name", &mut l.name.clone(), &[], "", width)).inner.on_disabled_hover_text(if l.path.as_os_str().is_empty() { lang.tr("The linked character's") } else { l.path.display().to_string() });
             false
         }
         None => {

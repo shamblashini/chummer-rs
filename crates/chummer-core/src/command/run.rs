@@ -785,6 +785,7 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         SortContacts { kind, by } => flag(contacts::sort(ch, *kind, *by)),
         RemoveContact { contact } => flag(contacts::remove(ch, contact)),
         LinkContact { contact, file, startup } => flag(contacts::link(ch, contact, std::path::Path::new(file), std::path::Path::new(startup))),
+        LinkContactMember { contact, character, name, metatype } => flag(contacts::link_member(ch, contact, character, name, metatype)),
         UnlinkContact { contact } => flag(contacts::unlink(ch, contact)),
 
         // ----- calendar -----

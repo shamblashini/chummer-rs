@@ -403,14 +403,45 @@ pub fn link(ch: &mut Character, guid: &str, file: &Path, startup: &Path) -> bool
     let rel = relative_uri(startup, file);
     let a = set_field(ch, guid, "file", &file.to_string_lossy());
     let b = set_field(ch, guid, "relative", &rel);
-    a || b
+    let c = set_member(ch, guid, "");
+    a || b || c
 }
 
-/// "Remove Character": forget the linked file (the file stays on disk).
+/// Link to a character of the same campaign by its id there, in place of
+/// a file. `name` and `metatype` fill the entry's own where blank.
+pub fn link_member(ch: &mut Character, guid: &str, character: &str, name: &str, metatype: &str) -> bool {
+    if character.is_empty() || find_mut(ch, guid).is_none() {
+        return false;
+    }
+    let mut changed = unlink(ch, guid);
+    changed |= set_member(ch, guid, character);
+    for (key, value) in [("name", name), ("metatype", metatype)] {
+        if find_mut(ch, guid).is_some_and(|c| c.get(key).trim().is_empty()) {
+            changed |= set_field(ch, guid, key, value);
+        }
+    }
+    changed
+}
+
+/// The campaign character a contact is linked to (its id there).
+pub fn member_of(c: &Element) -> Option<String> {
+    Some(c.get(MEMBER)).filter(|m| !m.is_empty())
+}
+
+/// Not Chummer's: absent until a contact is linked so.
+const MEMBER: &str = "campaigncharacter";
+
+fn set_member(ch: &mut Character, guid: &str, character: &str) -> bool {
+    set_field(ch, guid, MEMBER, character)
+}
+
+/// "Remove Character": forget the linked file or campaign character (it
+/// stays where it is).
 pub fn unlink(ch: &mut Character, guid: &str) -> bool {
     let a = set_field(ch, guid, "file", "");
     let b = set_field(ch, guid, "relative", "");
-    a || b
+    let c = set_member(ch, guid, "");
+    a || b || c
 }
 
 /// Whether a contact names a linked file at all (Chummer shows "Open
