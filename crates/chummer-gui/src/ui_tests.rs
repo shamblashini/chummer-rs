@@ -1126,6 +1126,39 @@ fn gm_with_campaign(kind: ThemeKind) -> (Harness, Vec<(chummer_core::campaign::M
     (h, members)
 }
 
+/// The campaign's front page: a number rolls that pool where only the GM
+/// sees it, a caption rolls it for the party, the award goes to those
+/// chosen.
+#[test]
+fn gm_front_page_rolls_and_awards() {
+    let (mut h, members) = gm_with_campaign(ThemeKind::Dark);
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.app.home = Some(Home::Campaign);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Table;
+    h.frames(6);
+    assert!(h.find_text("The party").is_some(), "{:?}", h.on_screen());
+    let party: Vec<_> = members.iter().filter(|(id, _)| h.app.gm.as_ref().unwrap().campaign.member(*id).is_some_and(|m| m.is_player())).cloned().collect();
+    assert!(party.len() >= 2);
+    let rolls = |h: &Harness| h.app.gm.as_ref().unwrap().rolls().iter().map(|r| (r.member, r.rec.label.clone(), r.private)).collect::<Vec<_>>();
+    // (Captions are upper case.)
+    h.click_text("PERCEPTION");
+    h.frames(3);
+    let now = rolls(&h);
+    assert_eq!(now.len(), party.len(), "{now:?}");
+    assert!(now.iter().all(|(m, label, private)| m.is_some() && label == "Perception" && *private), "{now:?}");
+    // The award: not for the first one.
+    let karma = |h: &Harness, id| h.app.gm.as_ref().unwrap().karma_of(id, &h.app.views);
+    let before: Vec<_> = party.iter().map(|(id, _)| karma(&h, *id)).collect();
+    let career: Vec<usize> = (0..party.len()).filter(|i| before[*i].0).collect();
+    assert!(!career.is_empty());
+    h.click_where("the award", |t| t.starts_with("Give to"));
+    h.frames(3);
+    for (i, (id, name)) in party.iter().enumerate() {
+        let want = before[i].1 + if career.contains(&i) { 5 } else { 0 };
+        assert_eq!(karma(&h, *id).1, want, "{name}");
+    }
+}
+
 /// The GM chat's "Only on this computer" is a chip that opens the
 /// Players page (the one place with "Put online…").
 #[test]

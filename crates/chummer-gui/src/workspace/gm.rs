@@ -3,8 +3,8 @@
 //! the encounter board and the combatant's card, and on the right a
 //! drawer: the characters (search, filters, players' first, NPCs by kind
 //! and folder; a click opens one as a tab), the players and invites, the
-//! activity feed, and the GM's award and notes. The encounter and the card
-//! pop out ([`Panel`]).
+//! activity feed, and the GM's notes. The encounter and the card pop out
+//! ([`Panel`]). The Table tab is `gm_table`'s.
 //!
 //! A child module of `gm_screen` (declared there with `#[path]`) so it
 //! can use the screen's state: it draws the same campaign through the
@@ -40,7 +40,6 @@ pub enum Panel {
     Card,
     /// Online: hosting, per-player invites, the members and the mailbox.
     Players,
-    Award,
     Notes,
     /// The chat (the sidebar).
     Chat,
@@ -57,7 +56,6 @@ impl Panel {
             Panel::Encounter => "Encounter",
             Panel::Card => "Combatant",
             Panel::Players => "Players & invites",
-            Panel::Award => "GM award",
             Panel::Notes => "GM Notes",
             Panel::Chat => "Chat",
             Panel::Roster => "Characters",
@@ -849,7 +847,6 @@ impl GmScreen {
     /// Encounter are laid out by `ws_ui`).
     fn page_body(&mut self, ui: &mut egui::Ui, page: super::drawer::GmPage, env: &mut Env) {
         use super::drawer::GmPage;
-        let lang = env.lang;
         match page {
             GmPage::Table | GmPage::Encounter | GmPage::Scene(..) | GmPage::City => {}
             GmPage::Players => {
@@ -860,12 +857,6 @@ impl GmScreen {
             GmPage::Activity => self.ws_activity(ui, env),
             GmPage::Commlink => self.ws_commlink(ui, env),
             GmPage::Notes => {
-                // The award folds away above the vault.
-                if widgets::fold_line(ui, egui::Id::new("ws_gm_award"), &lang.tr("GM award")) {
-                    ui.add_space(6.0);
-                    self.ws_award(ui, env);
-                }
-                ui.add_space(6.0);
                 self.ws_notes(ui, env);
             }
         }
@@ -1057,9 +1048,12 @@ impl GmScreen {
             });
         }
         if self.page == super::drawer::GmPage::Table {
-            // The dashboard: empty for now.
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 40, bottom: 8 })).show(ctx, |ui| {
-                widgets::empty_state(ui, icons::USERS_THREE, &env.lang.tr("The table"), &env.lang.tr("The campaign's dashboard is still to come. The encounter, initiative and combatants are on the Encounter tab; the chat is on the left."));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {
+                crate::workspace::page_scroll(ui, "ws_gm_table", |ui| {
+                    if let Some(a) = self.ws_table(ui, env) {
+                        action = Some(a);
+                    }
+                });
             });
             if self.ws_dialogs.here(ctx) {
                 self.windows(ctx, env.engine, env.lang, env.views, env.status);
@@ -1236,7 +1230,6 @@ impl GmScreen {
                 }
             }
             Panel::Players => self.ws_players(ui, env),
-            Panel::Award => self.ws_award(ui, env),
             Panel::Notes => self.ws_notes(ui, env),
             Panel::Chat => {
                 let h = ui.available_height();
@@ -1251,6 +1244,15 @@ impl GmScreen {
             }
             Panel::Page(super::drawer::GmPage::Encounter) => {
                 egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| self.encounter_view(ui, env, action));
+            }
+            Panel::Page(super::drawer::GmPage::Table) => {
+                egui::ScrollArea::vertical().id_salt("ws_gm_table_window").auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        if let Some(a) = self.ws_table(ui, env) {
+                            *action = Some(a);
+                        }
+                    });
+                });
             }
             Panel::Page(super::drawer::GmPage::Notes) => self.page_body(ui, super::drawer::GmPage::Notes, env),
             Panel::Page(p) => {
@@ -2228,53 +2230,6 @@ impl GmScreen {
         }
     }
 
-    fn ws_award(&mut self, ui: &mut egui::Ui, env: &mut Env) {
-        let ws = theme::ws(ui);
-        let lang = env.lang;
-        let target = match self.card() {
-            Card::Member(m) => doc_ref(&self.live, env.views, m).map(|d| (m, d.created, d.display_name())),
-            _ => None,
-        };
-        let career = target.as_ref().is_some_and(|t| t.1);
-        let mut give = None;
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add_enabled_ui(career, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let karma = lang.tr("Karma");
-                let nuyen = lang.tr("Nuyen");
-                if let Some(i) = widgets::segmented(ui, &[(karma.as_str(), karma.as_str()), (nuyen.as_str(), nuyen.as_str())], usize::from(!self.award.karma), widgets::CONTROL_H) {
-                    self.award.karma = i == 0;
-                }
-                let (step, max) = if self.award.karma { (1.0, 1000.0) } else { (100.0, 10_000_000.0) };
-                widgets::qty_stepper(ui, "gm_award_amount", &mut self.award.amount, 0.0, max, step, 0, &lang.tr("Less"), &lang.tr("More"));
-            });
-            widgets::text_field(ui, &mut self.award.note, &lang.tr("Reason"), ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let ok = self.award.amount > 0.0;
-                let name = target.as_ref().map(|t| t.2.clone()).unwrap_or_default();
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, Some(icons::GIFT), &lang.tr_fmt("Give to {0}", &[&name]), Look::Primary, widgets::CONTROL_H)).inner.clicked() {
-                    give = Some(true);
-                }
-                if ui.add_enabled_ui(ok, |ui| widgets::button(ui, None, &lang.tr("Take"), Look::Secondary, widgets::CONTROL_H)).inner.clicked() {
-                    give = Some(false);
-                }
-            });
-        });
-        let note = if target.is_none() {
-            lang.tr("Select a character to give it karma or nuyen.")
-        } else if !career {
-            lang.tr("Awards are for characters in Career Mode.")
-        } else {
-            lang.tr("Shown in the character's Karma & Nuyen log.")
-        };
-        ui.label(RichText::new(note).size(11.0).color(ws.muted));
-        if let (Some(gain), Some((m, _, _))) = (give, target) {
-            self.award_member(m, gain, env.views, env.status);
-        }
-    }
-
     /// The activity feed: the GM's rolls, every change with its author,
     /// by day; Revert where the campaign is online.
     fn ws_activity(&mut self, ui: &mut egui::Ui, env: &mut Env) {
@@ -2365,7 +2320,7 @@ impl GmScreen {
 }
 
 /// A time's day (empty: today) and its clock time.
-fn day_and_time(at: i64) -> (String, String) {
+pub(super) fn day_and_time(at: i64) -> (String, String) {
     let t = crate::history_ui::short_time(at);
     let now = crate::history_ui::short_time(chummer_core::campaign::now_ms());
     let (day, clock) = t.split_once(' ').unwrap_or(("", &t));
@@ -2840,7 +2795,6 @@ mod tests {
         assert_eq!(fraction(Some((3, 10))), 0.3);
         assert_eq!(fraction(Some((0, 0))), 0.0);
         assert_eq!(fraction(None), 0.0);
-        assert_eq!(Panel::Award.title(), "GM award");
     }
 }
 

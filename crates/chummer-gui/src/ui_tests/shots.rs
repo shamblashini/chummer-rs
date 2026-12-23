@@ -80,6 +80,13 @@ fn gm_shots(kind: ThemeKind, tag: &str) {
     h.app.home = Some(Home::Campaign);
     h.frames(5);
     h.shot(&format!("{tag}-gm-screen"));
+    h.size = Vec2::new(1000.0, 700.0);
+    h.app.gm.as_mut().unwrap().page = crate::gm_screen::drawer::GmPage::Table;
+    h.frames(6);
+    h.shot(&format!("{tag}-gm-table-narrow"));
+    h.size = Vec2::new(1600.0, 1000.0);
+    h.frames(6);
+    h.shot(&format!("{tag}-gm-table"));
     // The chat with rolls of every kind, and the drawer's tabs.
     for cmd in ["/r 1d6 + 10", "/r 12d6 Pistols", "/r 8 t2 limit 3 Perception", "/r 4d6kh3", "hoi chummers"] {
         h.click_text("Message, or / for commands");

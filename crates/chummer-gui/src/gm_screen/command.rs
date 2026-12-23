@@ -68,20 +68,25 @@ pub(crate) struct Order {
     pub ready: Ready,
 }
 
+/// What the character `name` can roll, worked out once for each `rev`.
+pub(crate) fn cached(cache: &TargetCache, name: &str, rev: u64, ch: &chummer_core::character::Character, sheet: &chummer_core::calc::Sheet) -> Rc<Vec<RollTarget>> {
+    if let Some((r, list)) = cache.borrow().get(name) {
+        if *r == rev {
+            return list.clone();
+        }
+    }
+    let list = Rc::new(roll_targets::targets(ch, sheet));
+    cache.borrow_mut().insert(name.to_owned(), (rev, list.clone()));
+    list
+}
+
 impl Cast<'_> {
     pub fn actor(&self, name: &str) -> Option<&Actor<'_>> {
         self.actors.iter().find(|a| a.name.eq_ignore_ascii_case(name))
     }
 
     fn list(&self, a: &Actor) -> Rc<Vec<RollTarget>> {
-        if let Some((rev, list)) = self.cache.borrow().get(&a.name) {
-            if *rev == a.rev {
-                return list.clone();
-            }
-        }
-        let list = Rc::new(roll_targets::targets(a.ch, a.sheet));
-        self.cache.borrow_mut().insert(a.name.clone(), (a.rev, list.clone()));
-        list
+        cached(&self.cache, &a.name, a.rev, a.ch, a.sheet)
     }
 
     /// The characters a command names; `/r @everyone` the encounter's,

@@ -31,6 +31,8 @@ pub(crate) mod rolls;
 // screen's state.
 #[path = "workspace/gm.rs"]
 pub(crate) mod workspace;
+#[path = "workspace/gm_table.rs"]
+mod front;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -171,6 +173,8 @@ pub struct GmScreen {
     pub(crate) delete_asked: Option<MemberId>,
     adhoc: (String, i32, u32),
     award: AwardForm,
+    /// The players' characters the award leaves out.
+    award_not: Vec<MemberId>,
     damage: DamageForm,
     pub(crate) kit: Option<KitForm>,
     critter: Option<crate::gm_ui::CritterWizard>,
@@ -337,6 +341,7 @@ impl GmScreen {
             delete_asked: None,
             adhoc: (String::new(), 8, 1),
             award: Default::default(),
+            award_not: Vec::new(),
             damage: Default::default(),
             kit: None,
             critter: None,
@@ -1096,12 +1101,32 @@ impl GmScreen {
     }
 
     /// Give or take karma or nuyen (the award form) to member `id`.
-    pub(crate) fn award_member(&mut self, id: MemberId, gain: bool, views: &mut [CharacterView], status: &mut Status) {
+    pub(crate) fn award_members(&mut self, to: &[MemberId], gain: bool, views: &mut [CharacterView], status: &mut Status) {
         let cmd = self.award.command(gain);
-        let Some(doc) = doc_mut(&mut self.live, views, id) else { return };
-        if doc.run(cmd, status).is_some() {
+        let mut done = 0;
+        for id in to {
+            if doc_mut(&mut self.live, views, *id).is_some_and(|doc| doc.run(cmd.clone(), status).is_some()) {
+                done += 1;
+            }
+        }
+        // (The reason stays while someone did not get it.)
+        if done == to.len() {
             self.award.note.clear();
         }
+    }
+
+    /// Whether member `id` is in Career Mode, and its karma.
+    #[cfg(test)]
+    pub(crate) fn karma_of(&self, id: MemberId, views: &[CharacterView]) -> (bool, i32) {
+        doc_ref(&self.live, views, id).map(|d| (d.created, d.karma)).expect("loaded")
+    }
+
+    /// What member `id` can roll, from the chat's list (made anew when the
+    /// character changes).
+    pub(crate) fn targets_of(&self, id: MemberId, name: &str, views: &[CharacterView]) -> Option<std::rc::Rc<Vec<chummer_core::roll_targets::RollTarget>>> {
+        let l = self.live.get(&id)?;
+        let doc = doc_ref(&self.live, views, id)?;
+        Some(command::cached(&self.chat.targets, name, l.seen.unwrap_or(0), doc, &l.sheet))
     }
 
     /// Open the custom improvement dialog for member `id`.
