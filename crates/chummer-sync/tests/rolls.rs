@@ -49,9 +49,9 @@ fn table() -> Table {
     auth.add_member(p1, Role::Player, "Anna");
     auth.add_member(p2, Role::Player, "Bob");
     let (c1, c2, npc) = (CharacterId::new("anna-munin"), CharacterId::new("bob-munin"), CharacterId::new("npc"));
-    auth.add_character(c1.clone(), Some(p1), munin()).unwrap();
-    auth.add_character(c2.clone(), Some(p2), munin()).unwrap();
-    auth.add_character(npc.clone(), None, munin()).unwrap();
+    auth.add_character(engine(), c1.clone(), Some(p1), munin()).unwrap();
+    auth.add_character(engine(), c2.clone(), Some(p2), munin()).unwrap();
+    auth.add_character(engine(), npc.clone(), None, munin()).unwrap();
     let (mut r1, mut r2) = (Replica::new(), Replica::new());
     for (p, r, name) in [(p1, &mut r1, "Anna"), (p2, &mut r2, "Bob")] {
         let ClientMessage::Join { have, .. } = r.join_message(engine(), name, None) else { unreachable!() };

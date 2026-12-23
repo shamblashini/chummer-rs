@@ -37,7 +37,7 @@ fn table() -> Result<Table> {
     let mut auth = Authority::new(CampaignId::random(), gm.public(), "GM");
     auth.add_member(p1, Role::Player, "Alice");
     let c1 = CharacterId::new("heavy");
-    auth.add_character(c1.clone(), Some(p1), load(HEAVY)?).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    auth.add_character(engine, c1.clone(), Some(p1), load(HEAVY)?).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Ok(Table { auth, p1, c1 })
 }
 

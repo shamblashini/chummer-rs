@@ -74,8 +74,11 @@ use serde::{Deserialize, Serialize};
 /// ([`AdminRequest::PutCampaignDoc`], [`AdminRequest::CampaignDoc`],
 /// [`ServerMessage::CampaignDoc`]); the notes vault ([`ClientMessage::Notes`],
 /// [`ServerMessage::Notes`]); commlinks ([`ClientMessage::Commlink`],
-/// [`ServerMessage::Commlink`]).
-pub const SYNC_VERSION: u8 = 17;
+/// [`ServerMessage::Commlink`]). 18: the GM's stash and hidden
+/// things (commands `ReceiveItem`, `TakeItem`, `SetHidden`, `AddHidden`;
+/// `AdminRequest::MoveItem`; what players are sent of a character that
+/// hides something).
+pub const SYNC_VERSION: u8 = 18;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -600,7 +603,18 @@ pub enum AdminRequest {
     CreateAiKey { label: String },
     /// Takes an AI key back at once (its id).
     RevokeAiKey(String),
+    /// Moves the item `guid`, with all that comes with it, from one
+    /// character to another for nothing: the GM's stash is one of them
+    /// ([`STASH`]). `hidden`: the player it goes to is not to know (the
+    /// words their breakdowns show for it). Both characters change
+    /// together or not at all; asked again (the answer was lost), it is
+    /// done once.
+    MoveItem { from: CharacterId, to: CharacterId, guid: String, hidden: Option<String> },
 }
+
+/// The id of the GM's stash: a character of the GM's that only holds the
+/// items prepared for others.
+pub const STASH: &str = "stash";
 
 /// The most a campaign document may hold.
 pub const CAMPAIGN_DOC_MAX: usize = 16 << 20;

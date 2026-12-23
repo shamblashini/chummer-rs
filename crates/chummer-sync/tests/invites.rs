@@ -81,7 +81,7 @@ fn reissue_supersedes_the_old_link_and_moves_the_characters() {
     let c = a.campaign();
     a.admit(dev1, c, Some(anna.key()), NOW).unwrap();
     let ch = CharacterId::new("anna-pc");
-    a.add_character(ch.clone(), Some(dev1), munin(5)).unwrap();
+    a.add_character(&engine(), ch.clone(), Some(dev1), munin(5)).unwrap();
     a.take_owner_changes();
 
     // A new device: the GM issues a new link.
@@ -111,8 +111,8 @@ fn revoke_cuts_the_member_and_leaves_the_others() {
     a.admit(da, c, Some(anna.key()), NOW).unwrap();
     a.admit(db, c, Some(bert.key()), NOW).unwrap();
     let (ca, cb) = (CharacterId::new("a"), CharacterId::new("b"));
-    a.add_character(ca.clone(), Some(da), munin(5)).unwrap();
-    a.add_character(cb.clone(), Some(db), munin(5)).unwrap();
+    a.add_character(&engine(), ca.clone(), Some(da), munin(5)).unwrap();
+    a.add_character(&engine(), cb.clone(), Some(db), munin(5)).unwrap();
 
     assert_eq!(a.revoke_invite(&anna.id, NOW + 1).unwrap(), Some(da));
     assert_eq!(a.invite(&anna.id).unwrap().state(NOW + 2), InviteState::Revoked { at: NOW + 1 });

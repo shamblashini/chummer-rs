@@ -42,6 +42,7 @@ pub mod player;
 pub mod replica;
 pub mod scenes;
 pub mod server;
+mod side;
 
 pub use authority::{Authority, LocalApplied, Member, Reverted, Submitted};
 pub use msg::{CharacterId, FeedEntry};

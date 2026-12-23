@@ -36,8 +36,11 @@ use crate::keys::{PublicKey, Signature};
 /// after a roll (`RollRecord::follow`); pinned cards (`Kind::Card`); the
 /// GM's campaign document (`PutCampaignDoc`, `CampaignDoc`); whole
 /// campaigns moved between servers (`ExportCampaign`, `ImportCampaign`);
-/// the notes vault; commlinks.
-pub const PROTOCOL_VERSION: u32 = 17;
+/// the notes vault; commlinks. 18: the GM's stash and hidden
+/// things (commands `ReceiveItem`, `TakeItem`, `SetHidden`, `AddHidden`;
+/// `AdminRequest::MoveItem`; what players are sent of a character that
+/// hides something).
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the
 /// workspace's version).

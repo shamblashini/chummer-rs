@@ -46,6 +46,8 @@ use chummer_core::character::Character;
 use chummer_core::command::{self, Command, Envelope, Rejected};
 use chummer_core::dice::{RollRecord, Rng};
 use chummer_core::engine::Engine;
+use chummer_core::hidden;
+use chummer_core::items::bundle;
 use chummer_core::settings::{CampaignSource, CharacterSettings, SettingsLibrary};
 use std::collections::BTreeSet;
 
@@ -61,6 +63,7 @@ use crate::msg::{CampaignRules,
     PresetHash, Push, PushBody, RejectedOp, ResyncRequest, RollId, RollReport, ServerMessage, SharedPreset, SubmitBatch, TableRoll,
 };
 use crate::persist::{self, PersistError};
+use crate::side::{Side, StoredSide};
 
 /// Log entries kept per character for incremental pushes.
 pub const LOG_WINDOW: usize = 256;
@@ -176,12 +179,19 @@ struct CharState {
     seen: Seen,
     /// The last snapshot made, and its version (compressing is slow).
     snapshot: Option<(u64, Vec<u8>)>,
+    /// What its player has of it, since something was hidden on it.
+    side: Option<Side>,
 }
 
 impl CharState {
-    fn new(name: String, owner: Option<EndpointId>, ch: Character) -> CharState {
+    fn new(name: String, owner: Option<EndpointId>, ch: Character, engine: &Engine) -> CharState {
         let hash = command::state_hash(&ch);
-        CharState { name, owner, base: ch.clone(), ch, version: 0, hash, log: VecDeque::new(), base_hash: hash, base_snapshot: None, seen: Seen::default(), snapshot: None }
+        let side = hidden::any(&ch).then(|| {
+            let mut s = Side::begin(&ch, engine, hash, &[]);
+            s.restart();
+            s
+        });
+        CharState { side, name, owner, base: ch.clone(), ch, version: 0, hash, log: VecDeque::new(), base_hash: hash, base_snapshot: None, seen: Seen::default(), snapshot: None }
     }
 
     fn window_base(&self) -> u64 {
@@ -221,6 +231,31 @@ impl CharState {
             }
             self.base_hash = old.hash;
             self.base_snapshot = None;
+            if let Some(s) = &mut self.side {
+                s.trim();
+            }
+        }
+    }
+
+    /// The hash at version `v` of what a member has: the player's view
+    /// (`player`) or the character.
+    fn hash_seen(&self, player: bool, v: u64) -> Option<Hash> {
+        match self.side.as_ref().filter(|_| player) {
+            Some(s) => s.hash_back(usize::try_from(self.version.checked_sub(v)?).ok()?),
+            None => self.hash_at(v),
+        }
+    }
+
+    fn hash_now(&self, player: bool) -> Hash {
+        self.side.as_ref().filter(|_| player).map_or(self.hash, Side::hash)
+    }
+
+    /// Whether the snapshot such a member is sent is made.
+    fn has_snapshot(&self, player: bool) -> bool {
+        match self.side.as_ref().filter(|_| player) {
+            Some(s) if !s.has_snapshot(self.version) => false,
+            Some(s) if s.secrets().is_empty() || !std::ptr::eq(s.character(&self.ch), &self.ch) => true,
+            _ => matches!(&self.snapshot, Some((v, _)) if *v == self.version),
         }
     }
 
@@ -242,6 +277,9 @@ impl CharState {
         self.base_hash = self.hash;
         self.base_snapshot = None;
         self.snapshot = None;
+        if let Some(s) = &mut self.side {
+            s.restart();
+        }
     }
 
     fn base_snapshot(&mut self) -> Vec<u8> {
@@ -250,7 +288,11 @@ impl CharState {
 
     /// From `from` (with hash `from_hash`, when known) to now: the entries
     /// when the window reaches back that far, else a snapshot.
-    fn push_from(&mut self, id: &CharacterId, from: u64, from_hash: Option<Hash>, force_snapshot: bool) -> Push {
+    /// To a `player`, what they may see.
+    fn push_from(&mut self, id: &CharacterId, player: bool, from: u64, from_hash: Option<Hash>, force_snapshot: bool) -> Push {
+        if player && self.side.is_some() {
+            return self.push_side(id, from, from_hash, force_snapshot);
+        }
         let fits = !force_snapshot && self.hash_at(from).is_some_and(|h| from_hash.is_none_or(|f| f == h));
         let body = if fits {
             let base = self.window_base();
@@ -261,6 +303,22 @@ impl CharState {
         };
         Push { character: id.clone(), name: self.name.clone(), from_version: if fits { from } else { self.version }, body, version: self.version, hash: self.hash }
     }
+
+    fn push_side(&mut self, id: &CharacterId, from: u64, from_hash: Option<Hash>, force_snapshot: bool) -> Push {
+        let fits = !force_snapshot && self.hash_seen(true, from).is_some_and(|h| from_hash.is_none_or(|f| f == h));
+        let side = self.side.as_mut().expect("checked by the caller");
+        let entries = if fits { side.entries((self.version - from) as usize, self.log.iter().map(|i| &i.entry)) } else { None };
+        let fits = entries.is_some();
+        let body = match entries {
+            Some(e) => PushBody::Entries(e),
+            None => {
+                let recent = side.recent(RECENT_IN_SNAPSHOT, self.log.iter().map(|i| &i.entry));
+                let bytes = side.snapshot(self.version);
+                PushBody::Snapshot { bytes: bytes.unwrap_or_else(|| self.snapshot()), recent }
+            }
+        };
+        Push { character: id.clone(), name: self.name.clone(), from_version: if fits { from } else { self.version }, body, version: self.version, hash: self.hash_now(true) }
+    }
 }
 
 /// A snapshot to make without holding the authority's lock
@@ -268,18 +326,27 @@ impl CharState {
 #[derive(Debug, Clone)]
 pub struct SnapshotJob {
     id: CharacterId,
-    /// The log window's base (else the current state).
-    base: bool,
+    what: Which,
     /// The version it is of.
     version: u64,
     ch: Character,
+}
+
+/// Which of a character's states a snapshot is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Now,
+    /// The log window's base.
+    Base,
+    /// The player's view.
+    View,
 }
 
 /// A made [`SnapshotJob`], for [`Authority::put_snapshots`].
 #[derive(Debug, Clone)]
 pub struct MadeSnapshot {
     id: CharacterId,
-    base: bool,
+    what: Which,
     version: u64,
     bytes: Vec<u8>,
 }
@@ -287,7 +354,7 @@ pub struct MadeSnapshot {
 impl SnapshotJob {
     /// Compresses the character (slow: call it without the lock).
     pub fn make(self) -> MadeSnapshot {
-        MadeSnapshot { bytes: command::snapshot(&self.ch), id: self.id, base: self.base, version: self.version }
+        MadeSnapshot { bytes: command::snapshot(&self.ch), id: self.id, what: self.what, version: self.version }
     }
 }
 
@@ -309,6 +376,20 @@ pub struct Reverted {
     /// Later changes that no longer applied ("Raised Pistols to 6 (12
     /// karma) (not enough karma)").
     pub dropped: Vec<String>,
+}
+
+/// What a player reads when only something hidden stands in the way.
+const SECRET_REFUSAL: &str = "this can't be done now: ask the GM";
+
+/// Where a change comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// A member's app, made on their copy.
+    Member,
+    /// The server, on a member's behalf.
+    Server,
+    /// The journal: taken before.
+    Journal,
 }
 
 /// A GM edit made at the authority.
@@ -486,6 +567,9 @@ impl Authority {
         for c in self.chars.values_mut() {
             c.ch.settings_scope = Some(scope.clone());
             c.base.settings_scope = Some(scope.clone());
+            if let Some(s) = &mut c.side {
+                s.set_scope(&scope);
+            }
         }
         self.membership_rev += 1;
         self.gm_rev += 1;
@@ -960,6 +1044,28 @@ impl Authority {
         self.wanted_hashes(peer)
     }
 
+    /// Whether `peer` is not a GM: hidden things are hidden from it.
+    fn is_player(&self, peer: &EndpointId) -> bool {
+        self.role(peer) != Some(Role::Gm)
+    }
+
+    /// Character `id` as its player has it.
+    pub fn seen_character(&self, id: &CharacterId) -> Option<&Character> {
+        self.chars.get(id).map(|c| c.side.as_ref().map_or(&c.ch, |s| s.character(&c.ch)))
+    }
+
+    /// Whether `peer` may hear of the change of `id` that made `version`,
+    /// described as `text`.
+    pub fn may_tell(&self, peer: &EndpointId, id: &CharacterId, version: u64, text: &str) -> bool {
+        !self.is_player(peer) || self.chars.get(id).and_then(|c| c.side.as_ref()).is_none_or(|s| s.may_tell(version, text))
+    }
+
+    /// Whether `what` names something hidden from the player of `id`.
+    fn names_hidden<T: Serialize>(&self, id: &CharacterId, what: &T) -> bool {
+        let Some(side) = self.chars.get(id).and_then(|c| c.side.as_ref()).filter(|s| !s.secrets().is_empty()) else { return false };
+        side.secrets().in_text(&serde_json::to_string(what).unwrap_or_default())
+    }
+
     fn sees(&self, peer: &EndpointId, role: Role, c: &CharState) -> bool {
         role == Role::Gm || c.owner.as_ref() == Some(peer)
     }
@@ -991,7 +1097,7 @@ impl Authority {
     /// GM's own). It is normalised through its canonical form first, so it
     /// is exactly what a client restores from a snapshot. Returns the
     /// members to send it to.
-    pub fn add_character(&mut self, id: CharacterId, owner: Option<EndpointId>, ch: Character) -> Result<Vec<EndpointId>, command::RestoreError> {
+    pub fn add_character(&mut self, engine: &Engine, id: CharacterId, owner: Option<EndpointId>, ch: Character) -> Result<Vec<EndpointId>, command::RestoreError> {
         // `restore(snapshot(ch))` without the compression (seconds for a
         // character with big mugshots): the same canonical text, parsed.
         let mut ch = Character::from_str(&command::canonical(&ch)).map_err(command::RestoreError::Load)?;
@@ -999,7 +1105,7 @@ impl Authority {
         // logged change.)
         ch.settings_scope = Some(self.presets_scope());
         let name = ch.display_name();
-        self.chars.insert(id.clone(), CharState::new(name, owner, ch));
+        self.chars.insert(id.clone(), CharState::new(name, owner, ch, engine));
         self.delivered.retain(|(_, c), _| *c != id);
         self.membership_rev += 1;
         Ok(self.interested(&id))
@@ -1060,7 +1166,7 @@ impl Authority {
 
     // ----- applying -----
 
-    fn run_op(&mut self, engine: &Engine, id: &CharacterId, author: EndpointId, op: &Op, rebased: bool) -> Outcome {
+    fn run_op(&mut self, engine: &Engine, id: &CharacterId, author: EndpointId, op: &Op, rebased: bool, via: Via) -> Outcome {
         // Required campaign rules: a player does not switch away from them.
         // Nor back to a version on other settings.
         if let Some(r) = self.rules.as_ref().filter(|r| r.required && self.role(&author) != Some(Role::Gm)) {
@@ -1074,6 +1180,7 @@ impl Authority {
             }
         }
         let members = self.member_infos();
+        let player = self.is_player(&author) && via != Via::Journal;
         let c = self.chars.get_mut(id).expect("checked by the caller");
         if let Some(o) = c.seen.get(&op.id) {
             return o.clone();
@@ -1081,7 +1188,38 @@ impl Authority {
         let mut env = op.env.clone();
         env.author = author.to_string();
         let (author_name, author_role) = feed::member_label(&members, &author);
-        let outcome = match command::apply(&mut c.ch, engine, &env) {
+        let mut tried = None;
+        let mut before = None;
+        let mut refused = (player && env.cmd.gm_only()).then(|| Rejected::new("only the GM may do that"));
+        if let Some(side) = &c.side {
+            if player {
+                match &mut env.cmd {
+                    // Back to an older version: what is hidden stays.
+                    Command::Revert { snapshot, .. } => match command::restore(snapshot) {
+                        Ok(mut state) => {
+                            state.settings_scope = c.ch.settings_scope.clone();
+                            hidden::keep(&mut state, &c.ch, side.secrets(), engine);
+                            *snapshot = command::snapshot(&state);
+                        }
+                        Err(e) => refused = Some(Rejected::new(e.to_string())),
+                    },
+                    _ if refused.is_some() || via != Via::Member => {}
+                    _ => match side.try_own(engine, &env) {
+                        Ok(Some((t, _))) if !t.changed => {
+                            let o = Outcome::Accepted(Accepted { op: op.id, version: c.version, hash: c.hash_now(true), changed: false, rebased, description: String::new() });
+                            c.seen.insert(op.id, o.clone());
+                            return o;
+                        }
+                        Ok(Some((t, full))) => (tried, env) = (Some(t), full),
+                        Ok(None) => {}
+                        Err(e) => refused = Some(e),
+                    },
+                }
+            }
+            before = Some(c.ch.clone());
+        }
+        let hash_seen = |c: &CharState| c.hash_now(player);
+        let outcome = match refused.map_or_else(|| command::apply(&mut c.ch, engine, &env), Err) {
             Ok(applied) if applied.changed => {
                 c.version += 1;
                 c.hash = command::state_hash(&c.ch);
@@ -1093,14 +1231,30 @@ impl Authority {
                     _ => feed::push(&mut self.feed, line),
                 }
                 self.gm_rev += 1;
+                // The player's side of it, once anything is hidden.
+                if c.side.is_none() && hidden::any(&c.ch) {
+                    let log: Vec<(&Entry, Hash)> = c.log.iter().map(|i| (&i.entry, i.hash)).collect();
+                    c.side = Some(Side::begin(&c.ch, engine, c.base_hash, &log));
+                    before = Some(applied.before.as_ref().clone());
+                }
+                let mut description = applied.description;
+                if let Some(side) = &mut c.side {
+                    if let Some(t) = &tried {
+                        description = t.description.clone();
+                    }
+                    side.step(engine, before.as_ref().unwrap_or(&c.ch), &c.ch, c.hash, &entry, tried);
+                    if player && side.secrets().in_text(&description) {
+                        description = String::new();
+                    }
+                }
                 c.push_log(engine, LogItem { entry, hash: c.hash });
                 if let Some(name) = Some(c.ch.display_name()).filter(|n| *n != c.name) {
                     c.name = name;
                     self.membership_rev += 1;
                 }
-                Outcome::Accepted(Accepted { op: op.id, version: c.version, hash: c.hash, changed: true, rebased, description: applied.description })
+                Outcome::Accepted(Accepted { op: op.id, version: c.version, hash: hash_seen(c), changed: true, rebased, description })
             }
-            Ok(_) => Outcome::Accepted(Accepted { op: op.id, version: c.version, hash: c.hash, changed: false, rebased, description: String::new() }),
+            Ok(_) => Outcome::Accepted(Accepted { op: op.id, version: c.version, hash: hash_seen(c), changed: false, rebased, description: String::new() }),
             Err(Rejected { reason, confirm }) => {
                 self.gm_rev += 1;
                 feed::push(
@@ -1118,6 +1272,10 @@ impl Authority {
                         revert: false,
                     },
                 );
+                // Only the hidden part of the character refuses it: that
+                // is all the player may know.
+                let secret = player && c.side.as_ref().is_some_and(|s| tried.is_some() || s.secrets().in_text(&reason));
+                let (reason, confirm) = if secret { (SECRET_REFUSAL.to_owned(), false) } else { (reason, confirm) };
                 Outcome::Rejected(RejectedOp { op: op.id, reason, confirm })
             }
         };
@@ -1145,21 +1303,22 @@ impl Authority {
         self.check_access(&peer, &batch.character)?;
         let id = batch.character.clone();
         self.chars.get_mut(&id).expect("checked").catch_up(&id, batch.base_version);
+        let player = self.is_player(&peer);
         let (start, diverged) = {
             let c = &self.chars[&id];
-            (c.version, c.hash_at(batch.base_version).is_none_or(|h| h != batch.base_hash))
+            (c.version, c.hash_seen(player, batch.base_version).is_none_or(|h| h != batch.base_hash))
         };
         let rebased = start != batch.base_version || diverged;
         let (mut accepted, mut rejected) = (Vec::new(), Vec::new());
         for op in &batch.ops {
-            match self.run_op(engine, &id, peer, op, rebased) {
+            match self.run_op(engine, &id, peer, op, rebased, Via::Member) {
                 Outcome::Accepted(a) => accepted.push(a),
                 Outcome::Rejected(r) => rejected.push(r),
             }
         }
         let c = self.chars.get_mut(&id).expect("checked");
         let changed = c.version != start;
-        let update = c.push_from(&id, batch.base_version, Some(batch.base_hash), diverged);
+        let update = c.push_from(&id, player, batch.base_version, Some(batch.base_hash), diverged);
         let version = c.version;
         self.mark_delivered(peer, &id, version);
         let notify = if changed { self.interested(&id).into_iter().filter(|p| *p != peer).collect() } else { Vec::new() };
@@ -1187,13 +1346,39 @@ impl Authority {
         }
         self.next_seq += 1;
         let op = Op { id: OpId { origin: self.origin, seq: self.next_seq }, env };
-        match self.run_op(engine, id, author, &op, false) {
+        match self.run_op(engine, id, author, &op, false, Via::Server) {
             Outcome::Accepted(accepted) => {
                 let notify = if accepted.changed { self.interested(id) } else { Vec::new() };
                 Ok(LocalApplied { accepted, notify })
             }
             Outcome::Rejected(r) => Err(Rejected { reason: r.reason, confirm: r.confirm }),
         }
+    }
+
+    /// Moves the item `guid` of `from` to `to` ([`crate::msg::AdminRequest::MoveItem`]).
+    /// Both changes, or neither. Returns the members to tell.
+    pub fn move_item(&mut self, engine: &Engine, from: &CharacterId, to: &CharacterId, guid: &str, hint: Option<String>, author: EndpointId) -> Result<Vec<EndpointId>, String> {
+        let there = |a: &Authority, id: &CharacterId| a.chars.get(id).map(|c| bundle::can_move(&c.ch, guid)).ok_or_else(|| format!("no character {id} in this campaign"));
+        let (has, had) = (there(self, from)?, there(self, to)?);
+        if from == to || !has && had {
+            // Asked before.
+            return Ok(Vec::new());
+        }
+        let item = bundle::pack(&self.chars[from].ch, guid)?;
+        // The server stopped halfway the first time.
+        let half = had && self.chars[to].log.iter().any(|l| matches!(&l.entry.env.cmd, Command::ReceiveItem { item: i, .. } if *i == item));
+        let run = |a: &mut Authority, id: &CharacterId, cmd: Command| {
+            let env = Envelope::new(cmd, a.seeds.next_u64(), (a.clock)(), author.to_string());
+            a.apply_envelope_by(engine, id, env, author).map_err(|r| r.reason)
+        };
+        // Whether it can go is known before anything changes: taking an
+        // item that packs never fails.
+        let mut notify = Vec::new();
+        if !half {
+            notify.extend(run(self, to, Command::ReceiveItem { item, hidden: hint })?.notify);
+        }
+        notify.extend(run(self, from, Command::TakeItem { guid: guid.to_owned() })?.notify);
+        Ok(notify)
     }
 
     /// Which log entries reverting `version` takes back: the entry and the
@@ -1235,9 +1420,23 @@ impl Authority {
     /// author).
     pub fn revert_by(&mut self, engine: &Engine, id: &CharacterId, version: u64, author: EndpointId) -> Result<Reverted, String> {
         let range = self.revert_range(id, version).ok_or_else(|| format!("this change is too old to revert (only the last {LOG_WINDOW} changes of a character can be)"))?;
+        let player = self.is_player(&author);
         let c = self.chars.get(id).expect("checked");
+        let side = c.side.as_ref().filter(|_| player);
+        if side.is_some_and(|s| range.clone().any(|v| !s.may_tell(v, ""))) {
+            return Err("there is no such change".into());
+        }
         let base = c.window_base();
         let entries: Vec<&Entry> = c.log.iter().map(|i| &i.entry).collect();
+        // An item handed over is in one place: taking back one side of it
+        // would lose the item, or make a second one.
+        for v in range.clone() {
+            match &entries[(v - base - 1) as usize].env.cmd {
+                Command::ReceiveItem { .. } => return Err("the GM gave this item: the GM takes it back to the stash".into()),
+                Command::TakeItem { .. } => return Err("this item was handed over: the GM can give it back from the stash".into()),
+                _ => {}
+            }
+        }
         // Which entries are taken back: this range, and those of earlier
         // reverts that are still in force (newest first, so reverting a
         // revert brings its entries back).
@@ -1259,7 +1458,12 @@ impl Authority {
                 continue;
             }
             if let Err(r) = command::apply(&mut state, engine, &e.env) {
-                dropped.push(format!("{} ({})", feed::text(&e.env, &e.description), r.reason));
+                let text = feed::text(&e.env, &e.description);
+                dropped.push(match side {
+                    Some(s) if !s.may_tell(e.version, &text) => continue,
+                    Some(s) if s.secrets().in_text(&r.reason) => text,
+                    _ => format!("{text} ({})", r.reason),
+                });
             }
         }
         let last = entries[(*range.end() - base - 1) as usize];
@@ -1273,6 +1477,9 @@ impl Authority {
         let reverted = range;
         let cmd = Command::Revert { snapshot: command::snapshot(&state), what, from: *reverted.start(), to: *reverted.end() };
         let env = Envelope::new(cmd, self.seeds.next_u64(), (self.clock)(), author.to_string());
+        if side.is_some_and(|s| s.secrets().in_text(env.cmd.revert_text())) {
+            return Err("this change can't be reverted".into());
+        }
         let applied = self.apply_envelope_by(engine, id, env, author).map_err(|r| r.reason)?;
         if !applied.accepted.changed {
             return Err("reverting it changes nothing (a later change already undid it)".into());
@@ -1355,7 +1562,7 @@ impl Authority {
             self.next_seq = self.next_seq.max(entry.op.seq);
         }
         let op = Op { id: entry.op, env: entry.env.clone() };
-        match self.run_op(engine, id, entry.author, &op, false) {
+        match self.run_op(engine, id, entry.author, &op, false, Via::Journal) {
             Outcome::Accepted(a) if a.changed && a.version == entry.version => Ok(true),
             other => Err(format!("{id}: version {} did not apply again ({other:?})", entry.version)),
         }
@@ -1492,6 +1699,10 @@ impl Authority {
     /// the other players' open ones. Nobody is sent their own rolls back.
     fn sees_roll(&self, peer: &EndpointId, role: Role, r: &TableRoll) -> bool {
         if r.author == *peer {
+            return false;
+        }
+        // Rolled with something its player must not know of.
+        if role != Role::Gm && r.character.as_ref().is_some_and(|c| self.names_hidden(c, &r.roll)) {
             return false;
         }
         // To chosen players: they (and the GM) see it, whatever the settings.
@@ -1634,6 +1845,14 @@ impl Authority {
         if line.author == *peer || role == Role::Gm {
             return true;
         }
+        let secret = match &line.body {
+            ChatBody::Dice(r) => line.character.as_ref().is_some_and(|c| self.names_hidden(c, r)),
+            ChatBody::Request(ask) => ask.characters.iter().any(|c| self.names_hidden(c, ask)),
+            _ => false,
+        };
+        if secret {
+            return false;
+        }
         match &line.audience {
             Audience::Everyone => true,
             Audience::Gm => false,
@@ -1736,15 +1955,16 @@ impl Authority {
         // A (new) copy of the GM's: sent the campaign document again.
         self.doc_sent.remove(&peer);
         let mut pushes = Vec::new();
+        let player = self.is_player(&peer);
         for id in self.visible(&peer) {
             let c = self.chars.get_mut(&id).expect("visible");
             if let Some(h) = have.iter().find(|h| h.character == id) {
                 c.catch_up(&id, h.version);
             }
             let push = match have.iter().find(|h| h.character == id) {
-                Some(h) if h.version == c.version && h.hash == c.hash => None,
-                Some(h) => Some(c.push_from(&id, h.version, Some(h.hash), false)),
-                None => Some(c.push_from(&id, 0, None, true)),
+                Some(h) if h.version == c.version && h.hash == c.hash_now(player) => None,
+                Some(h) => Some(c.push_from(&id, player, h.version, Some(h.hash), false)),
+                None => Some(c.push_from(&id, player, 0, None, true)),
             };
             let v = c.version;
             if let Some(p) = push {
@@ -1758,9 +1978,10 @@ impl Authority {
     /// A snapshot for a client whose copy drifted.
     pub fn resync(&mut self, peer: EndpointId, req: &ResyncRequest) -> Result<Push, String> {
         self.check_access(&peer, &req.character)?;
+        let player = self.is_player(&peer);
         let c = self.chars.get_mut(&req.character).expect("checked");
         c.catch_up(&req.character, req.have_version);
-        let push = c.push_from(&req.character, req.have_version, None, true);
+        let push = c.push_from(&req.character, player, req.have_version, None, true);
         let v = c.version;
         self.mark_delivered(peer, &req.character, v);
         Ok(push)
@@ -1774,11 +1995,12 @@ impl Authority {
             return None;
         }
         let have = self.delivered.get(&(*peer, id.clone())).copied();
+        let player = self.is_player(peer);
         let c = self.chars.get_mut(id)?;
         match have {
             Some(v) if v >= c.version => None,
-            Some(v) => Some(c.push_from(id, v, None, false)),
-            None => Some(c.push_from(id, 0, None, true)),
+            Some(v) => Some(c.push_from(id, player, v, None, false)),
+            None => Some(c.push_from(id, player, 0, None, true)),
         }
     }
 
@@ -1893,10 +2115,10 @@ impl Authority {
         let mut out = Vec::new();
         for (id, c) in &self.chars {
             if c.base_snapshot.is_none() {
-                out.push(SnapshotJob { id: id.clone(), base: true, version: c.window_base(), ch: c.base.clone() });
+                out.push(SnapshotJob { id: id.clone(), what: Which::Base, version: c.window_base(), ch: c.base.clone() });
             }
             if !matches!(&c.snapshot, Some((v, _)) if *v == c.version) {
-                out.push(SnapshotJob { id: id.clone(), base: false, version: c.version, ch: c.ch.clone() });
+                out.push(SnapshotJob { id: id.clone(), what: Which::Now, version: c.version, ch: c.ch.clone() });
             }
         }
         out
@@ -1908,12 +2130,13 @@ impl Authority {
     /// `force`: a snapshot in any case (a resync).
     pub fn push_snapshot_work(&self, peer: &EndpointId, only: Option<&CharacterId>, have: Option<&[Have]>, force: bool) -> Vec<SnapshotJob> {
         let mut out = Vec::new();
+        let player = self.is_player(peer);
         for id in self.visible(peer) {
             if only.is_some_and(|o| *o != id) {
                 continue;
             }
             let Some(c) = self.chars.get(&id) else { continue };
-            if matches!(&c.snapshot, Some((v, _)) if *v == c.version) {
+            if c.has_snapshot(player) {
                 continue;
             }
             let from = match have {
@@ -1923,10 +2146,11 @@ impl Authority {
             let needs = force
                 || match from {
                     None => true,
-                    Some((v, h)) => !c.hash_at(v).is_some_and(|x| h.is_none_or(|h| h == x)),
+                    Some((v, h)) => !c.hash_seen(player, v).is_some_and(|x| h.is_none_or(|h| h == x)),
                 };
             if needs {
-                out.push(SnapshotJob { id: id.clone(), base: false, version: c.version, ch: c.ch.clone() });
+                let seen = c.side.as_ref().filter(|_| player).map(|s| s.character(&c.ch)).filter(|v| !std::ptr::eq(*v, &c.ch));
+                out.push(SnapshotJob { id: id.clone(), what: if seen.is_some() { Which::View } else { Which::Now }, version: c.version, ch: seen.unwrap_or(&c.ch).clone() });
             }
         }
         out
@@ -1937,12 +2161,19 @@ impl Authority {
     pub fn put_snapshots(&mut self, made: Vec<MadeSnapshot>) {
         for m in made {
             let Some(c) = self.chars.get_mut(&m.id) else { continue };
-            if m.base {
-                if c.base_snapshot.is_none() && c.window_base() == m.version {
-                    c.base_snapshot = Some(m.bytes);
+            match m.what {
+                Which::Base => {
+                    if c.base_snapshot.is_none() && c.window_base() == m.version {
+                        c.base_snapshot = Some(m.bytes);
+                    }
                 }
-            } else if c.version == m.version {
-                c.snapshot = Some((m.version, m.bytes));
+                Which::Now if c.version == m.version => c.snapshot = Some((m.version, m.bytes)),
+                Which::View if c.version == m.version => {
+                    if let Some(s) = &mut c.side {
+                        s.put_snapshot(m.version, m.bytes);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1979,6 +2210,7 @@ impl Authority {
                     base_hash: c.base_hash,
                     base: c.base_snapshot.clone().expect("made above"),
                     log: c.log.iter().cloned().collect(),
+                    side: c.side.as_ref().map(Side::store),
                     seen: c.seen.order.iter().filter_map(|id| c.seen.map.get(id).map(|o| (*id, o.clone()))).collect(),
                 })
                 .collect(),
@@ -2017,9 +2249,11 @@ impl Authority {
             for (id, o) in s.seen {
                 seen.insert(id, o);
             }
+            let side = s.side.map(|x| Side::load(x, ch.settings_scope.clone())).transpose()?;
             chars.insert(
                 s.id,
                 CharState {
+                    side,
                     name: s.name,
                     owner: s.owner,
                     ch,
@@ -2204,4 +2438,8 @@ struct StoredCharacter {
     base: Vec<u8>,
     log: Vec<LogItem>,
     seen: Vec<(OpId, Outcome)>,
+    /// What its player has of it (none until something is hidden on it,
+    /// and in older files).
+    #[serde(default)]
+    side: Option<StoredSide>,
 }
