@@ -140,6 +140,11 @@ pub struct CharacterView {
     data_ask: Option<String>,
     /// An item asked to be pinned to a board (the app takes it).
     pin_request: Option<crate::gm_screen::boards::PinCard>,
+    /// An item to take back to the GM's stash: (guid, name).
+    stash_request: Option<crate::gm_screen::stash::DragStash>,
+    /// What the player sees for a hidden thing, being written: (list,
+    /// guid, name, text).
+    hint_ask: Option<(String, String, String, String)>,
     /// Creation-mode budget, recomputed with the sheet.
     budget: Option<chargen::Budget>,
     /// Creation issues (`chargen::issues`), recomputed with the budget.
@@ -350,6 +355,8 @@ impl CharacterView {
             holds_ask: None,
             data_ask: None,
             pin_request: None,
+            stash_request: None,
+            hint_ask: None,
             budget: None,
             issues: Vec::new(),
             avail_limit: None,
@@ -578,6 +585,7 @@ impl CharacterView {
     fn frame_dialogs(&mut self, ctx: &egui::Context, engine: &Arc<Engine>, lang: &Language, _pdfs: &SourcebookLibrary, status: &mut Status) -> bool {
         let mut changed = self.confirm_dialog(ctx, lang);
         changed |= self.sell_dialog(ctx, lang, status);
+        changed |= self.hint_dialog(ctx, lang, status);
         changed |= self.holds_dialog(ctx, lang, status);
         self.data_dialog(ctx, lang);
         changed |= self.drug_builder.window(ctx, &mut self.doc, &self.store, lang, status);
@@ -713,6 +721,57 @@ impl CharacterView {
                 false
             }
         }
+    }
+
+    /// "What the player sees…" (a hidden row's menu): the words their
+    /// breakdowns have in its place.
+    fn hint_dialog(&mut self, ctx: &egui::Context, lang: &Language, status: &mut Status) -> bool {
+        let Some((list, guid, name, mut text)) = self.hint_ask.take() else { return false };
+        let mut choice = None;
+        dialog::modal(ctx, "hidden_hint", 420.0, |ui| {
+            dialog::heading(ui, &lang.tr_fmt("What the player sees for {0}", &[&name]));
+            dialog::note(ui, lang.tr("Their numbers are the true ones. Where one is worked out, these words stand for it. Left empty, it says Unknown."));
+            ui.add_space(6.0);
+            let field = dialog::text_input(ui, &mut text, &lang.tr("An itch behind the left ear"), ui.available_width());
+            if !field.has_focus() && !field.lost_focus() {
+                field.request_focus();
+            }
+            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                choice = Some(true);
+            }
+            dialog::buttons(ui, |ui| {
+                if dialog::button(ui, &lang.tr("Done"), true).clicked() {
+                    choice = Some(true);
+                }
+                if dialog::button(ui, &lang.tr("Cancel"), false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(false);
+                }
+            });
+        });
+        match choice {
+            Some(true) => self.doc.run(Command::SetHidden { container: list, guid, hidden: Some(text) }, status).is_some(),
+            Some(false) => false,
+            None => {
+                self.hint_ask = Some((list, guid, name, text));
+                false
+            }
+        }
+    }
+
+    /// The GM's stash (nobody's: items only).
+    pub(crate) fn is_stash(&self) -> bool {
+        self.campaign_member == Some(chummer_core::campaign::STASH)
+    }
+
+    /// Whether the GM looks at a character of the campaign, and may hide
+    /// what it has from its player.
+    pub(crate) fn gm_sees(&self) -> bool {
+        self.campaign_member.is_some() && !self.is_stash() && self.doc.is_online()
+    }
+
+    /// An item asked back into the stash, taken.
+    pub(crate) fn take_stash_request(&mut self) -> Option<crate::gm_screen::stash::DragStash> {
+        self.stash_request.take()
     }
 
     /// "Holds items…" (a row's menu): the gear becomes a container, with

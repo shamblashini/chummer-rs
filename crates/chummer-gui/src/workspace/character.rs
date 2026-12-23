@@ -116,7 +116,7 @@ impl CharacterView {
 
     /// Whether a dialog drawn at the end of the frame is open.
     pub fn ws_has_dialog(&self) -> bool {
-        self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.confirm_finish || self.drug_builder.open || self.custom_improvements.is_open() || self.packs.is_open() || self.spell_designer.open
+        self.confirm_remove.is_some() || self.sell_ask.is_some() || self.hint_ask.is_some() || self.holds_ask.is_some() || self.confirm_finish || self.drug_builder.open || self.custom_improvements.is_open() || self.packs.is_open() || self.spell_designer.open
     }
 
     /// Note a press in the window `ctx` draws: with no dialog open, the
@@ -196,6 +196,11 @@ impl CharacterView {
     pub fn ws_nav(&self, lang: &Language) -> Vec<NavGroup> {
         let created = self.doc.created;
         let item = |s: Section, badge: Option<Badge>| NavItem { section: s, label: lang.tr(s.label()), badge, check: None };
+        // The stash: the pages of what can change hands.
+        if self.is_stash() {
+            let items = [Section::Gear(0), Section::Gear(1), Section::Gear(2), Section::Page(Tab::Cyberware), Section::Page(Tab::Vehicles), Section::History].map(|s| item(s, None));
+            return vec![NavGroup { title: lang.tr("Stash"), items: items.into() }];
+        }
         // Guided creation: the build entries are the checklist.
         let page = |t: Tab| NavItem { check: self.tab_check(t), ..item(Section::Page(t), self.tab_badge(t)) };
         let mut groups = Vec::new();
@@ -234,6 +239,9 @@ impl CharacterView {
 
     /// The sidebar header.
     pub fn ws_header(&self, lang: &Language) -> Header {
+        if self.is_stash() {
+            return Header { initials: super::icons::PACKAGE.to_owned(), name: lang.tr("Stash"), about: lang.tr("Prepared to give"), mode: String::new() };
+        }
         let name = self.doc.display_name();
         let metatype = self.doc.field("metatype");
         let about = [metatype, self.doc.field("concept")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -260,6 +268,9 @@ impl CharacterView {
 
     /// The budget strip: creation budgets, or career resources.
     pub fn ws_budgets(&self, lang: &Language) -> Vec<Chip> {
+        if self.is_stash() {
+            return Vec::new();
+        }
         let s = &self.sheet;
         let essence = format::essence(s.essence, self.rules.essence_decimals);
         let ess_fill = Some((s.essence as f32 / 6.0).clamp(0.0, 1.0));

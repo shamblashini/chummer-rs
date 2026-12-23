@@ -54,6 +54,8 @@ enum Confirm {
 #[derive(Default)]
 pub struct RelationshipsPanel {
     tab: usize,
+    /// The GM looks at it: contacts can be hidden from the player.
+    pub(crate) gm: bool,
     linked: HashMap<String, Linked>,
     /// Contacts with their stat block shown (`cmdExpand`).
     expanded: HashSet<String>,
@@ -492,7 +494,7 @@ impl RelationshipsPanel {
     #[allow(clippy::too_many_arguments)]
     fn ws_buttons(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status, read_only: bool) -> bool {
         let guid = c.get("guid");
-        let changed = false;
+        let mut changed = false;
         let linked = contacts::is_linked(c);
         let tip = match (kind, linked) {
             (ContactType::Enemy, true) => "Open the linked Enemy save file.",
@@ -530,6 +532,13 @@ impl RelationshipsPanel {
         }
         if r.on_hover_text(note_tip).clicked() {
             self.notes_edit = Some(NotesEdit { guid: guid.clone(), kind, text: notes.replace("\r\n", "\n"), color: contacts::notes_color(c), picking: false });
+        }
+        if self.gm {
+            let hidden = chummer_core::hidden::hint(c).is_some();
+            let tip = if hidden { lang.tr("The player doesn't know of them: click to reveal") } else { lang.tr("Hide from the player") };
+            if widgets::icon_toggle(ui, if hidden { icons::EYE_SLASH } else { icons::EYE }, hidden, 24.0).on_hover_text(tip).clicked() {
+                changed |= ch.run(Command::SetHidden { container: "contacts".into(), guid: guid.clone(), hidden: (!hidden).then(String::new) }, status).is_some();
+            }
         }
         if ui.add_enabled_ui(!read_only, |ui| widgets::icon_button(ui, icons::TRASH, 24.0)).inner.on_hover_text(lang.tr("Delete")).clicked() {
             self.confirm = Some(Confirm::Delete(guid, kind));

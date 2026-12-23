@@ -1312,7 +1312,7 @@ impl App {
         let mut run = None;
         // The rules ignored for this character: (now, what to set).
         let ignoring = match doc {
-            DocKey::Character(id) => self.ws_index(id).map(|i| self.views[i].ch().flag("ignorerules")),
+            DocKey::Character(id) => self.ws_index(id).filter(|i| !self.views[*i].is_stash()).map(|i| self.views[i].ch().flag("ignorerules")),
             _ => None,
         };
         let mut set_ignore: Option<bool> = None;
@@ -1544,6 +1544,11 @@ impl App {
         if let Some(card) = self.views[i].take_pin_request() {
             crate::gm_screen::boards::request_pin(ctx, card);
         }
+        if let (Some(item), Some(m)) = (self.views[i].take_stash_request(), self.views[i].campaign_member) {
+            if let Some(gm) = self.gm.as_mut() {
+                gm.stash_take(&self.engine, m, &item, &self.lang);
+            }
+        }
         if let Some(pool) = roll {
             self.views[i].ws_roll_pool("", pool);
         }
@@ -1622,11 +1627,14 @@ impl App {
         }
         // The Karma & Nuyen page shows the same, larger.
         let on_karma_page = v.ws_tab() == crate::view::Tab::Karma;
-        if !v.ws_creating() && !on_karma_page {
+        if !v.ws_creating() && !on_karma_page && !v.is_stash() {
             Panel::inspector(key(PanelId::Ledger), &lang.tr("Karma & Nuyen")).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_ledger_panel(ui, &engine, lang));
         }
         let title = if v.ws_creating() { lang.tr("Karma Summary") } else { lang.tr("Stats") };
-        Panel::inspector(key(PanelId::Summary), &title).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_summary(ui, lang, roll));
+        // (The stash is nobody: it has no numbers.)
+        if !v.is_stash() {
+            Panel::inspector(key(PanelId::Summary), &title).show(ui, &mut self.ws.pops, lang, |_| {}, |ui| changed |= v.ws_summary(ui, lang, roll));
+        }
         let undo = v.doc().undo_label().map(str::to_owned);
         let mut do_undo = false;
         Panel::inspector(key(PanelId::Recent), &lang.tr("Versions")).show(
@@ -1672,6 +1680,17 @@ impl App {
     fn gm_action(&mut self, action: Option<crate::gm_screen::Action>) {
         match action {
             Some(crate::gm_screen::Action::Open(id)) => self.open_member(id),
+            Some(crate::gm_screen::Action::Stash(item)) => {
+                self.open_member(chummer_core::campaign::STASH);
+                if let Some(g) = item {
+                    self.ws_open_item_anywhere(&g);
+                } else if let Some(v) = self.views.iter_mut().find(|v| v.is_stash()) {
+                    // (Its other pages are a character's.)
+                    if v.ws_item_page(v.ws_tab()).is_none() {
+                        v.ws_go(Section::Gear(0));
+                    }
+                }
+            }
             None => {}
         }
     }

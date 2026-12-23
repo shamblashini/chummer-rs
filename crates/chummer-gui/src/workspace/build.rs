@@ -417,7 +417,7 @@ impl CharacterView {
             .filter(|i| i.kind == "Attribute" && i.improved_name == name && imps.applies(i) && (i.aug != 0.0 || i.val != 0.0))
             .map(|i| {
                 let v = if i.aug != 0.0 { i.aug } else { i.val };
-                let from = chummer_core::items::edit::find(&self.doc, &i.source_name).map(|e| e.get("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| i.source.clone());
+                let from = chummer_core::items::edit::improvement_source(&self.doc, i);
                 format!("{}{} {from}", if v > 0.0 { "+" } else { "" }, chummer_core::improvement::fmt_num(v))
             })
             .collect()

@@ -3889,6 +3889,7 @@ mod item_dock;
 mod perf;
 mod raster;
 mod shots;
+mod stash;
 
 // ----- free-text specializations -----
 
@@ -5843,7 +5844,7 @@ fn quitting_waits_for_writes_and_tells_about_unsent_changes() {
         let me = anna.replica().me().unwrap_or_else(|| chummer_net::SecretKey::generate().public());
         let mut auth = chummer_sync::Authority::new(anna.link().campaign, chummer_net::SecretKey::generate().public(), "GM");
         auth.add_member(me, chummer_net::invite::Role::Player, "Anna");
-        auth.add_character(c.clone(), Some(me), h.app.views[i].ch().clone()).unwrap();
+        auth.add_character(&h.app.engine, c.clone(), Some(me), h.app.views[i].ch().clone()).unwrap();
         let chummer_sync::msg::ClientMessage::Join { have, .. } = anna.replica().join_message(&h.app.engine, "Anna", None) else { unreachable!() };
         let (membership, pushes) = auth.join(me, "Anna", &have).unwrap();
         anna.replica().handle(&h.app.engine, chummer_sync::msg::ServerMessage::Joined { membership, pushes });

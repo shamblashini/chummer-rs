@@ -697,7 +697,21 @@ impl Ctx<'_> {
         if !guid.is_empty() {
             actions.push(Action::new("data", icons::LIST_MAGNIFYING_GLASS, lang.tr("All data…")).menu_only());
         }
-        if !guid.is_empty() && tag != "lifestyle" {
+        // The GM's: hidden from the player or not, and back to the stash.
+        let hint = if top { chummer_core::hidden::hint(el) } else { None };
+        if top && v.gm_sees() {
+            let list = self.sec.container;
+            if hint.is_some() {
+                actions.push(Action::new("reveal", icons::EYE, lang.tr("Reveal to the player")).menu_only());
+                actions.push(Action::new("hint", icons::TEXT_AA, lang.tr("What the player sees…")).menu_only());
+            } else if chummer_core::hidden::can_hide(ch, list, &guid).is_ok() {
+                actions.push(Action::new("hide", icons::EYE_SLASH, lang.tr("Hide from the player")).menu_only());
+            }
+            if chummer_core::items::bundle::can_move(ch, &guid) {
+                actions.push(Action::new("stash", icons::ARROW_U_UP_LEFT, lang.tr("Take back to the stash")).menu_only());
+            }
+        }
+        if !guid.is_empty() && tag != "lifestyle" && hint.is_none() {
             actions.push(Action::new("pin", icons::PUSH_PIN, lang.tr("Pin to board…")).menu_only());
         }
         let rename = edit::custom_name_field(&tag).filter(|_| !guid.is_empty()).map(|f| {
@@ -723,6 +737,11 @@ impl Ctx<'_> {
         }
         if let Some(d) = docked_in {
             hover = [d, hover].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        }
+        if let Some(h) = &hint {
+            let sees = if h.is_empty() { lang.tr("The player doesn't know of it") } else { lang.tr_fmt("The player doesn't know of it; they see: {0}", &[h]) };
+            hover = [sees, hover].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            tags.insert(0, Tag { text: lang.tr("Hidden"), tone: Tone::Accent, chip: false, icon: Some(icons::EYE_SLASH) });
         }
         // At home: said in a muted tag with a house (not a warning).
         if at_home {
@@ -913,6 +932,21 @@ impl CharacterView {
                         self.sell_ask = Some(super::SellAsk { guid: k, name, percent: 50.0 });
                     }
                     ("data", _) => self.data_ask = Some(k),
+                    ("hide" | "reveal", _) => {
+                        let hidden = (id == "hide").then(String::new);
+                        out.changed |= self.doc.run(Command::SetHidden { container: sec.container.to_owned(), guid: k, hidden }, status).is_some();
+                    }
+                    ("hint", _) => {
+                        if let Some(e) = edit::find(&self.doc, &k) {
+                            let text = chummer_core::hidden::hint(e).unwrap_or_default();
+                            self.hint_ask = Some((sec.container.to_owned(), k, display_name(sec, e, lang), text));
+                        }
+                    }
+                    ("stash", _) => {
+                        if let Some(e) = edit::find(&self.doc, &k) {
+                            self.stash_request = Some(crate::gm_screen::stash::DragStash { name: display_name(sec, e, lang), guid: k });
+                        }
+                    }
                     ("pin", _) => {
                         if let Some(e) = edit::find(&self.doc, &k) {
                             self.pin_request = Some(pin_card(sec, e, lang));

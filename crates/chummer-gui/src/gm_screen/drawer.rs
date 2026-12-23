@@ -21,6 +21,8 @@ pub enum GmPage {
     Scene(chummer_core::campaign::scene::SceneKind, chummer_core::campaign::SceneId),
     /// The city map (the GM's).
     City,
+    /// Things prepared for the characters (nobody has them yet).
+    Stash,
     /// The commlinks: every thread, the NPCs the GM speaks as, the
     /// characters' network.
     Commlink,
@@ -28,7 +30,7 @@ pub enum GmPage {
 
 impl GmPage {
     /// The fixed pages (boards and battle maps come and go).
-    pub const ALL: [GmPage; 7] = [GmPage::Table, GmPage::Encounter, GmPage::City, GmPage::Players, GmPage::Activity, GmPage::Notes, GmPage::Commlink];
+    pub const ALL: [GmPage; 8] = [GmPage::Table, GmPage::Encounter, GmPage::City, GmPage::Players, GmPage::Activity, GmPage::Notes, GmPage::Stash, GmPage::Commlink];
 
     /// English; goes through `lang.tr`.
     pub fn label(self) -> &'static str {
@@ -41,6 +43,7 @@ impl GmPage {
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Board, _) => "Board",
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _) => "Battle map",
             GmPage::City => "City map",
+            GmPage::Stash => "Stash",
             GmPage::Commlink => "Commlink",
         }
     }
@@ -56,6 +59,7 @@ impl GmPage {
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Board, _) => icons::CHALKBOARD_SIMPLE,
             GmPage::Scene(chummer_core::campaign::scene::SceneKind::Battle, _) => icons::GRID_FOUR,
             GmPage::City => icons::MAP_TRIFOLD,
+            GmPage::Stash => icons::PACKAGE,
             GmPage::Commlink => icons::DEVICE_MOBILE,
         }
     }
@@ -63,7 +67,7 @@ impl GmPage {
     /// May it open in a window of its own? (The Table stays; boards, maps
     /// and the city need the whole page.)
     pub fn pops_out(self) -> bool {
-        !matches!(self, GmPage::Table | GmPage::Scene(..) | GmPage::City)
+        !matches!(self, GmPage::Table | GmPage::Scene(..) | GmPage::City | GmPage::Stash)
     }
 
     /// Its name in the saved tab list.

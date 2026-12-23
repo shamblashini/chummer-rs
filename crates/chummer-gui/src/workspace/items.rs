@@ -240,7 +240,7 @@ impl CharacterView {
         let ground = ui.interact(rect.expand(12.0).intersect(clip), egui::Id::new(("ws_items_ground", page.0 as u8, page.1)), Sense::click());
         let popup_id = ws_inventory::table_id(page).with("popup_prev");
         let popup = ui.ctx().is_popup_open() || ui.ctx().data(|d| d.get_temp::<bool>(popup_id)).unwrap_or(false);
-        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
+        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.hint_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
         if ground.clicked() && !popup && !asking && !self.ws_gear.editor.renaming() {
             self.item_editor = None;
             self.ws_catalog_leave_into();
@@ -467,7 +467,7 @@ impl CharacterView {
             glyph: icons::PLUS,
         };
         // (A dialog about an item has the keys: its Esc closes it only.)
-        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
+        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.hint_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
         let focused = !asking && (!catalog_open || !self.ws_gear.focus_catalog);
         let shown_rows: &[Row] = &rows[..];
         let mut details_changed = false;
