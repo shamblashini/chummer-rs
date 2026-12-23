@@ -6,8 +6,9 @@
 //! linked character's name, metatype, gender, age and mugshot are shown in
 //! place of the entry's own, and "Open Character" asks the main window to
 //! open it in a tab (see [`take_open_request`]). In a campaign the link can
-//! name one of its characters instead of a file; a critter nobody has that
-//! the GM makes someone's pet becomes that player's.
+//! name one of its characters instead of a file. The link gives nobody
+//! anything: whether the player plays their pet is the GM's switch
+//! ([`RelationshipsPanel::played_switch`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -71,8 +72,6 @@ struct Candidate {
     critter: bool,
     /// Whose it is, when it is another player's (the GM sees all).
     owner: String,
-    /// Linking it gives it to this character's player, by name.
-    gives: Option<String>,
 }
 
 /// The characters of `ch`'s campaign that this app has (a player: their
@@ -96,7 +95,6 @@ fn candidates(ch: &Doc, kind: ContactType) -> Vec<Candidate> {
                 metatype: LinkedCharacter::of(c, Path::new("")).display_metatype(),
                 critter: c.flag("iscritter"),
                 owner: has.filter(|_| has != mine).map(called).unwrap_or_default(),
-                gives: mine.filter(|_| kind == ContactType::Pet && b.is_gm() && has.is_none()).map(called),
             })
         })
         .collect();
@@ -200,7 +198,7 @@ impl RelationshipsPanel {
             cols.header(ui, lang);
             let count = entries.len();
             // Room for the pictures only when an entry has one.
-            let pictures = entries.iter().any(|c| self.linked.contains_key(&c.get("guid")));
+            let pictures = entries.iter().any(|c| self.linked.get(&c.get("guid")).is_some_and(|l| l.mugshot.is_some() || l.state.is_err()));
             for (i, c) in entries.iter().enumerate() {
                 let guid = c.get("guid");
                 let row = ui.push_id(&guid, |ui| {
@@ -432,11 +430,6 @@ impl RelationshipsPanel {
                 }
             }
         });
-        // What else a click does, said before it.
-        if let Some(player) = shown.iter().find_map(|c| c.gives.as_ref()) {
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(lang.tr_fmt("One that nobody plays becomes {0}'s: they can open it and play it.", &[player])).size(12.0).color(ws.muted)).wrap());
-        }
         ui.add_space(4.0);
         widgets::rule(ui);
         ui.add_space(4.0);
@@ -447,14 +440,34 @@ impl RelationshipsPanel {
         // A pet keeps its name and metatype when it leaves the campaign; a
         // contact's true name is not for its player to read here.
         let (name, metatype) = if kind == ContactType::Pet { (c.name.clone(), c.metatype.clone()) } else { Default::default() };
-        let changed = ch.set(Command::LinkContactMember { contact: guid.to_owned(), character: c.id.0.clone(), name, metatype });
-        if changed && c.gives.is_some() {
-            if let Some(b) = ch.backend() {
-                let to = b.session().replica().membership().and_then(|m| m.characters.iter().find(|x| x.id == *b.id()).and_then(|x| x.owner));
-                b.session().admin_now(AdminRequest::SetOwner { id: c.id.clone(), owner: to });
+        ch.set(Command::LinkContactMember { contact: guid.to_owned(), character: c.id.0.clone(), name, metatype })
+    }
+
+    /// The GM's switch on a pet that is a character of the campaign: its
+    /// owner's player plays it (opens and changes it), or the GM. Not
+    /// turned on for a pet the player doesn't know of; not there for one
+    /// that somebody else plays.
+    fn played_switch(&self, ui: &mut egui::Ui, ch: &Doc, c: &Element, member: &str, lang: &Language) {
+        let Some(b) = ch.backend().filter(|b| b.is_gm()) else { return };
+        let id = CharacterId::new(member);
+        let (player, name, on) = {
+            let r = b.session().replica();
+            let Some(ms) = r.membership() else { return };
+            let owner = |id: &CharacterId| ms.characters.iter().find(|c| c.id == *id).and_then(|c| c.owner);
+            let Some(player) = owner(b.id()) else { return };
+            let has = owner(&id);
+            if has.is_some_and(|o| o != player) {
+                return;
             }
+            (player, ms.members.iter().find(|m| m.id == player).map(|m| m.name.clone()).unwrap_or_default(), has.is_some())
+        };
+        let hidden = chummer_core::hidden::hint(c).is_some();
+        let pill = ui.add_enabled_ui(on || !hidden, |ui| widgets::toggle_pill(ui, on, &lang.tr_fmt("{0} plays it", &[&name]))).inner;
+        let tip = if on { "They can open its sheet and change it. Off: only you can." } else { "Off: only you can open its sheet. On: they can open it and change it." };
+        let pill = pill.on_hover_text(lang.tr(tip)).on_disabled_hover_text(lang.tr("The player doesn't know of this pet: reveal it first."));
+        if pill.clicked() {
+            b.session().admin_now(AdminRequest::SetOwner { id, owner: (!on).then_some(player) });
         }
-        changed
     }
 
     fn linked_of(&self, guid: &str) -> Option<&LinkedCharacter> {
@@ -664,7 +677,10 @@ impl RelationshipsPanel {
             if let Some(m) = member.filter(|_| here || self.gm) {
                 if here {
                     if widgets::button(ui, Some(icons::LINK), &lang.tr("Open Character"), Look::Secondary, 24.0).clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OPEN_MEMBER), m));
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OPEN_MEMBER), m.clone()));
+                    }
+                    if kind == ContactType::Pet {
+                        self.played_switch(ui, ch, c, &m, lang);
                     }
                 } else {
                     ui.label(icons::icon(icons::WARNING, 14.0, crate::theme::ws(ui).warning));
