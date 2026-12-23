@@ -484,7 +484,7 @@ impl GmScreen {
                 }
                 for r in list.iter().filter(|_| !folded) {
                     let remote = played(r.id) && self.is_online();
-                    let look = RosterLook { selected: self.selected == Some(r.id), joinable: self.can_join(r.id), fighting: enc.as_ref().is_some_and(|e| e.has_member(r.id)), remote };
+                    let look = RosterLook { selected: self.selected == Some(r.id) && !matches!(self.card(), Card::AdHoc(_)), joinable: self.can_join(r.id), fighting: enc.as_ref().is_some_and(|e| e.has_member(r.id)), remote };
                     let loaded = self.live.contains_key(&r.id) || env.views.iter().any(|v| v.campaign_member == Some(r.id));
                     let out = roster_row(ui, r, look, self.renaming_at(RenameAt::Roster(r.id)), lang);
                     let resp = if r.notes.is_empty() { out.resp } else { controls::tip(out.resp, &r.notes) };
@@ -1100,7 +1100,8 @@ impl GmScreen {
         ui.with_layout(layout, |ui| {
             let gap = ui.spacing().item_spacing;
             ui.allocate_ui_with_layout(enc, egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("ws_gm_encounter_scroll").auto_shrink(false).max_height(enc.y).show(ui, |ui| {
+                ui.set_max_height(enc.y);
+                crate::workspace::page_scroll(ui, "ws_gm_encounter_scroll", |ui| {
                     // Room on the right for the row's join to the sheet.
                     egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 2, top: 0, bottom: 0 }).show(ui, |ui| self.block(ui, Panel::Encounter, env, action));
                 });
