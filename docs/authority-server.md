@@ -52,7 +52,7 @@ mix): an app and a server of different protocol versions refuse each
 other at the first message, so neither can write what the other would
 misread; the app says whose is older. The compose file's `watchtower`
 service keeps the server on its channel's newest release: it checks
-hourly, pulls the new image and restarts the server (only containers
+every five minutes, pulls the new image and restarts the server (only containers
 labelled `com.centurylinklabs.watchtower.enable`). It needs the Docker
 socket; to update by hand instead, remove it and run `docker compose
 pull && docker compose up -d` when the apps update. To stay on one
