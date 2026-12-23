@@ -645,12 +645,9 @@ impl Messenger {
             if new_day {
                 day = key;
                 let r = self.day_line(ui, ws, &label);
-                if me.gm {
-                    let r = ui.interact(r, ui.id().with(("comm_day", m.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.on_hover_text(lang.tr("Select all of this day")).clicked() {
-                        let ids: Vec<u64> = list[k..].iter().take_while(|m| day_of(lang, m).0 == day).filter(|m| m.seq != 0).map(|m| m.id).collect();
-                        self.gm.pick_all(&ids);
-                    }
+                if me.gm && r.is_positive() && m.seq != 0 {
+                    let ids: Vec<u64> = list[k..].iter().take_while(|m| day_of(lang, m).0 == day).filter(|m| m.seq != 0).map(|m| m.id).collect();
+                    self.gm_day(ui, ws, lang, v, m, r, &ids, todo);
                 }
             }
             if me.gm {
@@ -673,7 +670,7 @@ impl Messenger {
                 }
             }
             let named = if me.gm { true } else { !right_side(&m.from) && thread.is_some_and(|t| t.kind != ThreadKind::Direct) };
-            self.message(ui, ws, lang, v, me, m, Place { right: right_side(&m.from), named, first, last });
+            self.message(ui, ws, lang, v, me, m, Place { right: right_side(&m.from), named, first, last }, todo);
             self.heights.insert(m.id, (key, ui.cursor().top() - top));
         }
         if me.gm {
@@ -703,7 +700,7 @@ impl Messenger {
     /// One message: the sender's face and name at the start of a run, the
     /// time at its end.
     #[allow(clippy::too_many_arguments)]
-    fn message(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, m: &Message, at: Place) {
+    fn message(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, me: At, m: &Message, at: Place, todo: &mut Vec<CommChange>) {
         // (Room for the scroll bar.)
         let width = ui.available_width() - 12.0;
         let gutter = if at.named { AVATAR + 8.0 } else { 0.0 };
@@ -771,7 +768,7 @@ impl Messenger {
             return;
         }
         if me.gm {
-            self.gm_message(ui, ws, lang, v, m, &r, rect, at.right);
+            self.gm_message(ui, ws, lang, v, m, &r, rect, at.right, todo);
         } else if !words(&m.body).is_empty() {
             r.context_menu(|ui| copy_entry(ui, lang, &m.body));
         }

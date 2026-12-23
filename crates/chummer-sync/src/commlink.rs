@@ -866,9 +866,6 @@ impl CommStore {
                     if let Place::Before(b) = x.place {
                         self.check_place(t, Some(b))?;
                     }
-                    if x.at.is_some_and(|a| !(0..=now).contains(&a)) {
-                        return Err("a message cannot be of the future".into());
-                    }
                     dates.push(check_date(x.game_date.clone())?);
                 }
                 let mut any = false;
@@ -880,7 +877,7 @@ impl CommStore {
                         Place::End => Some(self.places(t, None, 1).0[0]),
                     };
                     let old = &self.messages[&x.id].m;
-                    let (pos, at) = (pos.unwrap_or(old.pos), x.at.unwrap_or(old.at));
+                    let (pos, at) = (pos.unwrap_or(old.pos), x.at.map_or(old.at, |a| a.clamp(0, now)));
                     if (pos, at, &date) == (old.pos, old.at, &old.game_date) {
                         continue;
                     }

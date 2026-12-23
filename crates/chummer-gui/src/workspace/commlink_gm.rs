@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chummer_core::blob::BlobRef;
 use chummer_core::lang::Language;
-use chummer_sync::commlink::{split_date, Body, CommChange, Ident, Message, MessageChange, Moved, Pasted, PersonChange, Thread, ThreadChange, ThreadId, ThreadKind, Who, PARTY};
+use chummer_sync::commlink::{split_date, Body, CommChange, Ident, Message, MessageChange, Moved, Pasted, PersonChange, Place, Thread, ThreadChange, ThreadId, ThreadKind, Who, PARTY};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use super::commlink::{choice_row, copy_entry, day_short, face, initials, preview, same_name, words, Draft, Messenger, Pay, View};
+use super::commlink::{choice_row, day_short, face, initials, preview, same_name, words, Draft, Messenger, Pay, View};
 use super::commlink_when::{self as when, When};
 use super::share::{self, Share, Words};
 use super::widgets::{Look, CONTROL_H};
@@ -33,8 +33,12 @@ pub(super) struct Tools {
     /// The date typed for the picked ones; and open its list now.
     when: When,
     when_open: bool,
-    /// The last move: its conversation, how many, and the way back.
-    undo: Option<(ThreadId, usize, Vec<Moved>)>,
+    /// The last move, to take back.
+    undo: Option<Undo>,
+    /// The name typed for a day.
+    day: String,
+    /// Open the day's name over this message.
+    day_open: Option<u64>,
     /// Scroll to this message once it is in its new place.
     pub reveal: Option<u64>,
     /// The in-game day and time the next messages get.
@@ -54,6 +58,29 @@ pub(super) struct Tools {
     delete: Option<Delete>,
     /// The Show to players dialog: whether it is news to them.
     show: Option<bool>,
+}
+
+#[derive(Clone)]
+struct Undo {
+    thread: ThreadId,
+    says: String,
+    back: Vec<Moved>,
+    /// They were elsewhere: go and see.
+    placed: bool,
+}
+
+/// What can be done with a message: in its menu, and as icons beside it
+/// while Shift is held.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Copy,
+    Edit,
+    WriteBefore,
+    Select,
+    Date,
+    Retime,
+    Move,
+    Delete,
 }
 
 struct Kept {
@@ -210,7 +237,7 @@ impl Messenger {
         }
         if r.clicked() {
             if moving {
-                self.put_picked(v, m.thread, Some(m.id), todo);
+                self.put_picked(lang, v, m.thread, Some(m.id), todo);
             } else {
                 self.write_before(m.id);
             }
@@ -218,17 +245,21 @@ impl Messenger {
     }
 
     /// The picked messages go before `before` (none: to the end).
-    fn put_picked(&mut self, v: &View, t: ThreadId, before: Option<u64>, todo: &mut Vec<CommChange>) {
+    fn put_picked(&mut self, lang: &Language, v: &View, t: ThreadId, before: Option<u64>, todo: &mut Vec<CommChange>) {
         let list: Vec<&Message> = v.messages(t).collect();
         let moves = when::put(&list, &self.gm.picked, before, when::year(&self.days, &list));
-        self.moved(t, &list, moves, todo);
+        self.moved(lang, t, &list, moves, todo);
     }
 
-    fn moved(&mut self, t: ThreadId, list: &[&Message], moves: Vec<Moved>, todo: &mut Vec<CommChange>) {
+    fn moved(&mut self, lang: &Language, t: ThreadId, list: &[&Message], moves: Vec<Moved>, todo: &mut Vec<CommChange>) {
         self.gm.unpick();
         if let Some(first) = moves.first() {
-            self.gm.reveal = Some(first.id);
-            self.gm.undo = Some((t, moves.len(), when::back(list, &moves)));
+            let placed = moves.iter().any(|m| m.place != Place::Same);
+            if placed {
+                self.gm.reveal = Some(first.id);
+            }
+            let says = if placed { widgets::count(lang, moves.len() as i64, "Moved {0} message", "Moved {0} messages") } else { widgets::count(lang, moves.len() as i64, "Changed the time of {0} message", "Changed the time of {0} messages") };
+            self.gm.undo = Some(Undo { thread: t, says, back: when::back(list, &moves), placed });
             todo.push(CommChange::MoveMessages { moves });
         }
     }
@@ -254,7 +285,7 @@ impl Messenger {
                 self.gm.mark = Some((rect, lang.tr("Move to the end")));
             }
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.put_picked(v, t, None, todo);
+                self.put_picked(lang, v, t, None, todo);
             }
         }
         if let Some((rect, text)) = self.gm.mark.take() {
@@ -271,7 +302,7 @@ impl Messenger {
     /// What a message has for the GM: a pen on one made up in a player's
     /// name, its menu (⋯ beside it, or a right click).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn gm_message(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, m: &Message, r: &Response, rect: Rect, right: bool) {
+    pub(super) fn gm_message(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, m: &Message, r: &Response, rect: Rect, right: bool, todo: &mut Vec<CommChange>) {
         let mut x = 5.0;
         let beside = |x: f32, w: f32| if right { rect.left() - x - w } else { rect.right() + x };
         if m.written_by_gm && v.party().contains(&m.from) {
@@ -280,20 +311,46 @@ impl Messenger {
             ui.interact(at, ui.id().with(("comm_pen", m.id)), Sense::hover()).on_hover_text(lang.tr("Written or changed by you. Players see nothing of it."));
             x += 18.0;
         }
-        let more = Rect::from_min_size(egui::pos2(beside(x, 22.0), rect.center().y - 11.0), Vec2::splat(22.0));
+        let acts = self.acts(lang, v, m);
+        let mut act = None;
         let id = ui.id().with(("comm_more", m.id));
         let menu = id.with("menu");
         let open = egui::Popup::is_id_open(ui.ctx(), menu);
-        let zone = rect.union(more).expand2(egui::vec2(6.0, 2.0));
-        if open || ui.rect_contains_pointer(zone) {
-            let b = ui.interact(more, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if b.hovered() || open {
-                ui.painter().rect_filled(more, CornerRadius::same(5), ws.hover);
+        // Shift: all of the menu at hand. (Over the message where there is
+        // no room beside it.)
+        let quick = !open && ui.input(|i| i.modifiers.shift);
+        let wide = if quick { 24.0 * acts.len() as f32 + 4.0 } else { 22.0 };
+        let clip = ui.clip_rect();
+        let left = beside(x, wide).clamp(clip.left(), (clip.right() - wide - 12.0).max(clip.left()));
+        let more = Rect::from_center_size(egui::pos2(left + wide / 2.0, rect.center().y), egui::vec2(wide, if quick { 28.0 } else { 22.0 }));
+        if open || ui.rect_contains_pointer(rect.union(more).expand2(egui::vec2(6.0, 2.0))) {
+            if quick {
+                let _ = ui.interact(more, id.with("strip"), Sense::click());
+                ui.painter().rect(more, CornerRadius::same(6), ws.raised, Stroke::new(1.0_f32, ws.divider), StrokeKind::Inside);
+                for (k, (a, glyph, name, _, on)) in acts.iter().enumerate() {
+                    let at = Rect::from_min_size(egui::pos2(more.left() + 2.0 + 24.0 * k as f32, more.top() + 2.0), Vec2::splat(24.0));
+                    let b = ui.interact(at, id.with(("quick", k)), if *on { Sense::click() } else { Sense::hover() }).on_hover_text(name);
+                    if *on && b.hovered() {
+                        ui.painter().rect_filled(at, CornerRadius::same(5), ws.hover);
+                    }
+                    icons::paint(ui.painter(), at, glyph, 14.0, if !on { ws.muted.gamma_multiply(0.45) } else if b.hovered() { ws.text } else { ws.muted });
+                    if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        act = Some(*a);
+                    }
+                }
+            } else {
+                let b = ui.interact(more, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(lang.tr("Hold Shift for all of it as icons"));
+                if b.hovered() || open {
+                    ui.painter().rect_filled(more, CornerRadius::same(5), ws.hover);
+                }
+                icons::paint(ui.painter(), more, icons::DOTS_THREE, 14.0, if b.hovered() { ws.text } else { ws.muted });
+                egui::Popup::menu(&b).id(menu).show(|ui| act = act.or(Self::message_menu(ui, &acts)));
             }
-            icons::paint(ui.painter(), more, icons::DOTS_THREE, 14.0, if b.hovered() { ws.text } else { ws.muted });
-            egui::Popup::menu(&b).id(menu).show(|ui| self.message_menu(ui, lang, v, m));
         }
-        r.context_menu(|ui| self.message_menu(ui, lang, v, m));
+        r.context_menu(|ui| act = act.or(Self::message_menu(ui, &acts)));
+        if let Some(a) = act {
+            self.act(ui, lang, v, m, a, todo);
+        }
         if r.clicked() && self.gm.picking(ui) {
             let shift = ui.input(|i| i.modifiers.shift);
             let ids: Vec<u64> = v.messages(m.thread).map(|m| m.id).collect();
@@ -314,35 +371,142 @@ impl Messenger {
         }
     }
 
-    fn message_menu(&mut self, ui: &mut Ui, lang: &Language, v: &View, m: &Message) {
-        // (One of several picked: for all of them.)
-        let many = self.gm.picked.len() > 1 && self.gm.picked.contains(&m.id);
+    /// What can be done with `m` (one of several picked: with them all).
+    #[allow(clippy::type_complexity)]
+    fn acts(&self, lang: &Language, v: &View, m: &Message) -> Vec<(Act, &'static str, String, String, bool)> {
+        let many = self.many(m);
+        let mut out = Vec::new();
+        let mut add = |a, glyph, name: &str, on| out.push((a, glyph, lang.tr(name), String::new(), on));
         if !many {
-            copy_entry(ui, lang, &m.body);
-            if widgets::menu_entry(ui, false, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit"), "", true) {
-                self.edit(m);
+            if !words(&m.body).is_empty() {
+                add(Act::Copy, icons::COPY, "Copy the text", true);
             }
-            if widgets::menu_entry(ui, false, Some(icons::ARROW_LINE_UP), &lang.tr("Write before this"), "", true) {
-                self.write_before(m.id);
+            add(Act::Edit, icons::PENCIL_SIMPLE, "Edit", true);
+            add(Act::WriteBefore, icons::ARROW_LINE_UP, "Write before this", true);
+        }
+        if !self.gm.picked.contains(&m.id) {
+            add(Act::Select, icons::CHECK, "Select", true);
+        }
+        add(Act::Date, icons::CALENDAR_BLANK, "Change the date…", true);
+        if many {
+            add(Act::Retime, icons::TIMER, "Re-time", true);
+        }
+        add(Act::Move, icons::ARROWS_DOWN_UP, "Move…", v.messages(m.thread).nth(1).is_some());
+        add(Act::Delete, icons::TRASH, "Delete…", true);
+        if let Some(x) = out.iter_mut().find(|x| x.0 == Act::Select) {
+            x.3 = lang.tr("Ctrl+click");
+        }
+        out
+    }
+
+    fn many(&self, m: &Message) -> bool {
+        self.gm.picked.len() > 1 && self.gm.picked.contains(&m.id)
+    }
+
+    fn message_menu(ui: &mut Ui, acts: &[(Act, &'static str, String, String, bool)]) -> Option<Act> {
+        ui.set_width(180.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut act = None;
+        for (a, glyph, name, key, on) in acts {
+            if widgets::menu_entry(ui, false, Some(glyph), name, key, *on) {
+                act = Some(*a);
             }
         }
-        if !self.gm.picked.contains(&m.id) && widgets::menu_entry(ui, false, Some(icons::CHECK), &lang.tr("Select"), &lang.tr("Ctrl+click"), true) {
-            self.gm.pick_all(&[m.id]);
+        act
+    }
+
+    fn act(&mut self, ui: &Ui, lang: &Language, v: &View, m: &Message, a: Act, todo: &mut Vec<CommChange>) {
+        let many = self.many(m);
+        if !many && matches!(a, Act::Date | Act::Move) {
+            self.gm.pick_only(m.id);
         }
-        if widgets::menu_entry(ui, false, Some(icons::CALENDAR_BLANK), &lang.tr("Change the date…"), "", true) {
-            if !many {
-                self.gm.pick_only(m.id);
+        match a {
+            Act::Copy => ui.ctx().copy_text(words(&m.body)),
+            Act::Edit => self.edit(m),
+            Act::WriteBefore => self.write_before(m.id),
+            Act::Select => self.gm.pick_all(&[m.id]),
+            Act::Date => self.gm.when_open = true,
+            Act::Retime => self.retime(lang, v, m.thread, todo),
+            Act::Move => self.gm.moving = true,
+            Act::Delete => self.gm.delete = Some(Delete::Messages(if many { self.gm.picked.iter().copied().collect() } else { vec![m.id] })),
+        }
+    }
+
+    /// The picked messages get the times of a real chat.
+    fn retime(&mut self, lang: &Language, v: &View, t: ThreadId, todo: &mut Vec<CommChange>) {
+        let list: Vec<&Message> = v.messages(t).collect();
+        let moves = when::retime(&list, &self.gm.picked, when::year(&self.days, &list), when::dice);
+        self.moved(lang, t, &list, moves, todo);
+    }
+
+    /// The words of a day's line, at `at`, over message `m`: a click picks
+    /// the day's messages (`ids`), the pencil beside them renames it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gm_day(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, v: &View, m: &Message, at: Rect, ids: &[u64], todo: &mut Vec<CommChange>) {
+        let id = ui.id().with(("comm_day", m.id));
+        let pen = Rect::from_center_size(egui::pos2(at.right() + 13.0, at.center().y), Vec2::splat(22.0));
+        let r = ui.interact(at, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(lang.tr("Select all of this day"));
+        let p = ui.interact(pen, id.with("pen"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let menu = p.id.with("menu");
+        let open = egui::Popup::is_id_open(ui.ctx(), menu);
+        let mut pick = r.clicked();
+        r.context_menu(|ui| {
+            ui.set_width(200.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if widgets::menu_entry(ui, false, Some(icons::PENCIL_SIMPLE), &lang.tr("Rename the day…"), "", true) {
+                self.gm.day_open = Some(m.id);
             }
-            self.gm.when_open = true;
+            pick |= widgets::menu_entry(ui, false, Some(icons::CHECK), &lang.tr("Select all of this day"), "", true);
+        });
+        if pick {
+            self.gm.pick_all(ids);
         }
-        if widgets::menu_entry(ui, false, Some(icons::ARROWS_DOWN_UP), &lang.tr("Move…"), "", v.messages(m.thread).nth(1).is_some()) {
-            if !many {
-                self.gm.pick_only(m.id);
+        if open || ui.rect_contains_pointer(at.union(pen).expand(4.0)) {
+            // (Over the line.)
+            ui.painter().rect_filled(pen, CornerRadius::same(5), ws.ground);
+            if p.hovered() || open {
+                ui.painter().rect_filled(pen, CornerRadius::same(5), ws.hover);
             }
-            self.gm.moving = true;
+            icons::paint(ui.painter(), pen, icons::PENCIL_SIMPLE, 13.0, if p.hovered() { ws.text } else { ws.muted });
         }
-        if widgets::menu_entry(ui, false, Some(icons::TRASH), &lang.tr("Delete…"), "", true) {
-            self.gm.delete = Some(Delete::Messages(if many { self.gm.picked.iter().copied().collect() } else { vec![m.id] }));
+        let ask = self.gm.day_open.take_if(|x| *x == m.id).is_some();
+        let own = m.game_date.as_deref().map(split_date).map_or("", |d| d.0);
+        if ask || p.clicked() && !open {
+            self.gm.day = own.to_owned();
+        }
+        if ask {
+            egui::Popup::open_id(ui.ctx(), menu);
+        }
+        let p = if open { p } else { p.on_hover_text(lang.tr("Rename the day")) };
+        let days: Vec<String> = v.c.threads.get(&m.thread).map(|t| self.days_offered(v, t)).unwrap_or_default().into_iter().filter(|d| d != own).collect();
+        let mut done = false;
+        popup(&p).show(|ui| {
+            const W: f32 = 260.0;
+            ui.set_width(W);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let field = egui::Id::new(("comm_day_name", m.id));
+            let e = widgets::text_field_with_id(ui, field, &mut self.gm.day, &lang.tr("Week 12, 2080 (18 Mar), or any words"), W);
+            if ask || !open {
+                e.request_focus();
+            }
+            done = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add(egui::Label::new(widgets::text(lang.tr("All its messages get it. Their times stay."), widgets::Role::Caption, ws.muted)).wrap().halign(egui::Align::Min));
+            done |= ui.add_enabled_ui(!self.gm.day.trim().is_empty(), |ui| widgets::button(ui, Some(icons::CHECK), &lang.tr("Rename"), Look::Primary, CONTROL_H)).inner.clicked();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for d in &days {
+                if widgets::menu_entry(ui, false, Some(icons::CALENDAR_BLANK), d, "", true) {
+                    self.gm.day.clone_from(d);
+                    done = true;
+                }
+            }
+            if done {
+                ui.close();
+            }
+        });
+        if done {
+            let list: Vec<&Message> = v.messages(m.thread).collect();
+            let moves = when::rename(&list, ids, &self.gm.day);
+            self.moved(lang, m.thread, &list, moves, todo);
         }
     }
 
@@ -462,7 +626,7 @@ impl Messenger {
             }
         } else if !self.gm.picked.is_empty() {
             self.picked_bar(ui, ws, lang, v, t, todo);
-        } else if self.gm.undo.as_ref().is_some_and(|u| u.0 == t.id) {
+        } else if self.gm.undo.as_ref().is_some_and(|u| u.thread == t.id) {
             self.undo_bar(ui, ws, lang, todo);
         }
         let party = v.party();
@@ -518,6 +682,10 @@ impl Messenger {
         let says = widgets::count(lang, n as i64, "{0} message selected", "{0} messages selected");
         let esc = !egui::Popup::is_any_open(ui.ctx()) && self.quiet() && ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut done: Option<Vec<Moved>> = None;
+        // (Icons alone where the words do not fit.)
+        let small = ui.available_width() < 520.0;
+        let press = |ui: &mut Ui, glyph: &str, name: &str, tip: &str| if small { widgets::icon_button(ui, glyph, 22.0).on_hover_text(format!("{name}\n{tip}").trim()) } else { let r = widgets::button(ui, Some(glyph), name, Look::Secondary, 24.0); if tip.is_empty() { r } else { r.on_hover_text(tip) } };
+        let mut retime = false;
         Self::bar(ui, ws, icons::CHECK, &says, &lang.tr("Shift+click: all up to there"), |ui| {
             if widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Select none (Esc)")).clicked() || esc {
                 self.gm.unpick();
@@ -527,10 +695,13 @@ impl Messenger {
                 self.gm.delete = Some(Delete::Messages(self.gm.picked.iter().copied().collect()));
             }
             let others = list.len() > n;
-            if ui.add_enabled_ui(others, |ui| widgets::button(ui, Some(icons::ARROWS_DOWN_UP), &lang.tr("Move…"), Look::Secondary, 24.0)).inner.on_hover_text(lang.tr("To another place in the conversation: they take the dates there")).clicked() {
+            if ui.add_enabled_ui(others, |ui| press(ui, icons::ARROWS_DOWN_UP, &lang.tr("Move…"), &lang.tr("To another place in the conversation: they take the dates there"))).inner.clicked() {
                 self.gm.moving = true;
             }
-            let r = widgets::button(ui, Some(icons::CALENDAR_BLANK), &lang.tr("Date…"), Look::Secondary, 24.0);
+            if n > 1 {
+                retime = press(ui, icons::TIMER, &lang.tr("Re-time"), &lang.tr("The times of a real chat: one person's messages close together, answers 1 to 10 minutes later")).clicked();
+            }
+            let r = press(ui, icons::CALENDAR_BLANK, &lang.tr("Date…"), "");
             let ask = std::mem::take(&mut self.gm.when_open);
             let first = list.iter().find(|m| self.gm.picked.contains(&m.id));
             if let Some(m) = first.filter(|_| r.clicked() || ask) {
@@ -569,19 +740,21 @@ impl Messenger {
             });
         });
         if let Some(moves) = done {
-            self.moved(t.id, &list, moves, todo);
+            self.moved(lang, t.id, &list, moves, todo);
+        }
+        if retime {
+            self.retime(lang, v, t.id, todo);
         }
     }
 
     /// The last move, to take back.
     fn undo_bar(&mut self, ui: &mut Ui, ws: &WsPalette, lang: &Language, todo: &mut Vec<CommChange>) {
-        let Some((_, n, back)) = self.gm.undo.clone() else { return };
-        let says = widgets::count(lang, n as i64, "Moved {0} message", "Moved {0} messages");
+        let Some(Undo { says, back, placed, .. }) = self.gm.undo.clone() else { return };
         let mut over = false;
         Self::bar(ui, ws, icons::ARROWS_DOWN_UP, &says, "", |ui| {
             over = widgets::icon_button(ui, icons::X, 22.0).on_hover_text(lang.tr("Close")).clicked();
             if widgets::button(ui, None, &lang.tr("Undo"), Look::Secondary, 24.0).clicked() {
-                self.gm.reveal = back.first().map(|m| m.id);
+                self.gm.reveal = back.first().map(|m| m.id).filter(|_| placed);
                 todo.push(CommChange::MoveMessages { moves: back });
                 over = true;
             }

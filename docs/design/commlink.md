@@ -46,6 +46,13 @@ list becomes the first screen and the conversation has a Back button.
   fixed number of minutes), and all go where those dates belong. "Move…"
   puts them between two others: dates that fit there stay, else they take
   the place's. The last move can be undone from the bar over the field.
+  "Re-time" gives them the times of a real chat: one person's messages in
+  a row within a minute of each other, an answer one to ten minutes later,
+  by chance. A pause of three hours or more stays.
+- **Rename a day.** The pencil on a day's line (or its right-click menu)
+  gives all its messages another day, or any words; times and places stay.
+- **Quick icons.** While Shift is held, the message under the pointer shows
+  its whole menu as icons beside it.
 - **Paste a conversation.** Lines as `Name: text` become messages, with a
   preview before they go in.
 - **Change what is there.** Edit, move, change the sender or the date,

@@ -43,7 +43,8 @@ use crate::keys::{PublicKey, Signature};
 /// hides something); a character's pictures (`AddPicture`,
 /// `RemovePicture`, `SetMatrixIcon`). 19: the command
 /// `BringWeapon`; a Natural Weapon power brings its weapon; the command
-/// `FinishCreationAnyway`.
+/// `FinishCreationAnyway`; commlink messages moved together
+/// (`MoveMessages`).
 pub const PROTOCOL_VERSION: u32 = 19;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the

@@ -275,6 +275,124 @@ pub(super) fn put(list: &[&Message], picked: &BTreeSet<u64>, before: Option<u64>
         .collect()
 }
 
+/// The messages `ids` of one day get `name` for it. They keep their
+/// times and their places.
+pub(super) fn rename(list: &[&Message], ids: &[u64], name: &str) -> Vec<Moved> {
+    let name = split_date(name.trim()).0.trim();
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let new = |m: &Message| match m.game_date.as_deref().map(split_date).filter(|d| !d.0.is_empty()) {
+        Some((_, Some(t))) => format!("{name}, {t}"),
+        Some((_, None)) => name.to_owned(),
+        None => joined(name, Some(local_minutes(m.at).rem_euclid(DAY))),
+    };
+    list.iter().filter(|m| ids.contains(&m.id)).map(|m| Moved { id: m.id, place: Place::Same, game_date: Some(new(m)), at: None }).filter(|x| list.iter().any(|m| m.id == x.id && m.game_date != x.game_date)).collect()
+}
+
+/// A pause as long as this in a chat stays: what follows is another one.
+const PAUSE: i64 = 3 * 60;
+
+/// Which days a time is told by, to compare two.
+#[derive(Clone, Copy, PartialEq)]
+enum Clock<'a> {
+    Real,
+    Game,
+    /// A day in words of its own.
+    Words(&'a str),
+}
+
+/// A message's clock, its day there and its minute of all time.
+fn told(m: &Message, year: i32) -> (Clock<'_>, i64, Option<i64>) {
+    match Stamp::of(m, year) {
+        Some(s) => (if s.real { Clock::Real } else { Clock::Game }, s.day, s.min.map(|t| s.day * DAY + t)),
+        None => {
+            let (day, t) = m.game_date.as_deref().map(split_date).unwrap_or_default();
+            (Clock::Words(day), 0, t.and_then(minutes))
+        }
+    }
+}
+
+/// The picked messages of `list` at the times of a real chat: those one
+/// person writes in a row within a minute of each other, an answer one to
+/// ten minutes later. Each chat among them (they are apart by a long pause
+/// or by messages not picked) begins when it did and stays before what
+/// follows it. `roll(a, b)`: a random number from a to b.
+pub(super) fn retime(list: &[&Message], picked: &BTreeSet<u64>, year: i32, mut roll: impl FnMut(i64, i64) -> i64) -> Vec<Moved> {
+    let all: Vec<_> = list.iter().map(|m| told(m, year)).collect();
+    // The minute a message is at from now on.
+    let mut at: Vec<Option<i64>> = all.iter().map(|x| x.2).collect();
+    let mut out = Vec::new();
+    let one_chat = |a: usize, b: usize| {
+        let (x, y) = (&all[a], &all[b]);
+        x.0 == y.0
+            && match (x.2, y.2) {
+                (Some(x), Some(y)) => (y - x).abs() < PAUSE,
+                _ => x.1 == y.1,
+            }
+    };
+    let mut k = 0;
+    while k < list.len() {
+        if !picked.contains(&list[k].id) {
+            k += 1;
+            continue;
+        }
+        let mut end = k + 1;
+        while end < list.len() && picked.contains(&list[end].id) && one_chat(end - 1, end) {
+            end += 1;
+        }
+        let (clock, day, _) = all[k];
+        // (Real and in-game days have nothing to do with each other.)
+        let low = k.checked_sub(1).filter(|p| all[*p].0 == clock).and_then(|p| at[p]);
+        let mut from = all[k].2.or_else(|| low.filter(|l| l.div_euclid(DAY) == day)).or_else(|| (k..end).find_map(|i| all[i].2)).unwrap_or(day * DAY + NOON);
+        let mut last = 0;
+        let mut after = vec![0];
+        for i in k + 1..end {
+            last += if list[i].from == list[i - 1].from { roll(0, 2) / 2 } else { roll(1, 10).min(roll(1, 10)) };
+            after.push(last);
+        }
+        let next = (end < list.len() && all[end].0 == clock).then(|| all[end].2).flatten();
+        let most = match clock {
+            Clock::Real => Some(local_minutes(chummer_core::campaign::now_ms())),
+            Clock::Game => None,
+            Clock::Words(_) => Some(DAY - 1),
+        };
+        let least = low.or(matches!(clock, Clock::Words(_)).then_some(0)).filter(|l| *l <= from);
+        let limit = next.into_iter().chain(most).min().filter(|l| *l >= from);
+        if let Some(limit) = limit.filter(|l| from + last > *l) {
+            // Begun earlier, and closer together when that is not enough.
+            from = (limit - last).max(least.unwrap_or(i64::MIN));
+            let room = limit - from;
+            if last > room {
+                after.iter_mut().for_each(|a| *a = *a * room / last);
+            }
+        }
+        let begun = all[k].2.unwrap_or(from);
+        for (i, a) in (k..end).zip(after) {
+            let (m, t) = (list[i], from + a);
+            at[i] = Some(t);
+            let own = split_date(m.game_date.as_deref().unwrap_or_default()).0;
+            let (game_date, real) = match clock {
+                Clock::Real => (None, Some(list[k].at + (t - begun) * 60_000)),
+                Clock::Words(w) => (Some(joined(w, Some(t))), None),
+                Clock::Game => {
+                    let style = read_day(own, year).map_or(DayStyle::Iso, |d| d.1);
+                    (Some(joined(&day_text(t.div_euclid(DAY), style, own, list, year), Some(t.rem_euclid(DAY)))), None)
+                }
+            };
+            out.push(Moved { id: m.id, place: Place::Same, game_date, at: real });
+        }
+        k = end;
+    }
+    out
+}
+
+/// A random number from `a` to `b`.
+pub(super) fn dice(a: i64, b: i64) -> i64 {
+    use std::hash::{BuildHasher, RandomState};
+    a + (RandomState::new().hash_one(a) % (b - a + 1).max(1) as u64) as i64
+}
+
 /// What puts the messages of `moves` back as they are in `list`.
 pub(super) fn back(list: &[&Message], moves: &[Moved]) -> Vec<Moved> {
     let gone: BTreeSet<u64> = moves.iter().map(|m| m.id).collect();
@@ -412,6 +530,54 @@ mod tests {
         // One of them alone, after the rest.
         let got = after(&t, &redate(&list, &BTreeSet::from([1]), &when("Week 14, 2072", "", ""), 2072));
         assert_eq!(ids(&got), [2, 3, 1]);
+    }
+
+    #[test]
+    fn a_chat_is_timed_like_a_real_one() {
+        let from = |t: &mut Vec<Message>, who: &[u64]| t.iter_mut().zip(who).for_each(|(m, w)| m.from = Ident::Npc(chummer_sync::commlink::NpcId(*w)));
+        let day = "Week 12, 2080 (18 Mar)";
+        let on = |t: &str| format!("{day}, {t}");
+        let dates: Vec<String> = ["19:00", "19:01", "19:02", "19:03", "19:04", "23:30", "23:30"].map(on).to_vec();
+        let mut t = thread(&dates.iter().map(|d| Some(d.as_str())).collect::<Vec<_>>());
+        from(&mut t, &[1, 1, 2, 2, 1, 2, 1]);
+        let list: Vec<&Message> = t.iter().collect();
+        let all: BTreeSet<u64> = (1..=7).collect();
+        let times = |m: Vec<Moved>| m.into_iter().map(|m| m.game_date.unwrap_or_default().replace(&format!("{day}, "), "")).collect::<Vec<_>>();
+        // The slowest answers; the pause in the evening stays.
+        assert_eq!(times(retime(&list, &all, 2080, |_, b| b)), ["19:00", "19:01", "19:11", "19:12", "19:22", "23:30", "23:40"]);
+        // By chance: in order, answers within ten minutes, runs within one.
+        for _ in 0..200 {
+            let m = times(retime(&list, &all, 2080, dice));
+            let min: Vec<i64> = m.iter().map(|x| minutes(x).unwrap()).collect();
+            let gaps: Vec<i64> = min.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!([0, 2].iter().all(|k| (0..=1).contains(&gaps[*k])) && [1, 3, 5].iter().all(|k| (1..=10).contains(&gaps[*k])), "{m:?}");
+        }
+        // Before what follows and is not picked: begun earlier.
+        assert_eq!(times(retime(&list, &BTreeSet::from([2, 3, 4]), 2080, |_, b| b)), ["19:00", "19:03", "19:04"]);
+        assert_eq!(times(retime(&list, &BTreeSet::from([1, 2, 3]), 2080, |_, b| b)), ["18:52", "18:53", "19:03"]);
+        // Days alone get times; words stay words, within their day.
+        let mut t = thread(&[Some(day), Some(day), Some("the night before, 23:55"), Some("the night before, 23:56")]);
+        from(&mut t, &[1, 2, 1, 2]);
+        let list: Vec<&Message> = t.iter().collect();
+        assert_eq!(times(retime(&list, &all, 2080, |_, b| b)), ["12:00", "12:10", "the night before, 23:49", "the night before, 23:59"]);
+        // Over midnight; and undated ones by the real clock.
+        let mut t = thread(&[Some("18 Mar 2080, 23:55"), Some("18 Mar 2080, 23:56"), None, None]);
+        from(&mut t, &[1, 2, 1, 2]);
+        let list: Vec<&Message> = t.iter().collect();
+        let m = retime(&list, &all, 2080, |_, b| b);
+        assert_eq!(m[1].game_date.as_deref(), Some("19 Mar 2080, 00:05"));
+        assert!(m[2].game_date.is_none() && m[3].at.unwrap() - m[2].at.unwrap() == 600_000);
+    }
+
+    #[test]
+    fn a_day_gets_another_name() {
+        let t = thread(&[Some("18 Mar 2080, 22:10"), Some("18 Mar 2080"), None]);
+        let list: Vec<&Message> = t.iter().collect();
+        let m = rename(&list, &[1, 2, 3], " The night of the fire ");
+        let got: Vec<&str> = m.iter().map(|m| m.game_date.as_deref().unwrap()).collect();
+        assert_eq!(got[..2], ["The night of the fire, 22:10", "The night of the fire"]);
+        assert!(got[2].starts_with("The night of the fire, ") && m.iter().all(|m| m.place == Place::Same));
+        assert!(rename(&list, &[1, 2, 3], "  ").is_empty() && rename(&list, &[1, 2], "18 Mar 2080").is_empty());
     }
 
     #[test]

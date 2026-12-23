@@ -317,6 +317,41 @@ fn moves_in_time(kind: ThemeKind, tag: &str) {
     let now = list();
     assert_eq!(now.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["bravo", "charlie", "delta", "alpha", "echo"]);
     assert_eq!([&now[0].1, &now[1].1, &now[2].1].map(|d| d.rsplit_once(", ").unwrap()), ["09:40", "09:45", "10:00"].map(|t| ("Week 11, 2080 (14 Mar)", t)));
+    // Like a real chat; and the day gets a name, by its pencil.
+    h.frames(4);
+    h.click_text("Week 11, 2080 (14 Mar)");
+    h.frames(3);
+    h.click_text("Re-time");
+    let l = list.clone();
+    frames_until(h, "re-timed", |_| l() != now);
+    h.frames(4);
+    assert!(h.find_text("Changed the time of 4 messages").is_some(), "{:?}", h.on_screen());
+    let line = h.settled(|h| h.find_text("Week 11, 2080 (14 Mar)")).unwrap();
+    h.click_at(Pos2::new(line.right() + 19.0, line.center().y));
+    h.frames(3);
+    if shots {
+        h.shot(&format!("{tag}-day-name"));
+    }
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("The night of the fire");
+    h.key(Key::Enter, Modifiers::NONE);
+    let l = list.clone();
+    frames_until(h, "renamed", |_| l()[..4].iter().all(|x| x.1.starts_with("The night of the fire, ")));
+    // Shift: the menu's entries beside the message.
+    h.frames(4);
+    let at = h.settled(|h| h.find_text("alpha")).unwrap().center();
+    h.mods = Modifiers::SHIFT;
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frames(3);
+    if shots {
+        h.shot(&format!("{tag}-quick"));
+    }
+    h.click_text(icons::PENCIL_SIMPLE);
+    h.mods = Modifiers::NONE;
+    h.frames(3);
+    assert!(h.find_where(|t| t.starts_with("Changing")).is_some(), "{:?}", h.on_screen());
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(3);
     // Deleted together, asked first.
     h.frames(4);
     click(h, "charlie", Modifiers::COMMAND);
