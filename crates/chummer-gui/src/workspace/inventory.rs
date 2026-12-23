@@ -697,22 +697,26 @@ impl Ctx<'_> {
         if !guid.is_empty() {
             actions.push(Action::new("data", icons::LIST_MAGNIFYING_GLASS, lang.tr("All data…")).menu_only());
         }
-        // The GM's: hidden from the player or not, and back to the stash.
         let hint = if top { chummer_core::hidden::hint(el) } else { None };
-        if top && v.gm_sees() {
-            let list = self.sec.container;
-            if hint.is_some() {
-                actions.push(Action::new("reveal", icons::EYE, lang.tr("Reveal to the player")).menu_only());
-                actions.push(Action::new("hint", icons::TEXT_AA, lang.tr("What the player sees…")).menu_only());
-            } else if chummer_core::hidden::can_hide(ch, list, &guid).is_ok() {
-                actions.push(Action::new("hide", icons::EYE_SLASH, lang.tr("Hide from the player")).menu_only());
-            }
-            if chummer_core::items::bundle::can_move(ch, &guid) {
-                actions.push(Action::new("stash", icons::ARROW_U_UP_LEFT, lang.tr("Take back to the stash")).menu_only());
-            }
-        }
         if !guid.is_empty() && tag != "lifestyle" && hint.is_none() {
             actions.push(Action::new("pin", icons::PUSH_PIN, lang.tr("Pin to board…")).menu_only());
+        }
+        // The GM's: hidden from the player or not, and back to the stash.
+        if top && v.gm_sees() {
+            let mut own = Vec::new();
+            if hint.is_some() {
+                own.push(Action::new("reveal", icons::EYE, lang.tr("Reveal to the player")).menu_only());
+                own.push(Action::new("hint", icons::TEXT_AA, lang.tr("What the player sees…")).menu_only());
+            } else if chummer_core::hidden::can_hide(ch, self.sec.container, &guid).is_ok() {
+                own.push(Action::new("hide", icons::EYE_SLASH, lang.tr("Hide from the player")).menu_only());
+            }
+            if chummer_core::items::bundle::can_move(ch, &guid) {
+                own.push(Action::new("stash", icons::ARROW_U_UP_LEFT, lang.tr("Take back to the stash")).menu_only());
+            }
+            if let Some(a) = own.first_mut() {
+                a.apart = true;
+            }
+            actions.extend(own);
         }
         let rename = edit::custom_name_field(&tag).filter(|_| !guid.is_empty()).map(|f| {
             let c = el.get(f);

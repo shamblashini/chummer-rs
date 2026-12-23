@@ -97,6 +97,11 @@ impl Tracker {
                 }
             });
         }
+        ui.add_space(4.0);
+        if self.enc.combatants.is_empty() {
+            widgets::empty_state(ui, icons::SWORD, &lang.tr("No one in the fight yet"), &lang.tr("Add a name with its base and dice above, or add an open character with one click."));
+            return;
+        }
         ui.separator();
         ui.horizontal(|ui| {
             if widgets::button(ui, Some(icons::DICE_FIVE), &lang.tr("Roll initiative"), Look::Primary, H).clicked() {
@@ -118,11 +123,7 @@ impl Tracker {
         let mut unadjust = None;
         let pass = self.enc.pass;
         let order = self.enc.order();
-        if order.is_empty() {
-            ui.add_space(4.0);
-            crate::workspace::widgets::empty_state(ui, crate::workspace::icons::SWORD, &lang.tr("No one in the fight yet"), &lang.tr("Add a name with its base and dice above, or add an open character with one click."));
-        }
-        if !order.is_empty() { egui::Grid::new("init").striped(true).num_columns(6).show(ui, |ui| {
+        egui::Grid::new("init").striped(true).num_columns(6).show(ui, |ui| {
             for h in lang.tr_all(["Name", "Initiative", "Score", "Acted", "", ""]) {
                 ui.strong(h);
             }
@@ -154,7 +155,7 @@ impl Tracker {
                 }
                 ui.end_row();
             }
-        }); }
+        });
         if let Some((i, a)) = adjust {
             self.adjust(i, a);
         }

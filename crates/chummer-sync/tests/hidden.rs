@@ -414,10 +414,10 @@ fn nothing_hidden_reaches_a_player() {
     println!("searched {} messages, {} kB", t.anna.got.len(), size / 1024);
 
     // Revealed: there, and said.
-    let (list, guid, name, _) = &secrets[0];
+    let (list, guid, name, _) = secrets.iter().find(|s| hidden::thing(t.hub.authority().character(&c).unwrap(), s.0, &s.1).is_some()).unwrap();
     t.gm.edit(&t.hub, &c, Command::SetHidden { container: (*list).into(), guid: guid.clone(), hidden: None }).unwrap();
     t.agree("revealed");
-    assert!(t.anna.r.character(&c).unwrap().items(list, "cyberware").iter().any(|e| e.get("name") == *name));
+    assert!(t.anna.r.character(&c).unwrap().doc.child(list).unwrap().elements().any(|e| e.get("name") == *name));
     assert!(t.anna.r.feed().iter().any(|f| f.text.contains(name) && f.text.starts_with("Found out")), "{:?}", t.anna.r.feed().back());
     let _ = std::fs::remove_dir_all(&t.dir);
 }

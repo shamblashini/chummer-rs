@@ -288,11 +288,13 @@ pub struct Action {
     /// Only in the ⋯ menu, not among the row's hover buttons (rare
     /// actions such as Sell).
     pub menu_only: bool,
+    /// Under a line in the ⋯ menu: it starts a group.
+    pub apart: bool,
 }
 
 impl Action {
     pub fn new(id: &'static str, icon: &'static str, tip: impl Into<String>) -> Action {
-        Action { id, icon, tip: tip.into(), menu: Vec::new(), primary: false, menu_only: false }
+        Action { id, icon, tip: tip.into(), menu: Vec::new(), primary: false, menu_only: false, apart: false }
     }
     pub fn menu_only(mut self) -> Action {
         self.menu_only = true;
@@ -1582,6 +1584,9 @@ impl<'a> Table<'a> {
             ui.set_min_width(200.0);
             let mut first = true;
             for (n, a) in v.actions.iter().enumerate() {
+                if a.apart && n > 0 {
+                    ui.separator();
+                }
                 if a.menu.is_empty() {
                     let b = ui.button(format!("{}  {}", a.icon, a.tip));
                     if first && focus_first {
@@ -1596,7 +1601,10 @@ impl<'a> Table<'a> {
                         ui.separator();
                     }
                     for (eid, label) in &a.menu {
-                        let b = ui.button(label);
+                        let b = ui.button(match entry_icon(eid) {
+                            Some(i) if a.id == "more" => format!("{i}  {label}"),
+                            _ => label.clone(),
+                        });
                         if first && focus_first {
                             b.request_focus();
                         }
@@ -1615,6 +1623,17 @@ impl<'a> Table<'a> {
 }
 
 /// The popup id of a hover button's menu (as `Popup::menu` makes it).
+/// The icon of a "More" entry, by its id.
+fn entry_icon(id: &str) -> Option<&'static str> {
+    Some(match id.split(':').next().unwrap_or(id) {
+        "delete" => icons::TRASH,
+        "move" | "out" | "mount" => icons::ARROWS_OUT_CARDINAL,
+        "drone" => icons::CAR,
+        "holds" => icons::PACKAGE,
+        _ => return None,
+    })
+}
+
 fn action_menu_id(ui: &Ui, a: &Action, key: &str) -> egui::Id {
     ui.id().with(("action", a.id, key)).with("popup")
 }

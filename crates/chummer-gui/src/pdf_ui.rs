@@ -93,24 +93,24 @@ impl SourcesWindow {
             changed |= crate::workspace::widgets::preset_input(ui, "viewer_preset", &mut lib.viewer, &presets, &lang.tr("Choose…"), 400.0).changed();
         });
         ui.weak(lang.tr("Empty: your system's PDF app (at the page when it is a browser, SumatraPDF, Acrobat or a viewer listed under Choose…). In a command, {page} and {path} are replaced, and {url} is the book as a link for browsers (with #page)."));
-        ui.separator();
+        ui.add_space(8.0);
+        ui.label(widgets::overline(&lang.tr("Books of the game"), &crate::theme::ws(ui)));
         self.actions_ui(ui, lib, lang);
-        ui.separator();
-        changed |= search_only_ui(ui, lib, lang);
-        ui.separator();
-
         ui.horizontal(|ui| {
             dialog::search(ui, &mut self.filter, &lang.tr("Filter books"), 200.0);
             widgets::check(ui, &mut self.only_linked, &lang.tr("Only linked"));
             ui.weak(lang.tr_fmt("{0} of {1} linked", &[&lib.linked_count(), &self.books.len()]));
         });
-        changed |= self.books_table(ui, lib, lang);
+        let height = (ui.available_height() - 76.0).max(160.0);
+        changed |= self.books_table(ui, lib, lang, height);
+        ui.add_space(8.0);
+        changed |= search_only_ui(ui, lib, lang);
         changed
     }
 
     /// The books (filtered): code, name, page offset, PDF; Choose… and
     /// Clear as row actions. Returns true when the library changed.
-    fn books_table(&mut self, ui: &mut egui::Ui, lib: &mut SourcebookLibrary, lang: &Language) -> bool {
+    fn books_table(&mut self, ui: &mut egui::Ui, lib: &mut SourcebookLibrary, lang: &Language, height: f32) -> bool {
         use crate::workspace::table::{self, Action, Cell, Col, Edit, Event, RowData, States, Tone};
         let cols = [
             Col::name(lang.tr("Book")),
@@ -121,9 +121,11 @@ impl SourcesWindow {
         ];
         let needle = self.filter.to_lowercase();
         let offset_tip = lang.tr("PDF page = printed page + offset");
-        let rows: Vec<table::Row> = self
-            .books
-            .iter()
+        // (The linked ones first: those are what is worked with.)
+        let mut books: Vec<_> = self.books.iter().collect();
+        books.sort_by_key(|b| !lib.is_linked(&b.code));
+        let rows: Vec<table::Row> = books
+            .into_iter()
             .filter(|b| !self.only_linked || lib.is_linked(&b.code))
             .filter(|b| needle.is_empty() || b.name.to_lowercase().contains(&needle) || b.code.to_lowercase().contains(&needle))
             .map(|b| {
@@ -143,12 +145,12 @@ impl SourcesWindow {
                 if entry.path.is_some() {
                     actions.push(Action::new("clear", icons::X, lang.tr("Clear")));
                 }
-                let offset = Cell::num(entry.offset.to_string(), Some(f64::from(entry.offset))).edit(Edit::Rating { value: entry.offset, min: -50, max: 50 }).tip(offset_tip.clone());
+                // (No PDF, no pages to be off by.)
+                let offset = if entry.path.is_none() { Cell::text("") } else { Cell::num(entry.offset.to_string(), Some(f64::from(entry.offset))).edit(Edit::Rating { value: entry.offset, min: -50, max: 50 }).tip(offset_tip.clone()) };
                 table::Row::new(b.code.clone(), RowData { name: b.name.clone(), cells: vec![Cell::text(b.code.clone()), offset, pdf], selectable: true, actions, ..Default::default() })
             })
             .collect();
         let states = States { selected: self.selected.as_deref(), ..Default::default() };
-        let height = ui.available_height().max(120.0);
         let events = table::Table::new("sourcebooks_books", &cols).height(height).flat().show(ui, &rows, &states, lang, |_, _| {});
         let mut changed = false;
         let set_offset = |lib: &mut SourcebookLibrary, code: &str, v: i32| {
@@ -405,8 +407,8 @@ fn search_only_ui(ui: &mut egui::Ui, lib: &mut SourcebookLibrary, lang: &Languag
     let ws = crate::theme::ws(ui);
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label(crate::theme::strong(ui, lang.tr("Search only")));
-        ui.label(egui::RichText::new(lang.tr("Other PDFs (errata, older editions, your own notes): searched with the books, never linked to the game data.")).size(11.5).color(ws.muted));
+        ui.label(widgets::overline(&lang.tr("Other PDFs"), &ws));
+        ui.label(egui::RichText::new(lang.tr("Errata, older editions, your own notes: searched with the books, not linked to the game data.")).size(11.5).color(ws.muted));
     });
     let mut gone = None;
     ui.horizontal_wrapped(|ui| {

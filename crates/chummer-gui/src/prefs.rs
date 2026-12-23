@@ -192,7 +192,8 @@ fn copy_button(ui: &mut egui::Ui, lang: &chummer_core::lang::Language, dir: &Pat
 pub(crate) fn folders_ui(ui: &mut egui::Ui, lang: &chummer_core::lang::Language) -> Option<PathBuf> {
     use crate::workspace::{icons, widgets};
     let mut open = None;
-    ui.label(theme::strong(ui, lang.tr("Folders")));
+    ui.add_space(8.0);
+    ui.label(widgets::overline(&lang.tr("Folders"), &theme::ws(ui)));
     ui.weak(lang.tr("Your own files live here; nothing in the program's folder needs editing."));
     ui.add_space(4.0);
     let list = folder_list(lang);

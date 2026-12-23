@@ -86,6 +86,9 @@ impl GmScreen {
             .map(|e| {
                 let guid = e.get("guid");
                 let mut name = bundle::shown_name(e);
+                if let Some(r) = e.get_i32("rating").filter(|r| *r > 0) {
+                    name = format!("{name} {r}");
+                }
                 if let Some(q) = e.get_f64("qty").filter(|q| *q > 1.0) {
                     name = format!("{name} ×{}", chummer_core::improvement::fmt_num(q));
                 }
@@ -173,8 +176,12 @@ impl GmScreen {
     fn stash_menu(&self, ui: &mut egui::Ui, meant: Option<MemberId>, lang: &Language) -> Option<MemberId> {
         let (players, mine) = self.stash_takers();
         let mut out = None;
-        ui.set_min_width(200.0);
-        ui.set_max_width(260.0);
+        // As wide as its longest name.
+        let font = egui::FontId::proportional(12.5);
+        let note = widgets::text_width(ui, &lang.tr("meant for them"), &egui::FontId::proportional(11.5)) + 16.0;
+        let wide = players.iter().chain(&mine).map(|(id, n)| 34.0 + widgets::text_width(ui, n, &font) + if Some(*id) == meant { note } else { 0.0 }).fold(120.0, f32::max).ceil();
+        ui.set_min_width(wide);
+        ui.set_max_width(wide);
         ui.spacing_mut().item_spacing.y = 0.0;
         if players.is_empty() && mine.is_empty() {
             ui.weak(lang.tr("The campaign has no characters yet"));

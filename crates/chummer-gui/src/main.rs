@@ -1037,7 +1037,7 @@ impl App {
             if open {
                 let tip = self.lang.tr("Pop out into its own window");
                 let tools = |ui: &mut egui::Ui| pop = workspace::widgets::icon_button(ui, workspace::icons::ARROW_SQUARE_OUT, 24.0).on_hover_text(&tip).clicked();
-                workspace::dialog::window_with(ctx, "initiative_tracker", &self.lang.tr("Initiative tracker"), &mut open, egui::vec2(480.0, 420.0), false, tools, |ui| {
+                workspace::dialog::window_with(ctx, "initiative_tracker", &self.lang.tr("Initiative tracker"), &mut open, egui::vec2(480.0, 0.0), false, tools, |ui| {
                     self.initiative.ui(ui, &self.lang, &chars)
                 });
             }

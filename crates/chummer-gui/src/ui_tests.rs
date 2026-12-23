@@ -3911,6 +3911,7 @@ mod perf;
 mod raster;
 mod shots;
 mod stash;
+mod versions;
 
 // ----- free-text specializations -----
 

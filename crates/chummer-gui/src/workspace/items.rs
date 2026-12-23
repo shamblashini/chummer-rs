@@ -380,6 +380,9 @@ impl CharacterView {
         let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(egui::vec2(table::INSET, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         hu.spacing_mut().item_spacing.x = 8.0;
         let (glyph, title) = match sec.container {
+            // (No one wears a stash.)
+            "gears" if self.is_stash() => (icons::PACKAGE, lang.tr("Gear")),
+            "cyberwares" if self.is_stash() => (icons::CPU, lang.tr("Cyberware & Bioware")),
             "cyberwares" => (icons::USER_FOCUS, lang.tr("Installed")),
             "gears" => (icons::PACKAGE, lang.tr("Your gear")),
             "drugs" => (icons::PILL, lang.tr("Your drugs")),
@@ -389,7 +392,7 @@ impl CharacterView {
         hu.label(widgets::title(&title, &ws));
         widgets::count_pill(&mut hu, &table::item_count(&rows).to_string(), ws.selection, ws.accent);
         // The loadouts, where equipping is (gear, armor, weapons).
-        if chummer_core::items::loadout::LISTS.iter().any(|(c, _)| *c == sec.container) {
+        if !self.is_stash() && chummer_core::items::loadout::LISTS.iter().any(|(c, _)| *c == sec.container) {
             hu.add_space(6.0);
             self.ws_loadout_pills(&mut hu, lang, status);
         }
@@ -463,7 +466,7 @@ impl CharacterView {
         let kinds = page_kinds(sec.container);
         let empty = EmptyCard {
             title: lang.tr_fmt("No {0} yet", &[&kind_noun(lang, sec.label)]),
-            sub: if kinds.is_empty() { lang.tr("Build one from its components.") } else { lang.tr("Buy from the catalog; it opens next to this list.") },
+            sub: if kinds.is_empty() { lang.tr("Build one from its components. Ready-made drugs are in the Gear catalog.") } else { lang.tr("Buy from the catalog; it opens next to this list.") },
             button: if kinds.is_empty() { lang.tr("Build custom drug…") } else { lang.tr("Buy…") },
             glyph: icons::PLUS,
         };

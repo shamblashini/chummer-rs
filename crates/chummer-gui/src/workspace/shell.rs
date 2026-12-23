@@ -407,6 +407,8 @@ impl App {
             // of a player's character, or a player's own): a cloud, and
             // "Live" (its changes show as they happen).
             let (icon, note) = if v.doc().is_online() { (icons::CLOUD, self.lang.tr("Live")) } else { (icons::USER, self.lang.tr(if v.ch().created { "Career" } else { "Creation" })) };
+            // (Where the stash's things are prepared.)
+            let (icon, name, note) = if v.is_stash() { (icons::PACKAGE, self.lang.tr("Prepare"), String::new()) } else { (icon, name, note) };
             out.push(DocTab { doc, section: None, icon, name, note, closable: true });
         }
         // The order the tabs were dragged into (new ones at the end).
