@@ -688,3 +688,49 @@ fn an_item_moves_exactly_once() {
     t.agree("after the last restart");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A player goes back to a version from before the GM hid something, then
+/// the GM takes back one earlier change: what is hidden is still there,
+/// and still hidden.
+#[test]
+fn a_revert_after_a_players_restore_keeps_what_is_hidden() {
+    let mut t = table("restore-revert", fixture("Soma (Career).chum5"));
+    let (c, stash) = (t.c.clone(), CharacterId::new(STASH));
+    t.gm.admin(&t.hub, AdminRequest::SetOwner { id: c.clone(), owner: Some(t.anna.caller.device) }).unwrap();
+    let version = |t: &Table| t.hub.authority().version(&c).unwrap();
+    let note = |t: &mut Table, text: &str| t.anna.edit(&t.hub, &c, Command::SetField { key: "notes".into(), value: text.into() }).unwrap();
+    note(&mut t, "first");
+    let first = version(&t);
+    t.anna.edit(&t.hub, &c, Command::SetField { key: "concept".into(), value: "second".into() }).unwrap();
+    let before = version(&t);
+    // One of the character's own things hidden, and one given hidden.
+    let own = {
+        let a = t.hub.authority();
+        let ch = a.character(&c).unwrap();
+        let g = ch.items("weapons", "weapon").into_iter().map(|e| e.get("guid")).find(|g| hidden::can_hide(ch, "weapons", g).is_ok()).unwrap();
+        g
+    };
+    t.gm.edit(&t.hub, &c, Command::SetHidden { container: "weapons".into(), guid: own.clone(), hidden: Some(String::new()) }).unwrap();
+    let from = fixture("Barrett.chum5");
+    let given = from.items("weapons", "weapon").into_iter().map(|e| e.get("guid")).find(|g| chummer_core::items::bundle::can_move(&from, g)).unwrap();
+    let item = chummer_core::items::bundle::pack(&from, &given).unwrap();
+    t.gm.edit(&t.hub, &stash, Command::ReceiveItem { item, hidden: None }).unwrap();
+    t.gm.admin(&t.hub, AdminRequest::MoveItem { from: stash, to: c.clone(), guid: given.clone(), hidden: Some(String::new()) }).unwrap();
+    let kept = |t: &Table, when: &str| {
+        let a = t.hub.authority();
+        for g in [&own, &given] {
+            assert!(hidden::thing(a.character(&c).unwrap(), "weapons", g).is_some_and(|e| hidden::hint(e).is_some()), "{when}: {g} is there and hidden");
+            assert!(!t.anna.r.character(&c).unwrap().items("weapons", "weapon").iter().any(|w| w.get("guid") == *g), "{when}: {g} is not the player's to see");
+        }
+    };
+    note(&mut t, "third");
+    kept(&t, "hidden");
+    t.anna.admin(&t.hub, AdminRequest::Restore { id: c.clone(), version: before }).unwrap();
+    t.agree("the player went back");
+    kept(&t, "the player went back");
+    t.gm.admin(&t.hub, AdminRequest::Revert { id: c.clone(), version: first }).unwrap();
+    t.agree("the GM took one change back");
+    kept(&t, "the GM took one change back");
+    assert_ne!(t.hub.authority().character(&c).unwrap().field("notes"), "first");
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
