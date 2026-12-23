@@ -68,9 +68,12 @@ taken from one of the GM's characters.
 - A thing whose numbers the player's app could not match without knowing it
   is refused, with the number that would differ (some of what alchemists and
   technomancers have, a Pulse Wave's biofeedback).
-- A roll the GM makes that names a hidden thing is not shown to the players.
-  On a battle map its token and its attacks show as "Unknown".
+- A roll or a roll request of the GM's that names a hidden thing is not shown
+  to the players. On a battle map its token and its attacks show as
+  "Unknown". A line in the GM's own chat says so each time.
 - The stash takes what can change hands: gear, ware, weapons, armor,
   vehicles and drones.
 - Giving and taking back are not undone from the versions list: the GM gives
-  or takes back again.
+  or takes back again. A character (or the stash) put back to an older
+  version keeps what it received since, does not get back what it gave away
+  since, and the app says so. An item is never lost or there twice.

@@ -57,6 +57,7 @@ use chummer_net::{EndpointId, PublicKey};
 use serde::{Deserialize, Serialize};
 
 use crate::feed;
+use crate::handover;
 use crate::invites::{Claim, Invite};
 use crate::msg::{CampaignRules, 
     Accepted, Ack, Audience, CharacterId, CharacterInfo, ChatBody, ChatLine, ChatPost, Entry, FeedEntry, GmState, Hash, Have, InviteInfo, MemberInfo, MemberState, Membership, Op, OpId,
@@ -376,6 +377,9 @@ pub struct Reverted {
     /// Later changes that no longer applied ("Raised Pistols to 6 (12
     /// karma) (not enough karma)").
     pub dropped: Vec<String>,
+    /// Items that changed hands since, and stay where they are now: what
+    /// is not as in the version asked for.
+    pub stayed: Vec<String>,
 }
 
 /// What a player reads when only something hidden stands in the way.
@@ -1074,6 +1078,33 @@ impl Authority {
         side.secrets().in_text(&serde_json::to_string(what).unwrap_or_default())
     }
 
+    /// The characters (with their players) whose hidden things `what`
+    /// names.
+    pub fn named_in<T: Serialize>(&self, what: &T) -> Vec<(CharacterId, EndpointId)> {
+        self.chars.iter().filter_map(|(id, c)| Some((id.clone(), c.owner?))).filter(|(id, _)| self.names_hidden(id, what)).collect()
+    }
+
+    /// Tells the GM, in a chat line of theirs, that the players of `of`
+    /// don't see what was just posted as the GM does.
+    pub fn tell_withheld(&mut self, of: &[CharacterId], blank: bool, at: i64) {
+        let names: Vec<&str> = of.iter().filter_map(|c| self.chars.get(c)).filter(|c| c.owner.is_some()).map(|c| c.name.as_str()).collect();
+        let who = match names.as_slice() {
+            [] => return,
+            [one] => format!("{one}'s player"),
+            [first @ .., last] => format!("The players of {} and {last}", first.join(", ")),
+        };
+        let text = match (blank, names.len()) {
+            (false, _) => format!("{who} can't see this: it names something hidden"),
+            (true, 1) => format!("{who} sees \"Unknown\" on this attack: it names something hidden"),
+            (true, _) => format!("{who} see \"Unknown\" on this attack: it names something hidden"),
+        };
+        // (An attack is a roll and a card: said once.)
+        if self.chat.back().is_some_and(|l| l.audience == Audience::Gm && matches!(l.body, ChatBody::System(_)) && l.character.as_ref() == of.first() && (at - l.at).abs() < 10_000) {
+            return;
+        }
+        self.system_line(text, Audience::Gm, of.first().cloned(), at);
+    }
+
     fn sees(&self, peer: &EndpointId, role: Role, c: &CharState) -> bool {
         role == Role::Gm || c.owner.as_ref() == Some(peer)
     }
@@ -1421,14 +1452,16 @@ impl Authority {
     /// forward, so replicas take it like any other entry.
     pub fn revert(&mut self, engine: &Engine, id: &CharacterId, version: u64) -> Result<Reverted, String> {
         let me = self.me;
-        self.revert_by(engine, id, version, me)
+        self.revert_by(engine, id, version, me, &[])
     }
 
     /// [`Authority::revert`] on `author`'s behalf (logged with them as
-    /// author).
-    pub fn revert_by(&mut self, engine: &Engine, id: &CharacterId, version: u64, author: EndpointId) -> Result<Reverted, String> {
+    /// author). `history`: older changes of the other characters
+    /// ([`Authority::restore_to`]).
+    pub fn revert_by(&mut self, engine: &Engine, id: &CharacterId, version: u64, author: EndpointId, history: &[(CharacterId, Entry)]) -> Result<Reverted, String> {
         let range = self.revert_range(id, version).ok_or_else(|| format!("this change is too old to revert (only the last {LOG_WINDOW} changes of a character can be)"))?;
         let player = self.is_player(&author);
+        let env = Envelope::new(Command::TakeItem { guid: String::new() }, self.seeds.next_u64(), (self.clock)(), author.to_string());
         let c = self.chars.get(id).expect("checked");
         let side = c.side.as_ref().filter(|_| player);
         if side.is_some_and(|s| range.clone().any(|v| !s.may_tell(v, ""))) {
@@ -1448,16 +1481,25 @@ impl Authority {
         // Which entries are taken back: this range, and those of earlier
         // reverts that are still in force (newest first, so reverting a
         // revert brings its entries back).
+        // What changed hands since stays done, whatever was taken back.
+        let received = handover::received(entries.iter().copied());
         let mut excluded: std::collections::BTreeSet<u64> = range.clone().collect();
+        let mut standing = std::collections::BTreeSet::new();
         for e in entries.iter().rev() {
             if let Command::Revert { from, to, .. } = &e.env.cmd {
                 if !excluded.contains(&e.version) && *from > base {
-                    excluded.extend(*from..=*to);
+                    let by_player = self.is_player(&e.author);
+                    for v in *from..=*to {
+                        let stands = handover::stands(&entries[(v - base - 1) as usize].env.cmd, &received, by_player);
+                        if stands { &mut standing } else { &mut excluded }.insert(v);
+                    }
                 }
             }
         }
         // Rebuild from the window's base without them. A revert reaching
         // behind the base is kept as it is (its state is all we have).
+        let receipts = if handover::taken(entries.iter().copied()) { self.receipts(id, history) } else { Vec::new() };
+        let mut walk = handover::Walk::new(engine, &receipts);
         let mut state = c.base.clone();
         let mut dropped = Vec::new();
         for e in &entries {
@@ -1465,7 +1507,10 @@ impl Authority {
             if skip {
                 continue;
             }
-            if let Err(r) = command::apply(&mut state, engine, &e.env) {
+            if let Err(r) = walk.step(&mut state, &e.env) {
+                if standing.contains(&e.version) {
+                    continue;
+                }
                 let text = feed::text(&e.env, &e.description);
                 dropped.push(match side {
                     Some(s) if !s.may_tell(e.version, &text) => continue,
@@ -1474,6 +1519,7 @@ impl Authority {
                 });
             }
         }
+        let stayed = walk.finish(&mut state, &c.ch, &env);
         let last = entries[(*range.end() - base - 1) as usize];
         let mut what = match &last.env.cmd {
             Command::Revert { what, .. } => format!("the revert of {what}"),
@@ -1489,10 +1535,14 @@ impl Authority {
             return Err("this change can't be reverted".into());
         }
         let applied = self.apply_envelope_by(engine, id, env, author).map_err(|r| r.reason)?;
+        let stayed = self.tellable(id, player, stayed);
         if !applied.accepted.changed {
-            return Err("reverting it changes nothing (a later change already undid it)".into());
+            return Err(match handover::stayed(&stayed) {
+                Some(s) => format!("reverting it changes nothing: {s}"),
+                None => "reverting it changes nothing (a later change already undid it)".into(),
+            });
         }
-        Ok(Reverted { applied, reverted, dropped })
+        Ok(Reverted { applied, reverted, dropped, stayed })
     }
 
     /// The character as it was at `version`, when that is in the log
@@ -1532,20 +1582,50 @@ impl Authority {
     /// Sets character `id` to `state` (how it was at `version`) as a new
     /// version on `author`'s behalf: everything after `version` is taken
     /// back, and nothing is lost (the history keeps it, and a revert of
-    /// this brings it back).
-    pub fn restore_to(&mut self, engine: &Engine, id: &CharacterId, version: u64, state: &Character, author: EndpointId) -> Result<Reverted, String> {
+    /// this brings it back). But what changed hands since stays where it
+    /// is now ([`crate::handover`]). `history`: the changes that may be
+    /// older than the log windows, of this character after `version` and
+    /// of the others.
+    pub fn restore_to(&mut self, engine: &Engine, id: &CharacterId, version: u64, state: &Character, author: EndpointId, history: &[(CharacterId, Entry)]) -> Result<Reverted, String> {
         let current = self.version(id).ok_or_else(|| format!("no character {id} in this campaign"))?;
         if version >= current {
             return Err("that is the current version".into());
         }
         let what = format!("everything after version {version}");
-        let cmd = Command::Revert { snapshot: command::snapshot(state), what, from: version + 1, to: current };
+        let player = self.is_player(&author);
+        let env = Envelope::new(Command::TakeItem { guid: String::new() }, self.seeds.next_u64(), (self.clock)(), author.to_string());
+        let (mut state, c) = (state.clone(), &self.chars[id]);
+        let base = c.window_base();
+        let older = history.iter().filter(|(i, e)| i == id && e.version > version && e.version <= base).map(|(_, e)| e);
+        let since: Vec<&Entry> = older.chain(c.log.iter().map(|i| &i.entry).filter(|e| e.version > version)).collect();
+        let receipts = if handover::taken(since.iter().copied()) { self.receipts(id, history) } else { Vec::new() };
+        let stayed = handover::settle(engine, &mut state, &c.ch, &since, &receipts, &env);
+        let cmd = Command::Revert { snapshot: command::snapshot(&state), what, from: version + 1, to: current };
         let env = Envelope::new(cmd, self.seeds.next_u64(), (self.clock)(), author.to_string());
         let applied = self.apply_envelope_by(engine, id, env, author).map_err(|r| r.reason)?;
+        let stayed = self.tellable(id, player, stayed);
         if !applied.accepted.changed {
-            return Err("going back to that version changes nothing".into());
+            return Err(match handover::stayed(&stayed) {
+                Some(s) => format!("going back to that version changes nothing: {s}"),
+                None => "going back to that version changes nothing".into(),
+            });
         }
-        Ok(Reverted { applied, reverted: version + 1..=current, dropped: Vec::new() })
+        Ok(Reverted { applied, reverted: version + 1..=current, dropped: Vec::new(), stayed })
+    }
+
+    /// What the characters other than `id` received, as far as it is
+    /// known here or in `history`.
+    fn receipts(&self, id: &CharacterId, history: &[(CharacterId, Entry)]) -> Vec<Entry> {
+        let here = self.chars.iter().flat_map(|(i, c)| c.log.iter().map(move |l| (i, &l.entry)));
+        here.chain(history.iter().map(|(i, e)| (i, e))).filter(|(i, e)| *i != id && matches!(e.env.cmd, Command::ReceiveItem { .. })).map(|(_, e)| e.clone()).collect()
+    }
+
+    /// Of the items `names`, those the one who asked may read of.
+    fn tellable(&self, id: &CharacterId, player: bool, mut names: Vec<String>) -> Vec<String> {
+        if let Some(side) = self.chars.get(id).and_then(|c| c.side.as_ref()).filter(|_| player) {
+            names.retain(|n| !side.secrets().in_text(n));
+        }
+        names
     }
 
     /// The log entries made since the last call, oldest first (what
@@ -1681,7 +1761,11 @@ impl Authority {
                 tracing::warn!("{}: dropped a roll for someone not in the campaign", peer.fmt_short());
                 continue;
             }
-            self.log_roll(TableRoll { seq: 0, id: rep.id, author: peer, author_name: author_name.clone(), author_role: role, character: rep.character, who, open: !rep.private, roll: rep.roll, request: rep.request, to });
+            let r = self.log_roll(TableRoll { seq: 0, id: rep.id, author: peer, author_name: author_name.clone(), author_role: role, character: rep.character, who, open: !rep.private, roll: rep.roll, request: rep.request, to });
+            if let Some(c) = r.character.filter(|c| role == Role::Gm && r.open && self.names_hidden(c, &r.roll)) {
+                let at = (self.clock)();
+                self.tell_withheld(&[c], false, at);
+            }
             any = true;
         }
         let notify = if any { self.members.keys().copied().filter(|p| *p != peer && *p != self.me).collect() } else { Vec::new() };
@@ -1837,15 +1921,27 @@ impl Authority {
         };
         let line = self.log_chat(ChatLine { seq: 0, at, id: post.id, author: peer, author_name, author_role: role, character, who, audience, body: post.body });
         let notify = self.members.keys().copied().filter(|p| *p != peer && *p != self.me && self.sees_chat(p, &line)).collect();
+        if role == Role::Gm && line.audience != Audience::Gm {
+            let of: Vec<CharacterId> = match &line.body {
+                ChatBody::Request(ask) if ask.characters.iter().any(|c| self.names_hidden(c, ask)) => ask.characters.clone(),
+                ChatBody::Dice(r) => line.character.iter().filter(|c| self.names_hidden(c, r)).cloned().collect(),
+                _ => Vec::new(),
+            };
+            self.tell_withheld(&of, false, at);
+        }
         Ok((Some(line), notify))
     }
 
     /// A line from the server itself ("Anna joined").
     pub fn system_chat(&mut self, text: &str, at: i64) -> Vec<EndpointId> {
         let me = self.me;
-        let id = RollId { origin: self.origin, seq: self.chat_seq + (1 << 40) };
-        let line = self.log_chat(ChatLine { seq: 0, at, id, author: me, author_name: String::new(), author_role: Role::Gm, character: None, who: String::new(), audience: Audience::Everyone, body: ChatBody::System(text.to_owned()) });
+        let line = self.system_line(text.to_owned(), Audience::Everyone, None, at);
         self.members.keys().copied().filter(|p| *p != me && self.sees_chat(p, &line)).collect()
+    }
+
+    fn system_line(&mut self, text: String, audience: Audience, character: Option<CharacterId>, at: i64) -> ChatLine {
+        let id = RollId { origin: self.origin, seq: self.chat_seq + (1 << 40) };
+        self.log_chat(ChatLine { seq: 0, at, id, author: self.me, author_name: String::new(), author_role: Role::Gm, character, who: String::new(), audience, body: ChatBody::System(text) })
     }
 
     fn sees_chat(&self, peer: &EndpointId, line: &ChatLine) -> bool {

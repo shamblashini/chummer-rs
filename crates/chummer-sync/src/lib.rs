@@ -26,6 +26,7 @@ pub mod archive;
 pub mod authority;
 pub mod commlink;
 pub mod feed;
+mod handover;
 pub mod history;
 pub mod hub;
 pub mod invites;
@@ -44,6 +45,7 @@ pub mod scenes;
 pub mod server;
 mod side;
 
+pub use handover::stayed;
 pub use authority::{Authority, LocalApplied, Member, Reverted, Submitted};
 pub use msg::{CharacterId, FeedEntry};
 pub use player::{PlayerConfig, PlayerSession, SyncMode};
