@@ -1360,8 +1360,7 @@ impl App {
                 }
                 // A character's file: save, print, export, close (each
                 // once, here; their shortcuts work anywhere).
-                if let DocKey::Character(view) = doc {
-                    self.comm_button(ui, view);
+                if let DocKey::Character(_) = doc {
                     let r = widgets::icon_button(ui, icons::DOTS_THREE_VERTICAL, 22.0).on_hover_text(self.lang.tr("Save, print, export, close"));
                     egui::Popup::menu(&r).show(|ui| {
                         let local = self.current().is_some_and(|i| !self.views[i].doc().is_online() && self.views[i].campaign_member.is_none());

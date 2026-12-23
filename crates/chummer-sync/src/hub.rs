@@ -536,15 +536,8 @@ impl CampaignHub {
             ClientMessage::Submit(batch) => {
                 let r = self.authority().submit(&self.engine, peer, batch);
                 self.touch();
-                // A device repaired or broken: held messages may go now.
-                let released = self.comm_release();
                 match r {
-                    Ok(mut s) => {
-                        if released {
-                            s.notify.extend(self.online());
-                        }
-                        (Some(ServerMessage::Ack(s.ack)), s.notify)
-                    }
+                    Ok(s) => (Some(ServerMessage::Ack(s.ack)), s.notify),
                     Err(e) => (Some(ServerMessage::Error(e)), Vec::new()),
                 }
             }
@@ -556,16 +549,11 @@ impl CampaignHub {
                 let v = comm_viewer(&a, &peer);
                 let mut camp = HubCamp { a: &mut a, engine: &self.engine, by: peer, notify: Vec::new() };
                 let mut st = self.commlink();
-                let (mut reply, changed) = st.apply(peer, &v, ops, &mut camp, now_ms());
-                let view = st.outgoing(peer, &v, &camp);
+                let (answer, changed) = st.apply(peer, &v, ops, &mut camp, now_ms());
+                let reply = crate::commlink::CommReply { acked: answer.acked, refused: answer.refused, ..st.outgoing(peer, &v, &camp) };
                 drop(st);
                 let mut notify = std::mem::take(&mut camp.notify);
                 drop(a);
-                reply.threads = view.threads;
-                reply.messages = view.messages;
-                reply.npcs = view.npcs;
-                reply.read = view.read;
-                reply.devices = view.devices;
                 if changed {
                     self.touch();
                     notify.extend(self.online());
@@ -695,14 +683,6 @@ impl CampaignHub {
         let v = comm_viewer(&a, &peer);
         let camp = HubCamp { a: &mut a, engine: &self.engine, by: peer, notify: Vec::new() };
         self.commlink().outgoing(peer, &v, &camp)
-    }
-
-    /// Held commlink messages whose sender has signal again go.
-    fn comm_release(&self) -> bool {
-        let mut a = self.authority();
-        let me = a.gm();
-        let camp = HubCamp { a: &mut a, engine: &self.engine, by: me, notify: Vec::new() };
-        self.commlink().release(&camp, now_ms())
     }
 
     pub fn notes(&self) -> Guard<'_, crate::notes::NoteStore> {
@@ -1071,8 +1051,7 @@ fn comm_viewer(a: &Authority, peer: &EndpointId) -> crate::commlink::Viewer {
     crate::commlink::Viewer { gm: a.role(peer) == Some(Role::Gm), mine: a.characters().filter(|c| a.owner(c) == Some(*peer)).cloned().collect() }
 }
 
-/// The campaign as the commlinks need it: its player characters, their
-/// devices, the ledgers.
+/// The campaign as the commlinks need it: its characters, the ledgers.
 struct HubCamp<'a> {
     a: &'a mut Authority,
     engine: &'a Engine,
@@ -1095,12 +1074,8 @@ impl crate::commlink::Campaign for HubCamp<'_> {
         self.a.characters().filter(|c| self.a.owner(c).is_some()).cloned().collect()
     }
 
-    fn has_character(&self, c: &CharacterId) -> bool {
-        self.a.character(c).is_some()
-    }
-
-    fn device(&self, c: &CharacterId) -> crate::commlink::Device {
-        self.a.character(c).map(crate::commlink::device_of).unwrap_or_default()
+    fn characters(&self) -> Vec<CharacterId> {
+        self.a.characters().cloned().collect()
     }
 
     fn nuyen(&self, c: &CharacterId) -> Option<f64> {

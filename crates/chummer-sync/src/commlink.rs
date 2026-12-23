@@ -1,27 +1,30 @@
-//! Commlinks: in-world messages between the characters (and the NPCs the
-//! GM plays), kept by the campaign's server (`commlink.json` in its
+//! Commlinks: in-world messages between the characters and everyone else
+//! in the campaign, kept by the campaign's server (`commlink.json` in its
 //! folder, so a campaign moved or backed up keeps them).
 //!
-//! - **Identities:** a player's character ([`Ident::Pc`]), or an NPC the GM
-//!   made ([`Ident::Npc`]; a contact's name finds or makes one, shared
-//!   by name across the players).
+//! - **People:** a character of the campaign ([`Ident::Pc`]), or anyone
+//!   else ([`Ident::Npc`]): a name written to for the first time is a new
+//!   person ([`Who::Named`]), shared by name across the players.
 //! - **Threads:** one automatic Party thread (every player character),
-//!   Direct threads between two identities, and named Groups (the GM's,
-//!   with characters and NPCs; a player's, among the party's characters).
-//! - **Who reads what:** the GM reads every thread (the players are told
-//!   so); a player the threads one of their characters is in. Each device
-//!   is sent its own view, as the notes vault does.
-//! - **Signal:** a character's commlink (the active one, else the first)
-//!   with its matrix condition track full, switched off here, or none,
-//!   has no signal; the GM's network state per character (online, out of
-//!   network, jammed) wins. A message sent without signal is held and
-//!   goes once the signal is back ("queued"); one to a character without
-//!   signal reaches them once theirs is back.
-//! - **Wallet:** a transfer is a message: the server writes it in the
-//!   characters' ledgers (an expense and a gain, through Commands) before
-//!   it is sent, or refuses it (funds short, no signal).
+//!   Direct threads between two people, and Groups.
+//! - **Who sees what:** the GM every thread; a player the shared threads
+//!   one of their characters is in, and of the people only those they
+//!   meet there. Each device is sent its own view, as the notes vault
+//!   does.
+//! - **The GM's hand:** the GM writes as anyone, at any place
+//!   (`before`), with any in-game date; edits, moves and removes any
+//!   message; prepares a thread unseen until it is shared. Players are
+//!   sent such a message like any other: [`Message::author`] and
+//!   [`Message::written_by_gm`] go to GMs only.
+//! - **Order:** `pos` is a message's place in its thread, `seq` the order
+//!   changes go out in (an edit gets a new one).
+//! - **Unread:** counted here, per device. What is written into the past,
+//!   pasted, or written before the thread was shared does not count.
+//! - **Payments:** a player's is written in the characters' ledgers (an
+//!   expense and a gain, through Commands) before it is sent, or refused
+//!   (funds short). The GM's is a record; it moves money when asked to.
 //! - **Photos and files** are blobs in the campaign's media store; a
-//!   member may fetch one only from a message they see.
+//!   member may fetch one only from a message or a person they see.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -36,11 +39,21 @@ use crate::CharacterId;
 pub const MAX_MESSAGES: usize = 50_000;
 /// The longest text of a message.
 pub const MAX_TEXT: usize = 8 << 10;
+/// The most messages pasted at once.
+pub const MAX_PASTED: usize = 2_000;
+/// The longest name, title or in-game date.
+const MAX_NAME: usize = 200;
+/// The most members of a thread.
+const MAX_MEMBERS: usize = 200;
 const SEEN_OPS: usize = 4096;
+/// Between two messages' places, when there is a choice.
+const GAP: u64 = 1 << 20;
+/// The first message's place (room before it).
+const FIRST: u64 = 1 << 40;
 
 pub type ThreadId = u64;
 
-/// An NPC the GM plays.
+/// Someone who is no character of the campaign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NpcId(pub u64);
 
@@ -51,31 +64,60 @@ pub enum Ident {
     Npc(NpcId),
 }
 
+/// Someone named in a change: known, or by name (found, or new).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Npc {
-    pub id: NpcId,
+pub enum Who {
+    Is(Ident),
+    Named(String),
+}
+
+impl From<Ident> for Who {
+    fn from(i: Ident) -> Who {
+        Who::Is(i)
+    }
+}
+
+/// Someone as the apps show them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: Ident,
     pub name: String,
+    pub portrait: Option<BlobRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Npc {
+    id: NpcId,
+    name: String,
     #[serde(default)]
-    pub portrait: Option<BlobId>,
+    portrait: Option<BlobRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadKind {
-    /// Every player character.
+    /// Every player character (and whom the GM added).
     Party,
-    /// Two identities.
+    /// Two people.
     Direct,
-    /// Named, chosen members.
+    /// Chosen members, with or without a name.
     Group,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     pub id: ThreadId,
     pub kind: ThreadKind,
+    /// Its name; empty: its members'.
     pub title: String,
-    /// The members (the Party's: every player character, as sent).
+    /// The members (the Party's as sent: every player character too).
     pub members: Vec<Ident>,
+    /// Whether its members see it (else only the GM).
+    #[serde(default = "yes")]
+    pub shared: bool,
 }
 
 /// What a message holds.
@@ -84,62 +126,69 @@ pub enum Body {
     Text(String),
     Photo { picture: BlobRef, caption: String },
     File { blob: BlobId, name: String, size: u64 },
-    /// Nuyen sent: written in the ledgers before it goes.
+    /// Nuyen sent.
     Transfer { amount: u64, to: Ident, note: String },
+    /// The message was removed (its place in the order stays).
+    Removed,
 }
 
 impl Body {
-    fn blob(&self) -> Option<&BlobId> {
+    pub fn blob(&self) -> Option<&BlobId> {
         match self {
             Body::Photo { picture, .. } => Some(&picture.id),
             Body::File { blob, .. } => Some(blob),
             _ => None,
         }
     }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Body::Text(t) if t.trim().is_empty() || t.len() > MAX_TEXT => Err("the message is empty or too long".into()),
+            Body::Photo { caption: t, .. } | Body::File { name: t, .. } | Body::Transfer { note: t, .. } if t.len() > MAX_TEXT => Err("the message is too long".into()),
+            Body::Transfer { amount: 0, .. } => Err("no amount to pay".into()),
+            Body::Removed => Err("the message is empty".into()),
+            b if b.blob().is_some_and(|b| !b.is_valid()) => Err("not a picture or file of the campaign".into()),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
-    /// Its own id (stays when a held message goes).
     pub id: u64,
-    /// The campaign's order (a held message gets a new one when it goes).
+    /// The campaign's order of changes (an edit gets a new one).
     pub seq: u64,
+    /// Its place in the thread.
+    #[serde(default)]
+    pub pos: u64,
     pub thread: ThreadId,
     pub from: Ident,
-    /// The device that wrote it.
-    pub author: EndpointId,
-    /// Unix milliseconds (the server's clock).
+    /// The device that wrote it (sent to GMs only).
+    pub author: Option<EndpointId>,
+    /// A GM wrote or changed it (sent to GMs only).
+    #[serde(default)]
+    pub written_by_gm: bool,
+    /// Unix milliseconds (the server's clock; one written into the past
+    /// has its neighbour's).
     pub at: i64,
-    /// The in-game date, when the sender keeps a calendar.
+    /// The in-game date ("Week 12, 2072 (Mar 21)"), with or without a time
+    /// at its end ("…, 22:10"; see [`split_date`]).
     #[serde(default)]
     pub game_date: Option<String>,
     pub body: Body,
-    /// Sent without signal: held until the sender's signal is back.
-    #[serde(default)]
-    pub queued: bool,
 }
 
-/// The GM's network state for a character (none: as their commlink says).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Network {
-    Online,
-    OutOfNetwork,
-    Jammed,
-}
-
-/// A character's device as the apps show it.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Device {
-    pub signal: bool,
-    /// Why not, when not ("bricked", "switched off", "jammed"...).
-    pub why: String,
-    /// The commlink's name (its skin).
-    pub name: String,
-    pub rating: i32,
-    /// Switched off on the device (its Wireless switch).
-    pub off: bool,
-    /// The GM's state, when set.
-    pub network: Option<Network>,
+/// An in-game date's day, and the time it ends in, if it does.
+pub fn split_date(d: &str) -> (&str, Option<&str>) {
+    let d = d.trim();
+    let start = d.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let last = d.get(start..).unwrap_or_default();
+    let time = last.split_once(':').is_some_and(|(h, m)| (1..=2).contains(&h.len()) && m.len() == 2 && h.parse::<u8>().is_ok_and(|h| h < 24) && m.parse::<u8>().is_ok_and(|m| m < 60));
+    if time {
+        (d[..start].trim_end().trim_end_matches(',').trim_end(), Some(last))
+    } else {
+        (d, None)
+    }
 }
 
 /// A change a member sends; `op` is unique per device.
@@ -149,43 +198,97 @@ pub struct CommOp {
     pub change: CommChange,
 }
 
+/// One message of a pasted conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pasted {
+    pub from: Who,
+    pub game_date: Option<String>,
+    pub body: Body,
+}
+
+/// A change to one message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageChange {
+    Body(Body),
+    From(Who),
+    Date(Option<String>),
+    /// To the place before that message (`None`: the end).
+    Before(Option<u64>),
+}
+
+/// A change to a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThreadChange {
+    Title(String),
+    Members(Vec<Who>),
+    /// Seen by its members, or by the GM only. `notify`: its newest
+    /// message counts as unread for them.
+    Shared { on: bool, notify: bool },
+}
+
+/// A change to a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersonChange {
+    /// (Not a character's: that is the sheet's.)
+    Name(String),
+    Portrait(Option<BlobRef>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommChange {
     /// A message from `from` in `thread`, or (none) to `to`: their Direct
-    /// thread (made on first use).
-    Send { thread: Option<ThreadId>, to: Option<Ident>, from: Ident, body: Body },
-    /// A named group (the GM's: characters and NPCs; a player's: the
-    /// party's characters, one of theirs among them).
-    NewGroup { title: String, members: Vec<Ident> },
+    /// thread (made on first use). The rest is the GM's: its place
+    /// (`None`: the end), its in-game date, whether a payment moves the
+    /// money.
+    Send { thread: Option<ThreadId>, to: Option<Who>, from: Who, body: Body, before: Option<u64>, game_date: Option<String>, move_money: bool },
     /// Read up to `seq` in `thread` (this device).
     Read { thread: ThreadId, seq: u64 },
-    /// The NPC named so (a contact): found, or made.
-    Npc { name: String },
-    /// The GM's network state for a character (`None`: as the device says).
-    SetNetwork { character: CharacterId, state: Option<Network> },
-    /// A character's device switched on or off (its owner, or the GM).
-    SetSwitch { character: CharacterId, on: bool },
+    /// A thread of these members: two and no title a Direct one (the one
+    /// there is, if there is one). A player's has a character of theirs.
+    NewThread { title: String, members: Vec<Who>, shared: bool },
+    /// The GM's from here on. A conversation at one place, all or nothing.
+    SendMany { thread: ThreadId, before: Option<u64>, lines: Vec<Pasted> },
+    EditMessage { id: u64, change: MessageChange },
+    RemoveMessage { id: u64 },
+    EditThread { id: ThreadId, change: ThreadChange },
+    RemoveThread { id: ThreadId },
+    EditPerson { id: Ident, change: PersonChange },
+}
+
+impl CommChange {
+    /// A message at the end of `thread`.
+    pub fn say(thread: ThreadId, from: Ident, body: Body) -> CommChange {
+        CommChange::Send { thread: Some(thread), to: None, from: from.into(), body, before: None, game_date: None, move_money: false }
+    }
+
+    /// A message to `to`, in their Direct thread.
+    pub fn say_to(to: impl Into<Who>, from: Ident, body: Body) -> CommChange {
+        CommChange::Send { thread: None, to: Some(to.into()), from: from.into(), body, before: None, game_date: None, move_money: false }
+    }
 }
 
 /// The server's answer, or a push: this device's view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommReply {
+    /// All there is (the app forgets what it had).
+    pub whole: bool,
+    /// The order of changes this was taken at.
+    pub at_seq: u64,
     pub threads: Vec<Thread>,
+    /// Threads no longer seen.
+    pub gone: Vec<ThreadId>,
     pub messages: Vec<Message>,
-    pub npcs: Vec<Npc>,
-    /// Where this device has read to, per thread.
-    pub read: Vec<(ThreadId, u64)>,
-    pub devices: Vec<(CharacterId, Device)>,
-    /// The player characters' names (when they changed).
-    #[serde(default)]
-    pub names: Vec<(CharacterId, String)>,
+    /// Everyone this member knows (when they changed).
+    pub people: Vec<Person>,
+    /// Unread messages for this device, per thread (when they changed).
+    pub unread: Vec<(ThreadId, u32)>,
     pub acked: Vec<u64>,
     pub refused: Vec<(u64, String)>,
 }
 
 impl CommReply {
     pub fn is_empty(&self) -> bool {
-        self.threads.is_empty() && self.messages.is_empty() && self.npcs.is_empty() && self.read.is_empty() && self.devices.is_empty() && self.names.is_empty() && self.acked.is_empty() && self.refused.is_empty()
+        !self.whole && self.threads.is_empty() && self.gone.is_empty() && self.messages.is_empty() && self.people.is_empty() && self.unread.is_empty() && self.acked.is_empty() && self.refused.is_empty()
     }
 }
 
@@ -197,19 +300,15 @@ pub struct Viewer {
     pub mine: BTreeSet<CharacterId>,
 }
 
-/// What the store needs of the campaign: its player characters, their
-/// devices, and the ledgers.
+/// What the store needs of the campaign: its characters and the ledgers.
 pub trait Campaign {
-    /// The player characters (the Party).
+    /// The players' characters (the Party).
     fn pcs(&self) -> Vec<CharacterId>;
-    /// Whether the campaign has character `c` (a player's, or one the GM
-    /// holds: a message may go to it; the GM's devices read it).
-    fn has_character(&self, c: &CharacterId) -> bool;
-    /// A character's device as its sheet says (signal from it alone).
-    fn device(&self, c: &CharacterId) -> Device;
+    /// Every character, the GM's too.
+    fn characters(&self) -> Vec<CharacterId>;
     /// A character's nuyen.
     fn nuyen(&self, c: &CharacterId) -> Option<f64>;
-    /// A player character's name.
+    /// A character's name.
     fn name(&self, c: &CharacterId) -> String;
     /// Writes one side of a transfer in a character's ledger: `gain`
     /// (received, or an expense taken back) or an expense.
@@ -221,16 +320,40 @@ pub trait Campaign {
     fn game_date(&self, c: &CharacterId) -> Option<String>;
 }
 
+/// A message as kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    m: Message,
+    /// The order it was new at, for unread counts (0: it never counts).
+    /// None: a file of delta.11.
+    #[serde(default)]
+    fresh: Option<u64>,
+    /// delta.11: held for want of a signal.
+    #[serde(default, skip_serializing)]
+    queued: bool,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
     threads: Vec<Thread>,
     npcs: Vec<Npc>,
-    messages: Vec<Message>,
+    messages: Vec<Stored>,
     next_seq: u64,
     next_id: u64,
-    network: Vec<(CharacterId, Network)>,
-    off: Vec<CharacterId>,
     read: Vec<(EndpointId, ThreadId, u64)>,
+    #[serde(default)]
+    portraits: Vec<(CharacterId, BlobRef)>,
+}
+
+/// What a device was sent.
+#[derive(Debug, Default)]
+struct Sent {
+    threads: BTreeMap<ThreadId, Thread>,
+    /// The last message seq, per thread.
+    cursor: BTreeMap<ThreadId, u64>,
+    people: Vec<Person>,
+    unread: BTreeMap<ThreadId, u32>,
 }
 
 /// A campaign's commlinks on the server.
@@ -239,73 +362,88 @@ pub struct CommStore {
     path: PathBuf,
     threads: BTreeMap<ThreadId, Thread>,
     npcs: BTreeMap<NpcId, Npc>,
-    messages: VecDeque<Message>,
+    /// The characters' portraits the GM set.
+    portraits: BTreeMap<CharacterId, BlobRef>,
+    /// By id.
+    messages: BTreeMap<u64, Stored>,
     next_seq: u64,
     next_id: u64,
-    network: BTreeMap<CharacterId, Network>,
-    off: BTreeSet<CharacterId>,
     read: BTreeMap<(EndpointId, ThreadId), u64>,
-    /// Per device: what it was sent (threads, NPCs, devices, read marks)
-    /// and, per thread, the last message seq it was sent.
-    sent_threads: BTreeMap<(EndpointId, ThreadId), Thread>,
-    sent_npcs: BTreeMap<EndpointId, usize>,
-    sent_names: BTreeMap<EndpointId, Vec<(CharacterId, String)>>,
-    sent_devices: BTreeMap<(EndpointId, CharacterId), Device>,
-    sent_read: BTreeMap<(EndpointId, ThreadId), u64>,
-    cursor: BTreeMap<(EndpointId, ThreadId), u64>,
-    /// Held messages their author's device was sent (once).
-    sent_held: BTreeSet<(EndpointId, u64)>,
+    sent: BTreeMap<EndpointId, Sent>,
     seen: VecDeque<(EndpointId, u64)>,
     seen_set: HashSet<(EndpointId, u64)>,
+}
+
+/// Who writes, and when.
+struct Writer {
+    peer: EndpointId,
+    gm: bool,
+    now: i64,
 }
 
 /// The Party thread's id.
 pub const PARTY: ThreadId = 1;
 
 impl CommStore {
-    /// The store saved at `path` (none, or unreadable and said: empty).
+    /// The store saved at `path` (none: empty). One that cannot be read is
+    /// put aside, not written over.
     pub fn open(path: &Path) -> CommStore {
         let saved: Saved = match std::fs::read(path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                tracing::warn!("{}: {e}", path.display());
+                let aside = path.with_extension("json.unreadable");
+                tracing::error!("{}: {e}; kept as {}", path.display(), aside.display());
+                let _ = std::fs::rename(path, aside);
                 Saved::default()
             }),
             Err(_) => Saved::default(),
         };
         let mut threads: BTreeMap<ThreadId, Thread> = saved.threads.into_iter().map(|t| (t.id, t)).collect();
-        threads.entry(PARTY).or_insert_with(|| Thread { id: PARTY, kind: ThreadKind::Party, title: "Party".into(), members: Vec::new() });
-        CommStore {
+        threads.entry(PARTY).or_insert_with(|| Thread { id: PARTY, kind: ThreadKind::Party, title: String::new(), members: Vec::new(), shared: true });
+        if let Some(p) = threads.get_mut(&PARTY).filter(|p| p.title == "Party") {
+            p.title.clear();
+        }
+        let mut st = CommStore {
             path: path.to_owned(),
             threads,
             npcs: saved.npcs.into_iter().map(|n| (n.id, n)).collect(),
-            messages: saved.messages.into(),
+            portraits: saved.portraits.into_iter().collect(),
+            messages: BTreeMap::new(),
             next_seq: saved.next_seq.max(1),
             next_id: saved.next_id.max(PARTY + 1),
-            network: saved.network.into_iter().collect(),
-            off: saved.off.into_iter().collect(),
             read: saved.read.into_iter().map(|(p, t, s)| ((p, t), s)).collect(),
-            sent_threads: BTreeMap::new(),
-            sent_npcs: BTreeMap::new(),
-            sent_names: BTreeMap::new(),
-            sent_devices: BTreeMap::new(),
-            sent_read: BTreeMap::new(),
-            cursor: BTreeMap::new(),
-            sent_held: BTreeSet::new(),
+            sent: BTreeMap::new(),
             seen: VecDeque::new(),
             seen_set: HashSet::new(),
+        };
+        // delta.11 had no places: the order it showed was by time. What it
+        // held for want of a signal is delivered (new for its readers).
+        let mut messages = saved.messages;
+        if messages.iter().any(|m| m.fresh.is_none()) {
+            messages.sort_by_key(|s| (s.m.at, s.m.seq));
+            let mut last: BTreeMap<ThreadId, u64> = BTreeMap::new();
+            for s in &mut messages {
+                if std::mem::take(&mut s.queued) {
+                    s.m.seq = st.seq();
+                }
+                s.fresh = Some(s.m.seq);
+                let pos = last.entry(s.m.thread).and_modify(|p| *p += GAP).or_insert(FIRST);
+                s.m.pos = *pos;
+            }
         }
+        // (Every app gets a fresh view after a restart: no removed ones.)
+        st.messages = messages.into_iter().filter(|s| s.m.body != Body::Removed).map(|s| (s.m.id, s)).collect();
+        st
     }
 
     fn save(&self) {
         let s = Saved {
             threads: self.threads.values().cloned().collect(),
             npcs: self.npcs.values().cloned().collect(),
-            messages: self.messages.iter().cloned().collect(),
+            messages: self.messages.values().cloned().collect(),
             next_seq: self.next_seq,
             next_id: self.next_id,
-            network: self.network.iter().map(|(k, v)| (k.clone(), *v)).collect(),
-            off: self.off.iter().cloned().collect(),
             read: self.read.iter().map(|((p, t), s)| (*p, *t, *s)).collect(),
+            portraits: self.portraits.iter().map(|(c, p)| (c.clone(), p.clone())).collect(),
         };
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -316,55 +454,32 @@ impl CommStore {
     }
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
-        self.messages.iter()
+        self.messages.values().map(|s| &s.m)
     }
 
     pub fn threads(&self) -> impl Iterator<Item = &Thread> {
         self.threads.values()
     }
 
-    /// A character's device: its sheet's, switched here, the GM's state.
-    pub fn device(&self, c: &CharacterId, camp: &dyn Campaign) -> Device {
-        let mut d = camp.device(c);
-        d.off = self.off.contains(c);
-        d.network = self.network.get(c).copied();
-        match d.network {
-            Some(Network::Online) => {
-                d.signal = true;
-                d.why.clear();
-            }
-            Some(Network::OutOfNetwork) => {
-                d.signal = false;
-                d.why = "out of network".into();
-            }
-            Some(Network::Jammed) => {
-                d.signal = false;
-                d.why = "jammed".into();
-            }
-            None if d.off => {
-                d.signal = false;
-                d.why = "switched off".into();
-            }
-            None => {}
-        }
-        d
-    }
-
-    fn signal(&self, i: &Ident, camp: &dyn Campaign) -> bool {
-        match i {
-            Ident::Pc(c) => self.device(c, camp).signal,
-            // The GM's NPCs are always reachable.
-            Ident::Npc(_) => true,
-        }
-    }
-
-    /// A thread as `v` sees it (the Party's members filled in), if they do.
-    fn view(&self, t: &Thread, v: &Viewer, camp: &dyn Campaign) -> Option<Thread> {
+    /// A thread with all its members (the Party's filled in).
+    fn full(&self, t: &Thread, camp: &dyn Campaign) -> Thread {
         let mut t = t.clone();
         if t.kind == ThreadKind::Party {
+            let extra = std::mem::take(&mut t.members);
             t.members = camp.pcs().into_iter().map(Ident::Pc).collect();
+            for m in extra {
+                if !t.members.contains(&m) {
+                    t.members.push(m);
+                }
+            }
         }
-        (v.gm || t.members.iter().any(|m| matches!(m, Ident::Pc(c) if v.mine.contains(c)))).then_some(t)
+        t
+    }
+
+    /// A thread as `v` sees it, if they do.
+    fn view(&self, t: &Thread, v: &Viewer, camp: &dyn Campaign) -> Option<Thread> {
+        let t = self.full(t, camp);
+        (v.gm || t.shared && t.members.iter().any(|m| matches!(m, Ident::Pc(c) if v.mine.contains(c)))).then_some(t)
     }
 
     /// Apply a member's ops in order. Returns the answer (acked and
@@ -378,12 +493,18 @@ impl CommStore {
                 reply.acked.push(op.op);
                 continue;
             }
+            // A refused change leaves no new person or thread behind (the
+            // messages are touched last, when nothing can fail any more).
+            let before = (self.threads.clone(), self.npcs.clone(), self.next_id);
             match self.apply_one(peer, v, op.change, camp, now) {
                 Ok(c) => {
                     reply.acked.push(op.op);
                     changed |= c;
                 }
-                Err(e) => reply.refused.push((op.op, e)),
+                Err(e) => {
+                    (self.threads, self.npcs, self.next_id) = before;
+                    reply.refused.push((op.op, e));
+                }
             }
             self.seen.push_back((peer, op.op));
             self.seen_set.insert((peer, op.op));
@@ -399,148 +520,238 @@ impl CommStore {
         (reply, changed)
     }
 
-    fn ident_name(&self, i: &Ident, camp: &dyn Campaign) -> String {
-        match i {
-            Ident::Pc(c) => camp.name(c),
-            Ident::Npc(n) => self.npcs.get(n).map_or_else(String::new, |n| n.name.clone()),
-        }
-    }
-
-    fn may_speak_as(&self, v: &Viewer, from: &Ident) -> bool {
-        match from {
-            Ident::Pc(c) => !v.gm && v.mine.contains(c),
-            Ident::Npc(n) => v.gm && self.npcs.contains_key(n),
-        }
-    }
-
-    fn known(&self, i: &Ident, camp: &dyn Campaign) -> bool {
-        match i {
-            Ident::Pc(c) => camp.has_character(c),
-            Ident::Npc(n) => self.npcs.contains_key(n),
-        }
-    }
-
     fn new_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
 
-    fn apply_one(&mut self, peer: EndpointId, v: &Viewer, change: CommChange, camp: &mut dyn Campaign, now: i64) -> Result<bool, String> {
-        match change {
-            CommChange::Send { thread, to, from, body } => {
-                if !self.may_speak_as(v, &from) {
-                    return Err(if v.gm { "the GM writes as an NPC".into() } else { "not your character".into() });
+    fn seq(&mut self) -> u64 {
+        let s = self.next_seq;
+        self.next_seq += 1;
+        s
+    }
+
+    /// Whom `w` means: someone known, or (by name) found or new.
+    fn resolve(&mut self, w: &Who, v: &Viewer, camp: &dyn Campaign) -> Result<Ident, String> {
+        match w {
+            Who::Is(i) => {
+                let known = match i {
+                    Ident::Pc(c) => camp.characters().contains(c),
+                    Ident::Npc(n) => self.npcs.contains_key(n) && (v.gm || self.people(v, camp).iter().any(|p| p.id == *i)),
+                };
+                known.then(|| i.clone()).ok_or_else(|| "nobody of that name".into())
+            }
+            Who::Named(name) => {
+                let name = name.trim();
+                if name.is_empty() || name.len() > MAX_NAME {
+                    return Err("a person needs a name".into());
                 }
-                if let Body::Text(t) = &body {
-                    if t.trim().is_empty() || t.len() > MAX_TEXT {
-                        return Err("the message is empty or too long".into());
+                let same = |n: &str| n.trim().to_lowercase() == name.to_lowercase();
+                let mut chars = camp.pcs();
+                if v.gm {
+                    chars.extend(camp.characters());
+                }
+                if let Some(c) = chars.into_iter().find(|c| same(&camp.name(c))) {
+                    return Ok(Ident::Pc(c));
+                }
+                if let Some(n) = self.npcs.values().find(|n| same(&n.name)) {
+                    return Ok(Ident::Npc(n.id));
+                }
+                let id = NpcId(self.new_id());
+                self.npcs.insert(id, Npc { id, name: name.to_owned(), portrait: None });
+                Ok(Ident::Npc(id))
+            }
+        }
+    }
+
+    fn members(&mut self, list: &[Who], v: &Viewer, camp: &dyn Campaign) -> Result<Vec<Ident>, String> {
+        if list.len() > MAX_MEMBERS {
+            return Err("too many members".into());
+        }
+        let mut out: Vec<Ident> = Vec::new();
+        for w in list {
+            let i = self.resolve(w, v, camp)?;
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The Direct thread of two people that `v` sees.
+    fn direct(&self, pair: &[Ident; 2], v: &Viewer, camp: &dyn Campaign) -> Option<ThreadId> {
+        self.threads.values().find(|t| t.kind == ThreadKind::Direct && t.members.len() == 2 && pair.iter().all(|p| t.members.contains(p)) && self.view(t, v, camp).is_some()).map(|t| t.id)
+    }
+
+    /// Puts `i` in thread `t` (a third one makes a Direct one a Group).
+    fn join(&mut self, t: ThreadId, i: &Ident, camp: &dyn Campaign) {
+        let Some(th) = self.threads.get(&t) else { return };
+        if self.full(th, camp).members.contains(i) {
+            return;
+        }
+        let th = self.threads.get_mut(&t).expect("there");
+        th.members.push(i.clone());
+        if th.kind == ThreadKind::Direct && th.members.len() > 2 {
+            th.kind = ThreadKind::Group;
+        }
+    }
+
+    /// A thread's messages by place (removed ones too).
+    fn in_order(&self, t: ThreadId) -> Vec<(u64, u64)> {
+        let mut v: Vec<(u64, u64)> = self.messages.values().filter(|s| s.m.thread == t).map(|s| (s.m.pos, s.m.id)).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Whether `before` is a place in thread `t`.
+    fn check_place(&self, t: ThreadId, before: Option<u64>) -> Result<(), String> {
+        match before {
+            Some(id) if self.messages.get(&id).is_none_or(|s| s.m.thread != t) => Err("the message it goes before is not there".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// `n` places in thread `t` before message `before` (checked), and the
+    /// message in front of them.
+    fn places(&mut self, t: ThreadId, before: Option<u64>, n: u64) -> (Vec<u64>, Option<u64>) {
+        let list = self.in_order(t);
+        let Some(i) = before.and_then(|b| list.iter().position(|x| x.1 == b)) else {
+            let last = list.last();
+            let from = last.map_or(FIRST - GAP, |x| x.0);
+            return ((1..=n).map(|k| from + k * GAP).collect(), last.map(|x| x.1));
+        };
+        let front = i.checked_sub(1).map(|i| list[i]);
+        let next = list[i].0;
+        let low = front.map_or(next.saturating_sub((n + 1) * GAP), |x| x.0);
+        let step = (next - low) / (n + 1);
+        if step > 0 {
+            return ((1..=n).map(|k| low + k * step).collect(), front.map(|x| x.1));
+        }
+        // No room: the thread's places are dealt anew.
+        for (k, (_, id)) in list.iter().enumerate() {
+            let k = k as u64 + if k >= i { n } else { 0 };
+            let seq = self.seq();
+            let m = &mut self.messages.get_mut(id).expect("listed").m;
+            (m.pos, m.seq) = (FIRST + k * GAP, seq);
+        }
+        ((0..n).map(|k| FIRST + (i as u64 + k) * GAP).collect(), front.map(|x| x.1))
+    }
+
+    /// The day a message without a date of its own is at: the sender's
+    /// calendar's, else the first member's that keeps one.
+    fn today(&self, t: ThreadId, from: &Ident, camp: &dyn Campaign) -> Option<String> {
+        let th = self.threads.get(&t).map(|t| self.full(t, camp));
+        std::iter::once(from).chain(th.iter().flat_map(|t| &t.members)).find_map(|i| match i {
+            Ident::Pc(c) => camp.game_date(c),
+            Ident::Npc(_) => None,
+        })
+    }
+
+    /// Adds messages at one place of a thread (everything checked).
+    fn add(&mut self, by: &Writer, t: ThreadId, before: Option<u64>, quiet: bool, lines: Vec<(Ident, Option<String>, Body)>, camp: &dyn Campaign) {
+        let past = before.is_some();
+        let quiet = quiet || past || !self.threads.get(&t).is_some_and(|t| t.shared);
+        let (places, front) = self.places(t, before, lines.len() as u64);
+        // In the past: as old as its neighbour, on the same day.
+        let near = if past { front.or(before).and_then(|i| self.messages.get(&i)).map(|s| (s.m.at, s.m.game_date.as_deref().map(|d| split_date(d).0.to_owned()).filter(|d| !d.is_empty()))) } else { None };
+        for ((from, date, body), pos) in lines.into_iter().zip(places) {
+            let seq = self.seq();
+            let game_date = date.or_else(|| match &near {
+                Some((_, d)) => d.clone(),
+                None => self.today(t, &from, camp),
+            });
+            let m = Message { id: seq, seq, pos, thread: t, from, author: Some(by.peer), written_by_gm: by.gm, at: near.as_ref().map_or(by.now, |n| n.0), game_date, body };
+            self.messages.insert(seq, Stored { m, fresh: Some(if quiet { 0 } else { seq }), queued: false });
+        }
+        while self.messages.len() > MAX_MESSAGES {
+            self.messages.pop_first();
+        }
+    }
+
+    /// Writes a payment in both ledgers, or in none.
+    fn pay(&self, from: &Ident, to: &Ident, amount: u64, note: &str, camp: &mut dyn Campaign) -> Result<(), String> {
+        let pc = |i: &Ident| match i {
+            Ident::Pc(c) => Some(c.clone()),
+            Ident::Npc(_) => None,
+        };
+        let (pf, pt) = (pc(from), pc(to));
+        if let Some(c) = &pf {
+            if camp.nuyen(c).unwrap_or(0.0) < amount as f64 {
+                return Err("not enough nuyen".into());
+            }
+        }
+        let reason = if note.trim().is_empty() { "Commlink transfer".to_owned() } else { format!("Commlink transfer: {}", note.trim()) };
+        // All or nothing: both sides checked first; a second write that
+        // still fails takes the first back.
+        if pf.iter().chain(pt.iter()).any(|c| !camp.can_book(c)) {
+            return Err("a ledger cannot take it now".into());
+        }
+        if let Some(f) = &pf {
+            camp.ledger(f, false, amount, &reason)?;
+        }
+        if let Some(t) = &pt {
+            if let Err(e) = camp.ledger(t, true, amount, &reason) {
+                if let Some(f) = &pf {
+                    if let Err(undo) = camp.ledger(f, true, amount, &format!("{reason} (taken back)")) {
+                        tracing::error!("a transfer's expense could not be taken back: {undo}");
                     }
                 }
+                return Err(format!("the receiving side refused it: {e}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_one(&mut self, peer: EndpointId, v: &Viewer, change: CommChange, camp: &mut dyn Campaign, now: i64) -> Result<bool, String> {
+        match change {
+            CommChange::Send { thread, to, from, body, before, game_date, move_money } => {
+                if !v.gm && (before.is_some() || game_date.is_some()) {
+                    return Err("only the GM writes into the past".into());
+                }
+                let from = match &from {
+                    Who::Is(Ident::Pc(c)) if v.mine.contains(c) => Ident::Pc(c.clone()),
+                    w if v.gm => self.resolve(w, v, camp)?,
+                    _ => return Err("not your character".into()),
+                };
+                body.check()?;
+                let date = check_date(game_date)?;
                 let tid = match (thread, to) {
                     (Some(t), _) => {
-                        let th = self.threads.get(&t).ok_or("no such thread")?;
-                        let th = self.view(th, &Viewer { gm: true, mine: BTreeSet::new() }, camp).expect("the GM sees it");
+                        let th = self.threads.get(&t).and_then(|t| self.view(t, v, camp)).ok_or("no such thread")?;
                         if !th.members.contains(&from) {
-                            return Err("not in this thread".into());
+                            if !v.gm {
+                                return Err("not in this thread".into());
+                            }
+                            self.join(t, &from, camp);
                         }
                         t
                     }
                     (None, Some(to)) => {
-                        if to == from || !self.known(&to, camp) {
+                        let to = self.resolve(&to, v, camp)?;
+                        if to == from {
                             return Err("no one to send it to".into());
                         }
-                        let pair = [from.clone(), to.clone()];
-                        match self.threads.values().find(|t| t.kind == ThreadKind::Direct && t.members.len() == 2 && pair.iter().all(|p| t.members.contains(p))) {
-                            Some(t) => t.id,
-                            None => {
-                                let id = self.new_id();
-                                self.threads.insert(id, Thread { id, kind: ThreadKind::Direct, title: String::new(), members: pair.to_vec() });
-                                id
-                            }
-                        }
+                        self.find_or_make(String::new(), vec![from.clone(), to], true, v, camp)
                     }
                     (None, None) => return Err("no thread".into()),
                 };
-                let sender_signal = self.signal(&from, camp);
-                // The in-game date: the sending character's calendar's (an
-                // NPC's: none).
-                let game_date = match &from {
-                    Ident::Pc(c) => camp.game_date(c),
-                    Ident::Npc(_) => None,
-                };
+                self.check_place(tid, before)?;
                 if let Body::Transfer { amount, to, note } = &body {
-                    if !sender_signal {
-                        return Err("no signal: nothing can be sent".into());
-                    }
-                    if !self.signal(to, camp) {
-                        return Err(format!("{} has no signal now", self.ident_name(to, camp)));
-                    }
-                    if *amount == 0 || !self.known(to, camp) || *to == from {
-                        return Err("no one to pay, or nothing".into());
-                    }
-                    let th = self.view(&self.threads[&tid], &Viewer { gm: true, mine: BTreeSet::new() }, camp).expect("the GM sees it");
-                    if !th.members.contains(to) {
+                    let there = self.full(&self.threads[&tid], camp).members.contains(to);
+                    if *to == from || !there {
                         return Err("they are not in this thread".into());
                     }
-                    if let Ident::Pc(c) = &from {
-                        if camp.nuyen(c).unwrap_or(0.0) < *amount as f64 {
-                            return Err("not enough nuyen".into());
-                        }
-                    }
-                    let pc = |i: &Ident| match i {
-                        Ident::Pc(c) => Some(c.clone()),
-                        Ident::Npc(_) => None,
-                    };
-                let reason = if note.trim().is_empty() { "Commlink transfer".to_owned() } else { format!("Commlink transfer: {}", note.trim()) };
-                    // All or nothing: both sides checked first; a second
-                    // write that still fails takes the first back.
-                    let (pf, pt) = (pc(&from), pc(to));
-                    if pf.iter().chain(pt.iter()).any(|c| !camp.can_book(c)) {
-                        return Err("a ledger cannot take it now".into());
-                    }
-                    if let Some(f) = &pf {
-                        camp.ledger(f, false, *amount, &reason)?;
-                    }
-                    if let Some(t) = &pt {
-                        if let Err(e) = camp.ledger(t, true, *amount, &reason) {
-                            if let Some(f) = &pf {
-                                if let Err(undo) = camp.ledger(f, true, *amount, &format!("{reason} (taken back)")) {
-                                    tracing::error!("a transfer's expense could not be taken back: {undo}");
-                                }
-                            }
-                            return Err(format!("the receiving side refused it: {e}"));
-                        }
+                    if !v.gm || move_money {
+                        self.pay(&from, to, *amount, note, camp)?;
                     }
                 }
-                if let Some(b) = body.blob() {
-                    if !b.is_valid() {
-                        return Err("not a picture or file of the campaign".into());
-                    }
-                }
-                let seq = self.next_seq;
-                self.next_seq += 1;
-                self.messages.push_back(Message { id: seq, seq, thread: tid, from, author: peer, at: now, game_date, body, queued: !sender_signal });
-                while self.messages.len() > MAX_MESSAGES {
-                    self.messages.pop_front();
-                }
-                Ok(true)
-            }
-            CommChange::NewGroup { title, members } => {
-                let title = title.trim().to_owned();
-                if title.is_empty() || members.len() < 2 || !members.iter().all(|m| self.known(m, camp)) {
-                    return Err("a group needs a name and members".into());
-                }
-                if !v.gm && !(members.iter().all(|m| matches!(m, Ident::Pc(_))) && members.iter().any(|m| matches!(m, Ident::Pc(c) if v.mine.contains(c)))) {
-                    return Err("a player's group is among the party's characters, one of theirs too".into());
-                }
-                let id = self.new_id();
-                let mut m = members;
-                m.sort();
-                m.dedup();
-                self.threads.insert(id, Thread { id, kind: ThreadKind::Group, title, members: m });
+                self.add(&Writer { peer, gm: v.gm, now }, tid, before, false, vec![(from, date, body)], camp);
                 Ok(true)
             }
             CommChange::Read { thread, seq } => {
+                if self.threads.get(&thread).and_then(|t| self.view(t, v, camp)).is_none() {
+                    return Ok(false);
+                }
                 let r = self.read.entry((peer, thread)).or_insert(0);
                 if seq > *r {
                     *r = seq;
@@ -548,163 +759,302 @@ impl CommStore {
                 }
                 Ok(false)
             }
-            CommChange::Npc { name } => {
-                let name = name.trim().to_owned();
-                if name.is_empty() || name.len() > 200 {
-                    return Err("an NPC needs a name".into());
+            CommChange::NewThread { title, members, shared } => {
+                let title = check_title(&title)?;
+                let members = self.members(&members, v, camp)?;
+                if members.len() < 2 {
+                    return Err("a conversation needs two people".into());
                 }
-                if self.npcs.values().any(|n| n.name.eq_ignore_ascii_case(&name)) {
+                if !v.gm && (!shared || !members.iter().any(|m| matches!(m, Ident::Pc(c) if v.mine.contains(c)))) {
+                    return Err("your character is not in it".into());
+                }
+                self.find_or_make(title, members, shared, v, camp);
+                Ok(true)
+            }
+            _ if !v.gm => Err("only the GM changes that".into()),
+            CommChange::SendMany { thread, before, lines } => {
+                if !self.threads.contains_key(&thread) {
+                    return Err("no such thread".into());
+                }
+                if lines.is_empty() || lines.len() > MAX_PASTED {
+                    return Err("nothing to put in, or too much at once".into());
+                }
+                self.check_place(thread, before)?;
+                let mut out = Vec::with_capacity(lines.len());
+                for l in lines {
+                    l.body.check()?;
+                    let from = self.resolve(&l.from, v, camp)?;
+                    self.join(thread, &from, camp);
+                    out.push((from, check_date(l.game_date)?, l.body));
+                }
+                self.add(&Writer { peer, gm: true, now }, thread, before, true, out, camp);
+                Ok(true)
+            }
+            CommChange::EditMessage { id, change } => {
+                let old = self.messages.get(&id).filter(|s| s.m.body != Body::Removed).ok_or("the message is gone")?.m.clone();
+                let mut m = old.clone();
+                match change {
+                    MessageChange::Body(b) => {
+                        b.check()?;
+                        m.body = b;
+                    }
+                    MessageChange::From(w) => {
+                        m.from = self.resolve(&w, v, camp)?;
+                        self.join(m.thread, &m.from, camp);
+                    }
+                    MessageChange::Date(d) => m.game_date = check_date(d)?,
+                    MessageChange::Before(b) => {
+                        if b == Some(id) {
+                            return Ok(false);
+                        }
+                        self.check_place(m.thread, b)?;
+                        m.pos = self.places(m.thread, b, 1).0[0];
+                    }
+                }
+                if m == old {
                     return Ok(false);
                 }
-                let id = NpcId(self.new_id());
-                self.npcs.insert(id, Npc { id, name, portrait: None });
+                m.written_by_gm = true;
+                m.seq = self.seq();
+                self.messages.get_mut(&id).expect("there").m = m;
                 Ok(true)
             }
-            CommChange::SetNetwork { character, state } => {
-                if !v.gm {
-                    return Err("only the GM sets the network".into());
+            CommChange::RemoveMessage { id } => {
+                if self.messages.get(&id).is_none_or(|s| s.m.body == Body::Removed) {
+                    return Ok(false);
                 }
-                match state {
-                    Some(s) => self.network.insert(character, s),
-                    None => self.network.remove(&character),
-                };
-                self.release(camp, now);
+                let seq = self.seq();
+                let s = self.messages.get_mut(&id).expect("there");
+                (s.m.body, s.m.seq, s.m.game_date, s.fresh) = (Body::Removed, seq, None, Some(0));
                 Ok(true)
             }
-            CommChange::SetSwitch { character, on } => {
-                if !v.gm && !v.mine.contains(&character) {
-                    return Err("not your character".into());
+            CommChange::EditThread { id, change } => {
+                let kind = self.threads.get(&id).ok_or("no such thread")?.kind;
+                match change {
+                    ThreadChange::Title(t) => {
+                        let t = check_title(&t)?;
+                        self.threads.get_mut(&id).expect("there").title = t;
+                    }
+                    ThreadChange::Members(list) => {
+                        let mut list = self.members(&list, v, camp)?;
+                        if kind == ThreadKind::Party {
+                            let pcs = camp.pcs();
+                            list.retain(|i| !matches!(i, Ident::Pc(c) if pcs.contains(c)));
+                        } else if list.len() < 2 {
+                            return Err("a conversation needs two people".into());
+                        }
+                        let th = self.threads.get_mut(&id).expect("there");
+                        if kind == ThreadKind::Direct && (list.len() != 2 || !th.members.iter().all(|m| list.contains(m))) {
+                            th.kind = ThreadKind::Group;
+                        }
+                        th.members = list;
+                    }
+                    ThreadChange::Shared { on, notify } => {
+                        self.threads.get_mut(&id).expect("there").shared = on;
+                        if on {
+                            let id = self.merge_into_shared(id);
+                            if notify {
+                                self.renew_last(id, camp);
+                            }
+                        }
+                    }
                 }
-                if on {
-                    self.off.remove(&character);
-                } else {
-                    self.off.insert(character);
+                Ok(true)
+            }
+            CommChange::RemoveThread { id } => {
+                if id == PARTY {
+                    return Err("the party's conversation stays".into());
                 }
-                self.release(camp, now);
+                if self.threads.remove(&id).is_none() {
+                    return Ok(false);
+                }
+                self.messages.retain(|_, s| s.m.thread != id);
+                self.read.retain(|(_, t), _| *t != id);
+                Ok(true)
+            }
+            CommChange::EditPerson { id, change } => {
+                match (id, change) {
+                    (Ident::Npc(n), PersonChange::Name(name)) => {
+                        let name = name.trim().to_owned();
+                        if name.is_empty() || name.len() > MAX_NAME {
+                            return Err("a person needs a name".into());
+                        }
+                        if self.npcs.values().any(|x| x.id != n && x.name.to_lowercase() == name.to_lowercase()) {
+                            return Err(format!("there is a {name} already"));
+                        }
+                        self.npcs.get_mut(&n).ok_or("nobody of that name")?.name = name;
+                    }
+                    (Ident::Pc(_), PersonChange::Name(_)) => return Err("a character's name is on their sheet".into()),
+                    (_, PersonChange::Portrait(Some(p))) if !p.id.is_valid() => return Err("not a picture of the campaign".into()),
+                    (Ident::Npc(n), PersonChange::Portrait(p)) => self.npcs.get_mut(&n).ok_or("nobody of that name")?.portrait = p,
+                    (Ident::Pc(c), PersonChange::Portrait(Some(p))) => {
+                        if !camp.characters().contains(&c) {
+                            return Err("nobody of that name".into());
+                        }
+                        self.portraits.insert(c, p);
+                    }
+                    (Ident::Pc(c), PersonChange::Portrait(None)) => {
+                        self.portraits.remove(&c);
+                    }
+                }
                 Ok(true)
             }
         }
     }
 
-    /// Held messages whose sender has signal again go now (a new seq: they
-    /// come after what the others were sent). Returns whether any went.
-    pub fn release(&mut self, camp: &dyn Campaign, now: i64) -> bool {
-        let ready: Vec<usize> = self.messages.iter().enumerate().filter(|(_, m)| m.queued && self.signal(&m.from, camp)).map(|(i, _)| i).collect();
-        if ready.is_empty() {
-            return false;
+    /// The thread of `members`: the Direct one there is, or a new one.
+    fn find_or_make(&mut self, title: String, members: Vec<Ident>, shared: bool, v: &Viewer, camp: &dyn Campaign) -> ThreadId {
+        let pair: Option<[Ident; 2]> = if title.is_empty() { members.clone().try_into().ok() } else { None };
+        if let Some(t) = pair.as_ref().and_then(|p| self.direct(p, v, camp)) {
+            return t;
         }
-        let mut gone = Vec::new();
-        for i in ready.into_iter().rev() {
-            if let Some(m) = self.messages.remove(i) {
-                gone.push(m);
-            }
+        let id = self.new_id();
+        let kind = if pair.is_some() { ThreadKind::Direct } else { ThreadKind::Group };
+        self.threads.insert(id, Thread { id, kind, title, members, shared });
+        id
+    }
+
+    /// A Direct thread just shared whose two people talk already (a player
+    /// began while it was prepared): one thread, the prepared part first.
+    /// Returns where its messages are.
+    fn merge_into_shared(&mut self, id: ThreadId) -> ThreadId {
+        let Some(t) = self.threads.get(&id).filter(|t| t.kind == ThreadKind::Direct).cloned() else { return id };
+        let Some(other) = self.threads.values().find(|o| o.id != id && o.shared && o.kind == ThreadKind::Direct && t.members.iter().all(|m| o.members.contains(m))).map(|o| o.id) else { return id };
+        let order: Vec<u64> = self.in_order(id).into_iter().chain(self.in_order(other)).map(|x| x.1).collect();
+        for (k, mid) in order.into_iter().enumerate() {
+            let seq = self.seq();
+            let m = &mut self.messages.get_mut(&mid).expect("listed").m;
+            (m.thread, m.pos, m.seq) = (other, FIRST + k as u64 * GAP, seq);
         }
-        for mut m in gone.into_iter().rev() {
-            m.queued = false;
-            m.seq = self.next_seq;
-            m.at = now;
-            self.next_seq += 1;
-            self.messages.push_back(m);
+        self.threads.remove(&id);
+        self.read.retain(|(_, t), _| *t != id);
+        other
+    }
+
+    /// The newest message of a thread counts as new again (not one of the
+    /// players', when there is another).
+    fn renew_last(&mut self, t: ThreadId, camp: &dyn Campaign) {
+        let pcs = camp.pcs();
+        let list: Vec<u64> = self.in_order(t).into_iter().rev().map(|x| x.1).filter(|i| self.messages[i].m.body != Body::Removed).collect();
+        let others = list.iter().find(|i| !matches!(&self.messages[i].m.from, Ident::Pc(c) if pcs.contains(c)));
+        if let Some(id) = others.or(list.first()).copied() {
+            let seq = self.seq();
+            let s = self.messages.get_mut(&id).expect("listed");
+            (s.m.seq, s.fresh) = (seq, Some(seq));
         }
-        self.save();
-        true
     }
 
     /// Forget what `peer` was sent (it joined again: it gets it all).
     pub fn forget(&mut self, peer: &EndpointId) {
-        self.sent_threads.retain(|(p, _), _| p != peer);
-        self.sent_devices.retain(|(p, _), _| p != peer);
-        self.sent_read.retain(|(p, _), _| p != peer);
-        self.cursor.retain(|(p, _), _| p != peer);
-        self.sent_held.retain(|(p, _)| p != peer);
-        self.sent_npcs.remove(peer);
-        self.sent_names.remove(peer);
+        self.sent.remove(peer);
     }
 
-    /// What `peer` (seen as `v`) was not sent yet; marks it sent. A
-    /// thread's new messages wait while their character in it has no
-    /// signal (the GM's never do); their own held ones come at once.
+    /// Everyone `v` knows: the party, and whoever is in a thread they see
+    /// (the GM: everyone).
+    fn people(&self, v: &Viewer, camp: &dyn Campaign) -> Vec<Person> {
+        let mut ids: BTreeSet<Ident> = camp.pcs().into_iter().map(Ident::Pc).collect();
+        if v.gm {
+            ids.extend(camp.characters().into_iter().map(Ident::Pc));
+            ids.extend(self.npcs.keys().map(|n| Ident::Npc(*n)));
+        } else {
+            let mut seen: BTreeSet<ThreadId> = BTreeSet::new();
+            for t in self.threads.values().filter_map(|t| self.view(t, v, camp)) {
+                seen.insert(t.id);
+                ids.extend(t.members);
+            }
+            // (Those who left are still named on what they wrote.)
+            for m in self.messages().filter(|m| seen.contains(&m.thread) && m.body != Body::Removed) {
+                ids.insert(m.from.clone());
+                if let Body::Transfer { to, .. } = &m.body {
+                    ids.insert(to.clone());
+                }
+            }
+        }
+        ids.into_iter()
+            .filter_map(|id| {
+                let (name, portrait) = match &id {
+                    Ident::Pc(c) => (camp.name(c), self.portraits.get(c).cloned()),
+                    Ident::Npc(n) => self.npcs.get(n).map(|n| (n.name.clone(), n.portrait.clone()))?,
+                };
+                Some(Person { id, name, portrait })
+            })
+            .collect()
+    }
+
+    /// What `peer` (seen as `v`) was not sent yet; marks it sent.
     pub fn outgoing(&mut self, peer: EndpointId, v: &Viewer, camp: &dyn Campaign) -> CommReply {
-        let mut out = CommReply::default();
-        let mut visible: Vec<Thread> = Vec::new();
-        for t in self.threads.values() {
-            if let Some(view) = self.view(t, v, camp) {
-                visible.push(view);
-            }
+        let whole = !self.sent.contains_key(&peer);
+        let mut sent = self.sent.remove(&peer).unwrap_or_default();
+        let mut out = CommReply { whole, at_seq: self.next_seq, ..Default::default() };
+        let visible: BTreeMap<ThreadId, Thread> = self.threads.values().filter_map(|t| self.view(t, v, camp)).map(|t| (t.id, t)).collect();
+        out.gone = sent.threads.keys().filter(|t| !visible.contains_key(t)).copied().collect();
+        for t in &out.gone {
+            sent.threads.remove(t);
+            sent.cursor.remove(t);
+            sent.unread.remove(t);
         }
-        for t in &visible {
-            if self.sent_threads.get(&(peer, t.id)) != Some(t) {
+        for (id, t) in &visible {
+            if sent.threads.get(id) != Some(t) {
                 out.threads.push(t.clone());
-                self.sent_threads.insert((peer, t.id), t.clone());
+                sent.threads.insert(*id, t.clone());
             }
-            // Messages: not while their character here has no signal.
-            let reachable = v.gm || t.members.iter().any(|m| matches!(m, Ident::Pc(c) if v.mine.contains(c) && self.device(c, camp).signal));
-            let from = self.cursor.get(&(peer, t.id)).copied().unwrap_or(0);
-            let mut last = from;
-            for m in self.messages.iter().filter(|m| m.thread == t.id && m.seq > from) {
-                let own = m.author == peer;
-                if m.queued {
-                    // Its author sees it, marked queued (once).
-                    if own && self.sent_held.insert((peer, m.id)) {
-                        out.messages.push(m.clone());
-                    }
-                    continue;
+        }
+        let mut unread: BTreeMap<ThreadId, u32> = visible.keys().map(|t| (*t, 0)).collect();
+        let cursor = sent.cursor.clone();
+        for s in self.messages.values().filter(|s| visible.contains_key(&s.m.thread)) {
+            let m = &s.m;
+            let from = cursor.get(&m.thread).copied();
+            if m.seq > from.unwrap_or(0) && (from.is_some() || m.body != Body::Removed) {
+                let mut m = m.clone();
+                if !v.gm {
+                    (m.author, m.written_by_gm) = (None, false);
                 }
-                if !reachable && !own {
-                    break;
-                }
-                out.messages.push(m.clone());
-                last = last.max(m.seq);
+                out.messages.push(m);
             }
-            self.cursor.insert((peer, t.id), last);
-            let r = self.read.get(&(peer, t.id)).copied().unwrap_or(0);
-            if r > 0 && self.sent_read.get(&(peer, t.id)) != Some(&r) {
-                out.read.push((t.id, r));
-                self.sent_read.insert((peer, t.id), r);
+            let c = sent.cursor.entry(m.thread).or_insert(0);
+            *c = (*c).max(m.seq);
+            // Theirs is not news to them; nor is a GM's to the GM.
+            let own = m.author == Some(peer) || if v.gm { m.written_by_gm } else { matches!(&m.from, Ident::Pc(c) if v.mine.contains(c)) };
+            if !own && s.fresh.unwrap_or(0) > self.read.get(&(peer, m.thread)).copied().unwrap_or(0) {
+                *unread.entry(m.thread).or_insert(0) += 1;
             }
         }
-        let n = self.sent_npcs.get(&peer).copied().unwrap_or(0);
-        if n != self.npcs.len() {
-            out.npcs = self.npcs.values().cloned().collect();
-            self.sent_npcs.insert(peer, self.npcs.len());
-        }
-        let names: Vec<(CharacterId, String)> = camp.pcs().into_iter().map(|c| {
-            let n = camp.name(&c);
-            (c, n)
-        }).collect();
-        if self.sent_names.get(&peer) != Some(&names) {
-            out.names = names.clone();
-            self.sent_names.insert(peer, names);
-        }
-        let who: Vec<CharacterId> = if v.gm { camp.pcs() } else { v.mine.iter().cloned().collect() };
-        for c in who {
-            let d = self.device(&c, camp);
-            if self.sent_devices.get(&(peer, c.clone())) != Some(&d) {
-                out.devices.push((c.clone(), d.clone()));
-                self.sent_devices.insert((peer, c), d);
+        for (t, n) in unread {
+            if sent.unread.get(&t).copied().unwrap_or(0) != n {
+                out.unread.push((t, n));
+                sent.unread.insert(t, n);
             }
         }
+        let people = self.people(v, camp);
+        if sent.people != people {
+            out.people = people.clone();
+            sent.people = people;
+        }
+        self.sent.insert(peer, sent);
         out
     }
 
-    /// Whether `v` may fetch `blob`: in a message of a thread they see.
+    /// Whether `v` may fetch `blob`: in a message of a thread they see, or
+    /// the portrait of someone they know.
     pub fn may_fetch(&self, v: &Viewer, blob: &BlobId, camp: &dyn Campaign) -> bool {
-        self.messages.iter().filter(|m| m.body.blob() == Some(blob)).any(|m| self.threads.get(&m.thread).and_then(|t| self.view(t, v, camp)).is_some())
+        self.messages().filter(|m| m.body.blob() == Some(blob)).any(|m| self.threads.get(&m.thread).and_then(|t| self.view(t, v, camp)).is_some()) || self.people(v, camp).iter().any(|p| p.portrait.as_ref().is_some_and(|p| p.id == *blob))
     }
 }
 
-/// A character's device from their sheet: the active commlink (else the
-/// first), bricked when its matrix condition track is full; none: no
-/// signal.
-pub fn device_of(ch: &chummer_core::character::Character) -> Device {
-    use chummer_core::play::matrix;
-    match matrix::shown_device(ch) {
-        None => Device { signal: false, why: "no commlink".into(), ..Default::default() },
-        Some(e) => {
-            let bricked = matrix::filled(e) >= matrix::condition_monitor(e);
-            Device { signal: !bricked, why: if bricked { "bricked".into() } else { String::new() }, name: e.get("name"), rating: matrix::total(e, "Device Rating"), off: false, network: None }
-        }
+fn check_title(t: &str) -> Result<String, String> {
+    let t = t.trim();
+    if t.len() > MAX_NAME {
+        return Err("the name is too long".into());
     }
+    Ok(t.to_owned())
+}
+
+fn check_date(d: Option<String>) -> Result<Option<String>, String> {
+    let d = d.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+    if d.as_ref().is_some_and(|d| d.len() > MAX_NAME) {
+        return Err("the date is too long".into());
+    }
+    Ok(d)
 }
 
 /// An app's copy of its commlink view, with its own messages shown at
@@ -714,20 +1064,45 @@ pub struct CommCopies {
     pub threads: BTreeMap<ThreadId, Thread>,
     /// By message id.
     pub messages: BTreeMap<u64, Message>,
-    pub npcs: BTreeMap<NpcId, Npc>,
-    pub read: BTreeMap<ThreadId, u64>,
-    pub devices: BTreeMap<CharacterId, Device>,
-    /// The player characters' names.
     #[serde(default)]
-    pub names: BTreeMap<CharacterId, String>,
-    /// Ops not answered yet, oldest first.
-    pending: Vec<CommOp>,
+    pub people: BTreeMap<Ident, Person>,
+    /// As the server counts them ([`CommCopies::unread`]).
+    #[serde(default)]
+    unread: BTreeMap<ThreadId, u32>,
+    /// Ops not answered yet, oldest first. (Under this name since protocol
+    /// 18; those of delta.11 are in `older`.)
+    #[serde(default)]
+    outbox: Vec<CommOp>,
+    #[serde(default, rename = "pending", skip_serializing)]
+    older: Vec<OldOp>,
     next_op: u64,
     /// Counts changes to what is shown.
     rev: u64,
-    /// New messages from others since the last look (for the ping).
-    #[serde(skip)]
-    pub arrived: u64,
+}
+
+/// An op delta.11's app had not sent when it was updated.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct OldOp {
+    op: u64,
+    change: OldChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[allow(dead_code)] // read, and dropped but for the messages
+enum OldChange {
+    Send { thread: Option<ThreadId>, to: Option<Ident>, from: Ident, body: Body },
+    NewGroup { title: String, members: Vec<Ident> },
+    Read { thread: ThreadId, seq: u64 },
+    Npc { name: String },
+    SetNetwork { character: CharacterId, state: Option<OldNetwork> },
+    SetSwitch { character: CharacterId, on: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+enum OldNetwork {
+    Online,
+    OutOfNetwork,
+    Jammed,
 }
 
 impl CommCopies {
@@ -735,87 +1110,96 @@ impl CommCopies {
         self.rev
     }
 
+    /// After loading: what delta.11's app had not sent goes as it would now.
+    pub fn upgrade(&mut self) {
+        for o in std::mem::take(&mut self.older) {
+            let change = match o.change {
+                OldChange::Send { thread, to, from, body } => CommChange::Send { thread, to: to.map(Who::Is), from: Who::Is(from), body, before: None, game_date: None, move_money: false },
+                OldChange::NewGroup { title, members } => CommChange::NewThread { title, members: members.into_iter().map(Who::Is).collect(), shared: true },
+                _ => continue,
+            };
+            self.outbox.push(CommOp { op: o.op, change });
+        }
+    }
+
     /// Ops to send (all not answered: a resent one is taken once).
     pub fn outbox(&self) -> &[CommOp] {
-        &self.pending
+        &self.outbox
     }
 
-    /// Ops waiting (sending, shown).
-    pub fn waiting(&self) -> impl Iterator<Item = &CommOp> {
-        self.pending.iter()
-    }
-
-    /// Queue `change` for the server (shown at once where it can be).
+    /// Queue `change` for the server.
     pub fn queue(&mut self, change: CommChange) -> u64 {
-        // Read marks only move forward: one already there sends nothing
-        // (a view drawn from an older copy asks again; it is not resent).
-        if let CommChange::Read { thread, seq } = &change {
-            if self.read.get(thread).is_some_and(|r| r >= seq) {
-                return 0;
-            }
-        }
         if self.next_op == 0 {
             self.next_op = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(1) as u64) << 8;
         }
         self.next_op += 1;
-        if let CommChange::Read { thread, seq } = &change {
-            let r = self.read.entry(*thread).or_insert(0);
-            *r = (*r).max(*seq);
-        }
-        self.pending.push(CommOp { op: self.next_op, change });
+        self.outbox.push(CommOp { op: self.next_op, change });
         self.rev += 1;
         self.next_op
     }
 
     /// The server's answer or push. Returns the refusals (to say).
-    pub fn take(&mut self, r: &CommReply, me: Option<EndpointId>) -> Vec<String> {
+    pub fn take(&mut self, r: &CommReply) -> Vec<String> {
+        if r.whole {
+            // (A push made after this one may have come before it.)
+            self.messages.retain(|_, m| m.seq >= r.at_seq);
+            let kept: BTreeSet<ThreadId> = self.messages.values().map(|m| m.thread).collect();
+            self.threads.retain(|t, _| kept.contains(t));
+            self.unread.retain(|t, _| kept.contains(t));
+            self.people.clear();
+        }
+        for t in &r.gone {
+            self.threads.remove(t);
+            self.unread.remove(t);
+            self.messages.retain(|_, m| m.thread != *t);
+        }
         for t in &r.threads {
             self.threads.insert(t.id, t.clone());
         }
         for m in &r.messages {
-            if Some(m.author) != me && !self.messages.contains_key(&m.id) {
-                self.arrived += 1;
+            if self.messages.get(&m.id).is_none_or(|old| old.seq <= m.seq) {
+                if m.body == Body::Removed {
+                    self.messages.remove(&m.id);
+                } else {
+                    self.messages.insert(m.id, m.clone());
+                }
             }
-            self.messages.insert(m.id, m.clone());
         }
-        if !r.npcs.is_empty() {
-            self.npcs = r.npcs.iter().map(|n| (n.id, n.clone())).collect();
+        if !r.people.is_empty() {
+            self.people = r.people.iter().map(|p| (p.id.clone(), p.clone())).collect();
         }
-        for (t, s) in &r.read {
-            let e = self.read.entry(*t).or_insert(0);
-            *e = (*e).max(*s);
-        }
-        for (c, d) in &r.devices {
-            self.devices.insert(c.clone(), d.clone());
-        }
-        if !r.names.is_empty() {
-            self.names = r.names.iter().cloned().collect();
-        }
+        self.unread.extend(r.unread.iter().copied());
         let answered: HashSet<u64> = r.acked.iter().copied().chain(r.refused.iter().map(|x| x.0)).collect();
-        self.pending.retain(|p| !answered.contains(&p.op));
+        self.outbox.retain(|p| !answered.contains(&p.op));
         self.rev += 1;
         r.refused.iter().map(|x| x.1.clone()).collect()
     }
 
-    /// A thread's messages in order (the server's order; held ones at
-    /// their place in time).
+    /// A thread's messages in their places.
     pub fn thread_messages(&self, t: ThreadId) -> Vec<&Message> {
         let mut v: Vec<&Message> = self.messages.values().filter(|m| m.thread == t).collect();
-        v.sort_by_key(|m| (m.at, m.seq));
+        v.sort_by_key(|m| (m.pos, m.id));
         v
     }
 
-    /// Unread messages of a thread (from others).
-    pub fn unread(&self, t: ThreadId, me: Option<EndpointId>) -> usize {
-        let r = self.read.get(&t).copied().unwrap_or(0);
-        self.messages.values().filter(|m| m.thread == t && m.seq > r && !m.queued && Some(m.author) != me).count()
+    /// Unread messages of a thread (none while a read mark is on its way).
+    pub fn unread(&self, t: ThreadId) -> u32 {
+        if self.outbox.iter().any(|o| matches!(o.change, CommChange::Read { thread, .. } if thread == t)) {
+            return 0;
+        }
+        self.unread.get(&t).copied().unwrap_or(0)
     }
 
-    /// An identity's name.
-    pub fn name(&self, i: &Ident, character: impl Fn(&CharacterId) -> Option<String>) -> String {
-        match i {
-            Ident::Pc(c) => character(c).or_else(|| self.names.get(c).cloned()).unwrap_or_else(|| c.to_string()),
-            Ident::Npc(n) => self.npcs.get(n).map_or_else(|| "?".to_owned(), |n| n.name.clone()),
+    /// Marks thread `t` read, if there is anything unread in it.
+    pub fn read(&mut self, t: ThreadId) {
+        if self.unread(t) > 0 {
+            let seq = self.messages.values().filter(|m| m.thread == t).map(|m| m.seq).max().unwrap_or(0);
+            self.queue(CommChange::Read { thread: t, seq });
         }
+    }
+
+    /// Someone's name.
+    pub fn name(&self, i: &Ident) -> String {
+        self.people.get(i).map_or_else(|| "?".to_owned(), |p| p.name.clone())
     }
 }

@@ -352,8 +352,6 @@ pub struct Workspace {
     pub leave_sure: Option<u64>,
     /// A character brought into a campaign, opened once it arrives.
     pub open_on_arrival: Option<(String, chummer_sync::CharacterId)>,
-    /// The commlink drawer, when open.
-    pub comm: Option<commlink::CommUi>,
     /// An older campaign file's server being asked about it.
     pub server_check: Option<ServerCheckState>,
     /// A backup of a campaign that exists, asked about.

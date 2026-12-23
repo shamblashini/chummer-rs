@@ -985,7 +985,6 @@ impl App {
         self.export_campaign_done();
         self.restore_dialog(ctx);
         self.server_check_dialog(ctx);
-        self.comm_drawer(ctx);
         // A copy restored beside its campaign: its own name, once its
         // document is here.
         if let (Some((id, name)), Some(g)) = (self.ws.rename_restored.clone(), self.gm.as_mut()) {

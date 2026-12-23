@@ -74,8 +74,9 @@ use serde::{Deserialize, Serialize};
 /// ([`AdminRequest::PutCampaignDoc`], [`AdminRequest::CampaignDoc`],
 /// [`ServerMessage::CampaignDoc`]); the notes vault ([`ClientMessage::Notes`],
 /// [`ServerMessage::Notes`]); commlinks ([`ClientMessage::Commlink`],
-/// [`ServerMessage::Commlink`]).
-pub const SYNC_VERSION: u8 = 17;
+/// [`ServerMessage::Commlink`]). 18: commlinks anew (`CommChange`,
+/// `CommReply`, `commlink::Message`).
+pub const SYNC_VERSION: u8 = 18;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];
@@ -750,7 +751,7 @@ pub enum ServerMessage {
     /// Notes vault pages this member sees (their view), and the answer to
     /// their [`ClientMessage::Notes`].
     Notes(crate::notes::NotesReply),
-    /// The commlink threads, messages and devices this member sees, and
+    /// The commlink threads, messages and people this member sees, and
     /// the answer to their [`ClientMessage::Commlink`].
     Commlink(crate::commlink::CommReply),
 }
