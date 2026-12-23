@@ -218,14 +218,41 @@ fn stash_and_hidden(kind: ThemeKind, tag: Option<&str>) {
     let at = h.find_where(|t| t.contains("Take back to the stash")).unwrap().center();
     h.click_at(at);
     frames_until(&mut h, "taken back", |h| has(h, pc, "Ares Alpha") == 0 && has(h, STASH, "Ares Alpha") == 1);
-    // Contacts: the eye.
+    // A quality: hidden from its row, by its eye.
+    h.app.views[i].ws_go(Section::Page(Tab::Common));
+    h.size = Vec2::new(1500.0, 1900.0);
+    h.frames(20);
+    let q = h.app.views[i].doc().ch().items("qualities", "quality")[0].get("name");
+    let row = first(&h, &q);
+    let eye = h.texts.iter().filter(|(t, r)| *t == crate::workspace::icons::EYE && r.center().y > 300.0).map(|(_, r)| r.center()).min_by(|a, b| (a.y - row.y).abs().total_cmp(&(b.y - row.y).abs())).expect("its eye");
+    h.click_at(eye);
+    h.frames(5);
+    let at = h.find_where(|t| t.contains("Hide from the player")).unwrap().center();
+    h.click_at(at);
+    frames_until(&mut h, "hidden", |h| h.app.views[i].doc().ch().items("qualities", "quality")[0].child(hidden::MARK).is_some());
+    h.frames(5);
+    shot(&mut h, "hidden-qualities");
+    frames_until(&mut p, "gone from the player's", |p| p.app.views[0].doc().ch().items("qualities", "quality").iter().all(|e| e.get("name") != q));
+    h.size = Vec2::new(1500.0, 950.0);
+    // Contacts: the mark, and the button in the details.
+    let who = h.app.views[i].doc().ch().items("contacts", "contact")[0].get("guid");
+    h.app.views[i].doc_mut().apply(Command::SetHidden { container: "contacts".into(), guid: who, hidden: Some(String::new()) }).unwrap();
     h.app.views[i].ws_go(Section::Page(Tab::Relationships));
+    h.frames(20);
+    let c0 = h.app.views[i].doc().ch().items("contacts", "contact")[0].get("name");
+    let row = first(&h, &c0);
+    h.click_at(row);
     h.frames(20);
     shot(&mut h, "hidden-contacts");
     // The catalog's switch.
     h.app.views[i].ws_go(Section::Page(Tab::Cyberware));
     h.app.views[i].ws_open_catalog((Tab::Cyberware, 0), "cyberware");
     h.frames(20);
+    h.click_text("Datajack");
+    h.frames(20);
+    let eye = h.texts.iter().filter(|(t, r)| *t == crate::workspace::icons::EYE_SLASH && r.left() > 900.0).map(|(_, r)| r.center()).next_back().expect("the Hidden switch");
+    h.click_at(eye);
+    h.frames(5);
     shot(&mut h, "hidden-catalog");
 }
 

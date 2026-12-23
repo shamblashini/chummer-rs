@@ -84,7 +84,19 @@ fn round_trips(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     if !(r.wants("sync.replica.") || r.wants("sync.authority.submit")) {
         return Ok(());
     }
-    let mut t = table(&engine)?;
+    round_trip(r, engine, s, false)?;
+    // With a piece of ware its player doesn't know of.
+    round_trip(r, engine, &format!("{s}.hidden"), true)
+}
+
+fn round_trip(r: &mut Runner, engine: &Engine, s: &str, hide: bool) -> Result<()> {
+    let mut t = table(engine)?;
+    if hide {
+        let ch = t.auth.character(&t.c1).context("the character")?;
+        let of = chummer_core::hidden::KINDS.iter().flat_map(|(l, k)| ch.items(l, k).into_iter().map(move |e| (*l, e.get("guid")))).find(|(l, g)| chummer_core::hidden::can_hide(ch, l, g).is_ok());
+        let (container, guid) = of.context("something to hide")?;
+        t.auth.apply_local(engine, &t.c1, Command::SetHidden { container: container.into(), guid, hidden: Some(String::new()) }).map_err(|e| anyhow::anyhow!(e.reason))?;
+    }
     let mut rep = joined(engine, &mut t);
     let n = r.samples(20);
     let (mut edit, mut submit, mut ack) = (Vec::new(), Vec::new(), Vec::new());
@@ -106,7 +118,7 @@ fn round_trips(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
             ack.push(k);
         }
     }
-    ensure!(rep.confirmed_hash(&t.c1) == t.auth.hash(&t.c1), "the replica follows the authority");
+    ensure!(hide || rep.confirmed_hash(&t.c1) == t.auth.hash(&t.c1), "the replica follows the authority");
     r.push(Record::from_samples(&format!("sync.replica.edit.{s}"), "ms", edit).with_note("a player's edit on its replica (applied, queued)"));
     r.push(Record::from_samples(&format!("sync.authority.submit.{s}"), "ms", submit).with_note("the authority runs a one-command batch: apply, state hash, log"));
     r.push(Record::from_samples(&format!("sync.replica.ack.{s}"), "ms", ack).with_note("the replica takes the authority's answer"));
@@ -122,7 +134,7 @@ fn catch_up(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     // replica replays; above it, as a snapshot.
     let window = chummer_sync::authority::LOG_WINDOW;
     let (entries, beyond) = if r.quick { (30, window + 40) } else { (200, 500) };
-    let mut t = table(&engine)?;
+    let mut t = table(engine)?;
     let away = joined(engine, &mut t).to_bytes();
     let mut apply = Vec::new();
     let mut i = 0;
@@ -166,7 +178,7 @@ fn wire_path(r: &mut Runner, engine: &Engine, s: &str) -> Result<()> {
     if !r.wants("sync.wire.") {
         return Ok(());
     }
-    let mut t = table(&engine)?;
+    let mut t = table(engine)?;
     let mut rep = joined(engine, &mut t);
     for i in 0..20 {
         rep.edit(engine, &t.c1, note(i)).map_err(|e| anyhow::anyhow!(e.reason))?;

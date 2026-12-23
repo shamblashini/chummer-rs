@@ -766,6 +766,11 @@ impl CharacterView {
         self.campaign_member == Some(chummer_core::campaign::STASH)
     }
 
+    /// Asks what the player sees in place of a hidden thing.
+    pub(crate) fn ask_hint(&mut self, list: &str, guid: String, name: String, text: String) {
+        self.hint_ask = Some((list.to_owned(), guid, name, text));
+    }
+
     /// Whether the GM looks at a character of the campaign, and may hide
     /// what it has from its player.
     pub(crate) fn gm_sees(&self) -> bool {

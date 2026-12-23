@@ -1,6 +1,7 @@
 # Hidden things and the GM's stash
 
-Status: proposed 2026-12-23. Two features, because they answer two
+Status: built 2026-12-23 (`chummer-core/src/hidden.rs`, `items/bundle.rs`,
+`chummer-sync/src/side.rs`; what it can't do is at the end). Two features, because they answer two
 questions:
 
 - **Hidden**: the character has it, the player doesn't know. It counts.
@@ -59,3 +60,17 @@ taken from one of the GM's characters.
 1. Stash (small, separate).
 2. Hidden: the server's view first, with tests that no byte of a hidden
    thing reaches a player; then the sheet.
+
+## What it can't do
+
+- A whole thing is hidden, with all it holds; not one mod of a gun the
+  player knows of.
+- A thing whose numbers the player's app could not match without knowing it
+  is refused, with the number that would differ (some of what alchemists and
+  technomancers have, a Pulse Wave's biofeedback).
+- A roll the GM makes that names a hidden thing is not shown to the players.
+  On a battle map its token and its attacks show as "Unknown".
+- The stash takes what can change hands: gear, ware, weapons, armor,
+  vehicles and drones.
+- Giving and taking back are not undone from the versions list: the GM gives
+  or takes back again.

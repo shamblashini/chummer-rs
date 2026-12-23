@@ -534,7 +534,9 @@ impl GmScreen {
         // Not while it is still coming in here (its document, every sheet).
         let have = self.online.as_ref().map(|o| {
             let r = o.session.replica();
-            r.membership().map_or(0, |m| m.characters.len()).max(r.characters().count())
+            // (The stash is no member.)
+            let stash = character_id(chummer_core::campaign::STASH);
+            r.membership().map_or(0, |m| m.characters.iter().filter(|c| c.id != stash).count()).max(r.characters().filter(|c| **c != stash).count())
         }).unwrap_or(0);
         let want = self.campaign.members.iter().filter(|m| !self.errors.contains_key(&m.id)).count();
         if !self.doc_mode() || have < want {
