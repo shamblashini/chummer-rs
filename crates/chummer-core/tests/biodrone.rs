@@ -63,8 +63,8 @@ fn a_dogs_bite_is_a_weapon() {
     let power = w[0].get("parentid");
     assert!(ch.remove_item("weapons", &w[0].get("guid")));
     assert_eq!(weapon::powers_without_weapon(&ch).len(), 1);
-    assert!(run(&mut ch, &engine, Command::AddNaturalWeapon { power: power.clone() }));
-    assert!(!run(&mut ch, &engine, Command::AddNaturalWeapon { power: power.clone() }), "once");
+    assert!(run(&mut ch, &engine, Command::BringWeapon { from: power.clone() }));
+    assert!(!run(&mut ch, &engine, Command::BringWeapon { from: power.clone() }), "once");
     assert_eq!(bite(&ch).len(), 1);
     // Without the power it is gone.
     run(&mut ch, &engine, Command::RemoveItem { container: "critterpowers".into(), guid: power });

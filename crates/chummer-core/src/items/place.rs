@@ -34,7 +34,7 @@ use crate::data::{DataStore, Record};
 use crate::xml::{Element, Node};
 
 use super::edit::{self, find, tag_of};
-use super::weapon;
+use super::{linked, weapon};
 
 /// Where an item goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,10 +377,11 @@ pub fn check_in(ch: &Character, store: &DataStore, cand: Candidate<'_>, dest: &D
                     return Err(Misfit::Itself);
                 }
                 let from = root_container(ch, g);
-                if from != host.root && !gear_crosses(store, item, &tag, from, host.root) {
+                let into_ware = tag == "weapon" && host.tag == "cyberware" && from == Some("weapons");
+                if from != host.root && !into_ware && !gear_crosses(store, item, &tag, from, host.root) {
                     return Err(Misfit::OtherList);
                 }
-                here = edit::parent(ch, g).is_some_and(|p| p.get_eq_ignore_case("guid", pg));
+                here = edit::parent(ch, g).is_some_and(|p| p.get_eq_ignore_case("guid", pg)) || item.is_some_and(|w| linked::is_placed(w) && w.get_eq_ignore_case("parentid", pg));
             }
             let owned_data;
             let data = match (rec, item) {
@@ -445,6 +446,9 @@ pub struct Accepted {
     pub categories: Vec<String>,
 }
 
+/// The category of the nanoware that lives in a hard nanohive.
+const NANOWARE: &str = "Hard Nanoware";
+
 /// The kinds an owned item takes inside it, most natural first (a
 /// vehicle: mods, weapon mounts, gear; a weapon: accessories, an
 /// underbarrel weapon; armor: mods, gear; ware: ware, gear). Gear only
@@ -463,7 +467,18 @@ pub fn accepts(ch: &Character, store: &DataStore, guid: &str) -> Vec<Accepted> {
     if matches!(el.name.as_str(), "cyberware" | "accessory") && !out.iter().any(|a| a.tag == "gear") && data_of(store, el).child("allowgear").is_some() {
         out.push(Accepted { tag: "gear", label: "Gear", categories: Vec::new() });
     }
-    if tag == "gear" && !edit::is_gear_container(ch, store, guid) {
+    // Ware around a weapon: one, until it has it.
+    let weapons = linked::categories(store, el);
+    if !weapons.is_empty() && linked::weapons_of(&ch.doc, guid).is_empty() {
+        out.insert(0, Accepted { tag: "weapon", label: "Weapon", categories: Vec::new() });
+    }
+    // A nanohive's "gear" is nanoware, which is ware.
+    if el.name == "cyberware" && gear_categories(ch, store, el, guid) == [NANOWARE] {
+        out.retain(|a| a.tag != "gear");
+        out.push(Accepted { tag: "cyberware", label: "Cyberware", categories: vec![NANOWARE.into()] });
+        return out;
+    }
+    if tag == "gear" && !edit::is_gear_container(ch, store, guid) && gear_names(store, el).is_empty() {
         out.retain(|a| a.tag != "gear");
     }
     for a in out.iter_mut() {
@@ -472,6 +487,7 @@ pub fn accepts(ch: &Character, store: &DataStore, guid: &str) -> Vec<Accepted> {
             (_, "cyberware" | "bioware") => list(&el.get("subsystems")),
             ("weapon", "weapon") => vec!["Underbarrel Weapons".into()],
             ("armor", "armormod") => armor_mod_categories(el, &data_of(store, el)),
+            ("cyberware" | "bioware", "weapon") => weapons.clone(),
             (_, "weapon") => list(&el.get("weaponmountcategories")),
             _ => Vec::new(),
         };
@@ -533,9 +549,18 @@ fn gear_categories(ch: &Character, store: &DataStore, el: &Element, guid: &str) 
     }
 }
 
+/// `allowgear/gearcategory` of a record.
+fn gear_kinds(data: &Element) -> Vec<String> {
+    data.child("allowgear").map(|a| a.children_named("gearcategory").map(|c| c.text().trim().to_owned()).collect()).unwrap_or_default()
+}
+
 /// Gear an item allows by name (`allowgear/gearname` of ware and weapon
-/// accessories, e.g. Built-in Medkit: the medkits).
+/// accessories, e.g. Built-in Medkit: the medkits; `allowgear/name` of
+/// gear: an instrument's synthlinks).
 fn gear_names(store: &DataStore, el: &Element) -> Vec<String> {
+    if el.name == "gear" {
+        return data_of(store, el).child("allowgear").map(|a| a.children_named("name").map(|c| c.text().trim().to_owned()).filter(|c| !c.is_empty()).collect()).unwrap_or_default();
+    }
     if !matches!(el.name.as_str(), "cyberware" | "accessory") {
         return Vec::new();
     }
@@ -609,6 +634,7 @@ impl Host {
                     return Err(Misfit::Category(allowed));
                 }
             }
+            "cyberware" if category == NANOWARE && gear_kinds(&self.data).iter().any(|c| c == NANOWARE) => {}
             "cyberware" | "bioware" => {
                 if !(data.child("requireparent").is_some() || data.get("capacity").contains('[')) || data.child("mountsto").is_some() {
                     return Err(Misfit::Kind);
@@ -649,6 +675,13 @@ impl Host {
                     return Err(Misfit::NoMount);
                 }
             }
+            "weapon" if self.el.name == "cyberware" => {
+                let cats = list(&self.data.get("weaponcategories"));
+                // `weaponfilter`: a gun, not one that is an implant already.
+                if !cats.iter().any(|c| c.eq_ignore_ascii_case(&category)) || (item.is_none() && (data.get_bool("cyberware").unwrap_or(false) || data.child("hide").is_some())) {
+                    return Err(Misfit::Category(cats));
+                }
+            }
             "weapon" => {
                 let cats = list(&self.el.get("weaponmountcategories"));
                 if !cats.is_empty() && !cats.iter().any(|c| c.eq_ignore_ascii_case(&category)) {
@@ -680,6 +713,9 @@ impl Host {
 /// The item's place now, as a [`Dest`].
 pub fn current(ch: &Character, guid: &str) -> Option<Dest> {
     let e = find(ch, guid)?;
+    if linked::is_placed(e) {
+        return Some(Dest::Item(e.get("parentid")));
+    }
     if let Some(p) = edit::parent(ch, guid) {
         return Some(Dest::Item(p.get("guid")));
     }
@@ -765,6 +801,9 @@ pub fn move_item(ch: &mut Character, store: &DataStore, guid: &str, dest: &Dest,
     let old_parent = edit::parent(ch, guid).map(|p| p.get("guid"));
     let mut el = take(&mut ch.doc, guid).ok_or(Misfit::Missing)?;
     let tag = tag_of(&el).to_owned();
+    if linked::is_placed(&el) {
+        linked::release(&mut el);
+    }
     // A weapon's `parentid` naming the item it sat in follows it.
     if el.name == "weapon" {
         let pid = el.get("parentid");
@@ -779,6 +818,13 @@ pub fn move_item(ch: &mut Character, store: &DataStore, guid: &str, dest: &Dest,
     match dest {
         Dest::Item(pg) => {
             let parent = edit::find(ch, pg).cloned().ok_or(Misfit::Missing)?;
+            if tag == "weapon" && parent.name == "cyberware" {
+                linked::put(store, &mut el, &parent);
+                ch.items_mut("weapons").push(el);
+                linked::grant(ch, store, pg);
+                ch.dirty = true;
+                return Ok(true);
+            }
             let list = child_list(&parent, &tag).ok_or(Misfit::Kind)?;
             if el.child("location").is_some() && el.name != "cyberware" {
                 el.set_child_text("location", "");

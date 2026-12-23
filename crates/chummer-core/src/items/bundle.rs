@@ -118,6 +118,9 @@ fn movable(ch: &Character, guid: &str) -> Result<(&'static str, Element), String
     if !ch.doc.child(container).is_some_and(|c| c.elements().any(|t| t.get_eq_ignore_case("guid", guid))) {
         return Err(format!("{name} is part of another item: take it out first"));
     }
+    if super::linked::is_placed(e) {
+        return Err(format!("{name} is part of another item: take it out first"));
+    }
     if edit::is_included(ch, guid) || !e.get("parentid").is_empty() {
         return Err(format!("{name} comes with another item"));
     }

@@ -8,8 +8,9 @@
 //! as the raw data strings and evaluated on use.
 //!
 //! Not modelled yet (documented, not silently wrong):
-//! - `<addweapon>`, `<addvehicle>`, `<addparentweaponaccessory>` and data
-//!   `<gears><usegear>`: these need the weapon, vehicle and gear modules.
+//! - `<addvehicle>` and data `<gears><usegear>`: these need the vehicle
+//!   and gear modules (`<addweapon>` and `<addparentweaponaccessory>` are
+//!   `super::linked`, once the item is on the character).
 //!   They are reported in [`Outcome::unsupported`].
 //! - Automatic side choice from requirements and mount blockers
 //!   (`GetValidLimbSlot`): the side comes from the purchase answer.
@@ -368,10 +369,8 @@ impl Builder<'_> {
     /// `Cyberware.Create` + `CreateChildren` for one record.
     fn create(&mut self, rec: Record<'_>, bioware: bool, mut inst: Install, guid: &str, answer: Option<&str>, has_parent: bool) -> Element {
         let e = rec.el();
-        for k in ["addweapon", "addvehicle", "addparentweaponaccessory"] {
-            if e.child(k).is_some() {
-                self.out.unsupported.push(format!("cyberware {k}"));
-            }
+        if e.child("addvehicle").is_some() {
+            self.out.unsupported.push("cyberware addvehicle".into());
         }
         if self.apply {
             self.apply_bonuses(rec, bioware, &mut inst, guid, answer, has_parent);

@@ -151,29 +151,40 @@ impl CharacterView {
         false
     }
 
-    /// A critter whose Natural Weapon power is only text (made before
-    /// such a power brought its weapon): says so, with the button that
-    /// makes it one. Returns true if the character changed.
+    /// Items that should have brought a weapon and did not: a critter's
+    /// Natural Weapon power that is only text, a cybergun or a throwing
+    /// knife bought before they brought theirs. One line for all, with
+    /// the button that makes them weapons. Returns true if the character
+    /// changed.
     pub(crate) fn natural_weapon_notice(&mut self, ui: &mut egui::Ui, lang: &Language) -> bool {
-        let todo: Vec<(String, String)> = weapon::powers_without_weapon(&self.doc).into_iter().map(|p| (p.get("guid"), p.get("extra"))).collect();
+        let todo = self.no_weapon.get(self.doc.revision(), (), || {
+            let powers = weapon::powers_without_weapon(&self.doc).into_iter().map(|p| (p.get("guid"), p.get("extra")));
+            let items = chummer_core::items::linked::without_weapon(&self.doc, &self.store).into_iter().map(|e| (e.get("guid"), e.get("name")));
+            powers.chain(items).collect::<Vec<_>>()
+        });
+        if todo.is_empty() {
+            return false;
+        }
         let ws = theme::ws(ui);
+        let all = todo.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join(", ");
+        let button = lang.tr(if todo.len() == 1 { "Make it a weapon" } else { "Make them weapons" });
         let mut changed = false;
-        for (guid, text) in todo {
-            widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::button(ui, Some(icons::PLUS), &lang.tr("Make it a weapon"), Look::Primary, 24.0).on_hover_text(lang.tr("Rolled with Unarmed Combat, under Weapons")).clicked() {
-                            changed |= self.doc.set(Command::AddNaturalWeapon { power: guid.clone() });
+        widgets::card_frame(&ws).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::button(ui, Some(icons::PLUS), &button, Look::Primary, 24.0).on_hover_text(lang.tr("Puts its weapon under Weapons, ready to roll")).clicked() {
+                        for (guid, _) in &todo {
+                            changed |= self.doc.set(Command::BringWeapon { from: guid.clone() });
                         }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(icons::icon(icons::PAW_PRINT, 14.0, ws.accent));
-                            ui.add(egui::Label::new(RichText::new(&text).size(12.0).color(ws.text)).truncate());
-                        });
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(icons::icon(icons::SWORD, 14.0, ws.accent));
+                        ui.add(egui::Label::new(RichText::new(&all).size(12.0).color(ws.text)).truncate()).on_hover_text(&all);
                     });
                 });
             });
-        }
+        });
         changed
     }
 }

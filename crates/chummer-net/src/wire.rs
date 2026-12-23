@@ -42,7 +42,7 @@ use crate::keys::{PublicKey, Signature};
 /// `AdminRequest::MoveItem`; what players are sent of a character that
 /// hides something); a character's pictures (`AddPicture`,
 /// `RemovePicture`, `SetMatrixIcon`). 19: the command
-/// `AddNaturalWeapon`; a Natural Weapon power brings its weapon.
+/// `BringWeapon`; a Natural Weapon power brings its weapon.
 pub const PROTOCOL_VERSION: u32 = 19;
 
 /// This app's version (`CARGO_PKG_VERSION`: the crates share the

@@ -156,3 +156,51 @@ fn an_old_critters_bite_becomes_a_weapon() {
     assert!(h.find_text("Make it a weapon").is_none() && h.find_text("Claws/Bite").is_some(), "{:?}", h.on_screen());
     h.shot("dark-bite-weapon");
 }
+
+/// A real gun goes into a Custom cybergun like a commlink into its
+/// implant: selecting the ware makes the catalog sell its guns.
+#[test]
+fn a_custom_cybergun_takes_a_real_gun() {
+    custom_gun(ThemeKind::Dark);
+}
+
+#[test]
+#[ignore = "pictures"]
+fn shots_custom_cybergun_light() {
+    custom_gun(ThemeKind::Light);
+}
+
+fn custom_gun(kind: ThemeKind) {
+    let tag = if kind == ThemeKind::Dark { "dark" } else { "light" };
+    let mut h = Harness::new(kind);
+    let i = h.open(&fixture("Munin_Career.chum5"));
+    h.app.active = i;
+    h.app.home = None;
+    h.size = Vec2::new(1700.0, 900.0);
+    crate::prefs::Catalog { left: false, always: true }.set(&h.ctx).unwrap();
+    h.app.status = None;
+    let d = h.app.views[i].doc_mut();
+    for n in ["Custom Submachine Gun", "Submachine Gun"] {
+        d.apply(ware(n)).unwrap();
+    }
+    h.app.views[i].ws_go(Section::Page(crate::view::Tab::Cyberware));
+    h.frames(20);
+    h.click_text("Submachine Gun");
+    h.frames(20);
+    h.shot(&format!("{tag}-cybergun-catalog"));
+    assert!(h.find_text("Laser Sight").is_some(), "{:?}", h.on_screen());
+    assert!(h.find_text("Flametosser, Expanded Tank").is_none(), "not on this gun");
+    h.click_text("Custom Submachine Gun");
+    h.frames(20);
+    h.shot(&format!("{tag}-custom-gun-catalog"));
+    assert!(h.find_text("Ares Crusader II").is_none() && h.find_text("Colt Cobra TZ-120").is_some(), "{:?}", h.on_screen());
+    let g = |h: &Harness, n: &str| h.app.views[i].ch().items("cyberwares", "cyberware").iter().find(|w| w.get("name") == n).unwrap().get("guid");
+    let parent = g(&h, "Custom Submachine Gun");
+    h.app.views[i].doc_mut().apply(Command::AddItem { tag: "weapon".into(), record: RecordRef { name: "Colt Cobra TZ-120".into(), ..Default::default() }, purchase: Purchase { free: true, qty: 1.0, parent: Some(parent), ..Default::default() } }).unwrap();
+    h.frames(6);
+    h.shot(&format!("{tag}-custom-gun-in"));
+    assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["cyberware"], Some("cyberware")), "it has its gun");
+    go_special(&mut h, Section::Play);
+    h.frames(4);
+    assert!(h.find_text("Colt Cobra TZ-120").is_some() && h.find_text("Cyber Submachine Gun").is_some(), "{:?}", h.on_screen());
+}

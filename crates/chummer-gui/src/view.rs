@@ -195,6 +195,8 @@ pub struct CharacterView {
     ws_id: u64,
     /// The Workspace's Play screen: rolls, initiative, ammunition choices.
     play: play::PlayState,
+    /// Items whose weapon is missing ([`CharacterView::natural_weapon_notice`]).
+    no_weapon: crate::memo::Memo<(), Vec<(String, String)>>,
     /// The Workspace pages' own state (selection, ledger filter).
     ws_build: workspace::build::State,
     /// The Workspace's item pages: the inline catalog and item inspector.
@@ -394,6 +396,7 @@ impl CharacterView {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             play: Default::default(),
+            no_weapon: Default::default(),
             ws_build: Default::default(),
             ws_gear: Default::default(),
             comm: Default::default(),

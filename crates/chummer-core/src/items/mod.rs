@@ -26,6 +26,7 @@ pub mod drug;
 pub mod edit;
 pub mod gear;
 pub mod lifestyle;
+pub mod linked;
 pub mod loadout;
 pub mod magic;
 pub mod place;
@@ -172,6 +173,23 @@ pub fn choices(tag: &str, ch: &Character, store: &DataStore, rec: Record<'_>, p:
 
 /// Add a record of kind `tag` to the character. Returns the new guid.
 pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p: &Purchase) -> Result<String, String> {
+    let guid = add_record(tag, ch, store, rec, p)?;
+    match tag {
+        "gear" | "cyberware" | "bioware" => {
+            linked::grant(ch, store, &guid);
+        }
+        // Into ware: with what the ware's own parts add to it.
+        "weapon" => {
+            if let Some(ware) = edit::find(ch, &guid).filter(|w| linked::is_placed(w)).map(|w| w.get("parentid")) {
+                linked::grant(ch, store, &ware);
+            }
+        }
+        _ => {}
+    }
+    Ok(guid)
+}
+
+fn add_record(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p: &Purchase) -> Result<String, String> {
     match tag {
         // `rating` is the level to reach (the dialog's Level); 0 adds one.
         "quality" => crate::chargen::add_quality_levels(ch, store, rec, p.answer.as_deref(), p.rating).into_iter().next().ok_or_else(|| format!("already at level {}", quality::taken(ch, rec))),
@@ -282,7 +300,12 @@ pub fn place_added(ch: &mut Character, store: &DataStore, added: &[(String, Elem
             "skilljackknowledgeskills" => {
                 ch.doc.child_or_insert("newskills").child_or_insert("skilljackknowledgeskills").push(el.clone());
             }
-            c => ch.items_mut(c).push(el.clone()),
+            c => {
+                ch.items_mut(c).push(el.clone());
+                if matches!(c, "gears" | "cyberwares") {
+                    linked::grant(ch, store, &el.get("guid"));
+                }
+            }
         }
     }
     ch.dirty = true;

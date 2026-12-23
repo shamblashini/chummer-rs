@@ -536,7 +536,14 @@ pub fn add(tag: &str, ch: &mut Character, store: &DataStore, rec: Record<'_>, p:
     if p.free {
         spec.cost = Some("0".into());
     }
+    let ware = p.parent.as_deref().and_then(|g| find_by_guid(&ch.doc, g)).filter(|e| e.name == "cyberware").cloned();
     match p.parent.as_deref() {
+        // Into ware that takes one: linked to it, in the weapon list.
+        Some(_) if ware.is_some() => {
+            let mut w = weapon_tree(&doc, rec, spec);
+            super::linked::put(store, &mut w, &ware.expect("checked"));
+            ch.items_mut("weapons").push(w);
+        }
         Some(parent) => {
             spec.parentid = parent.to_owned();
             let w = weapon_tree(&doc, rec, spec);

@@ -851,6 +851,17 @@ pub fn apply_to(doc: &mut crate::doc::Doc, sheet: &Sheet, e: &Effect, status: &m
             doc.run(Command::Reload { weapon: weapon.clone(), ammo, count }, status);
         }
         Effect::UseUp { weapon, .. } => {
+            // Thrown gear (a knife, a grenade): one less of the gear, whose
+            // weapon goes with the last.
+            let gear = chummer_core::play::find(&doc.ch().doc, weapon).map(|w| w.get("parentid")).filter(|g| !g.is_empty()).and_then(|g| chummer_core::play::find(&doc.ch().doc, &g)).filter(|e| e.name == "gear").map(|e| (e.get("guid"), e.get_f64("qty").unwrap_or(1.0)));
+            if let Some((guid, qty)) = gear {
+                if qty > 1.0 {
+                    doc.run(Command::SetItemQuantity { guid, qty: qty - 1.0 }, status);
+                } else {
+                    doc.run(Command::RemoveItem { container: "gears".into(), guid }, status);
+                }
+                return;
+            }
             let qty = chummer_core::play::find(&doc.ch().doc, weapon).and_then(|w| w.get_f64("qty")).unwrap_or(1.0);
             if qty > 1.0 {
                 doc.run(Command::SetItemQuantity { guid: weapon.clone(), qty: qty - 1.0 }, status);

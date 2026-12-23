@@ -525,7 +525,8 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
                 }
                 changed()
             }
-            "cyberwares" => flag(items::cyberware::remove(ch, guid)),
+            // With the weapons it brought (`items::linked`).
+            "cyberwares" | "gears" => flag(edit::remove(ch, guid)),
             "critterpowers" => flag(items::magic::critterpower::remove(ch, guid)),
             c => flag(ch.remove_item(c, guid)),
         },
@@ -787,9 +788,9 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         RemoveContact { contact } => flag(contacts::remove(ch, contact)),
         LinkContact { contact, file, startup } => flag(contacts::link(ch, contact, std::path::Path::new(file), std::path::Path::new(startup))),
         LinkContactMember { contact, character, name, metatype } => flag(contacts::link_member(ch, contact, character, name, metatype)),
-        AddNaturalWeapon { power } => {
+        BringWeapon { from: power } => {
             let made = items::weapon::powers_without_weapon(ch).into_iter().find(|p| p.get_eq_ignore_case("guid", power)).and_then(items::weapon::of_power);
-            let Some((w, i)) = made else { return Ok(Done::Unchanged) };
+            let Some((w, i)) = made else { return flag(items::linked::grant(ch, store, power)) };
             ch.items_mut("weapons").push(w);
             ch.improvements.list.push(i);
             changed()

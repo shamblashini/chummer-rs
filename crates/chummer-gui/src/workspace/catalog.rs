@@ -876,6 +876,9 @@ impl CharacterView {
                 if !mine && !c.scope.is_empty() && !c.scope.contains(&category) {
                     continue;
                 }
+                if !mine && matches!(slot.kind.tag, "cyberware" | "bioware") && host.as_ref().is_some_and(|h| matches!(h.takes(slot.kind.tag, r.el(), None, 0, false, false), Err(place::Misfit::Required))) {
+                    continue;
+                }
                 if c.only.as_ref().is_some_and(|o| !o.ids.contains(&r.id().to_lowercase())) {
                     continue;
                 }
@@ -1854,6 +1857,18 @@ impl CharacterView {
             self.ws_catalog_leave_into();
             return;
         };
+        // What it takes can change with what is in it: a cybergun with its
+        // gun in takes no other, and does again once it is out.
+        let takes: Vec<&str> = place::accepts(&self.doc, &self.store, &anchor).iter().map(|a| a.tag).collect();
+        let (page, shown, sells) = (c.page, c.shown(), c.tags());
+        if takes.is_empty() {
+            self.ws_catalog_leave_into();
+            return;
+        }
+        if shown.is_some_and(|s| !takes.contains(&s)) || takes.iter().any(|t| !sells.contains(t)) {
+            self.ws_catalog_into(page, &anchor, shown);
+        }
+        let Some(c) = self.ws_gear.catalog.as_ref() else { return };
         let record = c.record().map(|(slot, r)| (slot.kind.tag, r.el().clone(), r.name()));
         let rating = c.purchase.rating;
         let fit = record.as_ref().map(|(tag, rec, _)| place::Host::of(&self.doc, &self.store, &anchor).map_or(Err(place::Misfit::Missing), |h| h.with_rules(&self.doc.vehicle_rules()).takes(tag, rec, None, rating, enforce, false)));

@@ -273,6 +273,19 @@ fn first_levels(items: Vec<&Element>) -> Vec<&Element> {
         .collect()
 }
 
+/// The weapons put into ware (`items::linked`) under it.
+fn placed_weapons<'a>(doc: &'a Element, n: &mut ItemNode<'a>) {
+    n.children.iter_mut().for_each(|c| placed_weapons(doc, c));
+    let Entry::Item { el, .. } = &n.value else { return };
+    if el.name != "cyberware" {
+        return;
+    }
+    for (i, w) in crate::items::linked::weapons_of(doc, &el.get("guid")).into_iter().filter(|w| crate::items::linked::is_placed(w)).enumerate() {
+        let k = item_key(w, &n.key, "weapons", i);
+        n.children.insert(i, item(w, k, false, &[], 1));
+    }
+}
+
 /// The tree of a section, from the character document (`Character::doc`).
 pub fn section_tree<'a>(doc: &'a Element, sec: &Section) -> Vec<ItemNode<'a>> {
     let items: Vec<&'a Element> = doc.child(sec.container).map(|c| c.children_named(sec.item).collect()).unwrap_or_default();
@@ -293,7 +306,7 @@ pub fn section_tree<'a>(doc: &'a Element, sec: &Section) -> Vec<ItemNode<'a>> {
         // roots; the Essence Hole and Antihole stand alone.
         "cyberwares" => {
             let groups = ["Cyberware", "Bioware", "Unequipped Modular Cyberware", "Unequipped Modular Bioware"];
-            grouped(sec, items, &groups, |w| {
+            let mut roots = grouped(sec, items, &groups, |w| {
                 let id = w.get("sourceid");
                 if id.eq_ignore_ascii_case(ESSENCE_HOLE) || id.eq_ignore_ascii_case(ESSENCE_ANTIHOLE) {
                     return None;
@@ -301,7 +314,9 @@ pub fn section_tree<'a>(doc: &'a Element, sec: &Section) -> Vec<ItemNode<'a>> {
                 let bio = crate::items::cyberware::is_bioware(w);
                 let equipped = w.get("plugsintomodularmount").trim().is_empty();
                 Some(usize::from(bio) + if equipped { 0 } else { 2 })
-            })
+            });
+            roots.iter_mut().for_each(|n| placed_weapons(doc, n));
+            roots
         }
         // RefreshSpells: one root per category; others stay at the top.
         "spells" => {

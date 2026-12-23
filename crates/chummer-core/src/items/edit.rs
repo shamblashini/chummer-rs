@@ -930,7 +930,7 @@ pub fn is_included(ch: &Character, guid: &str) -> bool {
     match e.name.as_str() {
         "gear" | "cyberware" => granted,
         // Weapons granted by an armor, gear or ware sit at the top level.
-        "weapon" => granted && parent(ch, guid).is_none(),
+        "weapon" => granted && !super::linked::is_placed(e) && parent(ch, guid).is_none(),
         "lifestylequality" => e.get("lifestylequalitysource") == "BuiltIn",
         _ => false,
     }
@@ -1220,7 +1220,7 @@ fn granted_weapons(ch: &Character, guids: &[String]) -> Vec<String> {
         .into_iter()
         .filter(|w| {
             let p = w.get("parentid");
-            !p.is_empty() && guids.iter().any(|g| g.eq_ignore_ascii_case(&p))
+            !p.is_empty() && !super::linked::is_placed(w) && guids.iter().any(|g| g.eq_ignore_ascii_case(&p))
         })
         .map(|w| w.get("guid"))
         .collect()
@@ -1235,6 +1235,7 @@ pub fn remove(ch: &mut Character, guid: &str) -> bool {
     let mut guids = Vec::new();
     subtree_guids(&e, &mut guids);
     let weapons = granted_weapons(ch, &guids);
+    super::linked::leave(ch, &guids);
     for g in &guids {
         for s in sources(g) {
             drop_source(ch, &s);
@@ -1264,6 +1265,7 @@ pub fn sell(ch: &mut Character, store: &DataStore, guid: &str, fraction: f64) ->
     let mut guids = Vec::new();
     subtree_guids(&e, &mut guids);
     let weapons = granted_weapons(ch, &guids);
+    super::linked::leave(ch, &guids);
     // `sell_item` drops the improvements of these guids, but not the
     // objects they created: note those first.
     let owned: Vec<(&'static str, String)> = guids.iter().flat_map(|g| granted_by(ch, g)).collect();

@@ -427,6 +427,7 @@
       <cost>12000</cost>
       <source>SR5</source>
       <page>459</page>
+      <allowgear />
     </bioware>
     <bioware>
       <id>5ffb0e03-c281-4aee-bc13-639576d932ab</id>

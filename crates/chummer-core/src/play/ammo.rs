@@ -344,7 +344,7 @@ pub fn is_loaded(ch: &Character, guid: &str) -> bool {
     loaded_ids(&ch.doc).iter().any(|l| l.eq_ignore_ascii_case(guid))
 }
 
-fn loaded_ids(doc: &Element) -> Vec<String> {
+pub(crate) fn loaded_ids(doc: &Element) -> Vec<String> {
     crate::items::edit::scoped(doc, "ammo::loaded_ids", || {
         let mut clips = Vec::new();
         doc.descendants("clip", &mut clips);
@@ -568,7 +568,7 @@ pub fn set_remaining(ch: &mut Character, guid: &str, value: i32) -> bool {
         if new_q > 0.0 {
             set_gear_qty(ch, gid, new_q);
         } else {
-            ch.remove_item_anywhere(gid);
+            crate::items::edit::remove(ch, gid);
             emptied = true;
         }
     }
@@ -738,7 +738,7 @@ pub fn reload(ch: &mut Character, weapon_guid: &str, ammo: Option<&str>, count: 
                 // while its comment says the stacks merge; they merge.
                 let merged = qty(&cur) + qty(&sel_el);
                 set_gear_qty(ch, &cur.get("guid"), merged);
-                ch.remove_item_anywhere(&sel);
+                crate::items::edit::remove(ch, &sel);
                 merged
             } else {
                 set_gear_qty(ch, &cur.get("guid"), count);
@@ -746,7 +746,7 @@ pub fn reload(ch: &mut Character, weapon_guid: &str, ammo: Option<&str>, count: 
                 if rest > 0.0 {
                     set_gear_qty(ch, &sel, rest);
                 } else {
-                    ch.remove_item_anywhere(&sel);
+                    crate::items::edit::remove(ch, &sel);
                 }
                 count
             };
@@ -785,7 +785,7 @@ pub fn unload(ch: &mut Character, weapon_guid: &str) -> bool {
     let merge = pool(ch, weapon_guid).and_then(|p| p.children_named("gear").find(|x| !x.get_eq_ignore_case("guid", &gid) && identical(x, &g, true)).map(|x| (x.get("guid"), qty(x))));
     if let Some((mguid, mq)) = merge {
         set_gear_qty(ch, &mguid, mq + qty(&g));
-        ch.remove_item_anywhere(&gid);
+        crate::items::edit::remove(ch, &gid);
     }
     true
 }
