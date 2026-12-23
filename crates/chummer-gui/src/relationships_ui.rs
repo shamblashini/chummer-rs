@@ -778,6 +778,7 @@ impl Played {
         let shown = self.now.as_ref().map_or(gm.as_str(), |n| n.1.as_str());
         let mut to = None;
         widgets::dropdown(ui, ("pet_played_by", guid), Some(icons::USER), "", shown, None, &lang.tr("Who can open its sheet and change it"), egui::vec2(width, 24.0), |ui| {
+            ui.set_width((width - 12.0).max(200.0));
             if widgets::menu_entry(ui, now.is_none(), Some(icons::USER), &gm, "", true) {
                 to = Some(None);
             }
