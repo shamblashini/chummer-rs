@@ -1003,3 +1003,12 @@ on edges in one card that miss each other by 1 to 3 px.
 - **Every script is readable.** Text in Japanese or Chinese needs the
   computer's own font: call `cjk::want` where such text is certain to
   come (the app's language, a list of languages).
+
+### R50. A book button does one thing
+
+- **It opens its card, always.** A button or link that names a book and page
+  (`knowledge_ui::book_menu`) opens the same card whether there is a text
+  for it, a linked PDF, both or neither. It never opens the book by itself.
+- **The card's main button is about the book.** "Open the book", or "Choose
+  its PDF…" when none is linked. The card shows the text, or the part of
+  the page as printed; with neither it says so.

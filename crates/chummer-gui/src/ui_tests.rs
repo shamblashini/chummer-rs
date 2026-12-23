@@ -2270,12 +2270,11 @@ fn catalog_source_cell_opens_the_book() {
     gear_catalog_pick(&mut h, i, "Flashlight");
     let row = catalog_row(&h, "Flashlight");
     let src = h.texts.iter().filter(|(t, r)| t.starts_with("SR5 ") && (r.center().y - row.center().y).abs() < 12.0 && r.left() > row.right()).map(|(_, r)| *r).next().unwrap_or_else(|| panic!("the Source cell: {:?}", h.on_screen()));
-    h.app.status = None;
     h.click_at(src.center());
     h.frames(3);
-    let msg = h.app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
-    let popup = h.find_text(&h.app.lang.tr("Open the PDF")).is_some();
-    assert!(msg.contains("PDF") || popup, "the click opened the book (or its entry): {msg:?} {:?}", h.on_screen());
+    // (No PDF here: the card offers to link it, never opens a thing by
+    // itself.)
+    assert!(h.find_text(&h.app.lang.tr("Choose its PDF…")).is_some() && !h.app.book.open, "the click opened the card: {:?}", h.on_screen());
 }
 
 /// The inventory's row of `name`: the leftmost text in the page (the
@@ -4593,6 +4592,13 @@ fn book_pane_links_history_and_gaps() {
     // (The window put away: the selection's bar is under it.)
     h.app.show_knowledge = false;
     h.frames(30);
+    for _ in 0..500 {
+        if h.app.book.settled() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.frame(Vec::new());
+    }
     assert!(h.app.book.select(1, "Widgets are small things"));
     h.frames(2);
     h.click_text("Make an entry from selection");
@@ -4625,6 +4631,58 @@ fn book_pane_scrolls_a_real_book() {
     let (n, ms) = h.app.book.render_stats();
     eprintln!("11 pages in view in {:.1} s; {n} renders, mean {ms:.0} ms; UI frame for a picture: {:.1} ms max", t.elapsed().as_secs_f64(), h.app.book.upload_max());
     assert!(n <= 11 * 3, "no page rendered over and over: {n}");
+}
+
+/// The viewer and the entry cards with the user's real books, for a look
+/// by eye (CHUMMER_REAL_LIB=<sourcebooks.xml> CHUMMER_SHOTS=<dir>; never in
+/// the repo).
+#[test]
+fn shots_real_book() {
+    use chummer_core::sources::{SourceRef, SourcebookLibrary};
+    let Some(lib) = std::env::var_os("CHUMMER_REAL_LIB").and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+    scratch();
+    let mut h = Harness::new(ThemeKind::Dark);
+    h.app.pdfs = SourcebookLibrary::from_xml(&chummer_core::xml::parse(&lib).unwrap());
+    let settle = |h: &mut Harness| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut still = 0;
+        while still < 8 && std::time::Instant::now() < end {
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            still = if h.app.book.settled() { still + 1 } else { 0 };
+        }
+    };
+    let mut status = None;
+    crate::book_viewer::set_context(crate::knowledge_ui::Find::record("gear.xml", "x", "Medkit"));
+    crate::pdf_ui::open(&h.app.pdfs, &SourceRef { book: "SR5".into(), page: 450 }, &mut status);
+    settle(&mut h);
+    h.shot("real-pane");
+    let t = std::time::Instant::now();
+    for (tag, full, spread, page, zoom) in [("full-spread", true, true, true, 1.0), ("full-width", true, false, false, 1.0), ("zoomed", true, false, false, 4.0), ("pane-zoomed", false, false, false, 5.0)] {
+        h.app.book.set_view(full, spread, page, zoom);
+        h.frames(2);
+        settle(&mut h);
+        eprintln!("{tag}: {:.1} s, sharp {:?}", t.elapsed().as_secs_f64(), h.app.book.sharp());
+        h.shot(&format!("real-{tag}"));
+    }
+    h.app.book.open = false;
+    // The cards: with a text (as printed), without one.
+    let kind = chummer_core::data::BROWSABLE.iter().position(|b| b.1 == "gear.xml").unwrap();
+    let doc = h.app.engine.store.doc("gear.xml").unwrap();
+    for (tag, name, link) in [("card-found", "Medkit", "SR5 p. 450"), ("card-none", "Slap Patch, Trauma Patch", "SR5 p. 451"), ("card-table", "CompuForce TaskMaster", "SR5 p. 266")] {
+        let Some(index) = chummer_core::data::records(&doc, "gears", "gear").iter().position(|r| r.name() == name) else { continue };
+        go_special(&mut h, Section::DataBrowser);
+        h.app.browser.show_record(&h.app.engine.store, kind, index);
+        h.frames(3);
+        h.click_text(link);
+        for _ in 0..60 {
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        h.shot(&format!("real-{tag}"));
+        egui::Popup::close_all(&h.ctx);
+        h.frames(2);
+    }
 }
 
 /// A record with no entry of its own shows its family's, labelled; the

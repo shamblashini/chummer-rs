@@ -88,6 +88,8 @@ impl App {
         // The Book pane, at the right of every page.
         self.book.pane(ctx, &self.lang, &self.pdfs, &mut self.status);
         match doc {
+            // (The book has the whole window.)
+            _ if self.book.fills() => {}
             DocKey::Character(id) => crate::trace::time("character page", || self.ws_character(ctx, id)),
             DocKey::Campaign => crate::trace::time("gm screen", || self.ws_campaign(ctx)),
             DocKey::Home => crate::trace::time("home", || self.ws_home(ctx)),

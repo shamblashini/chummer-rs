@@ -7,6 +7,7 @@ mod autosave;
 mod backups;
 mod bg;
 mod book_viewer;
+mod cutouts;
 mod books_ui;
 mod campaign_host;
 mod browser;
@@ -990,6 +991,7 @@ impl App {
             self.show_knowledge = true;
             self.knowledge.handle(r);
         }
+        self.knowledge.tick(ctx, &self.lang, &self.engine, &self.pdfs);
         let mut open = self.show_knowledge;
         if open {
             let engine = self.engine.clone();
@@ -1003,6 +1005,11 @@ impl App {
             }
         }
         self.show_knowledge = open;
+        if pdf_ui::take_chosen(ctx, &self.engine.store, &mut self.pdfs, &mut self.status) {
+            if let Err(e) = self.pdfs.save() {
+                self.status = Some((format!("Could not save sourcebook settings: {e}"), true));
+            }
+        }
         books_ui::tick(ctx, &self.pdfs, &self.lang);
         rules_help::suggest_from(&self.online.joined);
         if let Some(p) = self.books_view.ui(ctx, &self.lang) {

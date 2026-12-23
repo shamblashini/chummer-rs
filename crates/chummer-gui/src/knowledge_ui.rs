@@ -348,16 +348,15 @@ fn all_titles(limit: usize) -> Vec<(Hit, bool)> {
 // Book links
 // ---------------------------------------------------------------------------
 
-/// A book link ("📖 SR5 p. 143"). With an entry for it, a click shows the
-/// entry, with the PDF one more click away; without, a click opens the
-/// PDF, and the GM can write the entry from its menu. Returns the page to
-/// open in the PDF viewer, when asked.
+/// A book link ("📖 SR5 p. 143"). A click always opens its card: the
+/// entry (its text, or as the book prints it) or that there is none yet,
+/// and what can be done: open the book, link its PDF, write the entry.
+/// Returns the page to open, when asked.
 pub fn book_button(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, r: &SourceRef, find: &Find, height: f32) -> Option<SourceRef> {
-    let linked = pdfs.is_linked(&r.book);
     let found = lookup(r, find);
-    let glyph = if found.is_some() { icons::BOOK_BOOKMARK } else if linked { icons::BOOK_OPEN } else { icons::BOOK };
+    let glyph = if found.is_some() { icons::BOOK_BOOKMARK } else if pdfs.is_linked(&r.book) { icons::BOOK_OPEN } else { icons::BOOK };
     let resp = widgets::button(ui, Some(glyph), &r.to_string(), Look::Ghost, height);
-    book_menu(lang, r, find, found, linked, resp)
+    book_menu(lang, pdfs, r, find, found, resp)
 }
 
 /// A table's book cell: `text` ("SR5 434") as a link that opens what
@@ -378,41 +377,19 @@ pub fn book_link(ui: &mut egui::Ui, pdfs: &SourcebookLibrary, lang: &Language, t
     if resp.hovered() {
         ui.painter().with_clip_rect(rect).hline(hit.left()..=hit.right(), pos.y + 14.0, egui::Stroke::new(1.0_f32, ws.accent));
     }
-    book_menu(lang, r, find, found, linked, resp)
+    book_menu(lang, pdfs, r, find, found, resp)
 }
 
-/// What a click on a book button or link does: the entry in a popup,
-/// else the PDF; the right-click menu.
-fn book_menu(lang: &Language, r: &SourceRef, find: &Find, found: Option<Found>, linked: bool, resp: egui::Response) -> Option<SourceRef> {
+/// A click on a book button or link: its card.
+fn book_menu(lang: &Language, pdfs: &SourcebookLibrary, r: &SourceRef, find: &Find, found: Option<Found>, resp: egui::Response) -> Option<SourceRef> {
     let mut open = None;
-    match found {
-        Some(f) => {
-            let resp = resp.on_hover_text(lang.tr("Read the entry"));
-            egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                if entry_card(ui, lang, &f, linked) == Some(CardAction::Pdf) {
-                    open = Some(r.clone());
-                    ui.close();
-                }
-            });
+    let resp = if egui::Popup::is_id_open(&resp.ctx, egui::Popup::default_response_id(&resp)) { resp } else { resp.on_hover_text(if found.is_some() { lang.tr("Read the entry") } else { lang.tr("What the book says") }) };
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        if source_card(ui, lang, pdfs, r, find, found.as_ref()) {
+            open = Some(r.clone());
+            ui.close();
         }
-        None => {
-            let hover = if linked { lang.tr("Open the sourcebook at this page") } else { lang.tr("No PDF linked for this book — Settings → Sourcebooks") };
-            let resp = resp.on_hover_text(hover);
-            if resp.clicked() {
-                open = Some(r.clone());
-            }
-            resp.context_menu(|ui| {
-                if ui.button(lang.tr("Open the sourcebook at this page")).clicked() {
-                    open = Some(r.clone());
-                    ui.close();
-                }
-                if ui.button(lang.tr("Write the definition…")).clicked() {
-                    request(ui.ctx(), Request::NewItem(find.clone(), Some(r.clone())));
-                    ui.close();
-                }
-            });
-        }
-    }
+    });
     // (The Book pane makes entries for this record.)
     if open.is_some() && !find.name.is_empty() {
         crate::book_viewer::set_context(find.clone());
@@ -420,9 +397,40 @@ fn book_menu(lang: &Language, r: &SourceRef, find: &Find, found: Option<Found>, 
     open
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum CardAction {
-    Pdf,
+/// gui.ini: entries shown as the book prints them ("on"), or as text.
+const AS_PRINTED: &str = "entry_as_printed";
+
+fn as_printed(ui: &egui::Ui) -> bool {
+    ui.data_mut(|d| *d.get_temp_mut_or_insert_with(egui::Id::new(AS_PRINTED), || !cfg!(test) && crate::theme::load_value(AS_PRINTED).is_some_and(|v| v == "on")))
+}
+
+/// The switch between an entry's text and its place in the book (nothing
+/// without the book's PDF).
+fn printed_switch(ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, f: &Found) {
+    if !f.view.entry.source().is_some_and(|r| crate::cutouts::can(pdfs, &r)) {
+        return;
+    }
+    let on = as_printed(ui);
+    if let Some(i) = widgets::segmented(ui, &[(icons::TEXT_ALIGN_LEFT, &lang.tr("Its text")), (icons::BOOK_OPEN, &lang.tr("As the book prints it"))], usize::from(on), 24.0) {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(AS_PRINTED), i == 1));
+        if !cfg!(test) {
+            let _ = crate::theme::save_value(AS_PRINTED, if i == 1 { "on" } else { "off" });
+        }
+    }
+}
+
+/// An entry's text, or as printed when that is chosen and there is the
+/// PDF.
+fn text_or_printed(ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, f: &Found, size: f32) {
+    if as_printed(ui) {
+        if let Some(r) = f.view.entry.source().filter(|r| crate::cutouts::can(pdfs, r)) {
+            // (The book's words, not the GM's.)
+            if crate::cutouts::show(ui, lang, pdfs, &r, f.view.title(), Some(f.view.entry.original.as_deref().unwrap_or(f.view.text()))) {
+                return;
+            }
+        }
+    }
+    crate::rules_help::rule_body(ui, lang, f, size);
 }
 
 /// An entry's text as read: the book's heading lines in capitals become
@@ -531,48 +539,101 @@ fn title_case_with(s: &str, cased: &HashMap<String, String>) -> String {
     out
 }
 
-/// An entry in a popup: title, text, and what can be done with it.
-fn entry_card(ui: &mut egui::Ui, lang: &Language, f: &Found, linked: bool) -> Option<CardAction> {
+/// A book link's card: the entry or that there is none, and what can be
+/// done with it. True: open the book at the page.
+fn source_card(ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, r: &SourceRef, find: &Find, found: Option<&Found>) -> bool {
     let ws = crate::theme::ws(ui);
-    let mut act = None;
+    let linked = pdfs.is_linked(&r.book);
+    let mut open = false;
     ui.set_max_width(440.0);
-    ui.label(RichText::new(f.view.title()).font(widgets::bold(14.0)).color(ws.text));
+    ui.set_min_width(300.0);
+    match found {
+        Some(f) => entry_card(ui, lang, pdfs, f),
+        None => {
+            ui.label(RichText::new(if find.name.is_empty() { r.to_string() } else { find.name.clone() }).font(widgets::bold(14.0)).color(ws.text));
+            if !find.name.is_empty() {
+                ui.label(RichText::new(r.to_string()).size(11.0).color(ws.muted));
+            }
+            ui.add_space(4.0);
+            let shown = !find.name.is_empty()
+                && crate::cutouts::can(pdfs, r)
+                && egui::ScrollArea::vertical().id_salt("kb_card").max_height(340.0).show(ui, |ui| crate::cutouts::show(ui, lang, pdfs, r, &find.name, None)).inner;
+            if !shown {
+                let gone = pdfs.books.get(&r.book).and_then(|b| b.path.as_ref()).is_some_and(|p| !p.is_file());
+                let say = if gone {
+                    lang.tr_fmt("The PDF linked for {0} is not where it was.", &[&r.book])
+                } else if linked {
+                    lang.tr("There is no text for it in the knowledge base. The book has it on this page.")
+                } else {
+                    lang.tr_fmt("There is no text for it in the knowledge base, and no PDF is linked for {0}.", &[&r.book])
+                };
+                ui.add(egui::Label::new(RichText::new(say).size(12.5).color(ws.muted)).wrap());
+            }
+        }
+    }
+    ui.add_space(6.0);
+    let there = pdfs.books.get(&r.book).and_then(|b| b.path.as_ref()).is_some_and(|p| p.is_file());
+    ui.horizontal(|ui| {
+        if there {
+            open = widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the book"), Look::Primary, 24.0).clicked();
+        } else if widgets::button(ui, Some(icons::FOLDER_OPEN), &lang.tr("Choose its PDF…"), Look::Primary, 24.0).on_hover_text(lang.tr_fmt("Link the PDF of {0}: its page references then open in the app", &[&r.book])).clicked() {
+            crate::pdf_ui::choose_pdf(ui.ctx(), r);
+            ui.close();
+        }
+        match found {
+            Some(f) => entry_actions(ui, lang, f),
+            None if !find.name.is_empty() => {
+                if widgets::button(ui, Some(icons::NOTE_PENCIL), &lang.tr("Write the definition…"), Look::Ghost, 24.0).clicked() {
+                    request(ui.ctx(), Request::NewItem(find.clone(), Some(r.clone())));
+                    ui.close();
+                }
+            }
+            None => {}
+        }
+    });
+    open
+}
+
+/// An entry in a popup: title, where from, text.
+fn entry_card(ui: &mut egui::Ui, lang: &Language, pdfs: &SourcebookLibrary, f: &Found) {
+    let ws = crate::theme::ws(ui);
+    ui.horizontal(|ui| {
+        let title = widgets::fit_text(ui, f.view.title(), &widgets::bold(14.0), ui.available_width() - 80.0);
+        ui.label(RichText::new(title).font(widgets::bold(14.0)).color(ws.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| printed_switch(ui, lang, pdfs, f));
+    });
     ui.label(RichText::new(source_line(lang, &f.view, f.own)).size(11.0).color(ws.muted));
     if let Some(o) = origin(lang, f) {
         ui.label(RichText::new(format!("{} {o}", icons::ARROW_BEND_DOWN_RIGHT)).size(11.0).color(ws.accent));
     }
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("kb_card").max_height(340.0).show(ui, |ui| {
-        crate::rules_help::rule_body(ui, lang, f, 12.5);
+        text_or_printed(ui, lang, pdfs, f, 12.5);
     });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if linked && widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
-            act = Some(CardAction::Pdf);
-        }
-        // (A family's entry is edited from its own record, not a variant's.)
-        if f.own && f.via.is_none() && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Ghost, 24.0).clicked() {
-            request(ui.ctx(), Request::Edit(f.view.entry.key.clone()));
-            ui.close();
-        }
-        if widgets::button(ui, Some(icons::BOOKS), &lang.tr("Knowledge base"), Look::Ghost, 24.0).clicked() {
-            request(ui.ctx(), Request::Show(f.view.entry.key.clone()));
-            ui.close();
-        }
-        // The rarer things, in its ⋯ menu.
-        let more = widgets::icon_button(ui, icons::DOTS_THREE, 24.0).on_hover_text(lang.tr("More"));
-        egui::Popup::menu(&more).show(|ui| {
-            if ui.button(format!("{}  {}", icons::PUSH_PIN, lang.tr("Pin to board…"))).clicked() {
-                let stats = source_line(lang, &f.view, f.own).split(" \u{b7} ").map(str::to_owned).collect();
-                crate::gm_screen::boards::request_pin(ui.ctx(), crate::gm_screen::boards::PinCard { title: f.view.title().to_owned(), stats, text: f.view.text().to_owned(), link: format!("kb:{}", f.view.entry.key) });
-                ui.close();
-            }
-        });
-    });
-    act
 }
 
-/// "Rule · SR5 p. 170 · house rule" under an entry's title.
+/// What can be done with an entry, in its card's last row.
+fn entry_actions(ui: &mut egui::Ui, lang: &Language, f: &Found) {
+    // (A family's entry is edited from its own record, not a variant's.)
+    if f.own && f.via.is_none() && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Ghost, 24.0).clicked() {
+        request(ui.ctx(), Request::Edit(f.view.entry.key.clone()));
+        ui.close();
+    }
+    if widgets::button(ui, Some(icons::BOOKS), &lang.tr("Knowledge base"), Look::Ghost, 24.0).clicked() {
+        request(ui.ctx(), Request::Show(f.view.entry.key.clone()));
+        ui.close();
+    }
+    // The rarer things, in its ⋯ menu.
+    let more = widgets::icon_button(ui, icons::DOTS_THREE, 24.0).on_hover_text(lang.tr("More"));
+    egui::Popup::menu(&more).show(|ui| {
+        if ui.button(format!("{}  {}", icons::PUSH_PIN, lang.tr("Pin to board…"))).clicked() {
+            let stats = source_line(lang, &f.view, f.own).split(" \u{b7} ").map(str::to_owned).collect();
+            crate::gm_screen::boards::request_pin(ui.ctx(), crate::gm_screen::boards::PinCard { title: f.view.title().to_owned(), stats, text: f.view.text().to_owned(), link: format!("kb:{}", f.view.entry.key) });
+            ui.close();
+        }
+    });
+}
+
 /// Where an entry's text comes from when it is not the record's own:
 /// another record's entry, a table, or the section it is part of.
 fn origin(lang: &Language, f: &Found) -> Option<String> {
@@ -729,6 +790,8 @@ pub struct KnowledgeWindow {
     /// (search, generation) the list is for.
     list_for: Option<(String, u64)>,
     running: Option<Running>,
+    /// Looked (once a run) for texts an older version read.
+    looked: bool,
     /// The list shows the records with no text yet ("Gaps").
     gaps_mode: bool,
     /// The gaps and the generation they are for.
@@ -935,7 +998,21 @@ impl KnowledgeWindow {
             self.list_for = Some((self.search.clone(), gen));
         }
         if self.gaps_mode && self.gaps.as_ref().is_none_or(|(g, _)| *g != gen) {
-            self.gaps = Some((gen, find_gaps(engine, pdfs)));
+            // The base changed under it (a re-read in the background): the
+            // record being filled stays, also when it has a text now and
+            // one is being typed.
+            let filling = self.gap.and_then(|i| self.gaps.as_ref()?.1.get(i).cloned());
+            let mut gaps = find_gaps(engine, pdfs);
+            self.gap = filling.and_then(|t| {
+                let at = gaps.iter().position(|g| g.file == t.file && g.record == t.record);
+                at.or_else(|| {
+                    (!self.gap_text.trim().is_empty()).then(|| {
+                        gaps.insert(0, t);
+                        0
+                    })
+                })
+            });
+            self.gaps = Some((gen, gaps));
         }
         let h = ui.available_height();
         ui.columns(2, |cols| {
@@ -1176,10 +1253,12 @@ impl KnowledgeWindow {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(s) = v.entry.source().filter(|s| pdfs.is_linked(&s.book)) {
-                if widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the PDF"), Look::Secondary, 24.0).clicked() {
+                if widgets::button(ui, Some(icons::BOOK_OPEN), &lang.tr("Open the book"), Look::Secondary, 24.0).clicked() {
+                    crate::book_viewer::set_context(Find::record(&v.entry.file, &v.entry.record, v.title()));
                     open = Some(s);
                 }
             }
+            printed_switch(ui, lang, pdfs, f);
             if f.own && widgets::button(ui, Some(icons::PENCIL_SIMPLE), &lang.tr("Edit definition"), Look::Secondary, 24.0).clicked() {
                 self.start_edit(&v.entry.key);
             }
@@ -1217,7 +1296,7 @@ impl KnowledgeWindow {
         if self.show_changes && v.changed() {
             changes(ui, v.entry.original.as_deref().unwrap_or_default(), v.text());
         } else {
-            crate::rules_help::rule_body(ui, lang, f, 13.0);
+            text_or_printed(ui, lang, pdfs, f, 13.0);
         }
         open
     }
@@ -1332,7 +1411,15 @@ impl KnowledgeWindow {
             let results = import::run(&pdfs, &targets, |d, _| done.store(d, Ordering::Relaxed), &cancel);
             let entries: Vec<Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e, _) = r { Some(e.clone()) } else { None }).collect();
             let missing = results.iter().filter(|(_, r)| matches!(r, import::Got::NotFound | import::Got::Ambiguous)).count();
-            match Store::open(&path).and_then(|mut s| s.import(&entries)) {
+            let whole = !cancel.load(Ordering::Relaxed);
+            let saved = Store::open(&path).and_then(|mut s| {
+                let n = s.import(&entries)?;
+                if whole {
+                    s.set_reader()?;
+                }
+                Ok(n)
+            });
+            match saved {
                 Ok(n) => ImportReport { found: entries.len(), added: n.added, refreshed: n.refreshed, missing, error: None },
                 Err(e) => ImportReport { found: entries.len(), added: 0, refreshed: 0, missing, error: Some(e.to_string()) },
             }
@@ -1340,6 +1427,22 @@ impl KnowledgeWindow {
         if started {
             self.running = Some(r);
             self.message = None;
+        }
+    }
+
+    /// Every frame, the window open or not: an import's end, and once a
+    /// run, texts an older version read from the books read again in the
+    /// background (the GM's edits stay).
+    pub fn tick(&mut self, ctx: &egui::Context, lang: &Language, engine: &Arc<Engine>, pdfs: &SourcebookLibrary) {
+        self.poll(lang);
+        if self.looked || cfg!(test) {
+            return;
+        }
+        self.looked = true;
+        // (Only a base that is there: none is made for this.)
+        let there = knowledge::default_path().is_some_and(|p| p.is_file());
+        if there && pdfs.linked_count() > 0 && import::available().is_ok() && with_own(|s| s.outdated()).unwrap_or(false) {
+            self.start_import(ctx, lang, engine, pdfs);
         }
     }
 

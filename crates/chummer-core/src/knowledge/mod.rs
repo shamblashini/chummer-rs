@@ -22,6 +22,9 @@ pub mod books;
 
 #[cfg(feature = "knowledge")]
 pub mod pdfium;
+/// (Needs its characters.)
+#[cfg(feature = "knowledge")]
+pub mod cutout;
 
 #[cfg(feature = "knowledge")]
 mod store;
@@ -180,6 +183,10 @@ pub fn record_key(file: &str, record: &str) -> String {
         item_key(file, record)
     }
 }
+
+/// The number of this build's book reader: raised when it finds more
+/// entries or reads them better, so the app reads the books again.
+pub const READER: u32 = 1;
 
 /// The data files whose records are rules.
 pub const RULE_FILES: &[&str] = &["references.xml", "actions.xml"];

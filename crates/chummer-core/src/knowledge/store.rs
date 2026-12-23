@@ -100,6 +100,23 @@ impl Store {
         Ok(Store { db })
     }
 
+    /// The book reader ([`super::READER`]) that made the imported texts;
+    /// 0: one before they were numbered.
+    pub fn reader(&self) -> u32 {
+        self.db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// The whole import was made by this build's reader.
+    pub fn set_reader(&mut self) -> Result<()> {
+        Ok(self.db.pragma_update(None, "user_version", super::READER)?)
+    }
+
+    /// The imported texts are an older reader's: reading the books again
+    /// gives more and better ones.
+    pub fn outdated(&self) -> bool {
+        self.reader() < super::READER && self.db.query_row("SELECT 1 FROM entry WHERE original IS NOT NULL LIMIT 1", [], |_| Ok(())).optional().ok().flatten().is_some()
+    }
+
     pub fn len(&self) -> usize {
         self.db.query_row("SELECT count(*) FROM entry", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
     }
@@ -412,6 +429,16 @@ mod tests {
         assert!(!s.add(&again).unwrap(), "a second import does not replace the original");
         assert_eq!(s.get(&item_key("gear.xml", "aaa-1")).unwrap().text(), widget().original.unwrap());
         assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn an_older_readers_texts_are_read_again() {
+        let mut s = Store::memory().unwrap();
+        assert!(!s.outdated(), "nothing imported");
+        s.import(&[widget()]).unwrap();
+        assert!(s.outdated());
+        s.set_reader().unwrap();
+        assert!(!s.outdated());
     }
 
     #[test]

@@ -34,6 +34,40 @@ pub fn open(lib: &SourcebookLibrary, r: &SourceRef, status: &mut Status) {
     });
 }
 
+/// The dialog of [`choose_pdf`].
+const LINK_ONE: &str = "dialog:pdf-link";
+
+/// Ask for the PDF of `r`'s book (a book link's card); [`take_chosen`]
+/// links it.
+pub fn choose_pdf(ctx: &egui::Context, r: &SourceRef) {
+    let r = r.clone();
+    crate::bg::dialog(ctx, LINK_ONE, move || {
+        let path = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_title(format!("The PDF of {}", r.book)).pick_file()?;
+        Some((r, path))
+    });
+}
+
+/// Link the PDF [`choose_pdf`] got, find its page offset, and open it at
+/// the page it was asked for. True: the library changed (save it).
+pub fn take_chosen(ctx: &egui::Context, store: &DataStore, lib: &mut SourcebookLibrary, status: &mut Status) -> bool {
+    const OFFSET: &str = "pdf-link-offset";
+    if let Some(Some((r, path))) = crate::bg::take::<Option<(SourceRef, PathBuf)>>(LINK_ONE) {
+        let book = sources::book_list(store).into_iter().find(|b| b.code == r.book);
+        crate::bg::spawn(ctx, OFFSET, "Looking at the PDF…", move || {
+            let offset = book.and_then(|b| sources::detect_offset(&path, &b));
+            (r, path, offset)
+        });
+    }
+    let Some((r, path, offset)) = crate::bg::take::<(SourceRef, PathBuf, Option<i32>)>(OFFSET) else { return false };
+    let b = lib.books.entry(r.book.clone()).or_default();
+    b.path = Some(path);
+    if let Some(o) = offset {
+        b.offset = o;
+    }
+    open(lib, &r, status);
+    true
+}
+
 pub struct SourcesWindow {
     books: Vec<BookInfo>,
     filter: String,

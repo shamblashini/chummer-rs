@@ -479,6 +479,54 @@ pub fn name_variants(name: &str) -> Vec<Vec<String>> {
     v
 }
 
+/// Looser forms of a data record's name, for when nothing is printed
+/// under its [`name_variants`]: only the very words count for these.
+/// Each part of "Kind, Name", "Kind: Name" and "Kind - Name", the two the
+/// other way round, and the name less its number ("Widget Mk III").
+pub fn loose_names(name: &str) -> Vec<Vec<String>> {
+    let mut v: Vec<Vec<String>> = Vec::new();
+    let known = name_variants(name);
+    let mut add = |w: Vec<String>| {
+        if w.concat().chars().count() >= 4 && !v.contains(&w) && !known.contains(&w) {
+            v.push(w);
+        }
+    };
+    let bare = strip_brackets(name);
+    let numberless = |s: &str| {
+        let mut w = words(s);
+        while w.len() > 1 && w.last().is_some_and(|l| matches!(l.as_str(), "i" | "ii" | "iii" | "iv" | "v" | "vi" | "mk") || l.chars().all(|c| c.is_ascii_digit())) {
+            w.pop();
+        }
+        w
+    };
+    for sep in [": ", " - ", ", "] {
+        if let Some((kind, own)) = bare.split_once(sep) {
+            add(words(own));
+            add([words(own), words(kind)].concat());
+            // ("Kind: Name, Size": the name alone.)
+            add(words(own.split(',').next().unwrap_or(own)));
+            // (Not one common word: "Ammo", "Grenade".)
+            if sep == ", " || !matches!(kind.to_lowercase().as_str(), "ammo" | "grenade" | "minigrenade" | "gear" | "modification") {
+                add(words(kind));
+            }
+        }
+    }
+    add(numberless(&bare));
+    v
+}
+
+/// The name less its maker's one or two words ("Acme Glow Widget" →
+/// "Glow Widget"), for goods.
+fn makerless(name: &str) -> Vec<Vec<String>> {
+    let w = words(strip_brackets(name).split(',').next().unwrap_or_default());
+    (1..=2).filter(|n| w.len() >= 2 * *n).map(|n| w[n..].to_vec()).filter(|r| r.concat().chars().count() >= 6 && !r[0].chars().all(|c| c.is_ascii_digit())).collect()
+}
+
+/// The words of the name's last `(...)`.
+fn in_brackets(s: &str) -> Vec<String> {
+    s.rsplit_once('(').and_then(|(_, r)| r.split_once(')')).map(|(i, _)| words(i)).unwrap_or_default()
+}
+
 /// The name without `(...)` and `[...]` parts.
 fn strip_brackets(s: &str) -> String {
     let mut out = String::new();
@@ -650,7 +698,7 @@ pub fn kind_words(file: &str) -> &'static [&'static str] {
 /// in a box) and the heading found has not, the heading is another
 /// thing of that name, and nothing is returned.
 pub fn extract_kind(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(String, f32)) -> Outcome {
-    extract_in(pages, page, name, kind, body, None, 0.0)
+    extract_in(pages, page, name, kind, body, None, 0.0, None)
 }
 
 /// The entry of a rule or an action of the game data (see
@@ -665,9 +713,9 @@ pub fn extract_kind(pages: &[Page], page: u32, name: &str, kind: &[&str], body: 
 ///
 /// `hints` are pages to try first (see [`outline_pages`]).
 pub fn extract_rule(pages: &[Page], page: u32, name: &str, body: &(String, f32), hints: &[u32]) -> Outcome {
-    match extract_in(pages, page, name, &[], body, Some(hints), body.1 * SECTION) {
+    match extract_in(pages, page, name, &[], body, Some(hints), body.1 * SECTION, None) {
         // A long section: its own text and the titles of its parts.
-        Outcome::Found(f) if f.text.chars().count() > RULE_LONG => extract_in(pages, page, name, &[], body, Some(hints), 0.0),
+        Outcome::Found(f) if f.text.chars().count() > RULE_LONG => extract_in(pages, page, name, &[], body, Some(hints), 0.0, None),
         o => o,
     }
 }
@@ -688,7 +736,9 @@ pub const RULE_PAGES_BEFORE: u32 = 6;
 /// `rule`: the pages to try first for a rule (else an item). `list`: a
 /// rule's headings of this size or more below its own are listed, not
 /// taken in.
-fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(String, f32), rule: Option<&[u32]>, list: f32) -> Outcome {
+/// `loose`: only these names, each word for word.
+#[allow(clippy::too_many_arguments)]
+fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(String, f32), rule: Option<&[u32]>, list: f32, loose: Option<&[Vec<String>]>) -> Outcome {
     let body = body.clone();
     let mut all: Vec<Row> = Vec::new();
     let mut ordered: Vec<&Page> = pages.iter().collect();
@@ -703,7 +753,7 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
             r.body = true;
         }
     }
-    let mut variants = name_variants(name);
+    let mut variants = loose.map_or_else(|| name_variants(name), <[_]>::to_vec);
     // An action's type after its name ("Fire Full-Auto Simple").
     if rule.is_some() {
         for v in variants.clone() {
@@ -731,7 +781,7 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
     for (n, p) in tries.into_iter().enumerate() {
         // A hinted page (where the rules before were, a bookmark) or one
         // more than two pages off takes only the very name.
-        let far = n < hinted || p.abs_diff(page) > 2;
+        let far = n < hinted || p.abs_diff(page) > 2 || loose.is_some();
         match anchor(&all, p, &variants, &body, rule.is_some()) {
             Some(Ok((i, a))) if far && !names_exactly(&all, i, a, &variants) => {}
             Some(Err(())) if far => {}
@@ -759,6 +809,140 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
 }
 
 // ---------------------------------------------------------------------------
+// Boxes, and looser names
+// ---------------------------------------------------------------------------
+
+/// A record with neither a heading nor a table row of its name: a titled
+/// box about it, then the same under looser forms of its name
+/// ([`loose_names`], and for `goods` the name less its maker), each word
+/// for word.
+pub fn last_resort(pages: &[Page], page: u32, name: &str, goods: bool, kind: &[&str], body: &(String, f32)) -> Option<Found> {
+    if let Some(f) = boxed(pages, page, &name_variants(name), kind) {
+        return Some(f);
+    }
+    // (A looser name's whole chapter is not about this record.)
+    let short = |f: &Found| f.text.chars().count() <= 5000;
+    let mut tries = vec![loose_names(name)];
+    if goods {
+        tries.push(makerless(name));
+    }
+    for names in tries.iter().filter(|n| !n.is_empty()) {
+        if let Outcome::Found(f) = extract_in(pages, page, name, kind, body, None, 0.0, Some(names)) {
+            if short(&f) {
+                return Some(f);
+            }
+        }
+        if let Some(f) = boxed(pages, page, names, kind).filter(short) {
+            return Some(f);
+        }
+        let around: Vec<Page> = pages.iter().filter(|p| p.number + 2 >= page && p.number <= page + 1).cloned().collect();
+        if let Some(text) = table_row_of(&around, page, name, names, body) {
+            return Some(Found { text, page, jumps: Vec::new() });
+        }
+    }
+    None
+}
+
+/// The text of a box titled with one of `names`, word for word: a line or
+/// two in another font than the text right under it. Boxes stand outside
+/// the page's columns (a dark panel, a banner over the page), so this
+/// goes by where the lines are. Two such boxes on a page: none.
+fn boxed(pages: &[Page], page: u32, names: &[Vec<String>], kind: &[&str]) -> Option<Found> {
+    let same = |a: &Line, b: &Line| a.font.base() == b.font.base() && (a.font.size - b.font.size).abs() <= 0.6;
+    for p in [page, page + 1, page.saturating_sub(1)] {
+        let Some(pg) = pages.iter().find(|q| q.number == p) else { continue };
+        let (w, h) = (pg.width.max(1.0), pg.height.max(1.0));
+        let mut ls: Vec<&Line> = pg.lines.iter().filter(|l| l.top > h * 0.03 && l.top + l.height < h * 0.96 && !l.text().trim().is_empty()).collect();
+        ls.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+        let mut found: Vec<(f32, String)> = Vec::new();
+        for (i, l) in ls.iter().enumerate() {
+            // The title: this line, or it and the one under it.
+            let next = ls[i + 1..].iter().find(|n| same(l, n) && n.top > l.top + 2.0 && n.top - l.top < l.height * 1.8 && n.left < l.right() && n.right() > l.left);
+            let own = l.text();
+            let two = next.map(|n| format!("{} {}", own.trim(), n.text().trim()));
+            let hit = |t: &str| names.iter().any(|n| words(t) == *n || words(&strip_brackets(t)) == *n);
+            let (title, last) = match (two.filter(|t| hit(t)), next) {
+                (Some(t), Some(n)) => (t, *n),
+                _ if hit(&own) => (own.trim().to_owned(), *l),
+                _ => continue,
+            };
+            // Its kind's own title elsewhere ("RACCOON MENTOR"): that one.
+            if !kind.is_empty() && !words(&title).iter().any(|x| kind.contains(&x.as_str())) && ls.iter().any(|o| {
+                let t = words(&o.text());
+                t.iter().any(|x| kind.contains(&x.as_str())) && names.iter().any(|n| t.starts_with(n))
+            }) {
+                continue;
+            }
+            // The first line of text: under it (past a line in capitals,
+            // like "(LIGHT PISTOL)"), in another font or a smaller size.
+            let text_line = |t: &&&Line| !same(t, l) && t.left < l.left + 60.0 && t.font.size <= l.font.size + 0.1 && !caps(&t.text()) && t.width > w * 0.14 && t.left < last.right() + 40.0 && t.right() > last.left && t.text().chars().filter(|c| c.is_alphabetic()).count() > 12;
+            let Some(first) = ls.iter().filter(|t| t.top > last.top + 2.0 && t.top - last.top < last.height.max(12.0) * 3.6).find(text_line) else { continue };
+            // (Nothing else titled between them.)
+            if ls.iter().any(|t| t.top > last.top + 2.0 && t.top < first.top - 2.0 && same(t, l) && t.left < first.right() && t.right() > first.left) {
+                continue;
+            }
+            let start = first.text();
+            if start.trim_start().starts_with(char::is_lowercase) {
+                continue;
+            }
+            // Its lines: the text's font, at its left edge.
+            let mut lines: Vec<&Line> = Vec::new();
+            for t in ls.iter().filter(|t| t.top >= first.top - 2.0) {
+                let across = t.left < first.right() && t.right() > first.left;
+                let end = lines.last().map_or(first.top, |x| x.top);
+                if t.top - end > first.height.max(10.0) * 2.6 {
+                    break;
+                }
+                // The next title.
+                if across && t.top > first.top + 2.0 && (same(t, l) || t.font.size > first.font.size + 0.6 && caps(&t.text())) && (t.left - l.left).abs() < w * 0.2 {
+                    break;
+                }
+                let inline = lines.last().is_some_and(|x| (x.top - t.top).abs() < 4.0 && t.left >= x.right() - 3.0 && t.left - x.right() < 14.0);
+                if same(t, first) && t.font.white() == first.font.white() && ((t.left - first.left).abs() <= 32.0 || inline) {
+                    lines.push(t);
+                }
+            }
+            let edge = lines.iter().map(|x| x.left).fold(f32::MAX, f32::min);
+            let mut text = title;
+            let mut prev: Option<&Line> = None;
+            for x in lines {
+                let line = x.text().split_whitespace().collect::<Vec<_>>().join(" ");
+                let bullet = line.starts_with(['•', '●', '▪', '■']);
+                let listed = text.rsplit("\n\n").next().is_some_and(|p| p.starts_with(['•', '●', '▪', '■']));
+                let para = bullet && !text.ends_with(['•', '●', '▪', '■']) || !listed && prev.is_none_or(|q| x.top - q.top > q.height * 1.45 && x.top - q.top > 18.0 || (x.left - edge > 8.0 && (q.left - edge) < 8.0 && x.top - q.top > 4.0));
+                if para {
+                    text.push_str("\n\n");
+                } else if let Some(stem) = text.strip_suffix('-').filter(|_| line.starts_with(char::is_lowercase)) {
+                    text.truncate(stem.len());
+                    text.push(BREAK);
+                } else {
+                    text.push(' ');
+                }
+                text.push_str(&line);
+                prev = Some(x);
+            }
+            let said: usize = text.chars().filter(|c| c.is_alphabetic()).count();
+            // (Not one that stops in the middle: the rest is elsewhere.)
+            let end = text.rsplit("\n\n").next().unwrap_or_default();
+            let cut_off = end.len() > 60 && !end.contains(':') && end.trim_end().ends_with(char::is_alphanumeric) && end.split_whitespace().last().is_some_and(|w| w.starts_with(char::is_lowercase));
+            if said >= 50 && !cut_off && !text.trim_end().ends_with(['-', ',', '—', '–']) {
+                found.push((l.font.size, text));
+            }
+        }
+        // The largest title (a banner, not a table's title under it).
+        let top = found.iter().map(|f| f.0).fold(0.0, f32::max);
+        found.retain(|f| f.0 > top - 0.6);
+        found.dedup_by(|a, b| a.1 == b.1);
+        match found.len() {
+            0 => continue,
+            1 => return found.pop().map(|(_, text)| Found { text, page: p, jumps: Vec::new() }),
+            _ => return None,
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
 // Tables
 // ---------------------------------------------------------------------------
 
@@ -770,7 +954,10 @@ fn extract_in(pages: &[Page], page: u32, name: &str, kind: &[&str], body: &(Stri
 /// things it lists ("Good hats/socks" is "Good Socks", "Red or blue widget"
 /// is "Blue Widget"). More than one row naming it equally well: none.
 pub fn table_row(pages: &[Page], page: u32, name: &str, body: &(String, f32)) -> Option<String> {
-    let variants = name_variants(name);
+    table_row_of(pages, page, name, &name_variants(name), body)
+}
+
+fn table_row_of(pages: &[Page], page: u32, name: &str, variants: &[Vec<String>], body: &(String, f32)) -> Option<String> {
     let mut ordered: Vec<&Page> = pages.iter().collect();
     ordered.sort_by_key(|p| p.number);
     for p in [page, page + 1, page.saturating_sub(1)] {
@@ -783,12 +970,18 @@ pub fn table_row(pages: &[Page], page: u32, name: &str, body: &(String, f32)) ->
                 continue;
             }
             // (A row in capitals is a sub-heading of the table.)
-            let best = row.iter().filter(|c| !caps(&c.text())).flat_map(|c| cell_names(&c.text())).filter_map(|n| variants.iter().position(|v| same_words(&n, v))).min();
+            // ("Widget (Cheap)" is not the row "Widget (good)".)
+            let other = |c: &str| {
+                let (a, b) = (in_brackets(name), in_brackets(c));
+                !a.is_empty() && !b.is_empty() && a != b && ![&a, &b].iter().any(|w| w.iter().any(|x| x == "rating" || x == "per" || x.chars().all(|c| c.is_ascii_digit())))
+            };
+            let best = row.iter().filter(|c| !caps(&c.text()) && !other(&c.text())).flat_map(|c| cell_names(&c.text())).filter_map(|n| variants.iter().position(|v| same_words(&n, v))).min();
             if let Some(v) = best {
                 hits.push((if v == 0 { 2 } else { 1 }, i));
             }
         }
-        let top = hits.iter().map(|h| h.0).max()?;
+        // (Not on this page: the ones beside it.)
+        let Some(top) = hits.iter().map(|h| h.0).max() else { continue };
         let best: Vec<usize> = hits.iter().filter(|h| h.0 == top).map(|h| h.1).collect();
         let [at] = best.as_slice() else { return None };
         let at = *at;
@@ -828,7 +1021,11 @@ pub fn table_row(pages: &[Page], page: u32, name: &str, body: &(String, f32)) ->
         let keep = |c: &&&Line| c.left >= from && c.left <= to;
         let mut out = String::new();
         // The table's title: one line above the header, larger than its cells.
-        let title = header.and_then(|h| lines[..h].iter().rev().take(4).find_map(|r| r.iter().find(|c| c.font.size > cell_size + 2.0 && c.left >= from - 50.0 && c.left <= to).filter(|_| r.iter().all(|c| c.font.size > cell_size + 2.0))).map(|c| c.text().trim().to_owned()));
+        let title = header.and_then(|h| lines[..h].iter().rev().take(4).find_map(|r| r.iter().find(|c| c.font.size > cell_size + 2.0 && c.left >= from - 50.0 && c.left <= to).filter(|_| r.iter().all(|c| c.font.size > cell_size + 2.0))).filter(|t| {
+            // (Not a heading with its own text between it and the table.)
+            let under = lines[h][0].top;
+            pg.lines.iter().filter(|l| l.font.base() == body.0 && (l.font.size - body.1).abs() <= 0.6 && l.top > t.top + 4.0 && l.top < under && l.left < t.right() + 60.0 && l.right() > t.left).count() < 2
+        }).map(|c| c.text().trim().to_owned()));
         // The opening text of the section the table is in, when the table
         // is about it (a word of its heading in the table's title).
         let about = |intro: &String| title.as_ref().is_some_and(|t| {
@@ -1993,6 +2190,31 @@ mod tests {
         p += &filler(190, 100, 30);
         let pages = parse_xml(&xml(&[&p]));
         assert_eq!(found(extract(&pages, 10, "Soul Lamp")), "SOUL LAMP\n\nIt has a wee soul of its own.");
+    }
+
+    #[test]
+    fn a_titled_box_and_looser_names() {
+        // Two boxes over the page's columns: light text under a title,
+        // set beside each other.
+        let mut p = String::new();
+        p += &t(100, 80, 140, 6, "GLOW WIDGET");
+        p += &t(122, 60, 300, 4, "A widget that glows in the dark, and in the");
+        p += &t(140, 60, 250, 4, "day too, only nobody can tell.");
+        p += &t(170, 80, 140, 6, "SHY WIDGET");
+        p += &t(192, 60, 300, 4, "This one is only here to say that the rest is");
+        p += &filler(260, 60, 25);
+        p += &filler(100, 460, 40);
+        let pages = parse_xml(&xml(&[&p]));
+        let body = body_font(&pages).unwrap();
+        let get = |n: &str, goods| last_resort(&pages, 10, n, goods, &[], &body).map(|f| f.text.replace(BREAK, "-"));
+        let glow = Some("GLOW WIDGET\n\nA widget that glows in the dark, and in the day too, only nobody can tell.".to_owned());
+        assert_eq!(get("Glow Widget", false), glow);
+        assert_eq!(get("Glow Widget Mk III", false), glow, "less its number");
+        assert_eq!(get("Lamp Post: Glow Widget", false), glow, "less its kind");
+        assert_eq!(get("Acme Glow Widget", true), glow, "less its maker");
+        assert_eq!(get("Acme Glow Widget", false), None, "only goods have makers");
+        assert_eq!(get("Shy Widget", false), None, "it goes on somewhere else");
+        assert!(!loose_names("Ammo: Gauss").contains(&words("Ammo")), "a common word names nothing");
     }
 
     #[test]

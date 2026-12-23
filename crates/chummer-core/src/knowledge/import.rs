@@ -279,7 +279,10 @@ pub fn run(lib: &SourcebookLibrary, targets: &[Target], mut progress: impl FnMut
                         let around = b.pages(page.saturating_sub(2), page + 1);
                         match pdf::table_row(&around, page, &t.name, &body) {
                             Some(text) => Outcome::Found(pdf::Found { text, page, jumps: Vec::new() }),
-                            None => Outcome::NotFound,
+                            None => {
+                                let goods = matches!(t.file.as_str(), "weapons.xml" | "vehicles.xml" | "gear.xml" | "armor.xml" | "cyberware.xml" | "bioware.xml");
+                                pdf::last_resort(&pages, page, &t.name, goods, pdf::kind_words(&t.file), &body).map_or(Outcome::NotFound, Outcome::Found)
+                            }
                         }
                     }
                     o => o,

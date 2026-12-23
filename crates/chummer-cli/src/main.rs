@@ -788,7 +788,9 @@ fn knowledge_cmd(rest: &[String]) -> Result<()> {
             let results = import::run(&lib, &targets, |d, n| eprint!("\r{d}/{n}"), &cancel);
             eprintln!();
             let entries: Vec<knowledge::Entry> = results.iter().filter_map(|(_, r)| if let import::Got::Found(e, _) = r { Some(e.clone()) } else { None }).collect();
-            let n = db()?.import(&entries)?;
+            let mut own = db()?;
+            let n = own.import(&entries)?;
+            own.set_reader()?;
             let missing = results.iter().filter(|(_, r)| *r == import::Got::NotFound).count();
             let unsure = results.iter().filter(|(_, r)| *r == import::Got::Ambiguous).count();
             println!("{} found ({} new, {} read better than before), {missing} not found, {unsure} ambiguous", entries.len(), n.added, n.refreshed);

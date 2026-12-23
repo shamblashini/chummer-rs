@@ -92,6 +92,24 @@ pub struct Glyph {
     pub origin: f32,
 }
 
+/// Where a link of the PDF goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A page of the same file (1-based).
+    Page(u32),
+    Web(String),
+}
+
+/// A link on a page: its box in points from the page's top left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub to: Target,
+}
+
 /// An open PDF.
 pub struct Doc {
     doc: PdfDocument<'static>,
@@ -125,6 +143,38 @@ impl Doc {
         let cfg = PdfRenderConfig::new().set_target_width(width.max(16) as i32).render_form_data(false).render_annotations(true);
         let bmp = page.render_with_config(&cfg).map_err(|e| e.to_string())?;
         Ok(Picture { width: bmp.width() as usize, height: bmp.height() as usize, rgba: bmp.as_rgba_bytes() })
+    }
+
+    /// A part of page `n` as if the page were `width` pixels wide: the
+    /// pixels from `(x, y)`, `w` × `h` of them.
+    pub fn render_part(&self, n: u32, width: u32, (x, y): (u32, u32), (w, h): (u32, u32)) -> Result<Picture, String> {
+        let page = self.doc.pages().get(n as i32 - 1).map_err(|e| e.to_string())?;
+        let height = (f64::from(width) * f64::from(page.height().value) / f64::from(page.width().value.max(1.0))).round() as i32;
+        // (The page's place in the bitmap needs the way that also draws
+        // forms; books have none.)
+        let cfg = PdfRenderConfig::new().set_fixed_size(width as i32, height).render_form_data(true).render_annotations(true).set_origin(-(x as i32), -(y as i32));
+        let mut bmp = PdfBitmap::empty(w.max(1) as i32, h.max(1) as i32, PdfBitmapFormat::BGRA).map_err(|e| e.to_string())?;
+        page.render_into_bitmap_with_config(&mut bmp, &cfg).map_err(|e| e.to_string())?;
+        Ok(Picture { width: bmp.width() as usize, height: bmp.height() as usize, rgba: bmp.as_rgba_bytes() })
+    }
+
+    /// The links the PDF itself has on page `n` (1-based).
+    pub fn links(&self, n: u32) -> Vec<Link> {
+        let Ok(page) = self.doc.pages().get(n as i32 - 1) else { return Vec::new() };
+        let h = page.height().value;
+        let mut out = Vec::new();
+        for l in page.links().iter() {
+            let Ok(r) = l.rect() else { continue };
+            let page_of = |d: PdfDestination<'_>| d.page_index().ok().map(|i| Target::Page(i as u32 + 1));
+            let to = l.destination().and_then(page_of).or_else(|| {
+                let a = l.action()?;
+                a.as_uri_action().and_then(|u| u.uri().ok()).filter(|u| u.starts_with("http://") || u.starts_with("https://")).map(Target::Web).or_else(|| a.as_local_destination_action()?.destination().ok().and_then(page_of))
+            });
+            if let Some(to) = to {
+                out.push(Link { left: r.left().value, top: h - r.top().value, right: r.right().value, bottom: h - r.bottom().value, to });
+            }
+        }
+        out
     }
 
     /// The characters of page `n` (1-based) in reading order as pdfium

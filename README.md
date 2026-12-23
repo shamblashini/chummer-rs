@@ -71,6 +71,13 @@ Every package includes it. A build from source fetches it with
 `packaging/pdfium.sha256`), or finds it through `CHUMMER_PDFIUM` (the
 library or its folder). Without it, books open in your PDF viewer.
 
+The Book pane has the linked books to switch between, contents, search
+with a list of what it found, the book's own links and "see p. N", two
+pages side by side, and a button that fills the window. With the pointer
+over it: Page Up and Down, the arrows, Home and End, Ctrl with + − 0 or
+the wheel (zoom) and Ctrl+F. A double click selects a word, a triple
+click a paragraph.
+
 ### Channels: stable, delta and dev
 
 chummer-rs comes in three channels that install side by side, each with
