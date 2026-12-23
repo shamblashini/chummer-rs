@@ -2099,8 +2099,8 @@ fn workspace_vehicle_selected_adds_into_it() {
     h.frames(2);
     // The details dock's head offers what it takes.
     h.click_text("Vehicle mod…");
-    h.frames(2);
-    assert!(catalog_shown(&h));
+    // (Its list is made on another thread: later on a busy machine.)
+    frames_until(&mut h, "the catalog", catalog_shown);
     assert_eq!(h.app.views[i].ws_catalog_kinds(), (vec!["mod", "weaponmount", "gear"], Some("mod")), "mods first");
     assert_eq!(h.app.views[i].ws_catalog_target_guid().as_deref(), Some(car.as_str()));
     assert!(h.find_text(&h.app.lang.tr("Mods")).is_some(), "the kind switch: {:?}", h.on_screen());
