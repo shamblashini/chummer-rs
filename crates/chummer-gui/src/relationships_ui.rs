@@ -320,6 +320,9 @@ impl RelationshipsPanel {
                 if !c.get("notes").is_empty() {
                     marks.push((icons::NOTE, c.get("notes")));
                 }
+                if self.gm && chummer_core::hidden::hint(c).is_some() {
+                    marks.push((icons::EYE_SLASH, lang.tr("The player doesn't know of them")));
+                }
                 if contacts::is_linked(c) {
                     marks.push((icons::LINK, lang.tr("Linked to a character file")));
                 }
@@ -346,7 +349,11 @@ impl RelationshipsPanel {
                     widgets::small_chip(ui, f, ws.muted);
                 }
                 for (glyph, tip) in marks {
-                    let ink = if glyph == icons::NOTE { shown_color(ui, contacts::notes_color(c)) } else { ws.muted };
+                    let ink = match glyph {
+                        icons::NOTE => shown_color(ui, contacts::notes_color(c)),
+                        icons::EYE_SLASH => ws.accent,
+                        _ => ws.muted,
+                    };
                     ui.label(icons::icon(glyph, 13.0, ink)).on_hover_text(tip);
                 }
             });

@@ -611,13 +611,17 @@ impl CharacterView {
         // Name, up to three more columns, the source and the bin. On a
         // narrow page (a catalog beside it) as many as leave the name
         // room: the item's details have the rest.
-        let room = ui.available_width() - 150.0 - (104.0 + 24.0) - 4.0 * widgets::COL_GAP;
+        // The GM's: whether the player knows of it.
+        let eyes = self.gm_sees() && chummer_core::hidden::KINDS.iter().any(|(c, _)| *c == sec.container);
+        let end = if eyes { 48.0 } else { 24.0 };
+        let mut hide = None;
+        let room = ui.available_width() - 150.0 - (104.0 + end) - 4.0 * widgets::COL_GAP;
         let fit = (room / (72.0 + widgets::COL_GAP)).floor().max(0.0) as usize;
         let extra: Vec<usize> = sec.columns.iter().enumerate().skip(1).filter(|(_, c)| !matches!(c.field, "source" | "page")).map(|(i, _)| i).take(fit.min(3)).collect();
         let extra_w = (room / extra.len().max(1) as f32 - widgets::COL_GAP).clamp(72.0, 92.0).floor();
         let mut spec = vec![0.0];
         spec.extend(extra.iter().map(|_| extra_w));
-        spec.extend([104.0, 24.0]);
+        spec.extend([104.0, end]);
         let selected = self.item_editor.as_ref().map(|(g, _)| g.clone());
         let mut open = None;
         let mut remove = None;
@@ -677,6 +681,25 @@ impl CharacterView {
                                 }
                             });
                             widgets::cell(ui, w.next().unwrap_or(24.0), 30.0, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if eyes && *top {
+                                    let hint = chummer_core::hidden::hint(el);
+                                    let (glyph, tip) = if hint.is_some() { (icons::EYE_SLASH, lang.tr("The player doesn't know of it")) } else { (icons::EYE, lang.tr("The player knows of it")) };
+                                    let r = widgets::icon_toggle(ui, glyph, hint.is_some(), 22.0).on_hover_text(tip);
+                                    egui::Popup::menu(&r).show(|ui| {
+                                        ui.set_min_width(190.0);
+                                        if hint.is_some() {
+                                            if ui.button(format!("{}  {}", icons::EYE, lang.tr("Reveal to the player"))).clicked() {
+                                                hide = Some((guid.clone(), None));
+                                            }
+                                            if ui.button(format!("{}  {}", icons::TEXT_AA, lang.tr("What the player sees…"))).clicked() {
+                                                hide = Some((guid.clone(), Some(true)));
+                                            }
+                                        } else if ui.button(format!("{}  {}", icons::EYE_SLASH, lang.tr("Hide from the player"))).clicked() {
+                                            hide = Some((guid.clone(), Some(false)));
+                                        }
+                                    });
+                                }
                                 if *top && widgets::icon_button(ui, icons::TRASH, 22.0).on_hover_text(lang.tr("Remove (also removes its improvements)")).clicked() {
                                     remove = Some((sec.container.to_owned(), guid.clone(), view.cells[0].clone()));
                                 }
@@ -705,7 +728,18 @@ impl CharacterView {
         if let Some(g) = open {
             self.ws_open_item(g);
         }
-        false
+        match hide {
+            Some((guid, Some(true))) => {
+                let (name, text) = self.doc.items(sec.container, sec.item).into_iter().find(|e| e.get("guid") == guid).map(|e| (e.get("name"), chummer_core::hidden::hint(e).unwrap_or_default())).unwrap_or_default();
+                self.ask_hint(sec.container, guid, name, text);
+                false
+            }
+            Some((guid, to)) => {
+                let hidden = to.map(|_| String::new());
+                self.doc.run(chummer_core::command::Command::SetHidden { container: sec.container.to_owned(), guid, hidden }, status).is_some()
+            }
+            None => false,
+        }
     }
 
     /// "Add …" buttons for a section's kinds, in the Workspace style.
