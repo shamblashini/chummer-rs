@@ -83,7 +83,9 @@ impl Engine {
     /// keeps the old ones.
     pub fn settings_mut(&mut self) -> &mut SettingsLibrary {
         self.settings_rev.fetch_add(1, Ordering::AcqRel);
-        Arc::make_mut(self.settings.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner))
+        let lib = Arc::make_mut(self.settings.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
+        lib.drop_stand_ins();
+        lib
     }
 
     /// Counts every change to the presets (a reload, a campaign's shared

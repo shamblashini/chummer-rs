@@ -174,7 +174,7 @@ pub struct GmScreen {
     confirm_remove: bool,
     /// The member whose Delete is being confirmed.
     pub(crate) delete_asked: Option<MemberId>,
-    adhoc: (String, i32, u32),
+    pub(crate) adhoc: (String, i32, u32),
     award: AwardForm,
     /// The players' characters the award leaves out.
     award_not: Vec<MemberId>,
