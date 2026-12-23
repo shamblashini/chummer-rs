@@ -668,67 +668,90 @@ impl App {
                 let section = self.ws_section(doc);
                 let tabs = self.ws_tabs(&space);
                 let mut rects = Vec::new();
-                for t in &tabs {
-                    // (Home's own tab is not on while Settings shows.)
-                    let on = t.doc == doc
-                        && match t.section {
-                            None => !matches!(section, Section::Settings(_)),
-                            Some(Section::Settings(_)) => matches!(section, Section::Settings(_)),
-                            Some(s) => s == section,
+                // The tabs scroll in what the + button, the search and the
+                // state leave; nothing is drawn over them.
+                let (state_glyph, state_text, state_color) = self.ws_sync_state(doc);
+                let state_w = widgets::text_width(ui, &state_text, &FontId::proportional(12.0)) + 30.0;
+                let all = ui.available_width();
+                // Before a tab is cut, the state's words go, then the field.
+                let tabs_id = egui::Id::new("ws_tabs_width");
+                let tabs_w = ui.data(|d| d.get_temp::<f32>(tabs_id)).unwrap_or(0.0) + PLUS_ROOM;
+                let words = tabs_w + SEARCH_MIN + state_w <= all;
+                let field = tabs_w + SEARCH_MIN + STATE_ICON <= all;
+                let reserve = PLUS_ROOM + if field { SEARCH_MIN } else { SEARCH_ICON } + if words { state_w } else { STATE_ICON };
+                let shown = egui::Id::new("ws_tab_shown");
+                let moved = ui.data(|d| d.get_temp::<(DocKey, Section)>(shown)) != Some((doc, section));
+                ui.data_mut(|d| d.insert_temp(shown, (doc, section)));
+                let mut tab_scroll = egui::ScrollArea::horizontal().id_salt("ws_tabs").max_width((all - reserve).max(60.0)).auto_shrink([true, true]);
+                tab_scroll = tab_scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL);
+                let out = tab_scroll.show(ui, |ui| {
+                    ui.style_mut().always_scroll_the_only_direction = true;
+                    for t in &tabs {
+                        // (Home's own tab is not on while Settings shows.)
+                        let on = t.doc == doc
+                            && match t.section {
+                                None => !matches!(section, Section::Settings(_)),
+                                Some(Section::Settings(_)) => matches!(section, Section::Settings(_)),
+                                Some(s) => s == section,
+                            };
+                        let (r, closed) = doc_tab(ui, t, on, &self.lang.tr("Close"));
+                        let k = (t.doc, t.section);
+                        // The × or a middle click: the same close (it asks
+                        // about unsaved changes).
+                        if closed || (t.closable && r.middle_clicked()) {
+                            close = Some(k);
+                        } else if r.clicked() {
+                            pick = Some(k);
+                        }
+                        if r.drag_started() {
+                            self.ws.tab_drag = Some(k);
+                        }
+                        // Right click: a window of its own (a campaign page
+                        // but the Table), close.
+                        let page = match t.section {
+                            Some(Section::GmPage(p)) if p.pops_out() => Some(p),
+                            _ => None,
                         };
-                    let (r, closed) = doc_tab(ui, t, on, &self.lang.tr("Close"));
-                    let k = (t.doc, t.section);
-                    // The × or a middle click: the same close (it asks
-                    // about unsaved changes).
-                    if closed || (t.closable && r.middle_clicked()) {
-                        close = Some(k);
-                    } else if r.clicked() {
-                        pick = Some(k);
-                    }
-                    if r.drag_started() {
-                        self.ws.tab_drag = Some(k);
-                    }
-                    // Right click: a window of its own (a campaign page
-                    // but the Table), close.
-                    let page = match t.section {
-                        Some(Section::GmPage(p)) if p.pops_out() => Some(p),
-                        _ => None,
-                    };
-                    if page.is_some() || t.closable {
-                        r.context_menu(|ui| {
-                            if let Some(p) = page {
-                                if ui.button(format!("{}  {}", icons::ARROW_SQUARE_OUT, self.lang.tr("Open in a window"))).clicked() {
-                                    pop_page = Some(p);
-                                    ui.close();
-                                }
-                            }
-                            if let Some(Section::GmPage(sp @ crate::gm_screen::drawer::GmPage::Scene(..))) = t.section {
-                                if ui.button(format!("{}  {}", icons::PENCIL_SIMPLE, self.lang.tr("Rename"))).clicked() {
-                                    scene_do = Some(("rename", sp));
-                                    ui.close();
-                                }
-                                if ui.button(format!("{}  {}", icons::COPY, self.lang.tr("Duplicate"))).clicked() {
-                                    scene_do = Some(("duplicate", sp));
-                                    ui.close();
-                                }
-                                // Delete: confirmed in its own submenu.
-                                let red = crate::theme::ws(ui).error;
-                                ui.menu_button(RichText::new(format!("{}  {}", icons::TRASH, self.lang.tr("Delete…"))).color(red), |ui| {
-                                    if ui.add(egui::Button::new(RichText::new(self.lang.tr("Delete for everyone (no undo)")).color(red))).clicked() {
-                                        scene_do = Some(("delete", sp));
+                        if page.is_some() || t.closable {
+                            r.context_menu(|ui| {
+                                if let Some(p) = page {
+                                    if ui.button(format!("{}  {}", icons::ARROW_SQUARE_OUT, self.lang.tr("Open in a window"))).clicked() {
+                                        pop_page = Some(p);
                                         ui.close();
                                     }
-                                });
-                                ui.separator();
-                            }
-                            if t.closable && ui.button(format!("{}  {}", icons::X, self.lang.tr("Close"))).clicked() {
-                                close = Some(k);
-                                ui.close();
-                            }
-                        });
+                                }
+                                if let Some(Section::GmPage(sp @ crate::gm_screen::drawer::GmPage::Scene(..))) = t.section {
+                                    if ui.button(format!("{}  {}", icons::PENCIL_SIMPLE, self.lang.tr("Rename"))).clicked() {
+                                        scene_do = Some(("rename", sp));
+                                        ui.close();
+                                    }
+                                    if ui.button(format!("{}  {}", icons::COPY, self.lang.tr("Duplicate"))).clicked() {
+                                        scene_do = Some(("duplicate", sp));
+                                        ui.close();
+                                    }
+                                    // Delete: confirmed in its own submenu.
+                                    let red = crate::theme::ws(ui).error;
+                                    ui.menu_button(RichText::new(format!("{}  {}", icons::TRASH, self.lang.tr("Delete…"))).color(red), |ui| {
+                                        if ui.add(egui::Button::new(RichText::new(self.lang.tr("Delete for everyone (no undo)")).color(red))).clicked() {
+                                            scene_do = Some(("delete", sp));
+                                            ui.close();
+                                        }
+                                    });
+                                    ui.separator();
+                                }
+                                if t.closable && ui.button(format!("{}  {}", icons::X, self.lang.tr("Close"))).clicked() {
+                                    close = Some(k);
+                                    ui.close();
+                                }
+                            });
+                        }
+                        if on && moved {
+                            r.scroll_to_me(None);
+                        }
+                        rects.push((k, r.rect));
                     }
-                    rects.push((k, r.rect));
-                }
+                });
+                ui.data_mut(|d| d.insert_temp(tabs_id, out.content_size.x));
                 // Dragging a tab over another moves it there.
                 if let Some(k) = self.ws.tab_drag {
                     if ui.input(|i| i.pointer.any_down()) {
@@ -807,12 +830,14 @@ impl App {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let (glyph, text, color) = self.ws_sync_state(doc);
+                    let (glyph, text, color) = (state_glyph, state_text, state_color);
+                    // No room for the words: the icon has them on hover.
+                    let line = |a: &str, b: &str| if words { format!("{a}  {b}") } else { glyph.to_owned() };
                     match space {
                         // A character's or the campaign's problem (a joined one's too): a
                         // short chip; what happened and what to do in its popover.
                         _ if matches!(doc, DocKey::Character(_) | DocKey::Campaign) && glyph == icons::WARNING => {
-                            let chip = egui::Button::new(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
+                            let chip = egui::Button::new(RichText::new(line(glyph, &text)).size(12.0).color(color)).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6))).corner_radius(10.0);
                             let r = ui.add(chip).on_hover_text(self.lang.tr("What happened, and what to do"));
                             egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match doc {
                                 DocKey::Character(view) if self.ws_index(view).is_some_and(|i| self.views[i].doc().is_online()) => self.sync_popover(ui, view),
@@ -822,7 +847,7 @@ impl App {
                         }
                         // A joined campaign: the state opens its actions.
                         Space::Player(k) => {
-                            let r = ui.add(egui::Button::new(RichText::new(format!("{text}  {glyph}")).size(12.0).color(color)).frame(false)).on_hover_text(self.lang.tr("Sync now, your invite link, leave"));
+                            let r = ui.add(egui::Button::new(RichText::new(line(&text, glyph)).size(12.0).color(color)).frame(false)).on_hover_text(self.lang.tr("Sync now, your invite link, leave"));
                             egui::Popup::menu(&r).show(|ui| {
                                 if let Some(i) = self.joined_index(k) {
                                     let c = &self.online.joined[i];
@@ -847,12 +872,16 @@ impl App {
                             });
                         }
                         _ => {
-                            ui.label(RichText::new(text).size(12.0).color(color));
-                            ui.label(icons::icon(glyph, 14.0, color));
+                            if words {
+                                ui.label(RichText::new(text).size(12.0).color(color));
+                                ui.label(icons::icon(glyph, 14.0, color));
+                            } else {
+                                ui.label(icons::icon(glyph, 14.0, color)).on_hover_text(text);
+                            }
                         }
                     }
                     ui.add_space(4.0);
-                    if search_field(ui, &self.lang.tr("Search or run a command"), &self.lang.tr("Search")).clicked() {
+                    if search_field(ui, &self.lang.tr("Search or run a command"), &self.lang.tr("Search"), field).clicked() {
                         self.ws.palette.show();
                     }
                 });
@@ -2374,10 +2403,20 @@ fn doc_tab(ui: &mut egui::Ui, t: &DocTab, selected: bool, close_tip: &str) -> (e
     (resp.on_hover_cursor(egui::CursorIcon::PointingHand), closed)
 }
 
+/// The top bar's room: the + button, the search field at its narrowest or
+/// as an icon, and the state as an icon.
+const PLUS_ROOM: f32 = 34.0;
+const SEARCH_MIN: f32 = 180.0;
+const SEARCH_ICON: f32 = 40.0;
+const STATE_ICON: f32 = 30.0;
+
 /// The search field of the top bar (a button that opens the palette).
-fn search_field(ui: &mut egui::Ui, hint: &str, short: &str) -> egui::Response {
+fn search_field(ui: &mut egui::Ui, hint: &str, short: &str, field: bool) -> egui::Response {
     let ws = theme::ws(ui);
-    let width = 340.0_f32.min((ui.available_width() - 160.0).max(160.0));
+    let width = 340.0_f32.min(ui.available_width() - 8.0);
+    if !field {
+        return widgets::icon_button(ui, icons::MAGNIFYING_GLASS, 28.0).on_hover_text(format!("{hint} (Ctrl K)"));
+    }
     let kbd = ui.painter().layout_no_wrap("Ctrl K".into(), FontId::monospace(10.5), ws.muted);
     let kbd_w = kbd.size().x + 8.0;
     // Too narrow for the whole hint: the short one, never a cut one.

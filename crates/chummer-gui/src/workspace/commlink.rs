@@ -1462,17 +1462,9 @@ pub(super) fn preview(lang: &Language, b: &Body) -> String {
     }
 }
 
-/// "¥2,500".
+/// "2,500¥".
 pub(super) fn nuyen(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::from("¥");
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    chummer_core::format::nuyen(n as f64)
 }
 
 fn amount_of(s: &str) -> Option<u64> {

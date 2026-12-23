@@ -267,3 +267,18 @@ pub fn list_frame(ui: &Ui) -> egui::Frame {
     let pal = theme::ws(ui);
     egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0_f32, pal.divider)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(4))
 }
+
+/// A window's body that scrolls above a `footer` that stays put (its
+/// action buttons are always visible). Fills the window; use it in a
+/// window [`fit`] without `scroll`.
+pub fn with_footer<R>(ui: &mut Ui, id: impl std::hash::Hash, footer: impl FnOnce(&mut Ui), body: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = egui::Id::new(id);
+    egui::TopBottomPanel::bottom(id.with("footer")).frame(egui::Frame::NONE).show_separator_line(false).show_inside(ui, |ui| {
+        rule(ui);
+        footer(ui);
+    });
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt(id.with("body")).auto_shrink([false, false]).show(ui, body).inner)
+        .inner
+}
