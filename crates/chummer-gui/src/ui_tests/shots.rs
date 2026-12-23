@@ -296,6 +296,11 @@ fn shots_commands_players() {
         let ws_id = hp.app.views.last().expect("her tab").ws_id();
         hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), Section::Play);
         frames_until(&mut hp, "her chat", |hp| hp.find_text("Message, or / for commands").is_some());
+        hp.app.home = Some(Home::Joined(hp.app.online.joined.first().map(|c| crate::workspace::space_key(&c.key)).unwrap()));
+        hp.frames(6);
+        hp.shot(&format!("{tag}-player-campaign"));
+        hp.app.ws_go(crate::workspace::DocKey::Character(ws_id), Section::Play);
+        hp.frames(4);
         strips(&mut hp, tag, &[("player-start", "/"), ("player-roll", "/r Pistols t2 "), ("player-w", "/w "), ("player-gm", "/gm Pistols ")]);
         hp.app.online.joined.clear();
         anna.close();
@@ -1625,6 +1630,12 @@ fn shots_make_dialogs() {
         h.key(Key::Escape, Modifiers::NONE);
         h.reset_windows();
         h.app.critter = Some(crate::gm_ui::CritterWizard::new());
+        h.frames(4);
+        h.click_text("Ghoul");
+        h.frames(3);
+        h.shot(&format!("{tag}-critter-wizard-variant"));
+        h.click_text("Search");
+        h.type_text("spirit of");
         h.frames(6);
         h.shot(&format!("{tag}-critter-wizard"));
         h.app.critter = None;

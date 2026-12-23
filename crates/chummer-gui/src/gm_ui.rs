@@ -43,6 +43,61 @@ pub struct CritterWizard {
     scope: Option<String>,
     /// The preset the campaign requires: only it is offered.
     only: Option<String>,
+    /// The critter as chosen, made to show its values.
+    preview: Option<(String, Preview)>,
+}
+
+/// A critter's values, as they will be on its sheet.
+#[derive(Default)]
+struct Preview {
+    attributes: Vec<(&'static str, i32)>,
+    facts: Vec<(&'static str, String)>,
+    skills: Vec<String>,
+    powers: Vec<String>,
+}
+
+impl Preview {
+    fn of(engine: &Engine, ch: &Character) -> Preview {
+        let sheet = engine.sheet(ch);
+        let attributes = ["BOD", "AGI", "REA", "STR", "CHA", "INT", "LOG", "WIL", "EDG", "MAG", "RES", "DEP"].into_iter().enumerate().map(|(i, a)| (i, a, sheet.attr(a))).filter(|(i, _, v)| *i < 9 || *v > 0).map(|(_, a, v)| (a, v)).collect();
+        let mut facts = vec![("Initiative", format!("{} + {}d6", sheet.initiative, sheet.initiative_dice)), ("Physical CM", sheet.physical_cm.to_string()), ("Stun CM", sheet.stun_cm.to_string())];
+        if sheet.armor > 0 {
+            facts.push(("Armor", sheet.armor.to_string()));
+        }
+        let skills = sheet.skills.iter().filter(|s| s.rating > 0).map(|s| format!("{} {}", s.name, s.rating)).collect();
+        let powers = ch.items("critterpowers", "critterpower").iter().map(|p| p.get("name").to_owned()).collect();
+        Preview { attributes, facts, skills, powers }
+    }
+
+    fn ui(&self, ui: &mut egui::Ui, lang: &Language) {
+        let ws = crate::theme::ws(ui);
+        egui::Grid::new("critter_attributes").num_columns(8).spacing([12.0, 6.0]).show(ui, |ui| {
+            for row in self.attributes.chunks(4) {
+                for (a, v) in row {
+                    ui.label(RichText::new(lang.tr(a)).size(12.0).color(ws.muted));
+                    ui.add_sized([22.0, 16.0], egui::Label::new(widgets::mono(v.to_string(), 13.0, ws.text)));
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(16.0, 4.0);
+            for (label, v) in &self.facts {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(lang.tr(label)).size(12.0).color(ws.muted));
+                    ui.label(widgets::mono(v.clone(), 12.5, ws.text));
+                });
+            }
+        });
+        for (title, list) in [("Skills", &self.skills), ("Powers", &self.powers)] {
+            if !list.is_empty() {
+                ui.add_space(4.0);
+                ui.label(widgets::overline(&lang.tr(title), &ws));
+                ui.add(egui::Label::new(RichText::new(list.iter().map(|x| x.replace(' ', "\u{a0}")).collect::<Vec<_>>().join(", ")).size(12.5).color(ws.text)).wrap().halign(egui::Align::LEFT));
+            }
+        }
+    }
 }
 
 pub enum CritterResult {
@@ -72,6 +127,34 @@ impl CritterWizard {
             error: None,
             scope: None,
             only: None,
+            preview: None,
+        }
+    }
+
+    fn select(&mut self, o: &critter::CritterOption) {
+        self.selected = Some(o.id.clone());
+        self.metavariant.clear();
+        self.picks.clear();
+        self.force = self.force.clamp(1, o.force.max().max(1));
+    }
+
+    /// Materialization, Possession or Inhabitation, by its place.
+    fn arrives(&mut self, n: usize) {
+        self.possession = n > 0;
+        if n > 0 {
+            self.method = if n == 1 { "Possession" } else { "Inhabitation" }.into();
+        }
+    }
+
+    fn spec(&self, settings: &CharacterSettings, o: &critter::CritterOption) -> NewCritter {
+        NewCritter {
+            settings_id: settings.key(),
+            metatype: o.id.clone(),
+            metavariant: (!self.metavariant.is_empty()).then(|| self.metavariant.clone()),
+            force: self.force,
+            possession: (self.possession && o.offers_possession()).then(|| self.method.clone()),
+            optional_powers: self.picks.iter().filter(|p| !p.is_empty()).cloned().collect(),
+            name: if self.name.trim().is_empty() { o.name.clone() } else { self.name.trim().to_owned() },
         }
     }
 
@@ -87,113 +170,143 @@ impl CritterWizard {
         let mut result = CritterResult::Open;
         let mut open = true;
         dialog::window(ctx, "new_critter", &lang.tr("New Critter"), &mut open, egui::vec2(760.0, 600.0), true, |ui| {
-            egui::Grid::new("critter_top").num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| {
-                widgets::form_label(ui, &lang.tr("Name"));
-                dialog::text_input(ui, &mut self.name, "", 260.0);
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Rules"));
-                crate::combo::Combo::from_id_salt("critter_preset").selected_text(settings.name()).width(260.0).show_ui(ui, |ui| {
-                    for (i, p) in presets.iter().enumerate() {
-                        crate::combo::selectable_value(ui, &mut self.preset, i, p.name());
-                    }
-                });
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Category"));
-                let shown = if self.category.is_empty() { lang.tr("Show All") } else { self.category.clone() };
-                crate::combo::Combo::from_id_salt("critter_cat").selected_text(shown).width(260.0).show_ui(ui, |ui| {
-                    crate::combo::selectable_value(ui, &mut self.category, String::new(), lang.tr("Show All"));
-                    for c in critter::categories(&store) {
-                        if options.iter().any(|o| o.category == c) {
-                            crate::combo::selectable_value(ui, &mut self.category, c.clone(), c);
-                        }
-                    }
-                });
-                ui.end_row();
-                widgets::form_label(ui, &lang.tr("Search"));
-                dialog::search(ui, &mut self.search, &lang.tr("Search"), 260.0);
-                ui.end_row();
-            });
-            dialog::rule(ui);
+            let form = |ui: &mut egui::Ui, id: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                egui::Grid::new(id).num_columns(2).spacing([widgets::FORM_GAP, 8.0]).show(ui, |ui| add(ui));
+            };
+            let needle = self.search.to_lowercase();
+            let mut rows: Vec<_> = options.iter().filter(|o| (self.category.is_empty() || o.category == self.category) && (needle.is_empty() || o.name.to_lowercase().contains(&needle))).collect();
+            rows.sort_by_cached_key(|o| o.name.to_lowercase());
+            // One is always chosen: the first of what is listed.
+            if !rows.iter().any(|o| Some(&o.id) == self.selected.as_ref()) {
+                if let Some(o) = rows.first() {
+                    self.select(o);
+                }
+            }
+            let height = 440.0;
             ui.columns(2, |cols| {
-                let needle = self.search.to_lowercase();
-                let mut rows: Vec<_> = options.iter().filter(|o| (self.category.is_empty() || o.category == self.category) && (needle.is_empty() || o.name.to_lowercase().contains(&needle))).collect();
-                rows.sort_by_cached_key(|o| o.name.to_lowercase());
+                let ui = &mut cols[0];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let half = (ui.available_width() - 8.0) / 2.0;
+                    dialog::search(ui, &mut self.search, &lang.tr("Search"), half);
+                    let shown = if self.category.is_empty() { lang.tr("Show All") } else { self.category.clone() };
+                    crate::combo::Combo::from_id_salt("critter_cat").selected_text(shown).width(half).show_ui(ui, |ui| {
+                        crate::combo::selectable_value(ui, &mut self.category, String::new(), lang.tr("Show All"));
+                        for c in critter::categories(&store) {
+                            if options.iter().any(|o| o.category == c) {
+                                crate::combo::selectable_value(ui, &mut self.category, c.clone(), c);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
                 let all = self.category.is_empty();
-                dialog::list_frame(&cols[0]).show(&mut cols[0], |ui| {
-                    egui::ScrollArea::vertical().id_salt("critter_list").auto_shrink([false; 2]).max_height(380.0).show(ui, |ui| {
+                dialog::list_frame(ui).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("critter_list").auto_shrink([false; 2]).max_height(height - 46.0).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        for o in rows {
+                        if rows.is_empty() {
+                            dialog::note(ui, &lang.tr("Nothing found."));
+                        }
+                        for o in &rows {
                             let extra = if all { o.category.as_str() } else { "" };
                             if dialog::list_row(ui, self.selected.as_deref() == Some(o.id.as_str()), &o.name, extra, false).clicked() {
-                                self.selected = Some(o.id.clone());
-                                self.metavariant.clear();
-                                self.picks.clear();
-                                self.force = self.force.clamp(1, o.force.max().max(1));
+                                self.select(o);
                             }
                         }
                     });
                 });
                 let ui = &mut cols[1];
-                let Some(o) = self.selected.as_ref().and_then(|id| options.iter().find(|o| &o.id == id)) else {
-                    widgets::empty_state(ui, crate::workspace::icons::CURSOR_CLICK, &lang.tr("Nothing selected"), &lang.tr("Choose a critter."));
-                    return;
-                };
-                ui.heading(RichText::new(&o.name).color(crate::theme::accent(ui)));
-                ui.weak(format!("{} ({} {})", o.category, o.source, o.page));
-                if !o.metavariants.is_empty() {
-                    let shown = o.metavariants.iter().find(|(id, _)| *id == self.metavariant).map_or_else(|| lang.tr("None"), |(_, n)| n.clone());
-                    crate::combo::Combo::from_id_salt("critter_variant").selected_text(shown).show_ui(ui, |ui| {
-                        crate::combo::selectable_value(ui, &mut self.metavariant, String::new(), lang.tr("None"));
-                        for (id, n) in &o.metavariants {
-                            crate::combo::selectable_value(ui, &mut self.metavariant, id.clone(), n);
-                        }
-                    });
-                }
-                match o.force {
-                    ForceKind::None => {}
-                    ForceKind::Force { levels } => {
-                        ui.horizontal(|ui| {
-                            let what = if levels { lang.tr("Level") } else { lang.tr("Force") };
-                            ui.label(&what);
-                            count(ui, "critter_force", &mut self.force, 1, o.force.max(), &what, lang);
-                        });
-                    }
-                    ForceKind::Dice { dice } => {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{dice}D6"));
-                            count(ui, "critter_force", &mut self.force, 1, o.force.max(), &lang.tr("Dice"), lang);
-                        });
-                    }
-                }
-                if o.offers_possession() {
+                let Some(o) = self.selected.as_ref().and_then(|id| options.iter().find(|o| &o.id == id)) else { return };
+                let ws = crate::theme::ws(ui);
+                egui::ScrollArea::vertical().id_salt("critter_details").auto_shrink([false; 2]).max_height(height).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        dialog::check(ui, &mut self.possession, &lang.tr("Summoned by Possession-based Tradition"));
-                        ui.add_enabled_ui(self.possession, |ui| {
-                            crate::combo::Combo::from_id_salt("critter_possession").selected_text(self.method.clone()).show_ui(ui, |ui| {
-                                for m in ["Inhabitation", "Possession"] {
-                                    crate::combo::selectable_value(ui, &mut self.method, m.to_owned(), m);
+                        ui.label(RichText::new(&o.name).font(widgets::bold(16.0)).color(ws.text));
+                        ui.label(RichText::new(format!("{} p. {}", o.source, o.page)).size(12.0).color(ws.muted));
+                    });
+                    ui.add_space(4.0);
+                    let force = if o.force == ForceKind::None { 0 } else { self.force };
+                    let mv = (!self.metavariant.is_empty()).then(|| self.metavariant.clone());
+                    let slots = critter::optional_power_slots(&store, &o.id, mv.as_deref(), force).filter(|(c, p)| *c > 0 && p.len() > 1);
+                    form(ui, "critter_form", &mut |ui| {
+                        widgets::form_label(ui, &lang.tr("Name"));
+                        dialog::text_input(ui, &mut self.name, &o.name, 200.0);
+                        ui.end_row();
+                        if presets.len() > 1 {
+                            widgets::form_label(ui, &lang.tr("Rules"));
+                            crate::combo::Combo::from_id_salt("critter_preset").selected_text(settings.name()).width(200.0).show_ui(ui, |ui| {
+                                for (i, p) in presets.iter().enumerate() {
+                                    crate::combo::selectable_value(ui, &mut self.preset, i, p.name());
                                 }
                             });
-                        });
-                    });
-                }
-                let force = if o.force == ForceKind::None { 0 } else { self.force };
-                let mv = (!self.metavariant.is_empty()).then_some(self.metavariant.as_str());
-                if let Some((count, powers)) = critter::optional_power_slots(&store, &o.id, mv, force).filter(|(c, p)| *c > 0 && p.len() > 1) {
-                    ui.add_space(6.0);
-                    ui.label(lang.tr("Choose a Power to gain."));
-                    self.picks.resize(count, String::new());
-                    for (i, pick) in self.picks.iter_mut().enumerate().take(count) {
-                        let cur = pick.clone();
-                        crate::combo::Combo::from_id_salt(("critter_pick", i)).selected_text(if cur.is_empty() { lang.tr("Choose…") } else { cur.clone() }).width(220.0).show_ui(ui, |ui| {
-                            for p in &powers {
-                                if crate::combo::selectable_label(ui, cur == *p, p).clicked() {
-                                    *pick = p.clone();
+                            ui.end_row();
+                        }
+                        if !o.metavariants.is_empty() {
+                            widgets::form_label(ui, &lang.tr("Metavariant"));
+                            let shown = o.metavariants.iter().find(|(id, _)| *id == self.metavariant).map_or_else(|| lang.tr("None"), |(_, n)| n.clone());
+                            crate::combo::Combo::from_id_salt("critter_variant").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                                crate::combo::selectable_value(ui, &mut self.metavariant, String::new(), lang.tr("None"));
+                                for (id, n) in &o.metavariants {
+                                    crate::combo::selectable_value(ui, &mut self.metavariant, id.clone(), n);
                                 }
+                            });
+                            ui.end_row();
+                        }
+                        let what = match o.force {
+                            ForceKind::None => None,
+                            ForceKind::Force { levels: true } => Some(lang.tr("Level")),
+                            ForceKind::Force { levels: false } => Some(lang.tr("Force")),
+                            ForceKind::Dice { dice } => Some(format!("{dice}D6")),
+                        };
+                        if let Some(what) = what {
+                            widgets::form_label(ui, &what);
+                            count(ui, "critter_force", &mut self.force, 1, o.force.max(), &what, lang);
+                            ui.end_row();
+                        }
+                        if o.offers_possession() {
+                            // How the summoner's tradition brings spirits in.
+                            widgets::form_label(ui, &lang.tr("Arrives by"));
+                            let ways = [lang.tr("Materialization"), lang.tr("Possession"), lang.tr("Inhabitation")];
+                            let items: Vec<(&str, &str)> = ways.iter().map(|w| (w.as_str(), "")).collect();
+                            let on = if !self.possession { 0 } else if self.method == "Possession" { 1 } else { 2 };
+                            if widgets::segmented_width(ui, &items, widgets::CONTROL_H) <= ui.available_width() {
+                                if let Some(n) = widgets::segmented(ui, &items, on, widgets::CONTROL_H) {
+                                    self.arrives(n);
+                                }
+                            } else {
+                                crate::combo::Combo::from_id_salt("critter_possession").selected_text(ways[on].clone()).width(200.0).show_ui(ui, |ui| {
+                                    for (n, w) in ways.iter().enumerate() {
+                                        if crate::combo::selectable_label(ui, n == on, w).clicked() {
+                                            self.arrives(n);
+                                        }
+                                    }
+                                });
                             }
-                        });
+                            ui.end_row();
+                        }
+                        self.picks.resize(slots.as_ref().map_or(0, |s| s.0), String::new());
+                        for (i, pick) in self.picks.iter_mut().enumerate() {
+                            widgets::form_label(ui, &if i == 0 { lang.tr("Optional power") } else { String::new() });
+                            let cur = pick.clone();
+                            crate::combo::Combo::from_id_salt(("critter_pick", i)).selected_text(if cur.is_empty() { lang.tr("Choose…") } else { cur.clone() }).width(200.0).show_ui(ui, |ui| {
+                                for p in slots.iter().flat_map(|s| &s.1) {
+                                    if crate::combo::selectable_label(ui, cur == *p, p).clicked() {
+                                        *pick = p.clone();
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    dialog::rule(ui);
+                    let spec = self.spec(&settings, o);
+                    let key = format!("{spec:?}");
+                    if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                        self.preview = Some((key, critter::create_with(&store, &settings, &spec).map(|ch| Preview::of(engine, &ch)).unwrap_or_default()));
                     }
-                }
+                    if let Some((_, p)) = &self.preview {
+                        p.ui(ui, lang);
+                    }
+                });
             });
             dialog::rule(ui);
             if let Some(e) = &self.error {
@@ -201,24 +314,16 @@ impl CritterWizard {
             }
             ui.horizontal(|ui| {
                 if crate::theme::primary_button_enabled(ui, self.selected.is_some(), lang.tr("Create Critter")).clicked() {
-                    let o = options.iter().find(|o| Some(&o.id) == self.selected.as_ref());
-                    let spec = NewCritter {
-                        settings_id: settings.key(),
-                        metatype: self.selected.clone().unwrap_or_default(),
-                        metavariant: (!self.metavariant.is_empty()).then(|| self.metavariant.clone()),
-                        force: self.force,
-                        possession: (self.possession && o.is_some_and(|o| o.offers_possession())).then(|| self.method.clone()),
-                        optional_powers: self.picks.iter().filter(|p| !p.is_empty()).cloned().collect(),
-                        name: if self.name.trim().is_empty() { o.map(|o| o.name.clone()).unwrap_or_default() } else { self.name.trim().to_owned() },
-                    };
-                    match critter::create_with(&store, &settings, &spec) {
-                        Ok(mut ch) => {
-                            if settings.campaign.is_some() {
-                                ch.settings_scope = self.scope.clone();
+                    if let Some(o) = options.iter().find(|o| Some(&o.id) == self.selected.as_ref()) {
+                        match critter::create_with(&store, &settings, &self.spec(&settings, o)) {
+                            Ok(mut ch) => {
+                                if settings.campaign.is_some() {
+                                    ch.settings_scope = self.scope.clone();
+                                }
+                                result = CritterResult::Created(Box::new(ch));
                             }
-                            result = CritterResult::Created(Box::new(ch));
+                            Err(e) => self.error = Some(e),
                         }
-                        Err(e) => self.error = Some(e),
                     }
                 }
                 if dialog::button(ui, &lang.tr("Cancel"), false).clicked() {
