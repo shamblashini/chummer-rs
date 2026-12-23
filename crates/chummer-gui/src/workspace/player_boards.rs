@@ -35,6 +35,9 @@ pub(crate) struct PlayerBoards {
     combat: crate::combat::CombatUi,
     /// Exchanges this player was told about (waiting for their roll).
     told: std::collections::HashSet<u64>,
+    /// This player's characters without a tab, and their sheets.
+    closed: Vec<chummer_sync::CharacterId>,
+    others: crate::pets::Others,
 }
 
 impl App {
@@ -129,6 +132,14 @@ impl App {
             self.status = Some((p, true));
         }
         let b = &mut self.ws.boards;
+        // This player's characters without a tab (a pet, say) act on the
+        // map too.
+        let closed: Vec<chummer_sync::CharacterId> = match session.try_replica() {
+            Some(r) => r.characters().filter(|id| id.0 != chummer_sync::msg::STASH && !self.views.iter().any(|v| v.doc().player_key().is_some_and(|(_, c)| c == **id))).cloned().collect(),
+            None => b.closed.clone(),
+        };
+        let others: Vec<(String, crate::pets::Read)> = closed.iter().filter_map(|id| b.others.member(&session, &self.engine, id).map(|r| (id.0.clone(), r))).collect();
+        b.closed = closed;
         if b.open.is_none_or(|id| !scenes.iter().any(|s| s.id == id)) {
             b.open = scenes.first().map(|s| s.id);
         }
@@ -154,7 +165,7 @@ impl App {
             // console opens this).
             if let Some(scene) = b.open.and_then(|id| scenes.iter().find(|s| s.id == id)).filter(|s| s.kind == chummer_core::campaign::scene::SceneKind::Battle) {
                 let me = session.try_replica().and_then(|r| r.me()).map_or(chummer_core::campaign::scene::PlayerKey::NONE, |k| chummer_core::campaign::scene::PlayerKey(*k.as_bytes()));
-                let sheets = PlayerSheets { views: &self.views };
+                let sheets = PlayerSheets::new(&self.views, &others);
                 let (sel, cam, view, picking) = (b.canvas.selection.clone(), b.canvas.cam, b.canvas.view, b.canvas.picking());
                 let cx = crate::combat::Ctx { scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang, picking };
                 ui.add_space(10.0);
@@ -178,7 +189,7 @@ impl App {
             b.canvas.read_only = false;
             // Combat: this player's characters and drones, with their sheets.
             if scene.kind == chummer_core::campaign::scene::SceneKind::Battle {
-                let sheets = PlayerSheets { views: &self.views };
+                let sheets = PlayerSheets::new(&self.views, &others);
                 let (sel, cam, view) = (b.canvas.selection.clone(), b.canvas.cam, b.canvas.view);
                 let cx = crate::combat::Ctx { scene: &scene, who: Author::Player(me), sheets: &sheets, cam, view, selection: &sel, lang: &lang, picking: b.canvas.picking() };
                 let mut co = b.combat.overlay(ui, &cx);
@@ -225,6 +236,11 @@ impl App {
             if let Some(v) = self.views.iter_mut().find(|v| v.doc().player_key().is_some_and(|(_, c)| c.0 == member)) {
                 let sheet = v.sheet.clone();
                 crate::combat::apply_to(v.doc_mut(), &sheet, &e, &mut self.status);
+            } else if let Some((id, r)) = others.iter().find(|(id, _)| *id == member) {
+                let backend = crate::doc::Backend::Player { session: session.clone(), id: chummer_sync::CharacterId::new(id.as_str()) };
+                if let Some(mut d) = crate::doc::Doc::online(backend, self.engine.clone()) {
+                    crate::combat::apply_to(&mut d, &r.1, &e, &mut self.status);
+                }
             }
         }
         if let Some(s) = status {
@@ -235,13 +251,33 @@ impl App {
 }
 
 
-/// This player's characters' sheets (their open online documents).
+/// This player's characters' sheets: their open documents, and the
+/// characters without a tab as the app last had them.
 struct PlayerSheets<'a> {
-    views: &'a [crate::view::CharacterView],
+    all: Vec<(String, &'a chummer_core::character::Character, &'a chummer_core::calc::Sheet)>,
+    rides: std::collections::BTreeMap<String, crate::combat::Ride>,
+}
+
+impl<'a> PlayerSheets<'a> {
+    fn new(views: &'a [crate::view::CharacterView], others: &'a [(String, crate::pets::Read)]) -> PlayerSheets<'a> {
+        let mut all: Vec<_> = views.iter().filter_map(|v| v.doc().player_key().map(|(_, c)| (c.0, v.doc().ch(), &v.sheet))).collect();
+        all.extend(others.iter().map(|(id, r)| (id.clone(), &r.0, &r.1)));
+        let rides = crate::combat::rides(&all);
+        PlayerSheets { all, rides }
+    }
 }
 
 impl crate::combat::Sheets for PlayerSheets<'_> {
     fn sheet(&self, member: &str) -> Option<(&chummer_core::character::Character, &chummer_core::calc::Sheet)> {
-        self.views.iter().find(|v| v.doc().player_key().is_some_and(|(_, c)| c.0 == member)).map(|v| (v.doc().ch(), &v.sheet))
+        let (ch, own) = self.own(member)?;
+        Some((ch, self.ride(member).map_or(own, |r| &r.sheet)))
+    }
+
+    fn own(&self, member: &str) -> Option<(&chummer_core::character::Character, &chummer_core::calc::Sheet)> {
+        self.all.iter().find(|(id, _, _)| id == member).map(|(_, ch, s)| (*ch, *s))
+    }
+
+    fn ride(&self, member: &str) -> Option<&crate::combat::Ride> {
+        self.rides.get(member)
     }
 }

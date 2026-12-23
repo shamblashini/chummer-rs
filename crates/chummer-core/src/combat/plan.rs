@@ -131,6 +131,8 @@ fn scene_terms(f: &mut Formula, mods: &[SceneMod], want: &[Applies]) {
     }
 }
 
+use crate::play::biodrone;
+
 /// The skill and attribute terms of a test with `skill` (its rating, or
 /// defaulting), the attribute, and what else the sheet adds to `pool`.
 fn skill_terms(sheet: &Sheet, skill: &str, pool: i32) -> Formula {
@@ -149,7 +151,11 @@ fn skill_terms(sheet: &Sheet, skill: &str, pool: i32) -> Formula {
     let known = rating + a + if rating > 0 { 0 } else { -1 };
     // The skill's pool holds wounds and sustained spells: their own terms
     // say them (not counted twice).
-    let rest = pool - known - sheet.dice_modifier();
+    let mut rest = pool - known - sheet.dice_modifier();
+    for (label, dice, cite) in biodrone::riding(sheet.ridden) {
+        f.push(Term::rule(label, dice, cite));
+        rest -= dice;
+    }
     if spec > 0 && rest >= spec {
         f.push(Term::rule("Specialization", spec, "SR5 p. 130"));
         f.push(Term::rule("Gear & bonuses", rest - spec, ""));
@@ -175,7 +181,9 @@ pub fn attack(ch: &Character, sheet: &Sheet, w: &Element, ctx: &AttackCtx) -> At
     let st = weapon::stats(ch, sheet, w);
     let melee = is_melee(w);
     let mut p = AttackPlan { melee, weapon_name: w.get("name"), reach: st.reach, ..Default::default() };
-    let mut pool = skill_terms(sheet, &st.skill, st.dice_pool);
+    let traces = if melee { sheet.traces } else { 0 };
+    let mut pool = skill_terms(sheet, &st.skill, st.dice_pool - traces);
+    pool.push(Term::rule("TRACES", traces, biodrone::TRACES_CITE));
     wounds(&mut pool, sheet);
     let unarmed = st.skill == "Unarmed Combat" && w.get("accuracy").trim().eq_ignore_ascii_case("Physical");
     p.limit = if unarmed || st.accuracy <= 0 { Formula::new().with(Term::base("Physical limit", sheet.limit_physical)) } else { Formula::new().with(Term::base("Accuracy", st.accuracy)) };
@@ -473,6 +481,7 @@ pub fn choices(melee: bool) -> Vec<Choice> {
 /// The defense pool (and the limit a skill brings, SR5 p. 191).
 pub fn defense(sheet: &Sheet, ctx: &DefenseCtx, choice: Choice, attack_mods: &Formula) -> (Formula, Option<Formula>) {
     let mut f = Formula::new().with(Term::base("Reaction", sheet.attr("REA"))).with(Term::base("Intuition", sheet.attr("INT")));
+    f.push(Term::rule("TRACES", sheet.traces, biodrone::TRACES_CITE));
     wounds(&mut f, sheet);
     let full = choice == Choice::FullDefense || (ctx.state.full_defense_turn == ctx.turn && ctx.turn > 0);
     if full {

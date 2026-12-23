@@ -123,6 +123,13 @@ The bar at the bottom holds the firing modes (Shift + mouse wheel
 cycles them) and the one-off options: called shot, vitals, blind, moving
 vehicle, off hand, charge, superior position and friends in melee.
 
+**Biodrones** (a linked pet with cyberware for a rigger) are in the
+rigger console below the drones. Deploy places the critter's own token.
+While a rigger is jumped in, `Sheets::sheet` gives the critter the
+rigger's skills (`biodrone::ridden`), damage goes to the critter, and the
+biofeedback goes to the rigger. `Sheets::own` is always the critter's
+own sheet.
+
 **Exchanges** go through attack, defense, damage resistance, and
 biofeedback for a jumped-in rigger.
 - Every formula is chips that can be switched off, plus terms added by
@@ -235,4 +242,5 @@ make it twice, and one called off stays off.
   team maneuvers.
 - Rigger 5.0's advanced chase rules (Speed values, off-optimum
   thresholds); the core chase is built.
+- A specialised Pilot program for a biodrone's stirrup.
 - The damage a barrier takes is not tracked: the GM draws the holes.

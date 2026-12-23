@@ -46,6 +46,7 @@ mod rules_help;
 mod turn_helper;
 mod play_ui;
 mod ruleset_ui;
+mod pets;
 mod safety;
 mod settings_ui;
 mod settings_defs;

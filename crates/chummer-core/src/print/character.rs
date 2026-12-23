@@ -398,7 +398,7 @@ fn magic_flags(ctx: &Ctx, out: &mut Element) {
 fn derived(ctx: &Ctx, out: &mut Element) {
     let s = &ctx.sheet;
     let imps = &ctx.ch.improvements;
-    let surprise = s.attr("REA") + s.attr("INT") + imps.val_int("Surprise", None) + s.dice_modifier();
+    let surprise = s.attr("REA") + s.attr("INT") + imps.val_int("Surprise", None) + crate::play::biodrone::implants(ctx.ch).seis_dice() + s.dice_modifier();
     add(out, "surprise", surprise.to_string());
     add(out, "composure", s.composure.to_string());
     add(out, "judgeintentions", s.judge_intentions.to_string());

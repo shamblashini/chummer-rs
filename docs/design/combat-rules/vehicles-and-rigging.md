@@ -865,6 +865,35 @@ DP = Data Processing of the controlling commlink/RCC. CR = control rig rating. P
 
 ---
 
+### 5.6 Biodrones (HS p. 181-183)
+
+A biodrone is a critter with cyberware that lets a rigger control it. In
+the app it is a character of its own, linked to the rigger as a pet;
+`chummer_core::play::biodrone` holds the rules.
+
+| Cyberware | What the rigger can do |
+|---|---|
+| CAST | Direct it by AR commands, or jump in |
+| Stirrup Interface | Jump in: the rigger's skills at −1 die, the critter's limits |
+| Orientation Goad | Direct it only (100 m, Simple Action); not for combat |
+| TRACES | +2 dice in melee and defense |
+| SEIS | +2 dice on Surprise tests |
+| Chameleon Pelt | −(rating + 2) dice to spot it by sight |
+
+Where the book gives no rule, the app takes these readings:
+
+- CAST uses the stirrup's rule for whose skills apply.
+- Jumped in, Body, Agility, Reaction and Strength are the critter's;
+  Charisma, Intuition, Logic and Willpower are the rigger's.
+- The wounds of both count.
+- Jumping in needs a control rig, and hot-sim gives +1 die, as with a
+  drone. Biofeedback and dumpshock are a drone's too.
+
+Not automated: a specialised Pilot program in a stirrup, and activesofts
+in the critter's skilljack without the −1 die.
+
+---
+
 ## 6. Transports, passengers, getting in and out
 
 **Firing from inside:**

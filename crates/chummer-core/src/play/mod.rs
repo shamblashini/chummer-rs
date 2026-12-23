@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod ai;
 pub mod ammo;
+pub mod biodrone;
 pub mod choke;
 pub mod matrix;
 pub mod rigging;

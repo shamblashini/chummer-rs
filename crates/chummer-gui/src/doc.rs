@@ -215,6 +215,10 @@ impl Doc {
         chummer_core::items::vehicle::VehicleRules { ignore_rules: self.ch().flag("ignorerules"), ..self.engine.rules_for(self.ch()).vehicle }
     }
 
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     pub fn ch(&self) -> &Character {
         match &self.kind {
             Kind::Local(s) => s.ch(),

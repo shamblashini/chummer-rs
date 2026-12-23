@@ -67,7 +67,7 @@ fn undo_karma_object(ch: &mut Character, engine: &Engine, e: &ExpenseEntry) -> R
         K::AddComplexForm => taken_back(ch.remove_item("complexforms", id))?,
         K::AddMetamagic => taken_back(ch.remove_item("metamagics", id) || ch.remove_item("arts", id))?,
         K::AddMartialArt => taken_back(ch.remove_item("martialarts", id))?,
-        K::AddCritterPower => taken_back(ch.remove_item("critterpowers", id))?,
+        K::AddCritterPower => taken_back(crate::items::magic::critterpower::remove(ch, id))?,
         K::SkillSpec | K::AddSpecialization => remove_specialization(ch, id),
         K::ImproveSkillGroup => lower_skill_group(ch, engine, id)?,
         K::AddSkill => undo_add_skill(ch, engine, id)?,

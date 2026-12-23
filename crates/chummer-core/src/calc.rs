@@ -679,6 +679,12 @@ pub struct Sheet {
     /// Every vehicle's and drone's tests in its control mode
     /// (`play::rigging`), for the play view and roll requests.
     pub drones: Vec<crate::play::rigging::DronePool>,
+    /// The dice an implanted TRACES gives a biodrone on melee attacks and
+    /// defense ([`crate::play::biodrone`]).
+    pub traces: i32,
+    /// A rigger is jumped into the critter: the values here are what they
+    /// roll through it ([`crate::play::biodrone::ridden`]).
+    pub ridden: Option<crate::play::rigging::Mode>,
     /// The drone pools above follow the simplified drone rules.
     pub simple_drones: bool,
     /// The vehicle house rules the sheet's vehicle values use.
@@ -993,6 +999,7 @@ pub fn compute(ch: &Character, rules: &Rules, store: Option<&DataStore>, catalog
     s.lift_carry = at("STR") + at("BOD") + imps.val_int("LiftAndCarry", None) + wound;
     s.memory = at("LOG") + at("WIL") + imps.val_int("Memory", None) + wound;
     s.armor = armor;
+    s.traces = crate::play::biodrone::implants(ch).traces_dice();
     s.knowledge_points = knowledge_points;
     s.contact_points = contact_points;
     s.attribute_karma_spent = s.attributes.iter().map(|a| karma_cost::attribute(ch, a, rules)).sum();

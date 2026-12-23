@@ -229,7 +229,8 @@ fn tests(ch: &Character, sheet: &Sheet) -> Vec<RollTarget> {
         out.push(RollTarget { limit: limit.map(|l| l.total()), ..test(key, f.total()) });
     }
     out.push(RollTarget { how: How::Soak, note: format!("Body + armor {}", sheet.armor), ..test("soak", soak(ch, sheet, Attack::default()).soak_pool) });
-    out.push(test("surprise", sheet.attr("REA") + sheet.attr("INT") + wound));
+    let seis = crate::play::biodrone::implants(ch).seis_dice();
+    out.push(test("surprise", sheet.attr("REA") + sheet.attr("INT") + ch.improvements.val_int("Surprise", None) + seis + wound));
     out.push(test("composure", sheet.composure + wound));
     out.push(test("judge", sheet.judge_intentions + wound));
     out.push(test("memory", sheet.memory + wound));

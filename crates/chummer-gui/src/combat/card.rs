@@ -919,6 +919,14 @@ fn step_soak(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange, ou
                         x.stage = Stage::Feedback;
                     }
                 }
+                // Or into the critter: half, or dumpshock when it goes down.
+                if let (Some((ch, s)), None, Some(ride)) = (found, t.vehicle, t.member.and_then(|m| cx.sheets.ride(m))) {
+                    let (filled, max) = if applied.physical { (ch.physical_cm_filled, s.physical_cm) } else { (ch.stun_cm_filled, s.stun_cm) };
+                    if let Some(fb) = chummer_core::play::rigging::biofeedback(ride.mode, applied.boxes + stun_too) {
+                        x.feedback = Some(if filled + applied.boxes >= max { (chummer_core::play::rigging::DUMPSHOCK_DV, fb.1) } else { fb });
+                        x.stage = Stage::Feedback;
+                    }
+                }
                 if let Some(m) = t.member {
                     if applied.boxes > 0 {
                         out.effects.push(Effect::Damage { member: m.to_owned(), vehicle: t.vehicle.map(str::to_owned), boxes: applied.boxes, physical: applied.physical });
@@ -967,6 +975,8 @@ fn step_feedback(c: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, e: &Exchange
     }
     let Some(t) = tok(cx.scene, e.target.token) else { return };
     let Some(member) = t.member else { return };
+    // Jumped into a critter: the rigger's, not the critter's.
+    let member = cx.sheets.ride(member).filter(|_| t.vehicle.is_none()).map_or(member, |r| r.rigger.as_str());
     let Some((ch, sheet)) = cx.sheets.sheet(member) else { return };
     let mut f = edited(c, key, plan::feedback_pool(ch, sheet));
     formula(c, ui, key, &mut f, lang);

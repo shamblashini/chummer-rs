@@ -65,10 +65,16 @@ pub fn element(rec: Record<'_>, guid: &str, st: &CritterState) -> Element {
 pub fn create(ch: &Character, store: &DataStore, rec: Record<'_>, rating: i32, forced: Option<&str>, grade: i32) -> (Element, crate::bonus::Outcome) {
     let guid = super::super::new_guid();
     let src = source("CritterPower", &guid, &rec.name(), rating);
-    let out = apply_bonus(ch, store, rec.el().child("bonus"), &src, forced);
+    let mut out = apply_bonus(ch, store, rec.el().child("bonus"), &src, forced);
     let extra = extra_for(rec, rating, out.selected.as_deref(), forced.unwrap_or(""));
     let st = CritterState { rating, extra, grade, ..Default::default() };
-    (element(rec, &guid, &st), out)
+    let el = element(rec, &guid, &st);
+    // Its bite or claws, to roll with.
+    if let Some((w, i)) = crate::items::weapon::of_power(&el) {
+        out.added.push(("weapons".into(), w));
+        out.improvements.push(i);
+    }
+    (el, out)
 }
 
 /// Add a critter power the player picked.
@@ -77,6 +83,18 @@ pub fn add(ch: &mut Character, store: &DataStore, rec: Record<'_>, rating: i32, 
     let guid = el.get("guid");
     commit(ch, store, "critterpowers", el, &out);
     guid
+}
+
+/// Remove a critter power, with the weapon a Natural Weapon brought.
+pub fn remove(ch: &mut Character, guid: &str) -> bool {
+    let brought: Vec<String> = ch.items("weapons", "weapon").iter().filter(|w| w.get_eq_ignore_case("parentid", guid)).map(|w| w.get("guid")).collect();
+    let removed = ch.remove_item("critterpowers", guid);
+    if removed {
+        for w in brought {
+            super::super::edit::remove(ch, &w);
+        }
+    }
+    removed
 }
 
 /// Oracle: rebuild a saved `<critterpower>`.

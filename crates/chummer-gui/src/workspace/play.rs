@@ -158,7 +158,9 @@ pub struct PlayState {
     pub chat: crate::gm_screen::chat::ChatState,
     /// Biofeedback to resist after a jumped-in vehicle took damage:
     /// (vehicle name, DV, Physical).
-    biofeedback: Option<(String, i32, bool)>,
+    pub(super) biofeedback: Option<(String, i32, bool)>,
+    /// The linked pets' sheets, as last read.
+    pub(super) pets: std::cell::RefCell<crate::pets::Others>,
     /// Which initiative the block rolls: 0 physical, 1 astral, 2 Matrix
     /// cold-sim, 3 Matrix hot-sim.
     init_kind: usize,
@@ -219,7 +221,7 @@ fn mode_code(m: ammo::FireMode) -> &'static str {
 
 /// Peer facts in even columns, as many as fit, the rows as even as they
 /// go (wrapped, the last one stood alone on its line).
-fn fact_grid(ui: &mut egui::Ui, parts: &[String], size: f32, color: egui::Color32) {
+pub(super) fn fact_grid(ui: &mut egui::Ui, parts: &[String], size: f32, color: egui::Color32) {
     let font = egui::FontId::proportional(size);
     let widest = parts.iter().map(|p| widgets::text_width(ui, p, &font)).fold(0.0, f32::max).ceil();
     let gap = 10.0;
@@ -385,7 +387,7 @@ impl CharacterView {
             Panel::AtHand => !self.at_hand(lang).is_empty(),
             Panel::Sustaining => !self.sheet.sustained.is_empty() || !chummer_core::play::sustain::sustainable(&self.doc).is_empty(),
             Panel::Matrix => self.play_device().is_some(),
-            Panel::Vehicles => !self.doc.items("vehicles", "vehicle").is_empty(),
+            Panel::Vehicles => !self.doc.items("vehicles", "vehicle").is_empty() || !self.biodrones().is_empty(),
             _ => true,
         }
     }
@@ -759,6 +761,7 @@ impl CharacterView {
         let ws = theme::ws(ui);
         let mut changed = false;
         let weapons: Vec<Element> = self.doc.items("weapons", "weapon").into_iter().cloned().collect();
+        changed |= self.natural_weapon_notice(ui, lang);
         if weapons.is_empty() {
             ui.label(RichText::new(lang.tr("No weapons.")).size(12.0).color(ws.muted));
         }
@@ -1383,9 +1386,7 @@ impl CharacterView {
                         } else {
                             // Jumping into one drone jumps you out of the others.
                             if m.jumped_in() {
-                                for o in vehicles.iter().filter(|o| o.get("guid") != guid && rigging::mode_of(o).jumped_in()) {
-                                    changed |= self.doc.set(Command::SetItemText { guid: o.get("guid"), field: rigging::MODE_FIELD.into(), value: Mode::Remote.key().into() });
-                                }
+                                changed |= self.jump_out(&guid);
                             }
                             changed |= self.doc.set(Command::SetItemText { guid: guid.clone(), field: rigging::MODE_FIELD.into(), value: m.key().into() });
                         }
@@ -1465,7 +1466,7 @@ impl CharacterView {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     let tiles = widgets::even_widths(ui.available_width(), 2, 6.0);
                     for (k, p) in mine.iter().filter(|p| p.test != Test::Attack).enumerate() {
-                        if let Some(r) = self.drone_tile(ui, lang, p, tiles[k % 2]) {
+                        if let Some(r) = self.drone_tile(ui, lang, p, &lang.tr(p.test.short()), tiles[k % 2]) {
                             changed |= r;
                         }
                     }
@@ -1480,6 +1481,9 @@ impl CharacterView {
                 }
             });
         }
+        for pet in self.biodrones() {
+            changed |= self.play_biodrone(ui, lang, status, &pet, &rig);
+        }
         if let Some(g) = open {
             self.ws_show_item(Section::Page(Tab::Vehicles), &g);
         }
@@ -1489,7 +1493,7 @@ impl CharacterView {
     /// A drone test as a tile: its pool and limit; click rolls it (or,
     /// for initiative, rolls the dice and adds the score). The breakdown
     /// and the rules notes are in its tooltip.
-    fn drone_tile(&mut self, ui: &mut egui::Ui, lang: &Language, p: &chummer_core::play::rigging::DronePool, width: f32) -> Option<bool> {
+    pub(super) fn drone_tile(&mut self, ui: &mut egui::Ui, lang: &Language, p: &chummer_core::play::rigging::DronePool, label: &str, width: f32) -> Option<bool> {
         use chummer_core::play::rigging::Test;
         let ws = theme::ws(ui);
         let value = match (p.test, p.limit) {
@@ -1507,8 +1511,7 @@ impl CharacterView {
         if let Some(b) = &p.blocked {
             tip.push(lang.tr(b));
         }
-        let label = lang.tr(p.test.short());
-        let r = widgets::roll_tile(ui, &label, &value, width, 26.0).on_hover_text(tip.join("\n"));
+        let r = widgets::roll_tile(ui, label, &value, width, 26.0).on_hover_text(tip.join("\n"));
         if p.blocked.is_some() {
             ui.painter().rect_stroke(r.rect, egui::CornerRadius::same(6), egui::Stroke::new(1.0_f32, ws.warning), egui::StrokeKind::Inside);
         }

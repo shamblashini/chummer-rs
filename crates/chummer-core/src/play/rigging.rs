@@ -240,7 +240,7 @@ pub struct Rig {
     pub simple: bool,
 }
 
-fn walk<'a>(e: &'a Element, f: &mut dyn FnMut(&'a Element)) {
+pub(super) fn walk<'a>(e: &'a Element, f: &mut dyn FnMut(&'a Element)) {
     for c in e.elements() {
         f(c);
         walk(c, f);
@@ -317,6 +317,8 @@ pub enum Test {
     Soak,
     /// Initiative (SR5 p. 266, 270).
     Initiative,
+    /// A biodrone's own skill (Perception, Running).
+    Skill,
 }
 
 impl Test {
@@ -329,6 +331,7 @@ impl Test {
             Test::Defense => "defense",
             Test::Soak => "soak",
             Test::Initiative => "init",
+            Test::Skill => "skill",
         }
     }
 
@@ -350,6 +353,7 @@ impl Test {
             Test::Defense => "Defense",
             Test::Soak => "Damage resistance",
             Test::Initiative => "Initiative",
+            Test::Skill => "Skill",
         }
     }
 }
@@ -361,7 +365,7 @@ pub struct Part {
     pub value: i32,
 }
 
-fn part(label: impl Into<String>, value: i32) -> Part {
+pub(super) fn part(label: impl Into<String>, value: i32) -> Part {
     Part { label: label.into(), value }
 }
 
@@ -378,6 +382,8 @@ pub struct DronePool {
     pub mode: Mode,
     /// "Steel Lynx · Attack (Ares Alpha)".
     pub label: String,
+    /// Its name on a tile ("Maneuver", a biodrone's "Sneaking").
+    pub title: String,
     pub dice: i32,
     pub parts: Vec<Part>,
     pub limit: Option<i32>,
@@ -392,7 +398,7 @@ pub struct DronePool {
     pub blocked: Option<String>,
 }
 
-fn sum(parts: &[Part]) -> i32 {
+pub(super) fn sum(parts: &[Part]) -> i32 {
     parts.iter().map(|p| p.value).sum()
 }
 
@@ -482,7 +488,7 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
             Some((g, _)) => format!("drone:{guid}:{}:{g}", test.key()),
             None => format!("drone:{guid}:{}", test.key()),
         };
-        out.push(DronePool { key, vehicle: guid.clone(), vehicle_name: vname.clone(), test, weapon, mode, label, dice: sum(&parts).max(0), parts, limit, limit_parts, init_dice: 0, notes, blocked });
+        out.push(DronePool { key, vehicle: guid.clone(), vehicle_name: vname.clone(), title: test.short().to_owned(), test, weapon, mode, label, dice: sum(&parts).max(0), parts, limit, limit_parts, init_dice: 0, notes, blocked });
     };
     let soft = |kind: Soft, target: &str| best_soft(&own, rig, slaved, kind, target);
     // Limits: Handling (less damage), +2 in VR and the control rig when
@@ -632,7 +638,7 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
         Mode::Cold | Mode::Hot if jumped => {
             // Without an RCC: the commlink's Data Processing (the sheet's
             // cold-sim score less Intuition and the wounds it holds).
-            let dp = rig.rcc.as_ref().map_or(sheet.matrix_cold_initiative - sheet.attr("INT") - sheet.wound_modifier.min(0), |r| r.data_processing);
+            let dp = data_processing(sheet, rig);
             (vec![part("Data Processing", dp), part("Intuition", sheet.attr("INT"))], if mode == Mode::Hot { 4 } else { 3 }, "Jumped in: your VR initiative (SR5 p. 266).")
         }
         _ => (vec![part("Reaction", sheet.attr("REA")), part("Intuition", sheet.attr("INT"))], sheet.initiative_dice, "Your own initiative while you control it."),
@@ -642,6 +648,12 @@ pub fn pools(ch: &Character, sheet: &Sheet, v: &Element, rig: &Rig) -> Vec<Drone
         p.init_dice = dice;
     }
     out
+}
+
+/// The Data Processing the rigger controls with: the RCC's, else the
+/// commlink's.
+pub fn data_processing(sheet: &Sheet, rig: &Rig) -> i32 {
+    rig.rcc.as_ref().map_or(sheet.matrix_cold_initiative - sheet.attr("INT") - sheet.wound_modifier.min(0), |r| r.data_processing)
 }
 
 /// Every vehicle's tests.

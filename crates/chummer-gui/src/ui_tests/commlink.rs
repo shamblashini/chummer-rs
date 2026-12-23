@@ -7,13 +7,13 @@ use chummer_sync::{CharacterId, PlayerSession};
 
 /// The GM's app, Anna's app at her character's Commlink page, and Bob's
 /// session, all on one server.
-struct Scene {
-    gm: Harness,
-    anna: Harness,
-    gs: PlayerSession,
-    a: PlayerSession,
+pub(super) struct Scene {
+    pub(super) gm: Harness,
+    pub(super) anna: Harness,
+    pub(super) gs: PlayerSession,
+    pub(super) a: PlayerSession,
     bob: PlayerSession,
-    anna_pc: Ident,
+    pub(super) anna_pc: Ident,
     bob_pc: Ident,
     _server: chummer_sync::server::Server,
 }
@@ -23,7 +23,7 @@ fn text(s: &str) -> Body {
 }
 
 impl Scene {
-    fn new(kind: ThemeKind) -> Scene {
+    pub(super) fn new(kind: ThemeKind) -> Scene {
         let mut h = Harness::new(kind);
         let (_file, server) = online_campaign(&mut h);
         let members: Vec<_> = h.app.gm.as_ref().unwrap().campaign.members.iter().map(|m| m.id).collect();

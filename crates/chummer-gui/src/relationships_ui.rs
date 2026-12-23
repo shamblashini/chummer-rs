@@ -36,6 +36,11 @@ pub fn request_open(ctx: &egui::Context, path: PathBuf) {
 
 const OPEN_MEMBER: &str = "relationships_open_member";
 
+/// Ask the main window to open a character of the campaign.
+pub fn request_open_member(ctx: &egui::Context, id: &CharacterId) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(OPEN_MEMBER), id.0.clone()));
+}
+
 /// A character of the campaign asked for since the last call (its page's
 /// "Open Character").
 pub fn take_open_member(ctx: &egui::Context) -> Option<CharacterId> {

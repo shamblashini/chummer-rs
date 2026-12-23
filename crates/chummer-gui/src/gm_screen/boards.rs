@@ -515,7 +515,7 @@ impl GmScreen {
             if kind == SceneKind::Battle {
                 let st = &self.battle;
                 let (sel, cam, view) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view);
-                let sheets = GmSheets { live: &self.live, views: env.views };
+                let sheets = GmSheets::new(&self.live, env.views);
                 let cx = crate::combat::Ctx { scene: &scene, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang, picking: st.canvas.picking() };
                 let mut co = self.combat.overlay(ui, &cx);
                 let tray = self.combat.tray(ui, &cx);
@@ -725,7 +725,7 @@ impl GmScreen {
         {
             let st = &self.battle;
             let (sel, cam, view, picking) = (st.canvas.selection.clone(), st.canvas.cam, st.canvas.view, st.canvas.picking());
-            let sheets = GmSheets { live: &self.live, views: env.views };
+            let sheets = GmSheets::new(&self.live, env.views);
             let cx = crate::combat::Ctx { scene: s, who: Author::Gm, sheets: &sheets, cam, view, selection: &sel, lang, picking };
             self.combat.rigger_section(ui, &cx);
         }
@@ -964,10 +964,28 @@ impl GmScreen {
 struct GmSheets<'a> {
     live: &'a std::collections::BTreeMap<chummer_core::campaign::MemberId, super::Live>,
     views: &'a [crate::view::CharacterView],
+    rides: std::collections::BTreeMap<String, crate::combat::Ride>,
+}
+
+impl<'a> GmSheets<'a> {
+    fn new(live: &'a std::collections::BTreeMap<chummer_core::campaign::MemberId, super::Live>, views: &'a [crate::view::CharacterView]) -> GmSheets<'a> {
+        let mut all: Vec<(String, &chummer_core::character::Character, &chummer_core::calc::Sheet)> = live.iter().filter_map(|(id, l)| l.doc.as_ref().map(|d| (id.to_string(), d.ch(), &l.sheet))).collect();
+        for v in views {
+            if let Some(id) = v.campaign_member.map(|m| m.to_string()).filter(|id| !all.iter().any(|(x, _, _)| x == id)) {
+                all.push((id, v.doc().ch(), &v.sheet));
+            }
+        }
+        GmSheets { live, views, rides: crate::combat::rides(&all) }
+    }
 }
 
 impl crate::combat::Sheets for GmSheets<'_> {
     fn sheet(&self, member: &str) -> Option<(&chummer_core::character::Character, &chummer_core::calc::Sheet)> {
+        let (ch, own) = self.own(member)?;
+        Some((ch, self.ride(member).map_or(own, |r| &r.sheet)))
+    }
+
+    fn own(&self, member: &str) -> Option<(&chummer_core::character::Character, &chummer_core::calc::Sheet)> {
         let id: chummer_core::campaign::MemberId = member.parse().ok()?;
         if let Some(l) = self.live.get(&id) {
             if let Some(d) = &l.doc {
@@ -975,6 +993,10 @@ impl crate::combat::Sheets for GmSheets<'_> {
             }
         }
         self.views.iter().find(|v| v.campaign_member == Some(id)).map(|v| (v.doc().ch(), &v.sheet))
+    }
+
+    fn ride(&self, member: &str) -> Option<&crate::combat::Ride> {
+        self.rides.get(member)
     }
 }
 

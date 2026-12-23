@@ -306,6 +306,9 @@ pub enum Command {
     /// (its id there). `name` and `metatype` fill the entry's own where
     /// they are blank (empty: they stay blank).
     LinkContactMember { contact: String, character: String, name: String, metatype: String },
+    /// The attack in a Natural Weapon power's text as a weapon, for a
+    /// critter that has the power but not the weapon.
+    AddNaturalWeapon { power: String },
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -532,7 +535,8 @@ impl Command {
             AddPicture { picture: crate::blob::BlobRef { id: crate::blob::BlobId::of(b"art"), width: 640, height: 480 } },
             RemovePicture { id: crate::blob::BlobId::of(b"art") },
             SetMatrixIcon { picture: Some(crate::blob::BlobRef { id: crate::blob::BlobId::of(b"icon"), width: 256, height: 256 }) },
-            LinkContactMember { contact: g, character: s("00000000000000000000000000000007"), name: s("Rex"), metatype: s("Dog") },
+            LinkContactMember { contact: g.clone(), character: s("00000000000000000000000000000007"), name: s("Rex"), metatype: s("Dog") },
+            AddNaturalWeapon { power: g },
             AddHidden { tag: s("quality"), record: record.clone(), purchase: Purchase { rating: 0, qty: 1.0, grade: None, answer: None, parent: None, free: true, cost_multiplier: 1.0, location: None, custom: None }, spell: None, hint: s("An itch") },
         ]
     }

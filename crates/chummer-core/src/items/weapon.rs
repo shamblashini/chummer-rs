@@ -16,7 +16,7 @@ use crate::calc::{self, Sheet};
 use crate::character::Character;
 use crate::data::{self, DataStore, Record};
 use crate::expr::{self, AttributeSource};
-use crate::improvement::{bool_str, fmt_num, Query};
+use crate::improvement::{bool_str, fmt_num, Improvement, Query};
 use crate::xml::Element;
 
 use super::armor::{field, find_saved, gears_cost, matrix_fields, raw_node, resolved_cost, saved_cost, NOTES_COLOR};
@@ -645,6 +645,92 @@ pub fn bonus_naturalweapon(ctx: &mut Ctx<'_>, node: &Element) -> bool {
     true
 }
 
+/// The critter power whose text is an attack ("Bite: DV (STR+1)P, AP 0").
+pub const NATURAL_POWER: &str = "Natural Weapon";
+
+/// The attack in a Natural Weapon power's text, as a `naturalweapon`
+/// node: "Claws/Bite: DV (STR+2)P, AP -1, Reach 1". `Force` is the
+/// spirit's Magic. `None` when the text gives no damage, or the attack
+/// is a ranged one (it says no range).
+pub fn natural_from_text(text: &str) -> Option<Element> {
+    let at = text.find("DV ")?;
+    let name = text[..at].trim().trim_end_matches(':').trim();
+    let mut parts = text[at + 3..].split(',').map(str::trim);
+    // Two codes ("13P or 13S"): the first.
+    let code = parts.next()?.split(" or ").next()?.replace(' ', "");
+    let kind = code.chars().last().filter(|c| matches!(c, 'P' | 'S'))?;
+    let value = attribute_tokens(code[..code.len() - 1].trim_start_matches('(').trim_end_matches(')'))?;
+    let value = if value.contains('{') { format!("({value})") } else { value };
+    let (mut ap, mut reach) = ("0".to_owned(), 0);
+    for p in parts {
+        if let Some(v) = p.strip_prefix("AP") {
+            let v = v.replace(' ', "");
+            ap = if matches!(v.as_str(), "" | "-") { "0".into() } else { attribute_tokens(&v)? };
+        } else if p.contains("Reach") {
+            reach = p.replace("Reach", "").trim().trim_start_matches('+').parse().ok()?;
+        } else if p == "Ranged" {
+            return None;
+        }
+    }
+    let mut n = Element::new("naturalweapon");
+    for (k, v) in [("name", if name.is_empty() { NATURAL_POWER } else { name }), ("reach", &reach.to_string()), ("damage", &format!("{value}{kind}")), ("ap", &ap), ("useskill", "Unarmed Combat"), ("accuracy", "Physical")] {
+        n.push(Element::with_text(k, v));
+    }
+    Some(n)
+}
+
+/// "STR+1" or "{STR}+1" → "{STR}+1"; "Force" → "{MAG}". `None` for
+/// anything that is no sum of numbers and attributes.
+fn attribute_tokens(s: &str) -> Option<String> {
+    let (mut out, mut word) = (String::new(), String::new());
+    for c in s.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphabetic() {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            let code = if word.eq_ignore_ascii_case("force") { "MAG".to_owned() } else { word.to_ascii_uppercase() };
+            crate::roll_targets::ATTRIBUTES.iter().find(|(a, _)| *a == code)?;
+            out.push_str(&format!("{{{code}}}"));
+            word.clear();
+        }
+        match c {
+            '0'..='9' | '+' | '-' | '*' => out.push(c),
+            '{' | '}' | ' ' => {}
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The weapon a critter power's text gives, with the improvement that
+/// ties it to the power (`None`: not a Natural Weapon, or no attack in
+/// its text).
+pub fn of_power(power: &Element) -> Option<(Element, Improvement)> {
+    if power.get("name") != NATURAL_POWER {
+        return None;
+    }
+    let mut node = natural_from_text(&power.get("extra"))?;
+    for k in ["source", "page"] {
+        node.push(Element::with_text(k, power.get(k)));
+    }
+    let (guid, owner) = (new_guid(), power.get("guid"));
+    let w = natural_weapon_element(&node, &guid, NATURAL_POWER, &owner);
+    let i = Improvement { kind: "Weapon".into(), improved_name: guid, source_name: owner, source: "CritterPower".into(), rating: 1, enabled: true, ..Default::default() };
+    Some((w, i))
+}
+
+/// The Natural Weapon powers whose attack is not among the weapons
+/// (critters made before their attacks became weapons).
+pub fn powers_without_weapon(ch: &Character) -> Vec<&Element> {
+    let weapons = ch.items("weapons", "weapon");
+    ch.items("critterpowers", "critterpower")
+        .into_iter()
+        .filter(|p| p.get("name") == NATURAL_POWER && natural_from_text(&p.get("extra")).is_some())
+        .filter(|p| !weapons.iter().any(|w| w.get("parentid").eq_ignore_ascii_case(&p.get("guid"))))
+        .collect()
+}
+
 /// The `<weapon>` a `naturalweapon` bonus creates (a `Weapon` with only
 /// the listed fields set; everything else keeps its default).
 pub fn natural_weapon_element(node: &Element, guid: &str, friendly_name: &str, parent: &str) -> Element {
@@ -789,7 +875,12 @@ fn rebuild_natural(ch: &Character, store: &DataStore, saved: &Element) -> Option
     if let Some(owner) = find_by_guid(&ch.doc, &imp.source_name) {
         let mut nodes = Vec::new();
         owner.descendants("naturalweapon", &mut nodes);
-        let node = nodes.into_iter().find(matches)?;
+        let Some(node) = nodes.into_iter().find(matches) else {
+            return of_power(owner).map(|(mut w, _)| {
+                w.set_child_text("guid", guid.as_str());
+                w
+            });
+        };
         return Some(natural_weapon_element(node, &guid, &owner.get("name"), &imp.source_name));
     }
     for file in ["metatypes.xml", "critters.xml", "critterpowers.xml", "qualities.xml"] {
@@ -1591,6 +1682,9 @@ fn dice_pool(c: &W<'_>) -> i32 {
         // so they go to their own stats.
         modifier += c.imps().val("WeaponSpecificDice", Some(&c.get("guid")));
         pool += matching_spec(c, sk).map_or(0, |(_, bonus)| bonus);
+        if c.get("type") == "Melee" {
+            pool += c.sheet.traces;
+        }
     }
     let mut extra = String::new();
     if let Some(b) = c.wireless_bonus() {

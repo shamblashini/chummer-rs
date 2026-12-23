@@ -39,6 +39,8 @@ pub(crate) mod pictures;
 #[path = "workspace/character.rs"]
 pub(crate) mod workspace;
 // The Workspace's Play screen ("At the table").
+#[path = "workspace/biodrones.rs"]
+mod biodrones;
 #[path = "workspace/play.rs"]
 pub(crate) mod play;
 // The Workspace's item pages, inline catalog and item inspector.

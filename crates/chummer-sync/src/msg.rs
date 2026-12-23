@@ -78,8 +78,9 @@ use serde::{Deserialize, Serialize};
 /// `CommReply`, `commlink::Message`); the GM's stash and hidden things
 /// (commands `ReceiveItem`, `TakeItem`, `SetHidden`, `AddHidden`;
 /// `AdminRequest::MoveItem`; what players are sent of a character that
-/// hides something).
-pub const SYNC_VERSION: u8 = 18;
+/// hides something). 19: the command `AddNaturalWeapon`; a Natural Weapon
+/// power brings its weapon.
+pub const SYNC_VERSION: u8 = 19;
 
 /// A BLAKE3 hash of a character's canonical form ([`chummer_core::command::state_hash`]).
 pub type Hash = [u8; 32];

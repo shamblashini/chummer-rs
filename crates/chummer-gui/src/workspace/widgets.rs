@@ -2193,7 +2193,11 @@ pub fn choice_caption(prompt: &str, item: &str) -> String {
 pub fn answer_picker(ui: &mut Ui, id: impl std::hash::Hash, choice: &chummer_core::bonus::Choice, answer: &mut String, hint: &str, width: f32) -> Response {
     let ws = theme::ws(ui);
     if choice.options.is_empty() {
-        return text_field(ui, answer, &choice.prompt, width);
+        // A critter's bite: written as the books write it, it is rolled
+        // as a weapon.
+        let natural = choice.prompt.ends_with(&format!("for {}", chummer_core::items::weapon::NATURAL_POWER));
+        let r = text_field(ui, answer, if natural { "Bite: DV (STR+1)P, AP 0, Reach 0" } else { &choice.prompt }, width);
+        return if natural { r.on_hover_text("Name, damage, armor penetration, reach. It becomes a weapon rolled with Unarmed Combat.") } else { r };
     }
     if choice.options.len() == 1 && answer.is_empty() {
         answer.clone_from(&choice.options[0]);

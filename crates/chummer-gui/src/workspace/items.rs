@@ -218,6 +218,9 @@ impl CharacterView {
         // is picked), the catalog opens from its strip, a lifestyle's
         // editor is in its details. Nothing above the table comes and
         // goes with the catalog (R16).
+        if sec.container == "weapons" {
+            changed |= self.natural_weapon_notice(ui, lang);
+        }
         // Within the page (a wide card above may have widened the Ui).
         let rect = ui.available_rect_before_wrap();
         let clip = ui.clip_rect();

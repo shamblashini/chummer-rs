@@ -11,6 +11,8 @@ mod card;
 pub use card::TRAY_RECT;
 mod console;
 mod follow;
+mod ride;
+pub use ride::{rides, Ride};
 
 use aim::{Aim, AimKind};
 
@@ -35,7 +37,13 @@ use crate::workspace::icons;
 /// Where the caller finds characters' sheets: by campaign member (the
 /// token's `member`).
 pub trait Sheets {
+    /// The character and what it rolls: a critter a rigger is jumped into
+    /// rolls the rigger's ([`Ride`]).
     fn sheet(&self, member: &str) -> Option<(&Character, &Sheet)>;
+    /// The character with its own sheet, whoever is jumped into it.
+    fn own(&self, member: &str) -> Option<(&Character, &Sheet)>;
+    /// The rigger jumped into it.
+    fn ride(&self, member: &str) -> Option<&Ride>;
 }
 
 /// What the caller does to characters after a click.
@@ -55,13 +63,15 @@ pub enum Effect {
     UseUp { member: String, weapon: String },
     /// A vehicle's rigging field (its control mode, slaved).
     SetVehicleField { member: String, vehicle: String, field: &'static str, value: String },
+    /// How a rigger controls the biodrone linked to a contact.
+    SetContactField { member: String, contact: String, field: &'static str, value: String },
 }
 
 impl Effect {
     /// The member whose character it changes (none for a roll).
     pub fn member(&self) -> Option<&str> {
         match self {
-            Effect::Fire { member, .. } | Effect::Damage { member, .. } | Effect::SpendEdge { member } | Effect::Reload { member, .. } | Effect::UseUp { member, .. } | Effect::SetVehicleField { member, .. } => Some(member),
+            Effect::Fire { member, .. } | Effect::Damage { member, .. } | Effect::SpendEdge { member } | Effect::Reload { member, .. } | Effect::UseUp { member, .. } | Effect::SetVehicleField { member, .. } | Effect::SetContactField { member, .. } => Some(member),
             Effect::Roll { .. } => None,
         }
     }
@@ -470,7 +480,7 @@ impl CombatUi {
         let holding = st.holding.filter(|h| tok(cx.scene, *h).is_some_and(|v| v.state.held_by(cx.scene, *h).is_some_and(|(by, _)| by == *id)));
         // A vehicle near enough to get in (or the one it is in).
         let near_vehicle = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).filter(|v| v.vehicle.is_some() && v.o.id != *id && dist(v.at(), t.at()) <= 3.0 + v.o.w / 2.0).map(|v| v.o.id).next();
-        let has_vehicles = t.vehicle.is_none() && !ch.items("vehicles", "vehicle").is_empty();
+        let has_vehicles = t.vehicle.is_none() && console::is_rigger(cx, ch);
         let shown: Vec<usize> = (0..buttons.len()).filter(|k| match k {
             6 => t.vehicle.is_none(),
             7 => t.vehicle.is_none() && (st.aboard.is_some() || near_vehicle.is_some()),
@@ -850,6 +860,9 @@ pub fn apply_to(doc: &mut crate::doc::Doc, sheet: &Sheet, e: &Effect, status: &m
         }
         Effect::SetVehicleField { vehicle, field, value, .. } => {
             doc.run(Command::SetItemText { guid: vehicle.clone(), field: (*field).to_owned(), value: value.clone() }, status);
+        }
+        Effect::SetContactField { contact, field, value, .. } => {
+            doc.run(Command::SetContactField { contact: contact.clone(), key: (*field).to_owned(), value: value.clone() }, status);
         }
         Effect::Roll { .. } => {}
     }

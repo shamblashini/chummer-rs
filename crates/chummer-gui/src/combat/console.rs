@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use chummer_core::campaign::scene::{Domain, Icon, Kind, Layer, Object, ObjectId, Rgba, SceneCmd};
+use chummer_core::play::biodrone;
 use chummer_core::play::rigging::{self, Mode, Test};
 use eframe::egui::{self, RichText, Stroke, Vec2};
 
@@ -29,6 +30,134 @@ pub(super) struct Console {
 /// The token of vehicle `guid` on the map, if it is deployed.
 fn deployed(cx: &Ctx<'_>, member: &str, guid: &str) -> Option<ObjectId> {
     cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).find(|t| t.member == Some(member) && t.vehicle == Some(guid)).map(|t| t.o.id)
+}
+
+/// A critter on this map's side of things that a rigger can control.
+struct Biodrone<'a> {
+    /// The rigger's contact it is linked to.
+    contact: &'a chummer_core::xml::Element,
+    /// Its member.
+    member: String,
+    ch: &'a chummer_core::character::Character,
+    /// Its own sheet.
+    sheet: &'a chummer_core::calc::Sheet,
+    implants: biodrone::Implants,
+}
+
+/// The rigger's biodrones whose sheets are here.
+fn biodrones<'a>(cx: &Ctx<'a>, ch: &'a chummer_core::character::Character) -> Vec<Biodrone<'a>> {
+    biodrone::linked(ch)
+        .filter_map(|(contact, member)| {
+            let (ch, sheet) = cx.sheets.own(&member)?;
+            let implants = biodrone::implants(ch);
+            implants.controlled().then_some(Biodrone { contact, member, ch, sheet, implants })
+        })
+        .collect()
+}
+
+/// It has something for the console: vehicles, drones, biodrones.
+pub(super) fn is_rigger(cx: &Ctx<'_>, ch: &chummer_core::character::Character) -> bool {
+    !ch.items("vehicles", "vehicle").is_empty() || !biodrones(cx, ch).is_empty()
+}
+
+/// Jumping into one takes the rigger out of the others (`into`: its
+/// guid, or its contact's).
+fn jump_out(ch: &chummer_core::character::Character, member: &str, into: &str, out: &mut Out) {
+    let value = || Mode::Remote.key().to_owned();
+    for v in ch.items("vehicles", "vehicle").into_iter().filter(|v| v.get("guid") != into && rigging::mode_of(v).jumped_in()) {
+        out.effects.push(Effect::SetVehicleField { member: member.to_owned(), vehicle: v.get("guid"), field: rigging::MODE_FIELD, value: value() });
+    }
+    for (c, _) in biodrone::linked(ch).filter(|(c, _)| c.get("guid") != into && Mode::from_key(&c.get(rigging::MODE_FIELD)).is_some_and(Mode::jumped_in)) {
+        out.effects.push(Effect::SetContactField { member: member.to_owned(), contact: c.get("guid"), field: rigging::MODE_FIELD, value: value() });
+    }
+}
+
+/// A biodrone's card: how it is controlled, its condition, what it rolls
+/// now, and its attacks.
+#[allow(clippy::too_many_arguments)]
+fn biodrone_card(this: &mut CombatUi, ui: &mut egui::Ui, cx: &Ctx<'_>, rigger: &str, token: ObjectId, rigger_ch: &chummer_core::character::Character, rigger_sheet: &chummer_core::calc::Sheet, rig: &rigging::Rig, b: &Biodrone<'_>, out: &mut Out) {
+    let ws = theme::ws(ui);
+    let lang = cx.lang;
+    let guid = b.contact.get("guid");
+    let name = b.ch.display_name();
+    let mode = biodrone::mode_of(b.contact, b.implants, rig);
+    let on_map = cx.scene.objects.iter().filter_map(|o| tok(cx.scene, o.id)).find(|t| t.member == Some(b.member.as_str()) && t.vehicle.is_none()).map(|t| t.o.id);
+    let inner = (ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()) - 22.0).max(120.0);
+    egui::Frame::new().fill(ws.raised).stroke(Stroke::new(1.0_f32, ws.divider)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        ui.set_width(inner);
+        ui.set_max_width(inner);
+        ui.horizontal(|ui| {
+            ui.label(icons::icon(icons::PAW_PRINT, 15.0, ws.accent));
+            ui.add(egui::Label::new(RichText::new(&name).font(widgets::bold(13.0)).color(ws.text)).wrap());
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(lang.data_name("critters.xml", "", &b.ch.doc.get("metatype"))).size(11.0).color(ws.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match on_map {
+                Some(id) => {
+                    if widgets::button(ui, Some(icons::MAP_PIN), &lang.tr("On the map"), widgets::Look::Ghost, 22.0).on_hover_text(lang.tr("It is on the map")).clicked() {
+                        this.focus = Some(id);
+                    }
+                }
+                None => {
+                    if widgets::button(ui, Some(icons::PLUS), &lang.tr("Deploy"), widgets::Look::Secondary, 22.0).on_hover_text(lang.tr("Put its token next to the rigger")).clicked() {
+                        if let Some(r) = tok(cx.scene, token) {
+                            let s = cx.scene.grid.size.max(0.5);
+                            let mut o = Object::new(Layer::Tokens, r.o.x - s, r.o.y + s, s * 0.8, s * 0.8, Kind::Token { label: name.clone(), color: Rgba::TRANSPARENT, image: None, member: Some(b.member.clone()), side: r.side, domain: Domain::Ground, icon: Icon::Critter, look: Default::default(), walk: 0.0, moved: 0.0, moved_turn: 0, path: Vec::new(), state: Default::default(), vehicle: None });
+                            o.owner = r.o.owner.clone();
+                            out.cmds.push(SceneCmd::Add { object: o, index: None });
+                        }
+                    }
+                }
+            });
+        });
+        // How it is controlled (the modes its cyberware allows).
+        let modes = b.implants.modes();
+        let labels: Vec<(String, String)> = modes.iter().map(|m| (lang.tr(biodrone::mode_name(*m)), lang.tr(biodrone::mode_tip(*m, b.implants)))).collect();
+        let items: Vec<(&str, &str)> = labels.iter().map(|(l, t)| (l.as_str(), t.as_str())).collect();
+        let at = modes.iter().position(|m| *m == mode).unwrap_or(0);
+        if let Some(k) = ui.push_id(("biodrone mode", &guid), |ui| widgets::segmented(ui, &items, at, 22.0)).inner {
+            if modes[k].jumped_in() && rig.control_rig == 0 {
+                out.status = Some((lang.tr("Jumping in takes a control rig."), true));
+            } else {
+                if modes[k].jumped_in() {
+                    jump_out(rigger_ch, rigger, &guid, out);
+                }
+                out.effects.push(Effect::SetContactField { member: rigger.to_owned(), contact: guid.clone(), field: rigging::MODE_FIELD, value: modes[k].key().to_owned() });
+            }
+        }
+        track(ui, &lang.tr("Physical"), b.ch.physical_cm_filled, b.sheet.physical_cm, ws.physical);
+        track(ui, &lang.tr("Stun"), b.ch.stun_cm_filled, b.sheet.stun_cm, ws.stun);
+        // What it rolls now.
+        let pools = biodrone::pools(rigger_sheet, rig, &biodrone::Biodrone { contact: &guid, ch: b.ch, sheet: b.sheet, mode });
+        let tip = |d: &rigging::DronePool| -> String {
+            let mut t: Vec<String> = d.parts.iter().map(|p| format!("{} {}", p.label, p.value)).collect();
+            t.extend(d.limit.map(|l| format!("[{l}]")));
+            t.extend(d.notes.iter().map(|n| lang.tr(n)));
+            t.join("\n")
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for d in pools.iter().filter(|d| d.test != Test::Attack) {
+                let text = if d.test == Test::Initiative { format!("{} {}+{}d6", lang.tr(&d.title), d.dice, d.init_dice) } else { format!("{} {}", lang.tr(&d.title), d.dice) };
+                widgets::small_chip(ui, &text, ws.text).on_hover_text(tip(d));
+            }
+        });
+        for d in pools.iter().filter(|d| d.test == Test::Attack) {
+            let Some((wg, wname)) = &d.weapon else { continue };
+            ui.horizontal(|ui| {
+                ui.label(icons::icon(icons::SWORD, 13.0, ws.muted));
+                ui.add(egui::Label::new(RichText::new(wname).size(12.0).color(ws.text)).truncate());
+                ui.label(RichText::new(d.dice.to_string()).size(11.5).color(ws.accent)).on_hover_text(tip(d));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled_ui(on_map.is_some(), |ui| widgets::button(ui, Some(icons::CROSSHAIR), "", widgets::Look::Secondary, 22.0)).inner.on_hover_text(lang.tr("Aim")).on_disabled_hover_text(lang.tr("Deploy it first")).clicked() {
+                        if let Some(id) = on_map {
+                            this.aim = Some(Aim::new(id, wg.clone(), super::AimKind::Weapon));
+                        }
+                    }
+                });
+            });
+        }
+    });
 }
 
 /// Boxes as a bar: `filled` of `max`.
@@ -75,7 +204,7 @@ impl CombatUi {
             if riggers.iter().any(|(x, _, _)| x == m) {
                 continue;
             }
-            if cx.sheets.sheet(m).is_some_and(|(ch, _)| !ch.items("vehicles", "vehicle").is_empty()) {
+            if cx.sheets.sheet(m).is_some_and(|(ch, _)| is_rigger(cx, ch)) {
                 riggers.push((m.to_owned(), o.id, t.name()));
             }
         }
@@ -145,7 +274,8 @@ impl CombatUi {
             });
             widgets::divider(ui, None);
             let vehicles: Vec<_> = ch.items("vehicles", "vehicle");
-            if vehicles.is_empty() {
+            let biodrones = biodrones(cx, ch);
+            if vehicles.is_empty() && biodrones.is_empty() {
                 ui.label(RichText::new(lang.tr("No vehicles or drones.")).color(ws.muted));
                 return;
             }
@@ -214,6 +344,9 @@ impl CombatUi {
                             let items: Vec<(&str, &str)> = Mode::ALL.iter().map(|m| (m.short(), m.label())).collect();
                             let at = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
                             if let Some(k) = widgets::segmented(ui, &items, at, 22.0) {
+                                if Mode::ALL[k].jumped_in() {
+                                    jump_out(ch, &member, &guid, out);
+                                }
                                 out.effects.push(Effect::SetVehicleField { member: member.clone(), vehicle: guid.clone(), field: rigging::MODE_FIELD, value: Mode::ALL[k].key().to_owned() });
                             }
                             if rig.rcc.is_some() {
@@ -288,7 +421,14 @@ impl CombatUi {
                     ui.add_space(6.0);
                 }
             });
+            for b in &biodrones {
+                biodrone_card(this, ui, cx, &member, rigger, ch, sheet, &rig, b, out);
+                ui.add_space(6.0);
+            }
             // A group: one target for every picked drone that is on the map.
+            if ch.items("vehicles", "vehicle").is_empty() {
+                return;
+            }
             ui.horizontal(|ui| {
                 let group: Vec<(ObjectId, String)> = this.console.picked.iter().filter_map(|g| {
                     let id = deployed(cx, &member, g)?;
