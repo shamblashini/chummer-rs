@@ -789,11 +789,15 @@ impl CampaignHub {
             a.members().iter().map(|(p, m)| (*p, m.name.clone())).collect::<BTreeMap<_, _>>()
         };
         let all = self.history.entries(id);
+        // (A player hears nothing of what is hidden from them.)
+        let a = self.authority();
+        let tell = |version: u64, text: &str| a.may_tell(peer, id, version, text);
         let limit = limit.clamp(1, 500) as usize;
         let mut entries: Vec<HistoryEntry> = all
             .iter()
             .rev()
             .filter(|e| before.is_none_or(|b| e.version < b))
+            .filter(|e| tell(e.version, &crate::feed::text(&e.env, &e.description)))
             .take(limit + 1)
             .map(|e| HistoryEntry { version: e.version, at: e.env.at, author: e.author, author_name: members.get(&e.author).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| crate::feed::short_name(&e.author)), text: crate::feed::text(&e.env, &e.description) })
             .collect();
@@ -875,7 +879,7 @@ impl CampaignHub {
                         return Err(format!("{ALREADY} ({id})"));
                     }
                     let ch = command::restore(&snapshot).map_err(|e| format!("the character could not be read: {e}"))?;
-                    let mut notify = a.add_character(id.clone(), owner, ch).map_err(|e| e.to_string())?;
+                    let mut notify = a.add_character(&self.engine, id.clone(), owner, ch).map_err(|e| e.to_string())?;
                     // Required campaign rules apply to every character
                     // brought in (a logged switch, as the GM's would be).
                     if let Some(r) = a.rules().filter(|r| r.required).cloned() {
@@ -923,7 +927,7 @@ impl CampaignHub {
                 }
                 AdminRequest::Restore { id, version } => {
                     drop(a);
-                    let state = self.state_at(&id, version)?;
+                    let state = self.state_at(&id, version).map_err(|e| if gm { e } else { "the character can't go back to that version".into() })?;
                     let r = self.authority().restore_to(&self.engine, &id, version, &state, peer)?;
                     (AdminReply::Reverted { version: r.applied.accepted.version, dropped: r.dropped }, r.applied.notify)
                 }
@@ -998,6 +1002,12 @@ impl CampaignHub {
                     self.ai.get().ok_or(NO_AI)?.revoke(self.id, &id)?;
                     tracing::info!("{}: AI key {id} revoked by {}", self.id, peer.fmt_short());
                     (AdminReply::Done, Vec::new())
+                }
+                AdminRequest::MoveItem { from, to, guid, hidden } => {
+                    let notify = a.move_item(&self.engine, &from, &to, &guid, hidden, peer)?;
+                    drop(a);
+                    self.save_soon.store(true, Ordering::Release);
+                    (AdminReply::Done, notify)
                 }
                 AdminRequest::SetRules(rules) => {
                     if let Some(r) = rules.as_ref().filter(|r| !r.preset.trim().is_empty() && !a.knows_preset(&r.preset)) {
@@ -1075,7 +1085,7 @@ impl crate::commlink::Campaign for HubCamp<'_> {
     }
 
     fn characters(&self) -> Vec<CharacterId> {
-        self.a.characters().cloned().collect()
+        self.a.characters().filter(|c| c.0 != crate::msg::STASH).cloned().collect()
     }
 
     fn nuyen(&self, c: &CharacterId) -> Option<f64> {

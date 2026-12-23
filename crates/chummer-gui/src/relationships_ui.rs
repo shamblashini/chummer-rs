@@ -54,6 +54,8 @@ enum Confirm {
 #[derive(Default)]
 pub struct RelationshipsPanel {
     tab: usize,
+    /// The GM looks at it: contacts can be hidden from the player.
+    pub(crate) gm: bool,
     linked: HashMap<String, Linked>,
     /// The entries whose details are open under their row.
     expanded: HashSet<String>,
@@ -479,8 +481,9 @@ impl RelationshipsPanel {
 
     /// The linked character file, and Delete at the right edge.
     #[allow(clippy::too_many_arguments)]
-    fn link_and_delete(&mut self, ui: &mut egui::Ui, ch: &Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status, read_only: bool) -> bool {
+    fn link_and_delete(&mut self, ui: &mut egui::Ui, ch: &mut Doc, c: &Element, kind: ContactType, lang: &Language, status: &mut Status, read_only: bool) -> bool {
         let guid = c.get("guid");
+        let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if contacts::is_linked(c) {
@@ -503,9 +506,16 @@ impl RelationshipsPanel {
                 if ui.add_enabled_ui(!read_only, |ui| widgets::button(ui, Some(icons::TRASH), &lang.tr("Delete"), Look::Ghost, 24.0)).inner.clicked() {
                     self.confirm = Some(Confirm::Delete(guid.clone(), kind));
                 }
+                if self.gm {
+                    let hidden = chummer_core::hidden::hint(c).is_some();
+                    let (icon, text) = if hidden { (icons::EYE, "Reveal to the player") } else { (icons::EYE_SLASH, "Hide from the player") };
+                    if widgets::button(ui, Some(icon), &lang.tr(text), Look::Ghost, 24.0).clicked() {
+                        changed |= ch.run(Command::SetHidden { container: "contacts".into(), guid: guid.clone(), hidden: (!hidden).then(String::new) }, status).is_some();
+                    }
+                }
             });
         });
-        false
+        changed
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context, ch: &mut Doc, lang: &Language) -> bool {

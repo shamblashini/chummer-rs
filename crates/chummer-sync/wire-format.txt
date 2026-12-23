@@ -1,4 +1,4 @@
 protocol 18
 sync 18
-types 297
-fingerprint 29aeea1d647e8277dc51a1adc5211c6834c42cc283bbbc9c3924996bd1ee96be
+types 310
+fingerprint 2c7d866c9068cad9f3dbb9c6854391580ff8d79c73db4de7971af8c8082b6f97

@@ -491,6 +491,7 @@ impl CharacterView {
         widgets::card_frame(&ws).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height((height - 26.0).max(0.0));
+            self.relationships.gm = self.gm_sees();
             changed = self.relationships.ui(ui, &mut self.doc, &self.store, lang, status);
         });
         changed

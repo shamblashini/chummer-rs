@@ -62,8 +62,8 @@ fn campaign(karma: i32) -> Campaign {
     auth.add_member(p1, Role::Player, "Alice");
     auth.add_member(p2, Role::Player, "Bob");
     let (c1, c2) = (CharacterId::new("munin-1"), CharacterId::new("munin-2"));
-    auth.add_character(c1.clone(), Some(p1), munin(karma)).unwrap();
-    auth.add_character(c2.clone(), Some(p2), munin(karma)).unwrap();
+    auth.add_character(engine(), c1.clone(), Some(p1), munin(karma)).unwrap();
+    auth.add_character(engine(), c2.clone(), Some(p2), munin(karma)).unwrap();
     Campaign { auth, gm, p1, p2, c1, c2 }
 }
 

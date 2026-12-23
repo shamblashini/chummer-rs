@@ -18,6 +18,7 @@
 pub mod aiprogram;
 pub mod armor;
 pub mod avail;
+pub mod bundle;
 pub mod custom;
 pub mod dock;
 pub mod cyberware;

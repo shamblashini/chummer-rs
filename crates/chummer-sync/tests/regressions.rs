@@ -38,7 +38,7 @@ fn setup() -> (Authority, EndpointId, CharacterId, Replica) {
     let mut auth = Authority::new(CampaignId([1; 16]), id(1), "GM");
     auth.add_member(p, Role::Player, "Alice");
     let c = CharacterId::new("c");
-    auth.add_character(c.clone(), Some(p), munin()).unwrap();
+    auth.add_character(engine(), c.clone(), Some(p), munin()).unwrap();
     let mut r = Replica::new();
     rejoin(&mut auth, p, &mut r);
     (auth, p, c, r)

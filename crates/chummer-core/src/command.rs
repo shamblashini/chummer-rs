@@ -283,6 +283,20 @@ pub enum Command {
     DockDrone { drone: String, dock: Option<String> },
     /// A drone out in the field (no battle map shows it), or back.
     SetDroneDeployed { drone: String, out: bool },
+    /// The GM gives the character a packed item
+    /// ([`crate::items::bundle`]) for nothing, unknown to its player when
+    /// `hidden` (the words their breakdowns show for it, may be empty).
+    ReceiveItem { item: String, hidden: Option<String> },
+    /// The GM takes an item off the character, with all it holds.
+    TakeItem { guid: String },
+    /// The GM hides a thing the character has from its player
+    /// ([`crate::hidden`]), or (`None`) reveals it.
+    SetHidden { container: String, guid: String, hidden: Option<String> },
+    /// The GM adds a thing from the catalog for free, hidden from the
+    /// player from the start: [`Command::AddItem`] (with `spell`,
+    /// [`Command::AddSpell`]) and [`Command::SetHidden`] as one change, so
+    /// the player's app never has it.
+    AddHidden { tag: String, record: RecordRef, purchase: Purchase, spell: Option<SpellOptions>, hint: String },
 }
 
 /// What [`Command::SetIgnoreRules`] switches off (English; the GUI's hover).
@@ -335,6 +349,19 @@ impl Command {
         })
     }
 
+    /// Only the GM may do these.
+    pub fn gm_only(&self) -> bool {
+        matches!(self, Command::ReceiveItem { .. } | Command::TakeItem { .. } | Command::SetHidden { .. } | Command::AddHidden { .. })
+    }
+
+    /// What a revert takes back, in words (nothing for any other).
+    pub fn revert_text(&self) -> &str {
+        match self {
+            Command::Revert { what, .. } => what,
+            _ => "",
+        }
+    }
+
     /// False for edits of plain text (names, notes, descriptions), which
     /// cannot change any rule: [`apply`] skips the essence-loss refresh
     /// for them, which keeps typing fast.
@@ -348,7 +375,7 @@ impl Command {
             // The choke changes no sheet value, only the notes on a roll.
             SetChoke { .. } => false,
             SetSustainedNote { .. } => false,
-            ReorderItem { .. } | RenameLoadout { .. } | DockDrone { .. } | SetDroneDeployed { .. } => false,
+            ReorderItem { .. } | RenameLoadout { .. } | DockDrone { .. } | SetDroneDeployed { .. } | SetHidden { .. } => false,
             _ => true,
         }
     }
@@ -489,7 +516,11 @@ impl Command {
             MoveItem { item: g.clone(), to: crate::items::place::Dest::Top },
             MoveItem { item: g.clone(), to: crate::items::place::Dest::Location(g.clone()) },
             SetChoke { weapon: g.clone(), choke: Some(Choke::Medium) },
-            SetChoke { weapon: g, choke: None },
+            SetChoke { weapon: g.clone(), choke: None },
+            ReceiveItem { item: s("<itembundle />"), hidden: Some(s("An itch")) },
+            TakeItem { guid: g.clone() },
+            SetHidden { container: s("qualities"), guid: g, hidden: Some(s("")) },
+            AddHidden { tag: s("quality"), record: record.clone(), purchase: Purchase { rating: 0, qty: 1.0, grade: None, answer: None, parent: None, free: true, cost_multiplier: 1.0, location: None, custom: None }, spell: None, hint: s("An itch") },
         ]
     }
 }

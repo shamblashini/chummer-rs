@@ -240,7 +240,7 @@ impl CharacterView {
         let ground = ui.interact(rect.expand(12.0).intersect(clip), egui::Id::new(("ws_items_ground", page.0 as u8, page.1)), Sense::click());
         let popup_id = ws_inventory::table_id(page).with("popup_prev");
         let popup = ui.ctx().is_popup_open() || ui.ctx().data(|d| d.get_temp::<bool>(popup_id)).unwrap_or(false);
-        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
+        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.hint_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
         if ground.clicked() && !popup && !asking && !self.ws_gear.editor.renaming() {
             self.item_editor = None;
             self.ws_catalog_leave_into();
@@ -380,6 +380,9 @@ impl CharacterView {
         let mut hu = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(egui::vec2(table::INSET, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         hu.spacing_mut().item_spacing.x = 8.0;
         let (glyph, title) = match sec.container {
+            // (No one wears a stash.)
+            "gears" if self.is_stash() => (icons::PACKAGE, lang.tr("Gear")),
+            "cyberwares" if self.is_stash() => (icons::CPU, lang.tr("Cyberware & Bioware")),
             "cyberwares" => (icons::USER_FOCUS, lang.tr("Installed")),
             "gears" => (icons::PACKAGE, lang.tr("Your gear")),
             "drugs" => (icons::PILL, lang.tr("Your drugs")),
@@ -389,7 +392,7 @@ impl CharacterView {
         hu.label(widgets::title(&title, &ws));
         widgets::count_pill(&mut hu, &table::item_count(&rows).to_string(), ws.selection, ws.accent);
         // The loadouts, where equipping is (gear, armor, weapons).
-        if chummer_core::items::loadout::LISTS.iter().any(|(c, _)| *c == sec.container) {
+        if !self.is_stash() && chummer_core::items::loadout::LISTS.iter().any(|(c, _)| *c == sec.container) {
             hu.add_space(6.0);
             self.ws_loadout_pills(&mut hu, lang, status);
         }
@@ -468,7 +471,7 @@ impl CharacterView {
             glyph: icons::PLUS,
         };
         // (A dialog about an item has the keys: its Esc closes it only.)
-        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
+        let asking = self.confirm_remove.is_some() || self.sell_ask.is_some() || self.hint_ask.is_some() || self.holds_ask.is_some() || self.data_ask.is_some();
         let focused = !asking && (!catalog_open || !self.ws_gear.focus_catalog);
         let shown_rows: &[Row] = &rows[..];
         let mut details_changed = false;

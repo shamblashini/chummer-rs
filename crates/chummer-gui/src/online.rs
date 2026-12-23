@@ -73,6 +73,9 @@ pub struct Online {
     /// its folder (tests: one per app).
     host: Option<crate::campaign_host::CampaignHost>,
     host_dir: Option<PathBuf>,
+    /// The players' characters: the newest version looked at for news
+    /// (what the GM gave them), and whether to look again.
+    news: std::collections::BTreeMap<(String, chummer_sync::CharacterId), (Option<u64>, bool)>,
 }
 
 #[derive(Default)]
@@ -90,7 +93,7 @@ impl Online {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("chummer-net").enable_all().build().expect("a tokio runtime");
         let dir = chummer_sync::joined::dir();
         let list = dir.as_deref().map(JoinedList::load).unwrap_or_default();
-        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, just_joined: None, host: None, host_dir: crate::campaign_host::default_dir() }
+        Online { rt, settings: OnlineSettings::load(), secret: None, joined: Vec::new(), list, dir, show_settings: false, form: SettingsForm::default(), join: None, error: None, just_joined: None, host: None, host_dir: crate::campaign_host::default_dir(), news: Default::default() }
     }
 
     /// The runtime, for entering it on another thread.
@@ -357,11 +360,36 @@ impl Online {
         for c in self.joined.iter().filter(|c| !c.gm) {
             for ev in c.session.events() {
                 match ev {
+                    chummer_sync::Event::Updated(id) => {
+                        self.news.entry((c.key.clone(), id)).or_default().1 = true;
+                    }
                     chummer_sync::Event::Error(e) => *status = Some((e, true)),
                     chummer_sync::Event::Admin(chummer_sync::msg::AdminReply::Reverted { .. }) => *status = Some((lang.tr("Done: the character changed back."), false)),
                     _ => {}
                 }
             }
+        }
+        // What the GM gave them, or let them find out.
+        for ((key, id), (seen, look)) in self.news.iter_mut().filter(|(_, n)| n.1) {
+            let Some(r) = self.joined.iter().find(|c| c.key == *key).and_then(|c| c.session.try_replica()) else { continue };
+            *look = false;
+            let me = r.me();
+            let mut newest = seen.unwrap_or(0);
+            for f in r.feed().iter().filter(|f| f.character == *id && f.rejected.is_none()) {
+                let Some(v) = f.version else { continue };
+                newest = newest.max(v);
+                // (Not what was there when the app started.)
+                if seen.is_none_or(|s| v <= s) || Some(f.author) == me {
+                    continue;
+                }
+                let who = &f.character_name;
+                if let Some(what) = f.text.strip_prefix("Received ") {
+                    *status = Some((lang.tr_fmt("{0} got {1}", &[who, &what]), false));
+                } else if let Some(what) = f.text.strip_prefix("Found out about ") {
+                    *status = Some((lang.tr_fmt("{0} found out about {1}", &[who, &what]), false));
+                }
+            }
+            *seen = Some(newest);
         }
         if let Some(r) = self.take_claimed() {
             self.form.message = Some(match r {

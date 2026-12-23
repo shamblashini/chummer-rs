@@ -445,6 +445,28 @@ pub struct Campaign {
     /// character's token kept as it was set up).
     #[serde(default)]
     pub library: Vec<scene::Asset>,
+    /// What the GM wrote about the things in the stash (the things are on
+    /// the campaign's server, in a character of their own).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stash: Vec<StashNote>,
+}
+
+/// The stash where members are named: it is opened and changed like a
+/// character of the campaign, but is nobody's and in no list.
+pub const STASH: MemberId = MemberId([0xff; 16]);
+
+/// A thing in the GM's stash.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StashNote {
+    /// The item's guid.
+    pub id: String,
+    pub note: String,
+    /// The GM's heading for it ("Warehouse"); empty for none.
+    pub group: String,
+    /// The character it is meant for.
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub meant: Option<MemberId>,
 }
 
 /// Where an online campaign runs: its authority server and its id there.
@@ -516,6 +538,25 @@ pub fn now_ms() -> i64 {
 impl Campaign {
     pub fn new(name: impl Into<String>) -> Campaign {
         Campaign { id: CampaignId::random(), name: name.into(), created: crate::chargen::now_iso(), ..Default::default() }
+    }
+
+    /// What the GM wrote about the stash's item `guid`.
+    pub fn stash_note(&self, guid: &str) -> StashNote {
+        self.stash.iter().find(|n| n.id == guid).cloned().unwrap_or_else(|| StashNote { id: guid.to_owned(), ..Default::default() })
+    }
+
+    /// Keeps `note` (nothing written: no entry).
+    pub fn set_stash_note(&mut self, note: StashNote) {
+        let at = self.stash.iter().position(|n| n.id == note.id);
+        let blank = note.note.trim().is_empty() && note.group.trim().is_empty() && note.meant.is_none();
+        match at {
+            Some(i) if blank => {
+                self.stash.remove(i);
+            }
+            Some(i) => self.stash[i] = note,
+            None if blank => {}
+            None => self.stash.push(note),
+        }
     }
 
     pub fn member(&self, id: MemberId) -> Option<&Member> {

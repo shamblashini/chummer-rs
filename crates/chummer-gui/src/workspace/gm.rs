@@ -502,6 +502,7 @@ impl GmScreen {
                     if resp.drag_started() {
                         egui::DragAndDrop::set_payload(ui.ctx(), DragMember(r.id));
                     }
+                    self.stash_drop(ui, resp.rect, r.id, lang);
                     resp.context_menu(|ui| {
                         if ui.add_enabled(loaded, egui::Button::new(format!("{}  {}", icons::ARROW_SQUARE_OUT, lang.tr("Open as a tab")))).clicked() {
                             todo = Some((r.id, RosterDo::Open));
@@ -855,6 +856,7 @@ impl GmScreen {
                 self.ws_players(ui, env);
             }
             GmPage::Activity => self.ws_activity(ui, env),
+            GmPage::Stash => {}
             GmPage::Commlink => self.ws_commlink(ui, env),
             GmPage::Notes => {
                 self.ws_notes(ui, env);
@@ -1031,7 +1033,7 @@ impl GmScreen {
             }
             return action;
         }
-        if !matches!(self.page, super::drawer::GmPage::Table | super::drawer::GmPage::Encounter) {
+        if !matches!(self.page, super::drawer::GmPage::Table | super::drawer::GmPage::Encounter | super::drawer::GmPage::Stash) {
             self.ws_page(ctx, env);
             if self.ws_dialogs.here(ctx) {
                 self.windows(ctx, env.engine, env.lang, env.views, env.status);
@@ -1046,6 +1048,17 @@ impl GmScreen {
                     }
                 })
             });
+        }
+        if self.page == super::drawer::GmPage::Stash {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 16, right: 8, top: 12, bottom: 8 })).show(ctx, |ui| {
+                if let Some(a) = self.stash_page(ui, env) {
+                    action = Some(a);
+                }
+            });
+            if self.ws_dialogs.here(ctx) {
+                self.windows(ctx, env.engine, env.lang, env.views, env.status);
+            }
+            return action;
         }
         if self.page == super::drawer::GmPage::Table {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ws.ground).inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 8 })).show(ctx, |ui| {

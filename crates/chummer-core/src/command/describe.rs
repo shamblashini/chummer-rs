@@ -307,6 +307,13 @@ fn what(cmd: &Command, b: &Character, a: &Character, engine: &Engine) -> String 
         SetActiveCommlink { device, on } => format!("{} {}", if *on { "Activated" } else { "Deactivated" }, item_name(b, device)),
         SetHomeNode { device, on } => format!("{} {} as home node", if *on { "Set" } else { "Unset" }, item_name(b, device)),
         Revert { what, .. } => format!("Reverted: {what}"),
+        ReceiveItem { item, .. } => format!("Received {}", crate::items::bundle::name(item)),
+        TakeItem { guid } => format!("Handed over {}", item_name(b, guid)),
+        SetHidden { container, guid, hidden } => {
+            let name = crate::hidden::name_of(b, container, guid);
+            if hidden.is_some() { format!("Hid {name} from the player") } else { format!("Found out about {name}") }
+        }
+        AddHidden { record, .. } => format!("Added {}, hidden from the player", record.name),
         SetChoke { weapon, choke } => match choke {
             Some(c) => format!("Set {} choke to {}", item_name(b, weapon), c.label().to_lowercase()),
             None => format!("Cleared {} choke", item_name(b, weapon)),

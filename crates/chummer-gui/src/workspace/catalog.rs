@@ -299,6 +299,8 @@ pub struct Catalog {
     purchase: Purchase,
     /// Add whatever the availability (paid as usual); the item is marked.
     ignore_avail: bool,
+    /// The GM's: the next add is hidden from the player.
+    hidden: bool,
     /// Buy at the Black Market Pipeline's 10% off, where it applies (on
     /// until turned off for one purchase).
     black_market: bool,
@@ -369,6 +371,7 @@ impl Catalog {
             selected: None,
             purchase: Purchase { qty: 1.0, cost_multiplier: 1.0, ..Default::default() },
             ignore_avail: false,
+            hidden: false,
             black_market: true,
             choices: None,
             card_h: 160.0,
@@ -1438,7 +1441,12 @@ fn option_row(ui: &mut egui::Ui, on: bool, label: &str, detail: Option<&str>, co
 /// The command that adds a record of kind `tag`: `AddSpell` for a spell
 /// (with its options, `spell`: Limited, Extended, Alchemical), else
 /// `AddItem`.
-fn add_command(tag: &str, rec: &Element, p: Purchase, spell: (bool, bool, bool)) -> Command {
+/// With `hidden`, the GM's add the player isn't told of.
+fn add_command(tag: &str, rec: &Element, p: Purchase, spell: (bool, bool, bool), hidden: bool) -> Command {
+    if hidden {
+        let spell = (tag == "spell").then(|| items::magic::spell::SpellOptions { limited: spell.0, extended: spell.1, alchemical: spell.2, free_bonus: true, ..Default::default() });
+        return Command::AddHidden { tag: tag.to_owned(), record: RecordRef::of(Record(rec)), purchase: p, spell, hint: String::new() };
+    }
     if tag == "spell" {
         let options = items::magic::spell::SpellOptions { limited: spell.0, extended: spell.1, alchemical: spell.2, free_bonus: p.free, ..Default::default() };
         return Command::AddSpell { record: RecordRef::of(Record(rec)), answer: p.answer, options };
@@ -1458,7 +1466,7 @@ fn preview(ch: &Character, before: &Sheet, settings: Option<&chummer_core::setti
             p.answer = Some(first.clone());
         }
     }
-    let cmd = |p: Purchase| add_command(tag, rec, p, spell);
+    let cmd = |p: Purchase| add_command(tag, rec, p, spell, false);
     let mut refused = None;
     if let Err(e) = command::apply(&mut copy, engine, &Envelope::new(cmd(p.clone()), 0, 0, "")) {
         // Show what it would do anyway (a refused career purchase).
@@ -2189,7 +2197,8 @@ impl CharacterView {
         let mark = c.ignore_avail && !purchase.free;
         let gear_before = mark.then(|| chummer_core::chargen::issues::gear_guids(&self.doc));
         let spell = c.spell;
-        match self.doc.apply(add_command(tag, &rec, purchase, spell)) {
+        let hidden = c.hidden && self.campaign_member.is_some() && purchase.parent.is_none();
+        match self.doc.apply(add_command(tag, &rec, purchase, spell, hidden)) {
             Ok(rep) => {
                 *status = rep.message.map(|m| (m, false));
                 if let Some(c) = self.ws_gear.catalog.as_mut() {
@@ -2201,6 +2210,7 @@ impl CharacterView {
                     // off were for this one.
                     c.purchase.free = false;
                     c.ignore_avail = false;
+                    c.hidden = false;
                     c.black_market = true;
                     c.spell = (false, false, false);
                 }
@@ -2390,6 +2400,7 @@ impl CharacterView {
             full,
             avail_bonus: expr::standard_round(self.doc.improvements.val("Availability", Some(&r.id()))),
             black_market: items::black_market(&self.doc, &self.store, slot.kind.tag, r),
+            gm: self.gm_sees(),
             legal_mult: self.settings.as_ref().map_or((1.0, 1.0), |st| (items::legality_cost_multiplier(st, Legality::Restricted), items::legality_cost_multiplier(st, Legality::Forbidden))),
             check_failures,
             target_name,
@@ -2958,6 +2969,9 @@ struct CardCtx {
     avail_bonus: i32,
     /// The Black Market Pipeline category that covers it, if any.
     black_market: Option<String>,
+    /// The GM's look at a campaign's character: what is added can be
+    /// hidden from its player.
+    gm: bool,
     /// The settings' cost multiplier for a restricted and a forbidden
     /// item (1 when the house rule is off).
     legal_mult: (f64, f64),
@@ -3477,7 +3491,19 @@ fn purchase_card(ui: &mut egui::Ui, c: &mut Catalog, cx: &CardCtx, sheet: &Sheet
                 usable: !free,
             });
         }
+        if cx.gm && c.purchase.parent.is_none() && chummer_core::hidden::KINDS.iter().any(|(_, t)| *t == tag || tag == "bioware") {
+            parts.push(widgets::InbuiltSwitch {
+                on: &mut c.hidden,
+                glyph: icons::EYE_SLASH,
+                tip: lang.tr("Hidden: the player doesn't know they have it, and it counts all the same. It costs nothing."),
+                usable: true,
+            });
+        }
         let resp = widgets::split_button(ui, icons::PLUS, &lang.tr("Add"), can, &mut parts, 28.0);
+        if c.hidden {
+            // (Money gone with no reason for it would give it away.)
+            c.purchase.free = true;
+        }
         let tip = match &cx.target_name {
             Some(t) => lang.tr_fmt("Add {0} to {1} (Enter)", &[&name, t]),
             None => lang.tr_fmt("Add {0} (Enter)", &[&name]),

@@ -515,6 +515,22 @@ fn all_ware(ch: &Character) -> Vec<&Element> {
     v
 }
 
+/// The pair bonus of ware `w` about to be put on the character, when the
+/// other of the pair is there (as buying it gives).
+pub fn pair_bonus(ch: &Character, store: &DataStore, w: &Element) -> Option<Outcome> {
+    let (file, container, item, kind) = data_source(is_bioware(w));
+    let doc = store.doc(file).ok()?;
+    let key = w.child_text("sourceid").filter(|s| !s.is_empty()).unwrap_or_else(|| w.get("name"));
+    let rec = crate::data::find(&doc, container, item, &key)?;
+    let b = non_empty(rec.el(), "pairbonus")?;
+    let (extra, guid) = (w.get("extra"), w.get("guid"));
+    if pair_count(ch, &pair_names(rec.el(), "pairinclude"), &rec.name(), &extra, &w.get("location")) & 1 != 1 {
+        return None;
+    }
+    let src = BonusSource { kind: kind.into(), guid: format!("{guid}Pair"), name: rec.name(), rating: w.get_i32("rating").unwrap_or(0) };
+    Some(bonus::apply(ch, store, b, &src, Some(extra.as_str()).filter(|x| !x.is_empty())))
+}
+
 /// The pair count of `Cyberware.Create`: other installed ware that pairs
 /// with this one. Sided ware that pairs only with itself pairs Left with
 /// Right; the result is then 0 or 1.

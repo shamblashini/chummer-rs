@@ -80,6 +80,9 @@ pub(crate) fn check_server(net: &mut Online, link: &ServerLink, ctx: &egui::Cont
 
 /// The server's character id of a member.
 pub fn character_id(m: MemberId) -> CharacterId {
+    if m == chummer_core::campaign::STASH {
+        return CharacterId::new(msg::STASH);
+    }
     CharacterId::new(m.to_string())
 }
 
@@ -286,6 +289,8 @@ pub struct GmOnline {
     scope: std::cell::OnceCell<String>,
     /// The GM's campaign document on the server.
     pub(crate) doc: super::campaign_doc::DocSync,
+    /// What the server said to things given and taken back.
+    pub(super) moved: super::stash::Moved,
     /// When the document was last compared with the server's.
     compared: std::time::Instant,
 }
@@ -491,7 +496,7 @@ impl GmScreen {
         let campaign: CampaignId = s.campaign.parse().map_err(|e| format!("{e}"))?;
         let link = InviteLink { server: url, campaign, member: None };
         let session = net.gm_session(&link, engine)?;
-        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, sent: Default::default(), scope: Default::default(), doc: Default::default(), compared: std::time::Instant::now() });
+        self.online = Some(GmOnline { session, link, public, form: None, shown: None, confirm: None, asked: None, signature: self.signature(), name: self.campaign.name.clone(), rolls_rev: u64::MAX, since: chummer_core::campaign::now_ms(), on_server: Default::default(), rules_sent: None, sent: Default::default(), scope: Default::default(), doc: Default::default(), moved: Default::default(), compared: std::time::Instant::now() });
         // The document as last known here (the server may not be
         // reachable now), with changes not sent yet.
         if let Some(k) = super::campaign_doc::kept(&self.kept_key()) {
@@ -636,33 +641,33 @@ impl GmScreen {
             }
             Some(d)
         };
-        for m in self.campaign.members.clone() {
-            let id = character_id(m.id);
+        for m in self.campaign.members.iter().map(|m| m.id).chain([chummer_core::campaign::STASH]) {
+            let id = character_id(m);
             if !have.contains(&id) {
                 continue;
             }
             let backend = || Backend::Player { session: session.clone(), id: id.clone() };
-            if let Some(v) = views.iter_mut().find(|v| v.campaign_member == Some(m.id)) {
+            if let Some(v) = views.iter_mut().find(|v| v.campaign_member == Some(m)) {
                 if !v.doc().is_online() {
-                    if let Some(d) = take(m.id, Some(v.doc()), backend()) {
+                    if let Some(d) = take(m, Some(v.doc()), backend()) {
                         *v.doc_mut() = d;
                     }
                 }
                 continue;
             }
-            match self.live.get_mut(&m.id) {
+            match self.live.get_mut(&m) {
                 Some(l) if l.doc.as_ref().is_some_and(Doc::is_online) => {}
                 Some(l) => {
-                    if let Some(d) = take(m.id, l.doc.as_ref(), backend()) {
+                    if let Some(d) = take(m, l.doc.as_ref(), backend()) {
                         l.doc = Some(d);
                         l.seen = None;
                     }
                 }
                 None => {
-                    if let Some(d) = take(m.id, None, backend()) {
+                    if let Some(d) = take(m, None, backend()) {
                         let sheet = engine.sheet(&d);
-                        self.errors.remove(&m.id);
-                        self.live.insert(m.id, Live { doc: Some(d), sheet, seen: None, cursor: Default::default(), boosts: Vec::new() });
+                        self.errors.remove(&m);
+                        self.live.insert(m, Live { doc: Some(d), sheet, seen: None, cursor: Default::default(), boosts: Vec::new() });
                     }
                 }
             }
@@ -678,6 +683,7 @@ impl GmScreen {
                 Err(e) => (format!("Could not put the campaign online: {e}"), true),
             });
         }
+        self.stash_answers(status);
         let Some(o) = &mut self.online else { return };
         // What the server answered.
         let mut docs = false;

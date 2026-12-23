@@ -813,6 +813,39 @@ pub(super) fn run(ch: &mut Character, engine: &Engine, cmd: &Command) -> R {
         SetActiveCommlink { device, on } => flag(matrix::set_active(ch, device, *on)),
         SetHomeNode { device, on } => flag(matrix::set_home_node(ch, device, *on)),
         SetChoke { weapon, choke } => flag(crate::play::choke::set_choke(ch, weapon, *choke)),
+        ReceiveItem { item, hidden } => {
+            let guid = items::bundle::unpack_onto(ch, store, item).map_err(Rejected::new)?;
+            if let Some(hint) = hidden {
+                let container = items::edit::find(ch, &guid).and_then(|e| items::place::top_container(edit::tag_of(e))).unwrap_or_default();
+                crate::hidden::set(ch, engine, container, &guid, Some(hint)).map_err(Rejected::new)?;
+            }
+            changed()
+        }
+        TakeItem { guid } => {
+            items::bundle::take(ch, guid).map_err(Rejected::new)?;
+            changed()
+        }
+        SetHidden { container, guid, hidden } => flag(crate::hidden::set(ch, engine, container, guid, hidden.as_deref()).map_err(Rejected::new)?),
+        AddHidden { tag, record, purchase, spell, hint } => {
+            if purchase.parent.is_some() {
+                return Err(Rejected::new("a part of something else can't be hidden: hide the whole item"));
+            }
+            let lists = |ch: &Character| -> Vec<(&'static str, String)> { crate::hidden::KINDS.iter().flat_map(|(l, t)| ch.items(l, t).into_iter().filter(|e| e.get("parentid").is_empty()).map(|e| (*l, e.get("guid")))).collect() };
+            let had: std::collections::HashSet<(&str, String)> = lists(ch).into_iter().collect();
+            let add = match spell {
+                Some(o) => AddSpell { record: record.clone(), answer: purchase.answer.clone(), options: items::magic::spell::SpellOptions { free_bonus: true, ..o.clone() } },
+                None => AddItem { tag: tag.clone(), record: record.clone(), purchase: items::Purchase { free: true, ..purchase.clone() } },
+            };
+            run(ch, engine, &add)?;
+            let new: Vec<_> = lists(ch).into_iter().filter(|x| !had.contains(x)).collect();
+            if new.is_empty() {
+                return Err(Rejected::new(format!("{} can't be hidden", record.name)));
+            }
+            for (list, guid) in new {
+                crate::hidden::set(ch, engine, list, &guid, Some(hint)).map_err(Rejected::new)?;
+            }
+            changed()
+        }
         Revert { snapshot, .. } => {
             let mut state = super::restore(snapshot).map_err(reject)?;
             if super::canonical(&state) == super::canonical(ch) {

@@ -104,7 +104,7 @@ impl World {
             let id = SecretKey::from_bytes(&[i as u8 + 2; 32]).public();
             auth.add_member(id, Role::Player, format!("P{i}"));
             let c = CharacterId::new(format!("char-{i}"));
-            auth.add_character(c.clone(), Some(id), munin().clone()).unwrap();
+            auth.add_character(engine(), c.clone(), Some(id), munin().clone()).unwrap();
             karma.insert(c.clone(), START_KARMA as i64);
             chars.push(c);
             ps.push(Player { id, replica: Replica::new(), inbox: Vec::new(), refused: BTreeSet::new(), saved: None, journal: Vec::new() });

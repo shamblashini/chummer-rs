@@ -27,6 +27,7 @@ pub(crate) mod command;
 pub(crate) mod drawer;
 pub(crate) mod online;
 pub(crate) mod rolls;
+pub(crate) mod stash;
 // The Workspace layout's GM screen; a child module so it can use the
 // screen's state.
 #[path = "workspace/gm.rs"]
@@ -80,6 +81,8 @@ struct Live {
 pub enum Action {
     /// Open the member as a character tab.
     Open(MemberId),
+    /// Open the stash as a tab, at an item when given.
+    Stash(Option<String>),
 }
 
 /// A member as the roster shows it.
@@ -250,6 +253,8 @@ pub struct GmScreen {
     pub(crate) city_error: Option<String>,
     /// Combat on the battle maps: the action wheel, targeting, the tray.
     pub(crate) combat: crate::combat::CombatUi,
+    /// The Stash page.
+    pub(crate) stash: stash::StashState,
 }
 
 /// The member's document, wherever it is.
@@ -379,6 +384,7 @@ impl GmScreen {
             city: None,
             city_error: None,
             combat: Default::default(),
+            stash: Default::default(),
         }
     }
 
@@ -918,7 +924,11 @@ impl GmScreen {
     /// The dragged member's chip under the pointer, with what a drop on
     /// the encounter would do. Drawn by the roster.
     pub(crate) fn drag_chip(&self, ctx: &egui::Context) {
-        let Some(DragMember(id)) = egui::DragAndDrop::payload::<DragMember>(ctx).map(|p| *p) else { return };
+        let name = match (egui::DragAndDrop::payload::<DragMember>(ctx), egui::DragAndDrop::payload::<stash::DragStash>(ctx)) {
+            (Some(m), _) => self.campaign.member(m.0).map(|m| m.name.clone()).unwrap_or_default(),
+            (None, Some(s)) => s.name.clone(),
+            _ => return,
+        };
         let Some(pos) = ctx.pointer_hover_pos() else { return };
         let hint: Option<Result<String, String>> = ctx.data_mut(|d| {
             let id = egui::Id::new(DROP_HINT);
@@ -926,7 +936,6 @@ impl GmScreen {
             d.remove::<Result<String, String>>(id);
             hint
         });
-        let name = self.campaign.member(id).map(|m| m.name.clone()).unwrap_or_default();
         crate::workspace::table::drag_chip(ctx, &crate::theme::current(ctx).ws, pos, &name, hint.as_ref());
     }
 

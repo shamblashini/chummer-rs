@@ -1278,6 +1278,10 @@ pub fn sell(ch: &mut Character, store: &DataStore, guid: &str, fraction: f64) ->
 /// character whose guid is its source (a quality, a power, an item), else
 /// the kind of source ("Quality").
 pub fn improvement_source(ch: &Character, i: &crate::improvement::Improvement) -> String {
+    // What stands in for a thing the player doesn't know of.
+    if i.source == crate::hidden::UNKNOWN && !i.custom_name.is_empty() {
+        return i.custom_name.clone();
+    }
     fn walk<'a>(e: &'a crate::xml::Element, guid: &str) -> Option<&'a crate::xml::Element> {
         if e.child_text("guid").is_some_and(|g| g.eq_ignore_ascii_case(guid)) {
             return Some(e);
