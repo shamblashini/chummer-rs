@@ -35,8 +35,9 @@ services:
     depends_on:
       - minio
   # The pictures' bucket (only the server reaches it: no port published).
+  # (MinIO took its own images down; this one is built from its source.)
   minio:
-    image: minio/minio:latest
+    image: ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
     restart: unless-stopped
     command: server /data
     environment:
